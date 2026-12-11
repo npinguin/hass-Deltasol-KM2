@@ -66,7 +66,12 @@
           "vbus_command_only_test": "Engineering: command-only isolation",
           "periodic_vbus_performance_test": "Periodic communication recalibration",
           "scan_interval": "Minimum HTTP polling interval (seconds)",
-          "vbus_maximum_load": "Maximum VBus communication load (%)"
+          "vbus_maximum_load": "Maximum VBus communication load (%)",
+          "vbus_operational_minimum_seconds": "Minimum operational VBus interval (seconds)",
+          "static_refresh_seconds": "Static parameter refresh (seconds)",
+          "structural_refresh_seconds": "Structural discovery interval (seconds)",
+          "performance_recalibration_days": "Communication recalibration interval (days)",
+          "http_packet_freshness_seconds": "Maximum HTTP packet age (seconds)"
         },
         "data_description": {
           "vbus_password": "Separate from the HTTP/web password. Set it in the RESOL gateway's Remote access configuration.",
@@ -74,9 +79,14 @@
           "show_engineering": "Administrator-only engineering tools in the same dashboard.",
           "keep_connected": "Reuse the TCP connection for reads; the bus is released after each grant. Idle timeout is determined by commissioning.",
           "vbus_command_only_test": "After bootstrap, pause automatic VBus reads, Discovery and calibration. Commands still verify identity, readback and release. Disable to resume normal recovery.",
-          "periodic_vbus_performance_test": "Run bounded read-only communication measurements every seven days, after normal control and telemetry work.",
+          "periodic_vbus_performance_test": "Run bounded read-only communication measurements at the configured interval, after normal control and telemetry work.",
           "scan_interval": "0 = Automatic. Set a higher interval only to limit ordinary HTTP polling.",
-          "vbus_maximum_load": "0 = Automatic. Set a target of 10, 20, 30 or 50% for ordinary/background work. Necessary control and recovery retain priority; individual grants may exceed the target."
+          "vbus_maximum_load": "0 = Automatic. Set a target of 10, 20, 30 or 50% for ordinary/background work. Necessary control and recovery retain priority; individual grants may exceed the target.",
+          "vbus_operational_minimum_seconds": "0 = Automatic. Otherwise 5–3600 seconds. A slower measured safe cadence takes precedence; explicit control and recovery are unaffected.",
+          "static_refresh_seconds": "30–86400 seconds. Refresh known static parameters independently of structural discovery.",
+          "structural_refresh_seconds": "60–86400 seconds. Reconcile the structure periodically. Unfinished discovery and forced refresh are not postponed.",
+          "performance_recalibration_days": "1–30 days. Applies when periodic communication recalibration is enabled.",
+          "http_packet_freshness_seconds": "0 = Automatic from verified source renewal, otherwise 10–3600 seconds. Affects measurement freshness, not live write verification."
         }
       }
     }

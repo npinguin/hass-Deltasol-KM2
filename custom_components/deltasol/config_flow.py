@@ -34,8 +34,10 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_USERNAME,
     DOMAIN,
+    TIMING_OPTIONS,
     VBUS_LOAD_LIMITS,
     communication_options,
+    timing_option,
 )
 from .deltasolapi import DeltasolApi
 
@@ -322,7 +324,7 @@ class ResolConfigFlow(ConfigFlow, domain=DOMAIN):
         """
         # This function can be removed in a future version when migration to config flow completed.
         user_input = {}
-        _LOGGER.warning("Importing old configuration of 'configuration.yaml'")
+        _LOGGER.info("Importing old configuration of 'configuration.yaml'")
         try:
             conf_scan_interval_sec = import_data.get(
                 CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
@@ -417,6 +419,12 @@ class ResolOptionsFlow(OptionsFlow):
                 default=options.get(CONF_VBUS_PERFORMANCE, True),
             ): bool,
         }
+        for key, (default, minimum, maximum) in TIMING_OPTIONS.items():
+            value_range = vol.Range(min=minimum, max=maximum)
+            fields[vol.Optional(key, default=timing_option(options, key))] = vol.All(
+                vol.Coerce(int),
+                vol.Any(0, value_range) if default == 0 else value_range,
+            )
         if not dedicated:
             fields[
                 vol.Optional(

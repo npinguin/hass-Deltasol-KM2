@@ -828,6 +828,167 @@ def _weekly_owners():
 WEEKLY_OWNERS = tuple(_weekly_owners())
 
 
+def bx_plus_reference_conditions(slot, type_value, name):
+    """Exact read-only role applicability, independent of editable settings."""
+    match = re.fullmatch(r"Anlage_Wf([1-9]|1[0-6])", slot)
+    if not match or not name.startswith(slot + "_"):
+        return None
+    offset = (int(match[1]) - 1) * 251
+    suffix = name.removeprefix(slot + "_")
+    if suffix == "Aktiviert_SensorSchalter_Nr":
+        return (Dependency(slot + "_Aktiviert_Modus", 6566 + offset, (2,)),)
+    if type_value == 9:
+        prefix = slot + "_Funktionsblock_"
+        flags = {
+            "Sensor1_Nr": ("OThermostat1", 6705),
+            "Sensor2_Nr": ("OThermostat2", 6706),
+            "Sensor3_Nr": ("ODifferenz", 6704),
+            "Sensor4_Nr": ("ODifferenz", 6704),
+            "SensorVolumenstrom1_Nr": ("OVolumenstrom", 6747),
+        }
+        if suffix in flags:
+            flag, index = flags[suffix]
+            return (Dependency(prefix + flag, index + offset, (1,)),)
+    elif type_value in (5, 6):
+        if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
+            return ()
+        if type_value == 6 and suffix == "Sensor3_Nr":
+            return (
+                Dependency(
+                    slot + "_Feststoffkessel_OZieltemperatur", 6681 + offset, (1,)
+                ),
+            )
+    return None
+
+
+def bx_plus_function_presentation(slot, function, name):
+    """Native RPT groups for verified roles, never runtime predicate truth."""
+    if (
+        not isinstance(slot, str)
+        or not isinstance(name, str)
+        or function.get("status") != "configured"
+        or function.get("identity_conflict")
+    ):
+        return {}
+    root = next(
+        (
+            root
+            for root in (function.get("native_alias"), slot)
+            if root and name.startswith(root + "_")
+        ),
+        None,
+    )
+    if root is None:
+        return {}
+    suffix = name.removeprefix(root + "_")
+    kind = function.get("type")
+    group = role = None
+    if suffix in ("Aktiviert_Modus", "Aktiviert_SensorSchalter_Nr"):
+        group = "function_activation"
+        if suffix.endswith("_Nr"):
+            role = "function_external_switch"
+    elif function.get("family") == "arrangement":
+        prefix = kind + "_" if kind else ""
+        property_name = suffix.removeprefix(prefix) if prefix else suffix
+        if kind == "Funktionsblock":
+            for number in (1, 2):
+                if suffix == f"Sensor{number}_Nr" or (
+                    suffix.startswith(prefix)
+                    and property_name
+                    in (
+                        f"OThermostat{number}",
+                        f"TTh{number}Ein",
+                        f"TTh{number}Aus",
+                    )
+                ):
+                    group = f"function_thermostat_{number}"
+                    if suffix == f"Sensor{number}_Nr":
+                        role = f"function_sensor_{number}"
+            if suffix in ("Sensor3_Nr", "Sensor4_Nr"):
+                group = "function_differential"
+                role = f"function_sensor_{suffix[6]}"
+            elif suffix.startswith(prefix) and property_name in (
+                "ODifferenz",
+                "dTEin",
+                "dTAus",
+                "dTSoll",
+                "Anstieg",
+            ):
+                group = "function_differential"
+            elif suffix == "SensorVolumenstrom1_Nr" or (
+                suffix.startswith(prefix)
+                and property_name
+                in ("OVolumenstrom", "VolumenstromEin", "VolumenstromAus")
+            ):
+                group = "function_flow"
+            elif suffix.startswith(prefix) and (
+                property_name in ("OBezugsrelais", "Bezugsrelais_Modus")
+                or re.fullmatch(r"Bezugsrelais[1-5]_Nr", property_name)
+            ):
+                group = "function_reference_logic"
+            elif suffix.startswith(prefix) and property_name in (
+                "OMindestausschaltzeit",
+                "dtMindestausschaltzeit",
+            ):
+                group = "function_timing"
+        elif kind == "Parallelrelais":
+            if suffix == "Bezugsrelais1_Nr" or (
+                suffix.startswith(prefix)
+                and property_name
+                in ("ONachlauf", "dtNachlauf", "OVerzoegerung", "dtVerzoegerung")
+            ):
+                group = "function_reference_logic"
+        elif kind in ("Feststoffkessel", "Waermeaustausch"):
+            if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
+                group = "function_differential"
+                role = f"function_sensor_{suffix[6]}"
+            elif suffix.startswith(prefix) and property_name in (
+                "dTEin",
+                "dTAus",
+                "dTSoll",
+                "TMin",
+                "TMax",
+                "Anstieg",
+                "HMinMax",
+            ):
+                group = "function_differential"
+            elif kind == "Feststoffkessel":
+                if suffix == "Sensor3_Nr":
+                    group, role = "function_target", "function_sensor_3"
+                elif suffix.startswith(prefix) and property_name in (
+                    "OZieltemperatur",
+                    "Zieltemperatur_TZiel",
+                ):
+                    group = "function_target"
+                elif suffix.startswith(prefix) and (
+                    property_name == "OMischer" or property_name.startswith("Mischer_")
+                ):
+                    group = "function_mixer"
+    elif function.get("family") == "heat_meter":
+        if suffix == "OVolumenstromSensor" or re.fullmatch(
+            r"Sensor[1-3]_Nr|Impulszaehler_Sensor1_Nr", suffix
+        ):
+            group = "function_meter_inputs"
+        elif re.fullmatch(r"O?Bezugsrelais1(?:_Nr)?", suffix):
+            group = "function_reference_logic"
+    # Other supported native functions keep their exact type-specific
+    # condition fields together. Do not invent a more specific sensor role.
+    if group is None:
+        sensor = re.fullmatch(r"Sensor([1-4])_Nr", suffix)
+        if sensor:
+            group, role = "function_conditions", f"function_sensor_{sensor[1]}"
+        elif not suffix.endswith("_Nr") and (
+            (kind and suffix.startswith(kind + "_"))
+            or root == function.get("native_alias")
+        ):
+            group = "function_conditions"
+    return (
+        {"function_group": group, **({"function_role": role} if role else {})}
+        if group
+        else {}
+    )
+
+
 def bx_plus_function_alias(family, kind, number):
     """Dedicated solar instance identity, separate from its registry position."""
     limits = {

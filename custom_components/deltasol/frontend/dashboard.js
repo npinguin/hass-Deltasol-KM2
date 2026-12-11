@@ -879,7 +879,9 @@ const PAGE_COPY={
   de:{integration_options:"Integrationsoptionen",communication_options:"Kommunikationsoptionen",dashboard_option:"Dashboard",engineering_option:"Engineering-Zugriff",performance_option:"Regelmäßiger VBus-Leistungstest",keep_connected_option:"Verbindung offen halten",command_only_option:"VBus-Test: nur Befehle",automatic_option:"Automatisch",gateway_telemetry:"Gateway-Telemetrie",parameter_communication:"Parameterkommunikation",dashboard_connection:"Dashboard-Verbindung",native_function_inventory:"Natives Funktionsinventar",native_type:"Nativer Typ",native_instance:"Instanz",native_activity:"Konfigurierte Aktivität",gateway_connection:"Gateway-Verbindung",gateway_type:"Gateway-Typ",gateway_host:"Host",gateway_port:"Port",http_credentials:"HTTP-Zugangsdaten konfiguriert",vbus_credentials:"VBus-Zugangsdaten konfiguriert",hardware_inventory:"Hardware-Inventar",functional_inventory:"Funktionsinventar",mapping_inventory:"Ein- und Ausgangszuordnung",configuration_capture:"Konfigurationserfassung und Vergleich",connection_health:"Verbindungsstatus",recovery_health:"Fehler und Wiederherstellung",advanced_protocol:"Protokolltests",function_name:"Objektname",no_mapping_evidence:"Keine bestätigten Zuordnungen",discovery_heading:"Erkennung",application_preferences:"Anwendungseinstellungen",communication_preferences:"Kommunikationseinstellungen",gateway_identity:"Gateway-Identität",mapping_status:"Auflösung",not_applicable:"Nicht anwendbar",parameter_catalogue:"Nativer Parameterkatalog",slot_free:"Freier Platz",activity_disabled:"Deaktiviert",activity_enabled:"Aktiviert",activity_switch_controlled:"Externer Schalter",mapping_ambiguous:"Mehrdeutig",mapping_linked:"Bestätigte Zuordnung",family_arrangement:"Anlagenfunktionen",family_heating_shared:"Gemeinsame Heizung",family_heating_optional:"Heizungsfunktionen",family_heating_circuit:"Heizkreise",family_heat_meter:"Wärmemengenzähler",family_solar:"Solarfunktionen",family_other:"Weitere native Funktionen und Programme",family_weekly:"Wochenprogramme",performance_calibration:"Leistung und Kalibrierung",stored_reference:"Gespeicherte Referenz; Anwendbarkeit nicht bestätigt",actor_reference:"Native Aktor-ID",output_reference:"Codierte Ausgangsreferenz",program_initialized:"Belegt · initialisiert",program_not_initialized:"Belegt · nicht initialisiert"},
   it:{integration_options:"Opzioni di integrazione",communication_options:"Opzioni di comunicazione",dashboard_option:"Dashboard",engineering_option:"Accesso ingegneria",performance_option:"Test periodico delle prestazioni VBus",keep_connected_option:"Mantenere la connessione",command_only_option:"Test VBus: solo comandi",automatic_option:"Automatico",gateway_telemetry:"Telemetria del gateway",parameter_communication:"Comunicazione parametri",dashboard_connection:"Connessione dashboard",native_function_inventory:"Inventario funzioni native",native_type:"Tipo nativo",native_instance:"Istanza",native_activity:"Attività configurata",gateway_connection:"Connessione gateway",gateway_type:"Tipo di gateway",gateway_host:"Host",gateway_port:"Porta",http_credentials:"Credenziali HTTP configurate",vbus_credentials:"Credenziali VBus configurate",hardware_inventory:"Inventario hardware",functional_inventory:"Inventario funzionale",mapping_inventory:"Assegnazione ingressi e uscite",configuration_capture:"Acquisizione e confronto configurazione",connection_health:"Stato connessioni",recovery_health:"Errori e ripristino",advanced_protocol:"Test di protocollo",function_name:"Nome oggetto",no_mapping_evidence:"Nessuna assegnazione confermata",discovery_heading:"Rilevamento",application_preferences:"Preferenze applicazione",communication_preferences:"Preferenze comunicazione",gateway_identity:"Identità gateway",mapping_status:"Risoluzione",not_applicable:"Non applicabile",parameter_catalogue:"Catalogo parametri nativi",slot_free:"Slot libero",activity_disabled:"Disattivato",activity_enabled:"Attivato",activity_switch_controlled:"Interruttore esterno",mapping_ambiguous:"Ambiguo",mapping_linked:"Collegamento verificato",family_arrangement:"Funzioni impianto",family_heating_shared:"Riscaldamento condiviso",family_heating_optional:"Funzioni riscaldamento",family_heating_circuit:"Circuiti di riscaldamento",family_heat_meter:"Contatori di calore",family_solar:"Funzioni solari",family_other:"Altre funzioni e programmi nativi",family_weekly:"Programmi settimanali",performance_calibration:"Prestazioni e calibrazione",stored_reference:"Riferimento memorizzato; applicabilità non confermata",actor_reference:"ID attuatore nativo",output_reference:"Riferimento uscita codificato",program_initialized:"Allocato · inizializzato",program_not_initialized:"Allocato · non inizializzato"}
 };
-const TEXT_SOURCES=[PAGE_COPY,CONNECTION_COPY,NATIVE_SLOT_COPY,RECOVERY_COPY,BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY,NETWORK_COPY];
+const CLEANUP_COPY={"en":{"registry_cleanup":"Registry cleanup","cleanup_notice":"Review technical command fields and direct automation, script, scene and group references. Hide changes visibility only. Disable stops the native entity; check any dynamic or external consumers before selection.","cleanup_hide":"Hide selected","cleanup_restore":"Restore selected","cleanup_transport_only":"Technical module command","cleanup_protected":"Protected user name or alias","cleanup_existing_choice":"Existing registry choice","cleanup_cleanup_hidden":"Hidden by this cleanup","cleanup_ambiguous":"Ambiguous source","cleanup_review":"Preview registry","cleanup_disable":"Disable selected","cleanup_enable":"Re-enable selected","cleanup_cleanup_disabled":"Disabled by this cleanup","cleanup_references":"Known references"},"nl":{"registry_cleanup":"Entiteiten opschonen","cleanup_notice":"Controleer technische command fields en directe verwijzingen in automatiseringen, scripts, scènes en groepen. Verbergen wijzigt alleen zichtbaarheid. Uitschakelen stopt de native entiteit; controleer dynamische en externe gebruikers vóór selectie.","cleanup_hide":"Selectie verbergen","cleanup_restore":"Selectie herstellen","cleanup_transport_only":"Technisch modulecommando","cleanup_protected":"Beschermde gebruikersnaam of alias","cleanup_existing_choice":"Bestaande registerkeuze","cleanup_cleanup_hidden":"Verborgen door deze opschoning","cleanup_ambiguous":"Dubbelzinnige bron","cleanup_review":"Register controleren","cleanup_disable":"Selectie uitschakelen","cleanup_enable":"Selectie inschakelen","cleanup_cleanup_disabled":"Uitgeschakeld door deze opschoning","cleanup_references":"Bekende verwijzingen"},"fr":{"registry_cleanup":"Nettoyage du registre","cleanup_notice":"Vérifiez les commandes techniques et références directes des automatisations, scripts, scènes et groupes. Masquer change la visibilité seule. Désactiver arrête l’entité ; vérifiez les consommateurs externes et dynamiques avant sélection.","cleanup_hide":"Masquer la sélection","cleanup_restore":"Restaurer la sélection","cleanup_transport_only":"Commande technique de module","cleanup_protected":"Nom ou alias protégé","cleanup_existing_choice":"Choix existant du registre","cleanup_cleanup_hidden":"Masqué par ce nettoyage","cleanup_ambiguous":"Source ambiguë","cleanup_review":"Vérifier le registre","cleanup_disable":"Désactiver la sélection","cleanup_enable":"Réactiver la sélection","cleanup_cleanup_disabled":"Désactivé par ce nettoyage","cleanup_references":"Références connues"},"de":{"registry_cleanup":"Register bereinigen","cleanup_notice":"Technische Befehlsfelder und direkte Referenzen von Automationen, Skripten, Szenen und Gruppen prüfen. Ausblenden ändert nur die Sichtbarkeit. Deaktivieren stoppt die Entität; dynamische und externe Verbraucher vor Auswahl prüfen.","cleanup_hide":"Auswahl ausblenden","cleanup_restore":"Auswahl wiederherstellen","cleanup_transport_only":"Technischer Modulbefehl","cleanup_protected":"Geschützter Name oder Alias","cleanup_existing_choice":"Bestehende Registerauswahl","cleanup_cleanup_hidden":"Durch diese Bereinigung ausgeblendet","cleanup_ambiguous":"Mehrdeutige Quelle","cleanup_review":"Register prüfen","cleanup_disable":"Auswahl deaktivieren","cleanup_enable":"Auswahl aktivieren","cleanup_cleanup_disabled":"Durch diese Bereinigung deaktiviert","cleanup_references":"Bekannte Referenzen"},"it":{"registry_cleanup":"Pulizia registro","cleanup_notice":"Verificare comandi tecnici e riferimenti diretti di automazioni, script, scene e gruppi. Nascondere cambia solo la visibilità. Disabilitare arresta l’entità; verificare i consumatori dinamici ed esterni prima della selezione.","cleanup_hide":"Nascondi selezione","cleanup_restore":"Ripristina selezione","cleanup_transport_only":"Comando tecnico modulo","cleanup_protected":"Nome o alias protetto","cleanup_existing_choice":"Scelta esistente del registro","cleanup_cleanup_hidden":"Nascosto da questa pulizia","cleanup_ambiguous":"Fonte ambigua","cleanup_review":"Verifica registro","cleanup_disable":"Disabilita selezione","cleanup_enable":"Riabilita selezione","cleanup_cleanup_disabled":"Disabilitato da questa pulizia","cleanup_references":"Riferimenti noti"}};
+const FUNCTION_GROUP_COPY={"en":{"function_activation":"Configured activation","function_external_switch":"External activation switch","function_thermostat_1":"Thermostat 1","function_thermostat_2":"Thermostat 2","function_differential":"Differential temperature","function_flow":"Flow condition","function_reference_logic":"Reference relay logic","function_timing":"Timing","function_target":"Target temperature","function_mixer":"Mixer","function_meter_inputs":"Meter inputs","function_sensor_1":"Sensor 1","function_sensor_2":"Sensor 2","function_sensor_3":"Sensor 3","function_sensor_4":"Sensor 4","function_conditions":"Function inputs & conditions"},"nl":{"function_activation":"Ingestelde activiteit","function_external_switch":"Externe activeringsschakelaar","function_thermostat_1":"Thermostaat 1","function_thermostat_2":"Thermostaat 2","function_differential":"Temperatuurverschil","function_flow":"Debietvoorwaarde","function_reference_logic":"Referentierelaislogica","function_timing":"Tijden","function_target":"Doeltemperatuur","function_mixer":"Mengklep","function_meter_inputs":"Meteringangen","function_sensor_1":"Sensor 1","function_sensor_2":"Sensor 2","function_sensor_3":"Sensor 3","function_sensor_4":"Sensor 4","function_conditions":"Functie-ingangen en voorwaarden"},"fr":{"function_activation":"Activation configurée","function_external_switch":"Interrupteur d’activation externe","function_thermostat_1":"Thermostat 1","function_thermostat_2":"Thermostat 2","function_differential":"Différence de température","function_flow":"Condition de débit","function_reference_logic":"Logique des relais de référence","function_timing":"Temporisations","function_target":"Température cible","function_mixer":"Mélangeur","function_meter_inputs":"Entrées du compteur","function_sensor_1":"Sonde 1","function_sensor_2":"Sonde 2","function_sensor_3":"Sonde 3","function_sensor_4":"Sonde 4","function_conditions":"Entrées et conditions de fonction"},"de":{"function_activation":"Konfigurierte Aktivierung","function_external_switch":"Externer Aktivierungsschalter","function_thermostat_1":"Thermostat 1","function_thermostat_2":"Thermostat 2","function_differential":"Temperaturdifferenz","function_flow":"Volumenstrombedingung","function_reference_logic":"Bezugsrelaislogik","function_timing":"Zeitbedingungen","function_target":"Zieltemperatur","function_mixer":"Mischer","function_meter_inputs":"Zählereingänge","function_sensor_1":"Sensor 1","function_sensor_2":"Sensor 2","function_sensor_3":"Sensor 3","function_sensor_4":"Sensor 4","function_conditions":"Funktionseingänge und Bedingungen"},"it":{"function_activation":"Attivazione configurata","function_external_switch":"Interruttore di attivazione esterno","function_thermostat_1":"Termostato 1","function_thermostat_2":"Termostato 2","function_differential":"Differenza di temperatura","function_flow":"Condizione di portata","function_reference_logic":"Logica relè di riferimento","function_timing":"Temporizzazioni","function_target":"Temperatura obiettivo","function_mixer":"Miscelatore","function_meter_inputs":"Ingressi contatore","function_sensor_1":"Sensore 1","function_sensor_2":"Sensore 2","function_sensor_3":"Sensore 3","function_sensor_4":"Sensore 4","function_conditions":"Ingressi e condizioni della funzione"}};
+const TEXT_SOURCES=[FUNCTION_GROUP_COPY,CLEANUP_COPY,PAGE_COPY,CONNECTION_COPY,NATIVE_SLOT_COPY,RECOVERY_COPY,BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY,NETWORK_COPY];
 const TEXT=Object.fromEntries(["en","nl","fr","de","it"].map(lang=>[lang,Object.assign({},...TEXT_SOURCES.map(source=>source[lang]))]));
 const LABELS={
   en:{"anlage wf# activity":"Arrangement function # · Activity","anlage wf# weekly timer enabled":"Arrangement function # · Weekly timer enabled","anlauf mode":"Startup mode","drainback befuellzeit":"Drainback filling time","drainback drainimpuls_dauer":"Drainback drain pulse duration","drainback drainimpuls_verzoegerung":"Drainback drain pulse delay","drainback erholungszeit":"Drainback recovery time","drainback initialisierungszeit":"Drainback initialization time","feststoffkessel modulation rise":"Solid-fuel boiler modulation rise","feststoffkessel sink maximum temperature":"Solid-fuel boiler sink maximum temperature","feststoffkessel source minimum temperature":"Solid-fuel boiler source minimum temperature","feststoffkessel switch-off differential":"Solid-fuel boiler switch-off differential","feststoffkessel switch-on differential":"Solid-fuel boiler switch-on differential","feststoffkessel target differential":"Solid-fuel boiler target differential","feststoffkessel target temperature":"Solid-fuel boiler target temperature","funktionsblock switch-off differential":"Function block switch-off differential","funktionsblock switch-on differential":"Function block switch-on differential","funktionsblock target differential":"Function block target differential","heating pumpe # manual mode":"Heating pump # · Manual mode","heating ventil # manual mode":"Heating valve # · Manual mode","heizung heizkreis# activity":"Heating circuit # · Activity","heizung heizkreis# nachheizung activity":"Heating circuit # · Supplementary heating activity","heizung heizkreis# raumthermostat# temporary activation":"Heating circuit # · Room thermostat # · Temporary activation","heizung heizkreis# raumthermostat# weekly timer enabled":"Heating circuit # · Room thermostat # · Weekly timer enabled","heizung heizkreis# weekly timer enabled":"Heating circuit # · Weekly timer enabled","heizung wf# activity":"Heating function # · Activity","heizung wf# weekly timer enabled":"Heating function # · Weekly timer enabled","nachlauf mode":"Run-on mode","ruecklaufanhebung switch-off differential":"Return temperature boost switch-off differential","ruecklaufanhebung switch-on differential":"Return temperature boost switch-on differential","solar sp# activity":"Solar store # · Activity","solar wf# activity":"Solar function # · Activity","solar wf# bereitschaft activity":"Solar function # · Standby activity","solar wf# bypass activity":"Solar function # · Bypass activity","solar wf# csbypass activity":"Solar function # · CS bypass activity","solar wf# drainback activity":"Solar function # · Drainback activity","solar wf# roehrenkollektor activity":"Solar function # · Tube collector activity","solar wf# zieltemperatur activity":"Solar function # · Target temperature activity","waermeaustausch modulation rise":"Heat exchange modulation rise","waermeaustausch sink maximum temperature":"Heat exchange sink maximum temperature","waermeaustausch source minimum temperature":"Heat exchange source minimum temperature","waermeaustausch switch-off differential":"Heat exchange switch-off differential","waermeaustausch switch-on differential":"Heat exchange switch-on differential","waermeaustausch target differential":"Heat exchange target differential","wmz# activity":"Heat meter # · Activity"},
@@ -1271,7 +1273,7 @@ class ResolDashboard extends HTMLElement {
   }
   openObject(id){
     const asset=this.current()?.objects.find(item=>item.id===id);
-    if(!asset)return;
+    if(!asset||asset.native_function?.status==="unused")return;
     this.tab="devices";this.object=id;this.editor=null;this.renameObject="";
     this.engineeringRequest=null;this.objectQuery="";this.objectCategory="all";
     if(asset.network_status==="inactive")this.showInactive=true;
@@ -1388,6 +1390,7 @@ class ResolDashboard extends HTMLElement {
     const fields=(value,labels)=>Object.entries(labels).map(([key,label])=>line(label,value[key])).join("");
     const inventory=(value)=>Object.entries(value||{}).map(([key,status])=>line(key,status)).join("");
     let content=fields(hardware,{status:"Discovery status",profile:"Controller profile",profile_status:"Layout status",channel:"Bus channel",address:"Source address",changeset:"Changeset",observed_at:"Last observation"});
+    if(hardware.structural_reconciliation)content+=fields(hardware.structural_reconciliation,{last_reconciled_at:"Last structural reconciliation",historical_roles:"Retained hardware observations",pending_rotation:"Inventory pending"});
     if(hardware.protocol_capability)content+='<h3>'+escape(this.t("Controller protocol capability"))+'</h3>'+fields(hardware.protocol_capability,{parameter_protocol:"Parameter protocol",status:"Capability evidence",flags:"Advertised flags",bulk_transactions_advertised:"Bulk transactions advertised",observed_at:"Last observation"});
     if(hardware.hardware_coverage){
       const coverage=hardware.hardware_coverage;
@@ -1440,7 +1443,7 @@ class ResolDashboard extends HTMLElement {
     const historical=technical&&!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null&&!(row.return_auto_only&&state?.state==="unknown");
     const previous=historical?(typeof row.last_observed_value==="number"?this.formatNumber(row.last_observed_value):row.kind==="switch"?this.optionLabel(row.last_observed_value?"On":"Off"):this.optionLabel(row.last_observed_value))+(row.last_observed_unit?" "+row.last_observed_unit:""):"";
     const nativeReason=attrs["Measurement status"];
-    const fault=nativeReason==="sensor_fault"||status==="sensor_fault"||status==="requirements_not_confirmed";
+    const fault=nativeReason==="sensor_fault"||status==="sensor_fault"||(status==="requirements_not_confirmed"&&!row.verification_pending);
     const reason=fault?this.t(nativeReason||status):technical&&status!=="available"?this.t(nativeReason||status):"";
     const liveValue=row.kind==="sensor"&&row.depth==="status"&&this.valid(row)?' data-live-value="'+escape(row.entity_id)+'"'+(technical?' data-technical-value="true"':""):"";
     const evidence=technical?'<details data-disclosure="'+escape(JSON.stringify(["source",row.entity_id]))+'"><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,property_identity:attrs.property_identity,capability_identity:attrs.capability_identity,freshness:attrs.freshness,availability:status},null,2))+'</pre></details>':"";
@@ -1453,6 +1456,7 @@ class ResolDashboard extends HTMLElement {
     return rows.filter(row=>row.depth!=="engineering"&&(this.object===asset.id||this.status(row)!=="module_not_observed"&&(this.status(row)!=="input_unconfirmed"||row.renamed)));
   }
   objectTitle(asset){
+    if(asset.native_function?.type&&!asset.renamed)return this.nativeTitle(asset);
     return asset.name||this.nativeTitle(asset);
   }
   nativeTitle(asset){
@@ -1461,7 +1465,7 @@ class ResolDashboard extends HTMLElement {
       const label=NATIVE_FUNCTION_TYPES[this.language()]?.[native.type]||NATIVE_FUNCTION_TYPES.en[native.type]||this.t(native.type);
       return label+" "+(native.number??(native.type==="Frei"?native.slot:this.t("native_slot")+" "+native.slot));
     }
-    if(asset.object_kind)return this.t(asset.object_kind)+" "+asset.object_number;
+    if(asset.object_kind)return this.t(asset.object_kind)+(asset.object_number!=null?" "+asset.object_number:"");
     return asset.native_name||asset.name||"RESOL";
   }
   category(asset){return asset.category||(asset.object_kind?"logical":"physical");}
@@ -1481,9 +1485,10 @@ class ResolDashboard extends HTMLElement {
     const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
     const type=this.nativeTitle(asset),name=this.objectTitle(asset);
     const ownerLabel=this.category(asset)==="logical"?'<span class="identity-owner">'+escape(this.t("physical_owner")+": "+(owner?this.nativeTitle(owner)+" · "+this.objectTitle(owner):this.t("owner_unknown")))+'</span>':"";
-    return '<span class="identity"><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+'<span class="identity-name">'+escape(name)+'</span>'+ownerLabel+'</span>'+this.statusDot(this.networkStatus(asset))+'</span>';
+    return '<span class="identity"><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+(name!==type?'<span class="identity-name">'+escape(name)+'</span>':"")+ownerLabel+'</span>'+this.statusDot(this.networkStatus(asset))+'</span>';
   }
   visibleObject(asset){
+    if(asset.native_function?.status==="unused")return false;
     const status=this.networkStatus(asset);
     return (status!=="inactive"||this.showInactive)&&(status!=="unresolved"||this.showUnresolved!==false);
   }
@@ -1519,11 +1524,11 @@ class ResolDashboard extends HTMLElement {
     if(!current)return items;
     const h=current.health;
     if(h?.telemetry===false)items.push({reason:"telemetry_unavailable",action:"connection_action",asset:null,rows:[]});
-    else if(h?.parameter_access&&h.parameter_current===false)items.push({reason:"parameter_unavailable",action:"parameter_action",asset:null,rows:[]});
+    else if(h?.parameter_access&&h.parameter_current===false&&!h.parameter_starting)items.push({reason:"parameter_unavailable",action:"parameter_action",asset:null,rows:[]});
     else if(h?.refresh_failed)items.push({reason:"refresh_incomplete",action:"parameter_action",asset:null,rows:[]});
     const delayed=[];
     for(const asset of current.objects){
-      if(this.object&&asset.id!==this.object)continue;
+      if(asset.native_function?.status==="unused"||this.object&&asset.id!==this.object)continue;
       const groups=new Map();
       const attentionRows=[...new Map([...this.visibleRows(asset),...asset.capabilities.filter(row=>row.role==="relay_mode")].map(row=>[row.entity_id,row])).values()];
       for(const row of attentionRows){
@@ -1534,7 +1539,8 @@ class ResolDashboard extends HTMLElement {
         else if(!this.valid(row))reason=this.status(row);
         else if(row.kind==="sensor"&&this.state(row)?.attributes?.["Measurement status"]==="sensor_fault")reason="sensor_fault";
         else continue;
-        if(reason==="inactive"||reason==="module_not_observed"||reason==="input_unconfirmed"&&!row.renamed)continue;
+        if(reason==="inactive"||reason==="monitoring_disabled"||reason==="module_not_observed"||reason==="input_unconfirmed"&&!row.renamed)continue;
+        if(row.verification_pending&&["unknown","unavailable","requirements_not_confirmed","parameter_unavailable"].includes(reason))continue;
         if(["parameter_unavailable","telemetry_unavailable","packet_stale","field_missing","previously_observed_unavailable"].includes(reason)||(reason==="unknown"&&row.last_observed_at)){
           delayed.push(row);continue;
         }
@@ -1572,7 +1578,7 @@ class ResolDashboard extends HTMLElement {
     const mappingCounts=[["linked","mapping_linked"],["unassigned","unassigned_reference"],["unresolved","network_unresolved"],["stored_reference","stored_reference"],["native_reference_only","native_reference_only"],["ambiguous","mapping_ambiguous"],["last_known","last_known"]].map(([status,label])=>[label,relations.filter(rel=>rel.resolution===status).length]).filter(([,count])=>count);
     const hardwareSummary='<div><strong>'+escape(this.t("Hardware discovery"))+'</strong><p>'+escape(this.t(hardware?.status||"not_confirmed"))+'</p>'+(hardware?.profile?'<small>'+escape([hardware.profile,hardware.address,hardware.changeset].filter(Boolean).join(" · "))+'</small>':"")+'</div>';
     const mappingSummary='<div><strong>'+escape(this.t("mapping_inventory"))+'</strong>'+ (mappingCounts.length?mappingCounts.map(([label,count])=>'<p class="muted">'+escape(this.t(label))+': '+count+'</p>').join(""):'<p class="muted">'+escape(this.t("no_mapping_evidence"))+'</p>')+'</div>';
-    return '<section class="card" aria-label="'+escape(this.t("summary"))+'"><h2>'+this.pageHeading("discovery_heading","mdi:radar")+'</h2><div class="grid">'+hardwareSummary+(h.parameter_access?'<div><strong>'+escape(this.t("selectors"))+'</strong>'+discovery+(coverage.pending>0&&h.selector_wait_reason?'<p class="muted">'+escape(this.t(h.selector_wait_reason))+'</p>':"")+(!h.catalogue?'<p class="warning">'+escape(this.t("catalogue_pending"))+'</p>':"")+(h.parameter_current===false?'<p class="warning">'+escape(this.t("parameter_pending"))+'</p>':"")+'</div>':"")+mappingSummary+'</div>'+(h.generic_controller?'<p class="muted">'+escape(this.t("generic_controller"))+'</p>':"")+(h.checkpoint?'<p class="warning">'+escape(this.t("checkpoint"))+'</p>':"")+'</section>';
+    return '<section class="card" aria-label="'+escape(this.t("summary"))+'"><h2>'+this.pageHeading("discovery_heading","mdi:radar")+'</h2><div class="grid">'+hardwareSummary+(h.parameter_access?'<div><strong>'+escape(this.t("selectors"))+'</strong>'+discovery+((coverage.pending>0||coverage.cached>0)&&h.selector_wait_reason?'<p class="muted">'+escape(this.t(h.selector_wait_reason))+'</p>':"")+(!h.catalogue?'<p class="muted">'+escape(this.t("catalogue_pending"))+'</p>':"")+(h.parameter_current===false?'<p class="'+(h.parameter_starting?"muted":"warning")+'">'+escape(this.t("parameter_pending"))+'</p>':"")+'</div>':"")+mappingSummary+'</div>'+(h.generic_controller?'<p class="muted">'+escape(this.t("generic_controller"))+'</p>':"")+(h.checkpoint?'<p class="'+(h.checkpoint_attention===false?"muted":"warning")+'">'+escape(this.t("checkpoint"))+'</p>':"")+'</section>';
   }
   weekPrograms(assetId=this.object){
     const assets=this.current()?.objects||[];
@@ -1615,22 +1621,32 @@ class ResolDashboard extends HTMLElement {
       }).join("")+'</section>';
     }).join("")+'</div>';
   }
-  relationView(asset,relations=asset.relations||[],wrapped=true,includeReadback=true){
+  linkedMeasurement(rel){
+    if(rel.kind!=="sensor_reference"||rel.resolution!=="linked"||!rel.source_entity)return null;
+    const source=this.current()?.objects.find(item=>item.id===rel.source_object);
+    return source?.capabilities.find(row=>row.entity_id===rel.source_entity)||null;
+  }
+  relationView(asset,relations=asset.relations||[],wrapped=true,includeReadback=true,outputEditable=true){
     if(!relations.length)return "";
     const displayed=new Set(asset.capabilities.map(row=>row.entity_id));
     const content=relations.map(rel=>{
       const source=rel.resolution==="linked"?this.current()?.objects.find(item=>item.id===rel.source_object):null;
       const targets=rel.resolution==="linked"?(rel.source_objects||[]).map(id=>this.current()?.objects.find(item=>item.id===id)).filter(Boolean):[];
-      const linked=includeReadback&&source&&rel.resolution==="linked"&&rel.source_output_number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===rel.source_output_number&&!displayed.has(row.entity_id)):[];
-      const measurement=includeReadback&&source&&rel.source_entity?source.capabilities.find(row=>row.entity_id===rel.source_entity&&!displayed.has(row.entity_id)):null;
+      const exactOutput=includeReadback&&source&&rel.kind!=="sensor_reference"&&rel.source_entity?source.capabilities.find(row=>row.entity_id===rel.source_entity):null;
+      const number=rel.source_output_number??(exactOutput?.role==="actual_speed"?exactOutput.output_number:null);
+      const linked=includeReadback&&source&&rel.resolution==="linked"&&number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===number&&!displayed.has(row.entity_id)):[];
+      const directOutput=exactOutput&&!linked.includes(exactOutput)&&!displayed.has(exactOutput.entity_id)?exactOutput:null;
+      // Each native input role needs its own read-only measurement; only
+      // output editors are deduplicated across relations.
+      const measurement=includeReadback?this.linkedMeasurement(rel):null;
       for(const row of linked)displayed.add(row.entity_id);
-      if(measurement)displayed.add(measurement.entity_id);
+      if(directOutput)displayed.add(directOutput.entity_id);
       const description=rel.resolution==="last_known"?this.t(this.tab==="engineering"?"last_known":"network_unresolved"):rel.resolution==="ambiguous"?this.t(this.tab==="engineering"?"mapping_ambiguous":"network_unresolved"):rel.resolution==="unassigned"?this.t("unassigned_reference"):rel.resolution==="unresolved"?this.t("network_unresolved"):rel.resolution==="stored_reference"?this.t("stored_reference"):source?this.objectTitle(source):targets.length?targets.map(item=>this.objectTitle(item)).join(" · "):this.t("native_reference_only");
       const reference=rel.candidate_numbers?.join(" / ")||rel.number;
       const nativeSource=[rel.source_slot,...(rel.source_slots||[]),rel.source_port||(rel.source_output_number!=null?"R"+rel.source_output_number:null)].filter(Boolean).join(" · ");
       const evidence=this.tab==="engineering"&&source?(rel.source_entity?source.capabilities.filter(row=>row.entity_id===rel.source_entity):rel.source_output_number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===rel.source_output_number):[]):[];
       const sourceEvidence=evidence.map(row=>this.entityLink(row)).join(" · ");
-      return '<div class="line"><div class="grow"><strong>'+escape(this.t(rel.kind))+' '+escape(reference)+'</strong><div class="muted">'+escape([this.tab==="engineering"&&(source||targets.length)?this.t("mapping_linked"):null,description,nativeSource,this.tab==="engineering"&&rel.reference_quality&&rel.reference_quality!=="read"?this.t(rel.reference_quality):null].filter(Boolean).join(" · "))+'</div>'+(this.tab==="engineering"&&rel.parameter?'<small>'+escape(rel.parameter)+'</small>':"")+(sourceEvidence?'<div>'+sourceEvidence+'</div>':"")+'</div>'+([...(source?[source]:[]),...targets].filter(item=>item.id!==asset.id).map(item=>'<button data-source-object="'+escape(item.id)+'">'+escape(targets.length?this.objectTitle(item):this.t("open_source"))+'</button>').join(""))+'</div>'+(linked.length?this.outputRows(linked,this.object===asset.id):"")+(measurement?this.detail(measurement,false):"");
+      return '<div class="line"><div class="grow"><strong>'+escape(this.t(rel.function_role||rel.kind))+(this.tab==="engineering"||!rel.function_role?' '+escape(reference):'')+'</strong><div class="muted">'+escape([this.tab==="engineering"&&(source||targets.length)?this.t("mapping_linked"):null,description,nativeSource,this.tab==="engineering"&&rel.reference_quality&&rel.reference_quality!=="read"?this.t(rel.reference_quality):null].filter(Boolean).join(" · "))+'</div>'+(this.tab==="engineering"&&rel.parameter?'<small>'+escape(rel.parameter)+'</small>':"")+(sourceEvidence?'<div>'+sourceEvidence+'</div>':"")+'</div>'+([...(source?[source]:[]),...targets].filter(item=>item.id!==asset.id).map(item=>'<button data-source-object="'+escape(item.id)+'">'+escape(targets.length?this.objectTitle(item):this.t("open_source"))+'</button>').join(""))+'</div>'+(linked.length?this.outputRows(linked,outputEditable&&this.object===asset.id):"")+(directOutput?this.detail(directOutput,false):"")+(measurement?this.detail(measurement,false):"");
     }).join("");
     return wrapped?'<section class="object-group"><h3>'+escape(this.t("relations"))+'</h3>'+content+'</section>':content;
   }
@@ -1645,18 +1661,28 @@ class ResolDashboard extends HTMLElement {
     const rows=this.visibleRows(asset,"devices").filter(row=>!technicalIds.has(row.entity_id)&&!this.isDiscoveryRow(row));
     const outputs=rows.filter(row=>row.section==="outputs"&&row.output_number!=null);
     const ordinary=rows.filter(row=>!outputs.includes(row)&&!row.transport_only);
-    const measurements=ordinary.filter(row=>row.depth==="status"&&row.role!=="configured_activity").sort(byPriority);
-    const preferences=ordinary.filter(row=>row.depth==="settings"&&!row.schedule&&row.role!=="configured_activity").sort(byPriority);
-    const operation=ordinary.filter(row=>!measurements.includes(row)&&!preferences.includes(row)&&!row.schedule).sort(byPriority);
     const relations=asset.relations||[];
-    const inputs=relations.filter(row=>row.kind==="sensor_reference");
-    const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference"&&row.kind!=="weekly_reference");
-    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
+    // Only the controller profile supplies functional roles; the UI groups
+    // the already authorized rows and exact read-only relations.
+    const groups=new Map();
+    const groupFor=key=>{if(!groups.has(key))groups.set(key,{rows:[],relations:[]});return groups.get(key);};
+    for(const row of ordinary)if(row.function_group&&!row.schedule)groupFor(row.function_group).rows.push(row);
+    for(const rel of relations)if(rel.function_group)groupFor(rel.function_group).relations.push(rel);
+    const remaining=ordinary.filter(row=>!row.function_group||row.schedule);
+    const measurements=remaining.filter(row=>row.depth==="status"&&row.role!=="configured_activity").sort(byPriority);
+    const preferences=remaining.filter(row=>row.depth==="settings"&&!row.schedule&&row.role!=="configured_activity").sort(byPriority);
+    const operation=remaining.filter(row=>!measurements.includes(row)&&!preferences.includes(row)&&!row.schedule).sort(byPriority);
+    const inputs=relations.filter(row=>row.kind==="sensor_reference"&&!row.function_group);
+    const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference"&&row.kind!=="weekly_reference"&&!row.function_group);
+    const order=["function_activation","function_thermostat_1","function_thermostat_2","function_differential","function_target","function_flow","function_reference_logic","function_timing","function_mixer","function_meter_inputs","function_conditions"];
+    const grouped=Array.from(groups.entries()).sort((a,b)=>order.indexOf(a[0])-order.indexOf(b[0])).map(([key,group])=>'<section class="function-condition"><h4>'+escape(this.t(key))+'</h4>'+this.relationView(asset,group.relations,false,true,false)+group.rows.sort(byPriority).map(row=>this.detail(row,row.depth!=="status")).join("")+'</section>').join("");
+    const linkedMeasurementAvailable=relations.some(rel=>{const row=this.linkedMeasurement(rel);return row&&this.valid(row);})||ordinary.some(row=>row.function_group&&row.depth==="status"&&this.valid(row));
+    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':linkedMeasurementAvailable?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
     // A linked output can be shown in its physical card and in several
     // logical cards, but the selected visible object owns its inline editor.
     const reservedOutputs=(selected&&selected.id!==asset.id?selected.relations||[]:[])
-      .filter(rel=>rel.kind!=="sensor_reference"&&rel.resolution==="linked"&&rel.source_object===asset.id)
-      .map(rel=>rel.source_output_number);
+      .filter(rel=>rel.kind!=="sensor_reference"&&!rel.function_group&&rel.resolution==="linked"&&rel.source_object===asset.id)
+      .map(rel=>rel.source_output_number??asset.capabilities.find(row=>row.entity_id===rel.source_entity&&row.role==="actual_speed")?.output_number);
     const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs,true,reservedOutputs):"");
     const schedule=ordinary.filter(row=>row.schedule&&(!row.program||!row.day)).map(row=>this.detail(row,true)).join("")+this.weekView(Boolean(this.current()?.settings)&&(this.object===asset.id||asset.object_kind==="weekly_program"),asset.id,selected);
     const configured=preferences.map(row=>this.detail(row,true)).join("")+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
@@ -1664,7 +1690,7 @@ class ResolDashboard extends HTMLElement {
     const ownership=this.category(asset)==="logical"?'<div class="line"><span>'+escape(this.t("physical_owner"))+'</span>'+(owner?'<button data-source-object="'+escape(owner.id)+'">'+escape(this.objectTitle(owner))+'</button>':escape(this.t("owner_unknown")))+'</div>':"";
     const references=ownership+this.relationView(asset,relations,false,false);
     const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.t(this.networkStatus(asset)==="unavailable"?"unavailable":"network_"+this.networkStatus(asset)))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+this.technicalDetails(technicalRows,asset);
-    return this.objectSection(asset,"measurements",measured+this.relationView(asset,inputs,false),true)
+    return this.objectSection(asset,"measurements",grouped+measured+this.relationView(asset,inputs,false),true)
       +this.objectSection(asset,"outputs_operation",operated+this.relationView(asset,linkedOutputs,false),true)
       +this.objectSection(asset,"configuration",configured,true,"function-configuration")
       +this.objectSection(asset,"relations",references)
@@ -1709,11 +1735,11 @@ class ResolDashboard extends HTMLElement {
     const installation=this.current(),options=installation?.installation_configuration||{};
     const value=(key,unit="")=>{
       const raw=options[key];
-      return raw==null?this.t("not_confirmed"):typeof raw==="boolean"?this.optionLabel(raw?"On":"Off"):typeof raw==="number"?(raw===0&&["http_minimum","vbus_maximum"].includes(key)?this.t("automatic_option"):this.formatNumber(raw)+unit):String(raw);
+      return raw==null?this.t("not_confirmed"):typeof raw==="boolean"?this.optionLabel(raw?"On":"Off"):typeof raw==="number"?(raw===0&&["http_minimum","vbus_maximum","http_packet_freshness","vbus_operational_minimum"].includes(key)?this.t("automatic_option"):this.formatNumber(raw)+unit):String(raw);
     };
     const line=(key,label=key,unit="")=>key in options?'<div class="line"><span>'+escape(this.t(label))+'</span><strong>'+escape(value(key,unit))+'</strong></div>':"";
     const configure='<a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a>';
-    return '<h1>'+escape(this.t("settings"))+'</h1><p class="muted">'+escape(installation?.name||"RESOL")+'</p><div class="grid"><section class="card"><h2>'+this.pageHeading("gateway_connection","mdi:lan-connect")+'</h2>'+line("gateway_type")+line("gateway_host")+line("gateway_port")+line("http_credentials")+line("vbus_credentials")+'<p>'+configure+'</p></section><section class="card"><h2>'+this.pageHeading("communication_preferences","mdi:tune")+'</h2>'+line("http_minimum","Minimum polling (0 = automatic)"," s")+line("vbus_maximum","Maximum communication load"," %")+line("performance_option")+line("keep_connected_option")+line("command_only_option")+'</section><section class="card"><h2>'+this.pageHeading("application_preferences","mdi:view-dashboard-outline")+'</h2>'+line("dashboard_option")+line("engineering_option")+'</section></div><p class="muted">'+escape(this.t("configure_help"))+'</p>';
+    return '<h1>'+escape(this.t("settings"))+'</h1><p class="muted">'+escape(installation?.name||"RESOL")+'</p><div class="grid"><section class="card"><h2>'+this.pageHeading("gateway_connection","mdi:lan-connect")+'</h2>'+line("gateway_type")+line("gateway_host")+line("gateway_port")+line("http_credentials")+line("vbus_credentials")+'<p>'+configure+'</p></section><section class="card"><h2>'+this.pageHeading("communication_preferences","mdi:tune")+'</h2>'+line("http_minimum","Minimum polling (0 = automatic)"," s")+line("http_packet_freshness","HTTP packet freshness limit"," s")+line("vbus_operational_minimum","Configured operating minimum"," s")+line("static_refresh","Static parameter refresh"," s")+line("structural_refresh","Structural discovery interval"," s")+line("performance_recalibration_days","Performance recalibration"," d")+line("vbus_maximum","Maximum communication load"," %")+line("performance_option")+line("keep_connected_option")+line("command_only_option")+'</section><section class="card"><h2>'+this.pageHeading("application_preferences","mdi:view-dashboard-outline")+'</h2>'+line("dashboard_option")+line("engineering_option")+'</section></div><p class="muted">'+escape(this.t("configure_help"))+'</p>';
   }
   pageHeading(key,icon){
     return '<ha-icon icon="'+escape(icon)+'" aria-hidden="true"></ha-icon> '+escape(this.t(key));
@@ -1747,8 +1773,9 @@ class ResolDashboard extends HTMLElement {
     for(const [slot,fn] of functions){
       // Only the backend's controller-scoped native projection may link a slot.
       const matches=objects.filter(asset=>asset.native_slot===slot&&asset.native_function&&asset.physical_owner);
-      const asset=matches.length===1?matches[0]:null;
-      if(asset)shown.add(asset.id);
+      const matched=matches.length===1?matches[0]:null;
+      if(matched)shown.add(matched.id);
+      const asset=fn.status==="unused"?null:matched;
       add(family(fn),'<tr><td>'+escape(slot)+'</td><td>'+escape(NATIVE_FUNCTION_TYPES[this.language()]?.[fn.type]||(fn.type?this.t(fn.type):this.t("not_confirmed")))+'</td><td>'+escape(fn.number??this.t("not_confirmed"))+'</td><td>'+objectLink(asset)+(owner(asset)?'<div class="muted">'+escape(this.objectTitle(owner(asset)))+'</div>':"")+'</td><td>'+escape(this.t(activity(fn)))+'</td></tr>');
     }
     for(const asset of objects.filter(item=>this.category(item)==="logical"&&!shown.has(item.id)&&item.native_function==null)){
@@ -1767,9 +1794,33 @@ class ResolDashboard extends HTMLElement {
     const rows=selected.map(asset=>'<details data-disclosure="'+escape(JSON.stringify(["mapping-object",asset.id]))+'"><summary>'+escape(this.objectTitle(asset))+' · '+asset.relations.length+'</summary><div class="toolbar"><button data-source-object="'+escape(asset.id)+'">'+escape(this.t("view_object"))+'</button></div>'+this.relationView(asset,asset.relations,false,false)+'</details>');
     return shell+'<div data-inventory-content>'+(rows.length?rows.join(""):'<p class="muted">'+escape(this.t("no_mapping_evidence"))+'</p>')+'</div></details></section>';
   }
+  registryCleanupView(){
+    if(!this.current()?.engineering)return "";
+    const state=this.registryCleanup?.context===this.context?this.registryCleanup:null;
+    const rows=state?.rows||[];
+    const busy=Boolean(state?.busy);
+    const selected=action=>rows.some(row=>(row.action===action||action==="disable"&&row.can_disable)&&state?.selected?.has(row.entity_id));
+    return '<section class="card"><details data-disclosure="registry-cleanup"><summary>'+escape(this.t("registry_cleanup"))+'</summary><p class="muted">'+escape(this.t("cleanup_notice"))+'</p><div class="toolbar"><button data-registry-cleanup="preview" '+(busy?"disabled":"")+'>'+escape(this.t("cleanup_review"))+'</button></div>'+(state?.error?'<p role="alert">'+escape(this.t("error"))+'</p>':"")+(state?.rows?'<div style="overflow:auto"><table><tbody>'+rows.map(row=>'<tr><td>'+(row.action?'<input type="checkbox" data-cleanup-entity="'+escape(row.entity_id)+'" aria-label="'+escape(row.entity_id)+'" '+(state.selected.has(row.entity_id)?"checked":"")+' '+(busy?"disabled":"")+'>':"")+'</td><td>'+escape(row.name)+'<div class="muted">'+escape(row.entity_id)+'</div></td><td>'+escape(this.t("cleanup_"+row.reason))+((row.references||[]).length?'<div class="muted">'+escape(this.t("cleanup_references"))+': '+escape(row.references.join(", "))+'</div>':"")+'</td></tr>').join("")+'</tbody></table></div>'+(rows.length?'':'<p>'+escape(this.t("none"))+'</p>')+'<div class="toolbar"><button data-registry-cleanup="hide" '+(busy||!selected("hide")?"disabled":"")+'>'+escape(this.t("cleanup_hide"))+'</button><button data-registry-cleanup="restore" '+(busy||!selected("restore")?"disabled":"")+'>'+escape(this.t("cleanup_restore"))+'</button><button data-registry-cleanup="disable" '+(busy||!selected("disable")?"disabled":"")+'>'+escape(this.t("cleanup_disable"))+'</button><button data-registry-cleanup="enable" '+(busy||!selected("enable")?"disabled":"")+'>'+escape(this.t("cleanup_enable"))+'</button></div>':"")+'</details></section>';
+  }
+  async reviewRegistryCleanup(action){
+    if(!this.current()?.engineering||this.projectionUnavailable||this._hass?.connected===false)return;
+    const prior=this.registryCleanup?.context===this.context?this.registryCleanup:null;
+    if(prior?.busy)return;
+    const selection=Object.fromEntries((prior?.rows||[]).filter(row=>(row.action===action||action==="disable"&&row.can_disable)&&prior.selected.has(row.entity_id)).map(row=>[row.entity_id,row.unique_id]));
+    if(action!=="preview"&&!Object.keys(selection).length)return;
+    const state={context:this.context,busy:true,rows:prior?.rows,selected:prior?.selected||new Set()};
+    this.registryCleanup=state;this.render();
+    try{
+      const response=await this._hass.callWS({type:"deltasol/dashboard/registry_cleanup",entry_id:state.context,action,selection});
+      if(this.registryCleanup===state&&this.context===state.context&&this.current()?.engineering){
+        state.rows=response.candidates;state.selected=new Set();
+      }
+    }catch{if(this.registryCleanup===state){state.error=true;state.rows=null;state.selected=new Set();}}
+    finally{state.busy=false;if(this.registryCleanup===state&&this.context===state.context)this.render();}
+  }
   engineeringPage(){
     const objects=this.objectsForTab("engineering").map(asset=>'<option value="'+escape(asset.id)+'" '+(this.object===asset.id?"selected":"")+'>'+escape(this.objectTitle(asset))+'</option>').join("");
-    return '<h1>'+escape(this.t("engineering"))+'</h1>'+this.summary()+this.engineeringDiscovery()+this.functionalInventory()+'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select></div>'+this.mappingInventory()+this.engineeringView()+this.configurationCapture();
+    return '<h1>'+escape(this.t("engineering"))+'</h1>'+this.summary()+this.engineeringDiscovery()+this.functionalInventory()+'<div class="toolbar"><select id="object" aria-label="'+escape(this.t("choose"))+'"><option value="">'+escape(this.t("all"))+'</option>'+objects+'</select></div>'+this.mappingInventory()+this.registryCleanupView()+this.engineeringView()+this.configurationCapture();
   }
   pageView(){
     switch(this.tab){
@@ -1977,7 +2028,7 @@ class ResolDashboard extends HTMLElement {
       const state=this.state(row),a=state?.attributes||{};
       let body=row.role==="vbus_performance"?'<div class="line">'+this.entityLink(row,'<span class="value">'+escape(value(state?.state))+'</span>',this.t("status"))+'</div>':"";
       if(row.role==="http_communication"){
-        body+=rates(a)+metric(a,"Effective polling","effective_poll_interval_seconds"," s")+metric(a,"Average response","average_duration_seconds"," s")+metric(a,"Maximum reported packet age","maximum_reported_packet_age_seconds"," s");
+        body+=rates(a)+metric(a,"Effective polling","effective_poll_interval_seconds"," s")+metric(a,"Average response","average_duration_seconds"," s")+metric(a,"Maximum reported packet age","maximum_reported_packet_age_seconds"," s")+metric(a,"Effective packet freshness limit","effective_packet_age_seconds"," s")+metric(a,"Action packet freshness limit","action_packet_age_seconds"," s");
         recovery.push("<h3>"+escape(this.t("HTTP Communication"))+"</h3>"+metric(a,"Last error","last_error")+metric(a,"Recovery reason","recovery_reason"));
         let technical=metric(a,"Previous verified polling","previous_verified_interval_seconds"," s")+[["Minimum polling (0 = automatic)","desired_poll_interval_seconds"," s"],["Actual request spacing","last_spacing_seconds"," s"],["Last response","last_duration_seconds"," s"],["Maximum response","maximum_duration_seconds"," s"],["Successful polls","successful_polls"],["Failed polls","failed_polls"],["Last successful poll","last_success_at"],["Reported fields","reported_field_count"],["Relevant fields","relevant_field_count"],["Unobserved module fields","unobserved_module_field_count"],["Cached relevant fields","cached_relevant_field_count"],["Recommended polling","recommended_poll_interval_seconds"," s"],["Recommendation evidence","recommendation_status"],["Comparable normal polling windows","comparable_poll_windows"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         if(a.renewal_evidence)technical+=line("Sampled packets",a.renewal_evidence.compared_packets)+line("Renewed packets",a.renewal_evidence.renewed_packets)+line("Minimum sampled timestamp advance",a.renewal_evidence.minimum_advance_seconds," s")+line("Maximum sampled timestamp advance",a.renewal_evidence.maximum_advance_seconds," s");
@@ -2018,7 +2069,7 @@ class ResolDashboard extends HTMLElement {
           }
         }
         technical+=metric(load,"Effective communication load","target_percent"," %")+metric(a,"Connection reuse","connection_reuse_percent"," %");
-        technical+=metric(load,"Maximum communication load","maximum_percent"," %")+metric(load,"Benchmark communication load","benchmark_percent"," %")+metric(load,"Load observation window","window_seconds"," s")+metric(load,"Own grant time","occupied_seconds"," s")+metric(timing,"Operating refresh target","operational_target_seconds"," s")+metric(timing,"Coordinator refresh interval","coordinator_refresh_seconds"," s");
+        technical+=metric(load,"Maximum communication load","maximum_percent"," %")+metric(load,"Benchmark communication load","benchmark_percent"," %")+metric(load,"Load observation window","window_seconds"," s")+metric(load,"Own grant time","occupied_seconds"," s")+metric(timing,"Configured operating minimum","operational_minimum_seconds"," s")+metric(timing,"Static parameter refresh","static_refresh_seconds"," s")+metric(timing,"Structural discovery interval","structural_refresh_seconds"," s")+metric(timing,"Performance recalibration","performance_recalibration_days"," d")+metric(timing,"Operating refresh target","operational_target_seconds"," s")+metric(timing,"Coordinator refresh interval","coordinator_refresh_seconds"," s");
         technical+=metric(timing,"Effective cooldown","cooldown_seconds"," s")+metric(timing,"Effective background gap","effective_background_gap_seconds"," s")+(timing.connection_retention==="per_grant"?"":metric(timing,"TCP idle timeout","idle_seconds"," s"))+metric(a,"Effective batch limit","capture_batch_limit");
         body+=details(row,rateDetails(a)+metric(a,"Batch limit source","capture_batch_source")+technical);
       }else if(row.role==="vbus_performance"){
@@ -2355,6 +2406,7 @@ class ResolDashboard extends HTMLElement {
   }
   change(event){
     const target=event.target;
+    if(target.dataset?.cleanupEntity!==undefined){const state=this.registryCleanup;if(state?.context===this.context&&!state.busy){if(target.checked)state.selected.add(target.dataset.cleanupEntity);else state.selected.delete(target.dataset.cleanupEntity);this.render();}return;}
     if(target.id==="show-inactive"){this.showInactive=target.checked;this.render();return;}
     if(target.id==="show-unresolved"){this.showUnresolved=target.checked;this.render();return;}
     if(target.id==="protocol-mode"){this.protocolMode(target.value==="raw");return;}
@@ -2402,6 +2454,7 @@ class ResolDashboard extends HTMLElement {
     else if(d.protocolStop!==undefined){this.protocolAction(true);}
     else if(d.protocolRefresh!==undefined){this.protocolRefresh(true);}
     else if(d.protocolExport!==undefined){const result=this.protocolState().result;if(result){const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="resol-protocol-test.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}}
+    else if(d.registryCleanup!==undefined){this.reviewRegistryCleanup(d.registryCleanup);}
     else if(d.backupDownload!==undefined){this.backup();}
     else if(d.backupCompare!==undefined){this.shadowRoot.querySelector("#native-set")?.click();}
     else if(d.page!==undefined){this.page+=Number(d.page);this.renderInventory();}

@@ -99,6 +99,7 @@ class HttpTiming:
     healthy_windows: int = 0
     pending_context: str | None = None
     pending_context_windows: int = 0
+    recurrence: timedelta = PERFORMANCE_PERIOD
 
     @property
     def active(self):
@@ -142,7 +143,7 @@ class HttpTiming:
         if self.continuation_pending:
             return self.last_attempt
         if self.periodic and self.last_attempt:
-            return self.last_attempt + PERFORMANCE_PERIOD
+            return self.last_attempt + self.recurrence
         return None
 
     def due(self, now):
@@ -899,6 +900,7 @@ class VBusPerformanceTest:
     retry_probe_gap: float | None = None
     retry_probe_context: str | None = None
     confirming_probe_gap: float | None = None
+    recurrence: timedelta = PERFORMANCE_PERIOD
 
     def reconcile_live_context(self, snapshot, rejected, now):
         """Recommission a positively changed VBus owner/layout or rejected profile."""
@@ -1233,9 +1235,7 @@ class VBusPerformanceTest:
         if self.active or self.requested:
             return None
         if self.periodic and self.latest:
-            return (
-                datetime.fromisoformat(self.latest["finished_at"]) + PERFORMANCE_PERIOD
-            )
+            return datetime.fromisoformat(self.latest["finished_at"]) + self.recurrence
         return None
 
     def due(self, now):

@@ -106,6 +106,111 @@ def sensor_identity(registry, entry_id, serial, field):
     return None if registry.async_get_entity_id("sensor", DOMAIN, scoped) else scoped
 
 
+def module_command_field(profile, controller, key, endpoint):
+    """Use only the existing exact profile binding, not a sensor label."""
+    if profile is None or controller is None or not profile.telemetry_binding:
+        return False
+    binding = profile.telemetry_binding(key, endpoint, controller)
+    return bool(binding and binding[1].startswith("command/"))
+
+
+def command_registry_candidates(
+    rows, entry_id, current, profile, controller, references=None
+):
+    """Preview exact transport-only sensors; preserve ambiguous and user choices."""
+    routes = {}
+    for key, endpoint in current.items():
+        serial = endpoint.product_details["serial"]
+        for uid in (f"{serial}_{key}", key):
+            routes.setdefault(uid, []).append(
+                module_command_field(profile, controller, key, endpoint)
+            )
+    candidates = []
+    for row in rows:
+        if (
+            row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or not row.entity_id.startswith("sensor.")
+        ):
+            continue
+        evidence = routes.get(row.unique_id, ())
+        if not any(evidence):
+            continue
+        options = row.options.get(DOMAIN, {})
+        consumers = sorted(set(references(row.entity_id))) if references else []
+        if not all(evidence):
+            action, reason = None, "ambiguous"
+        elif row.name is not None or options.get("canonical_alias_of"):
+            action, reason = None, "protected"
+        elif (
+            options.get("command_cleanup_disabled")
+            and row.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+        ):
+            action, reason = "enable", "cleanup_disabled"
+        elif row.disabled_by is not None:
+            action, reason = None, "existing_choice"
+        elif row.hidden_by == er.RegistryEntryHider.INTEGRATION and options.get(
+            "command_cleanup_hidden"
+        ):
+            action, reason = "restore", "cleanup_hidden"
+        elif row.hidden_by is not None:
+            action, reason = None, "existing_choice"
+        else:
+            action, reason = "hide", "transport_only"
+        can_disable = (
+            references is not None and not consumers and action in ("hide", "restore")
+        )
+        candidates.append(
+            {
+                "entity_id": row.entity_id,
+                "unique_id": row.unique_id,
+                "name": row.name or row.original_name or row.entity_id,
+                "action": action,
+                "reason": reason,
+                "references": consumers,
+                "can_disable": can_disable,
+            }
+        )
+    return sorted(candidates, key=lambda row: row["entity_id"])
+
+
+def apply_command_registry_cleanup(registry, candidates, selection, action):
+    """Apply reviewed native registry state; never delete or actuate."""
+    eligible = {
+        row["entity_id"]: row["unique_id"]
+        for row in candidates
+        if row["action"] == action or (action == "disable" and row["can_disable"])
+    }
+    if (
+        action not in ("hide", "restore", "disable", "enable")
+        or not selection
+        or any(eligible.get(entity_id) != uid for entity_id, uid in selection.items())
+    ):
+        raise ValueError("Registry cleanup selection changed; preview again")
+    rows = [registry.async_get(entity_id) for entity_id in selection]
+    if any(row is None or row.unique_id != selection[row.entity_id] for row in rows):
+        raise ValueError("Registry identity changed; preview again")
+    for row in rows:
+        options = dict(row.options.get(DOMAIN, {}))
+        if action == "hide":
+            options["command_cleanup_hidden"] = True
+            registry.async_update_entity(
+                row.entity_id, hidden_by=er.RegistryEntryHider.INTEGRATION
+            )
+        elif action == "restore":
+            options.pop("command_cleanup_hidden", None)
+            registry.async_update_entity(row.entity_id, hidden_by=None)
+        elif action == "disable":
+            options["command_cleanup_disabled"] = True
+            registry.async_update_entity(
+                row.entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION
+            )
+        else:
+            options.pop("command_cleanup_disabled", None)
+            registry.async_update_entity(row.entity_id, disabled_by=None)
+        registry.async_update_entity_options(row.entity_id, DOMAIN, options or None)
+
+
 def canonical_sensor_groups(rows, entry_id, known, equivalent_groups):
     """Group registered sensors only through existing proven route bindings."""
     by_uid = {
@@ -528,6 +633,9 @@ async def async_setup_entry(
                         data_key=key,
                         device_identifier=identifier,
                         device_name=device_name,
+                        technical_command=module_command_field(
+                            profile, controller, key, endpoint
+                        ),
                     )
                 )
                 registered[uid] = key
@@ -825,6 +933,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         data_key: str | None = None,
         device_identifier: tuple[str, str] | None = None,
         device_name: str | None = None,
+        technical_command: bool = False,
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
@@ -848,8 +957,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         self._attr_icon = DeltasolSensor.icon_mapper[endpoint.unit]
 
         self._unit = endpoint.unit
-        # Set entity category to diagnostic and disabled for sensors with no unit
-        if not endpoint.unit:
+        # Transport command fields are not measured relay output. Default
+        # disable applies only to new registry entries; existing choices stay.
+        if technical_command or not endpoint.unit:
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
             self._attr_entity_registry_enabled_default = False
 

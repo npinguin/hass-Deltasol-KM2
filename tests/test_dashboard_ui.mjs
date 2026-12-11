@@ -597,6 +597,22 @@ test("attention is grouped by observed condition and gateway failure is not repe
   p._hass.states[relay.entity_id].state="On";
   assert.ok(p.attentionItems().some(item=>item.reason==="override"));
 });
+test("pending verification and disabled monitoring are not faults but genuine failures remain",()=>{
+  const p=model(true,true),row=p.row("select.heating");
+  p.current().health={telemetry:true,parameter_access:true,parameter_current:false,parameter_starting:true};
+  p._hass.states[row.entity_id].state="unavailable";
+  row.availability="parameter_unavailable";row.verification_pending=true;
+  assert.equal(p.attentionItems().length,0);
+  p.current().health.parameter_starting=false;
+  assert.ok(p.attentionItems().some(item=>item.reason==="parameter_unavailable"));
+  p.current().health.parameter_current=true;row.verification_pending=false;
+  row.availability="monitoring_disabled";
+  assert.equal(p.attentionItems().length,0);
+  row.availability="requirements_not_confirmed";
+  assert.ok(p.attentionItems().some(item=>item.reason==="requirements_not_confirmed"));
+  p.current().health.refresh_failed=true;
+  assert.ok(p.attentionItems().some(item=>item.reason==="refresh_incomplete"));
+});
 test("unprofiled controller shows measurements, not advanced faults or empty tabs",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   asset.capabilities=[p.row("sensor.temperature")];
@@ -1028,6 +1044,11 @@ test("selector progress counts attempts separately from successful reads",()=>{
   p.current().health.selector_wait_reason="selectors_wait_controls";
   assert.ok(p.summary().includes(p.t("selectors_wait_controls")));
   p.current().health.selector_coverage.pending=0;
+  p.current().health.selector_coverage.attempted=169;
+  // Retained selectors still require live verification, even when every slot was attempted.
+  assert.ok(p.summary().includes(p.t("selectors_wait_controls")));
+  p.current().health.selector_coverage.cached=0;
+  p.current().health.selector_coverage.observed=156;
   assert.ok(!p.summary().includes(p.t("selectors_wait_controls")));
 });
 
@@ -1324,7 +1345,7 @@ test("native device rename is scoped and only updates through HA registry",async
 test("native function type uses native instance number rather than allocation slot",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   asset.native_function={type:"Funktionsblock",slot:7,number:4,status:"configured",activity_mode:"enabled"};
-  asset.name="User named function";
+  asset.name="User named function";asset.renamed=true;
   const expected={en:"Function block 4",nl:"Functieblok 4",fr:"Bloc de fonctions 4",de:"Funktionsblock 4",it:"Blocco funzione 4"};
   for(const [language,label] of Object.entries(expected)){
     p._hass.language=language;
@@ -1332,15 +1353,25 @@ test("native function type uses native instance number rather than allocation sl
     assert.equal(p.objectTitle(asset),"User named function");
   }
   p._hass.language="en";
+  asset.renamed=false;asset.name="Controller function 7";
+  assert.equal(p.objectTitle(asset),"Function block 4");
+  asset.native_function.number=3;
+  assert.equal(p.objectTitle(asset),"Function block 3");
+  assert.equal(asset.id,"device");
   asset.native_function.number=null;
   assert.equal(p.nativeTitle(asset),"Function block slot 7");
+  assert.equal(p.objectTitle(asset),"Function block slot 7");
   asset.native_function={type:"Frei",slot:8,number:null,status:"unused"};
   asset.network_status="inactive";
   p.showInactive=false;
   assert.equal(p.nativeTitle(asset),"Free slot 8");
   assert.equal(p.visibleObject(asset),false);
   p.showInactive=true;
+  assert.equal(p.visibleObject(asset),false);
+  asset.native_function={type:"Funktionsblock",slot:8,number:4,status:"configured",activity_mode:"disabled"};
   assert.equal(p.visibleObject(asset),true);
+  p.showInactive=false;
+  assert.equal(p.visibleObject(asset),false);
 });
 
 
@@ -1422,7 +1453,7 @@ test("native discovery hardware inventory is owned by Engineering and rendered o
   assert.ok(!p.functionalInventory(true).includes("data-input"));
   asset.native_slot="Anlage_Wf1";asset.name="Foreign slot";asset.physical_owner="foreign";
   assert.ok(!p.functionalInventory(true).includes("Foreign slot"));
-  asset.native_function={type:"Funktionsblock"};asset.physical_owner="controller";
+  asset.native_function={type:"Funktionsblock"};asset.physical_owner="controller";asset.renamed=true;
   assert.ok(p.functionalInventory(true).includes("Foreign slot"));
   assert.ok(!p.engineeringDiscovery(true).includes("data-input"));
 });
@@ -1482,4 +1513,90 @@ test("device view groups physical, logical and technical sources independently o
   p.objectCategory="physical";
   assert.ok(!p.devicesView().includes('data-device-card="function"'));
   assert.ok(!p.devicesView().includes('data-device-card="source"'));
+});
+
+
+test("each verified function input role shows its shared native measurement, without an extra editor",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const fn={id:"wf6",name:"Function block 3",category:"logical",physical_owner:"device",network_status:"active",capabilities:[],relations:[]};
+  const source={id:"em1",name:"EM1",category:"physical",capabilities:[{entity_id:"sensor.shared_input",name:"EM1 S1",kind:"sensor",depth:"status",section:"overview"}]};
+  p.current().objects.push(fn,source);p.object=fn.id;
+  p._hass.states["sensor.shared_input"]={state:"51.8",attributes:{unit_of_measurement:"°C"}};
+  const input={kind:"sensor_reference",number:22,source_object:source.id,source_entity:"sensor.shared_input",resolution:"linked"};
+  fn.relations=[{...input,parameter:"Anlage_Wf6_Sensor1_Nr"},{...input,parameter:"Anlage_Wf6_Sensor4_Nr"}];
+  const html=p.objectDetail(fn);
+  assert.equal(html.split("51.8 °C").length-1,2);
+  assert.ok(!html.includes(p.t("unconfirmed")));
+  assert.ok(!html.includes('data-input="sensor.shared_input"'));
+  fn.relations[1].resolution="last_known";
+  assert.equal(p.objectDetail(fn).split("51.8 °C").length-1,1);
+  fn.relations[0].resolution="ambiguous";
+  assert.ok(p.objectDetail(fn).includes(p.t("unconfirmed")));
+  assert.ok(!p.objectDetail(fn).includes("51.8 °C"));
+});
+
+test("free native slots stay out of both operational views even when inactive objects are shown",()=>{
+  const p=model(true,true);p._hass.language="en";
+  const free={id:"free",name:"Free slot",category:"logical",network_status:"inactive",native_function:{type:"Frei",slot:8,status:"unused"},capabilities:[]};
+  const disabled={id:"disabled",name:"Disabled function",category:"logical",network_status:"inactive",native_function:{type:"Funktionsblock",slot:7,number:4,status:"configured",activity_mode:"disabled"},capabilities:[]};
+  p.current().objects.push(free,disabled);p.showInactive=true;
+  assert.ok(!p.overviewView().includes('data-network-object="free"'));
+  assert.ok(p.overviewView().includes('data-network-object="disabled"'));
+  p.tab="devices";
+  assert.ok(!p.devicesView().includes('data-device-card="free"'));
+  assert.ok(p.devicesView().includes('data-device-card="disabled"'));
+  p.showInactive=false;
+  assert.ok(!p.devicesView().includes('data-device-card="disabled"'));
+});
+
+
+test("registry cleanup previews and applies only selected same-entry reviewed visibility",async()=>{
+  const p=model(true,true);p._hass.language="en";p.render=()=>{};
+  const calls=[];
+  const rows=[{entity_id:"sensor.command",unique_id:"command",name:"Command",action:"hide",reason:"transport_only"},{entity_id:"sensor.protected",unique_id:"protected",name:"Protected",action:null,reason:"protected"}];
+  p._hass.callWS=async request=>{calls.push(request);return {candidates:rows};};
+  await p.reviewRegistryCleanup("hide");assert.equal(calls.length,0);
+  await p.reviewRegistryCleanup("preview");assert.equal(calls.length,1);
+  assert.ok(p.registryCleanupView().includes("sensor.command"));
+  assert.ok(p.registryCleanupView().includes("sensor.protected"));
+  assert.equal(p.registryCleanup.selected.size,0);
+  p.registryCleanup.selected.add("sensor.command");p.registryCleanup.selected.add("sensor.protected");
+  await p.reviewRegistryCleanup("hide");assert.equal(calls.length,2);
+  assert.equal(JSON.stringify(calls[1].selection),JSON.stringify({"sensor.command":"command"}));
+  assert.equal(p.registryCleanup.selected.size,0);
+  p.current().engineering=false;
+  await p.reviewRegistryCleanup("preview");assert.equal(calls.length,2);
+  assert.equal(p.registryCleanupView(),"");
+});
+
+
+test("native function groups co-locate each sensor role and its settings without duplicating controls",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const asset={id:"wf6",name:"Function block 3",category:"logical",physical_owner:"device",network_status:"active",capabilities:[],relations:[]};
+  const setting={entity_id:"number.thermostat",name:"Switch-on threshold",kind:"number",depth:"settings",section:"overview",control:true,function_group:"function_thermostat_1"};
+  asset.capabilities.push(setting);p._hass.states[setting.entity_id]={state:"55",attributes:{unit_of_measurement:"°C",min:0,max:100,step:1}};
+  const source={id:"em1",name:"EM1",category:"physical",capabilities:[{entity_id:"sensor.shared_input",name:"EM1 S1",kind:"sensor",depth:"status",section:"overview"}]};
+  p.current().objects.push(asset,source);p.object=asset.id;
+  p._hass.states["sensor.shared_input"]={state:"51.8",attributes:{unit_of_measurement:"°C"}};
+  const input={kind:"sensor_reference",number:22,source_object:source.id,source_entity:"sensor.shared_input",resolution:"linked"};
+  asset.relations=[{...input,function_group:"function_thermostat_1",function_role:"function_sensor_1"},{...input,function_group:"function_differential",function_role:"function_sensor_4"}];
+  const html=p.objectDetail(asset);
+  assert.ok(html.includes("<h4>Thermostat 1</h4>"));
+  assert.ok(html.includes("<h4>Differential temperature</h4>"));
+  assert.equal(html.split("51.8 °C").length-1,2);
+  assert.equal(html.split('data-input="number.thermostat"').length-1,1);
+  assert.ok(!html.includes(p.t("unconfirmed")));
+});
+
+
+test("linked actuator shows exact readback even without a relay mode entity",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const source={id:"em1",name:"EM1",category:"physical",capabilities:[{entity_id:"sensor.actual_output",name:"R1 speed",kind:"sensor",depth:"status",section:"outputs",role:"actual_speed",output_number:1}]};
+  const asset={id:"wf6",name:"Function block",category:"logical",capabilities:[],relations:[{kind:"relay_assignment",number:15,source_object:source.id,source_entity:"sensor.actual_output",resolution:"linked"}]};
+  p.current().objects.push(asset,source);p.object=asset.id;
+  p._hass.states["sensor.actual_output"]={state:"73",attributes:{unit_of_measurement:"%"}};
+  const html=p.relationView(asset,asset.relations,false);
+  assert.ok(html.includes("73 %"));
+  assert.ok(html.includes("R1"));
+  assert.ok(!html.includes("data-input="));
 });

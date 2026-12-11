@@ -1430,6 +1430,7 @@ class ParameterTests(unittest.TestCase):
             },
         )
         self.assertEqual(snapshot.operational_deadline(now, interval), 2)
+        self.assertEqual(snapshot.static_deadline(now, timedelta(minutes=1)), 0)
         self.assertEqual(
             snapshot.operational_deadline(now + timedelta(seconds=3), interval), 0
         )
@@ -1445,6 +1446,10 @@ class ParameterTests(unittest.TestCase):
         # The two-grant lead coalesces staggered operational observations.
         # It does not advance the deadline of a recent static setting.
         snapshot.observation_times["Display"] = now - timedelta(seconds=3)
+        self.assertEqual(snapshot.static_deadline(now, timedelta(minutes=1)), 57)
+        snapshot.property_reasons["Display"] = "monitoring_disabled"
+        self.assertEqual(snapshot.static_deadline(now, timedelta(minutes=1)), 60)
+        snapshot.property_reasons.clear()
         combined = snapshot.due_scope(
             now, interval, timedelta(minutes=1), lead=timedelta(seconds=3.5)
         )
@@ -1610,6 +1615,33 @@ class ParameterTests(unittest.TestCase):
         self.session.read.return_value = 12345
         other = self.api.discover(telemetry(), previous=latest)
         self.assertFalse(other.output_roles)
+        self.session.write_verified.assert_not_called()
+
+    def test_hardware_checkpoint_resumes_missing_roles_as_history(self):
+        self.session.read.return_value = 0x2734DABC
+        self.values["Relais_Virtuell_R1_AktorFunktion"] = (2517, 0x103)
+        first = self.api.discover(telemetry())
+        stored = json.loads(json.dumps(first.inventory_checkpoint()))
+        restored = parameters.RelayDiscovery.restore_inventory(
+            stored, first.profile, first.controller, first.changeset, None
+        )
+        slot = "virtual/R1"
+        self.assertEqual(restored.output_roles[slot], first.output_roles[slot])
+        self.assertIn(("output", slot), restored.cached_hardware)
+        self.assertFalse(restored.capabilities)
+        self.assertTrue(restored.hardware_pending)
+        renewed = parameters.read_hardware_registry(
+            self.session, first.profile, first.changeset, None, restored
+        )
+        self.assertEqual(renewed["output_roles"][slot], first.output_roles[slot])
+        self.assertIn(("output", slot), renewed["cached_hardware"])
+        self.assertGreater(len(renewed["output_roles"]), len(restored.output_roles))
+        stored["hardware"]["outputs"][slot][0] += 1
+        rejected = parameters.RelayDiscovery.restore_inventory(
+            stored, first.profile, first.controller, first.changeset, None
+        )
+        self.assertNotIn(slot, rejected.output_roles)
+        self.assertNotIn(("output", slot), rejected.cached_hardware)
         self.session.write_verified.assert_not_called()
 
     def test_hardware_only_turn_preserves_configuration_rotation(self):
@@ -1787,7 +1819,38 @@ class ParameterTests(unittest.TestCase):
                 "Sensor_Virtuell_Hk1_Status",
             },
         )
-        previous = parameters.RelayDiscovery(profile, {}, {}, **hardware)
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        previous = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            **hardware,
+        )
+        name = "Sensor_Regler_S1_Type"
+        stamp = datetime.now(UTC)
+        stored = json.loads(
+            json.dumps(previous.inventory_checkpoint(reconciled_at=stamp))
+        )
+        restored = parameters.RelayDiscovery.restore_inventory(
+            stored, profile, controller, profile.configuration_changeset, catalog
+        )
+        self.assertEqual(restored.input_roles, {name: hardware["input_roles"][name]})
+        self.assertIn(("input", name), restored.cached_hardware)
+        self.assertEqual(restored.inventory_reconciled_at, stamp)
+        stored["rotation"]["cursor"] = "foreign"
+        rejected_rotation = parameters.RelayDiscovery.restore_inventory(
+            stored, profile, controller, profile.configuration_changeset, catalog
+        )
+        self.assertIsNone(rejected_rotation.inventory_reconciled_at)
+        self.assertEqual(rejected_rotation.input_roles, restored.input_roles)
+        stored["hardware"]["catalog_digest"] = "foreign"
+        rejected_archive = parameters.RelayDiscovery.restore_inventory(
+            stored, profile, controller, profile.configuration_changeset, catalog
+        )
+        self.assertFalse(rejected_archive.input_roles)
+        self.assertIsNone(rejected_archive.inventory_reconciled_at)
         lost = parameters.read_hardware_registry(
             self.session, profile, profile.configuration_changeset, None, previous
         )
@@ -8485,6 +8548,94 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(recovered.capabilities[UID].current_option, "Auto")
             self.assertEqual(recovered.configuration[setting_uid].raw, 1)
 
+    def test_external_scalar_change_withdraws_only_unverified_dependents(self):
+        setting = parameters_configuration.Setting
+        root = setting("Test_A", 100, "A", "switch", True)
+        dependent = setting(
+            "Test_B",
+            200,
+            "B",
+            "switch",
+            True,
+            dependencies=(parameters_configuration.Dependency(root.name, 100, (1,)),),
+        )
+        sibling = setting("Test_C", 300, "C", "switch", True)
+        profile = replace(parameters.PROFILES[0], settings=(root, dependent, sibling))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {row.name: (row.index, 1) for row in (root, dependent, sibling)}
+        )
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            ids = {cap.setting.name: uid for uid, cap in initial.configuration.items()}
+            self.values[root.name] = (100, 0)
+            changed = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(
+                    names=frozenset({root.name}), routine=True
+                ),
+            ).reconcile(initial)
+            self.assertEqual(changed.configuration[ids[root.name]].raw, 0)
+            uid = ids[dependent.name]
+            self.assertNotIn(uid, changed.configuration)
+            self.assertIn(uid, changed.unverified_bindings)
+            self.assertIsNone(changed.command_binding(uid))
+            self.assertEqual(
+                changed.last_observation(uid), initial.last_observation(uid)
+            )
+            self.assertEqual(
+                changed.last_observation(ids[sibling.name]),
+                initial.last_observation(ids[sibling.name]),
+            )
+            self.assertIn(dependent.name, changed.restoration_read_names())
+            recovered = self.api.discover(
+                telemetry(),
+                previous=changed,
+                scope=parameters.RefreshScope(names=frozenset({dependent.name})),
+            ).reconcile(changed)
+            self.assertNotIn(uid, recovered.configuration)
+            self.assertIsNone(recovered.command_binding(uid))
+            self.session.write_verified.assert_not_called()
+
+    def test_explicit_reconciliation_keeps_verified_earlier_grants(self):
+        setting = parameters_configuration.Setting
+        root = setting("Test_A", 100, "A", "switch", True)
+        dependent = setting(
+            "Test_B",
+            200,
+            "B",
+            "switch",
+            True,
+            dependencies=(parameters_configuration.Dependency(root.name, 100, (0, 1)),),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(root, dependent))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({row.name: (row.index, 1) for row in (root, dependent)})
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            ids = {cap.setting.name: uid for uid, cap in initial.configuration.items()}
+            names = frozenset({root.name, dependent.name})
+            previous = initial.invalidate_configuration(names)
+            self.values[root.name] = (100, 0)
+            # Each grant verifies its own exact dependencies. Recovering a
+            # historical selector in a later grant must not revoke the first.
+            grants = [((dependent,), False), ((root,), False)]
+            with patch.object(
+                parameters, "planned_setting_grants", return_value=(grants, ())
+            ):
+                result = self.api.discover(
+                    telemetry(),
+                    previous=previous,
+                    scope=parameters.RefreshScope(names=names),
+                ).reconcile(previous)
+            self.assertEqual(result.configuration[ids[root.name]].raw, 0)
+            uid = ids[dependent.name]
+            self.assertEqual(result.configuration[uid].raw, 1)
+            self.assertIsNotNone(result.command_binding(uid))
+            self.assertFalse(result.unresolved_control_reads(previous, names))
+            self.session.write_verified.assert_not_called()
+
     def test_named_refresh_preserves_sibling_in_same_object(self):
         setting = parameters_configuration.Setting
         first = setting("Test_A", 100, "A", "switch", True)
@@ -11764,6 +11915,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "MIN_SCAN_INTERVAL": 5,
             "OPERATIONAL_REFRESH_INTERVAL": timedelta(seconds=30),
             "INVENTORY_REFRESH_INTERVAL": timedelta(seconds=60),
+            "STATIC_PROPERTY_REFRESH_INTERVAL": timedelta(seconds=60),
             "DISCOVERY_BATCH_GAP_SECONDS": 5,
             "FAILED_OBJECTS_PER_REFRESH": 1,
             "RefreshScope": parameters.RefreshScope,
@@ -11867,6 +12019,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _commissioning=False,
                     _inventory_revision=0,
                     _last_full_attempt=99,
+                    _last_reconciled_at=None,
                     _pending_names=set(),
                     _pending_weekly_owners=set(),
                     _pending_relay_recovery=set(),
@@ -12281,6 +12434,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIs(await refresh(owner), snapshot)
                         self.assertEqual(order, ["control", "hardware"])
                         self.assertEqual(owner._last_full_attempt, 99)
+                        self.assertIsNotNone(owner._last_reconciled_at)
                         self.assertFalse(snapshot.hardware_pending)
                     finally:
                         snapshot.hardware_pending = False
@@ -12756,6 +12910,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "communication_options": importlib.import_module(
                 f"{PACKAGE}.const"
             ).communication_options,
+            "TIMING_OPTIONS": importlib.import_module(
+                f"{PACKAGE}.const"
+            ).TIMING_OPTIONS,
             "datetime": datetime,
             "UTC": UTC,
             "CONF_DASHBOARD": "enable_dashboard",
@@ -12779,6 +12936,20 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         }
         self.assertEqual(normalize(legacy), legacy)
         self.assertEqual(normalize({}), {})
+        for key, value, expected in (
+            ("vbus_operational_minimum_seconds", 0, 0),
+            ("vbus_operational_minimum_seconds", 2, 0),
+            ("vbus_operational_minimum_seconds", 30, 30),
+            ("static_refresh_seconds", 900, 900),
+            ("structural_refresh_seconds", 900, 900),
+            ("structural_refresh_seconds", 0, 60),
+            ("performance_recalibration_days", 30, 30),
+            ("performance_recalibration_days", True, 7),
+            ("http_packet_freshness_seconds", 0, 0),
+            ("http_packet_freshness_seconds", 60, 60),
+            ("http_packet_freshness_seconds", 3601, 0),
+        ):
+            self.assertEqual(normalize({key: value}), {key: expected})
         explicit = {**legacy, "vbus_maximum_load": 20}
         self.assertEqual(normalize(explicit), explicit)
         self.assertEqual(
@@ -12792,6 +12963,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             data=base.data, options={**legacy, "vbus_maximum_load": 0}
         )
         self.assertEqual(reload_config(base), reload_config(automatic))
+        for key, (default, _, _) in namespace["TIMING_OPTIONS"].items():
+            same = SimpleNamespace(data=base.data, options={**legacy, key: default})
+            self.assertEqual(reload_config(base), reload_config(same))
         command_only_off = SimpleNamespace(
             data=base.data, options={**legacy, "vbus_command_only_test": False}
         )
@@ -12871,6 +13045,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ("scan_interval", 90),
             ("enable_dashboard", True),
             ("future_option", True),
+            ("vbus_operational_minimum_seconds", 30),
+            ("static_refresh_seconds", 300),
+            ("structural_refresh_seconds", 900),
+            ("performance_recalibration_days", 14),
+            ("http_packet_freshness_seconds", 60),
         ):
             with self.subTest(key=key):
                 entry.options = {key: value}
@@ -14033,6 +14212,75 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
 
+    def test_native_function_block_roles_do_not_require_registered_setting(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = parameters.PROFILES[0]
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        root = "Anlage_Wf6"
+        offset = 5 * 251
+        words = {
+            root + "_Sensor1_Nr": (6576 + offset, 22),
+            root + "_Sensor2_Nr": (6580 + offset, 22),
+            root + "_Sensor3_Nr": (6584 + offset, 1),
+            root + "_Sensor4_Nr": (6588 + offset, 22),
+            root + "_Funktionsblock_OThermostat1": (6705 + offset, 1),
+            root + "_Funktionsblock_OThermostat2": (6706 + offset, 0),
+            root + "_Funktionsblock_ODifferenz": (6704 + offset, 1),
+        }
+        definitions = tuple(
+            catalog.Definition(
+                name,
+                index,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            )
+            for name, (index, _) in words.items()
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        hints = {
+            name: parameters.ParameterObservation(index, raw, "read")
+            for name, (index, raw) in words.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+        )
+        fn = {root: {"status": "configured", "type": "Funktionsblock", "type_value": 9}}
+        stored = {
+            root: {
+                ("sensor_reference", root + f"_Sensor{n}_Nr", raw)
+                for n, raw in ((1, 22), (2, 22), (3, 1), (4, 22))
+            }
+        }
+        expected = stored[root] - {("sensor_reference", root + "_Sensor2_Nr", 22)}
+        self.assertEqual(
+            snapshot.native_verified_references(vendor, fn, stored),
+            {root: expected},
+        )
+        stale = replace(
+            snapshot,
+            cached_selectors=frozenset({root + "_Funktionsblock_ODifferenz"}),
+        )
+        self.assertEqual(
+            stale.native_verified_references(vendor, fn, stored),
+            {root: {("sensor_reference", root + "_Sensor1_Nr", 22)}},
+        )
+        self.assertEqual(
+            replace(snapshot, changeset=0).native_verified_references(
+                vendor, fn, stored
+            ),
+            {},
+        )
+
     def test_reference_rotation_excludes_only_proven_other_types(self):
         from dataclasses import replace
 
@@ -14369,6 +14617,12 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertEqual(
             snapshot.native_actor_outputs(vendor, name, 1), (("relay", 1),)
+        )
+        self.assertEqual(
+            replace(
+                snapshot, cached_hardware=frozenset({("output", "controller/R1")})
+            ).native_actor_outputs(vendor, name, 1),
+            (),
         )
         self.assertEqual(snapshot.native_actor_outputs(vendor, name, 0), ())
         self.assertEqual(snapshot.native_actor_outputs(vendor, name, 2), ())

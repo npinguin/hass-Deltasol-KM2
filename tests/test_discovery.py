@@ -795,6 +795,12 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(restored.last_result, timing.last_result)
         self.assertEqual(restored.latest["finished_at"], verified_at)
         self.assertEqual(restored.next_due(), timing.next_due())
+        changed = discovery.HttpTiming(
+            minimum_interval=0, recurrence=timedelta(days=14)
+        )
+        changed.restore(timing.checkpoint(), "gateway")
+        self.assertEqual(changed.next_due(), self.now + timedelta(days=14))
+        self.assertEqual(changed.latest["finished_at"], verified_at)
 
     def test_cache_widens_without_fabricating_success(self):
         timing = self.timing
@@ -1160,6 +1166,8 @@ class VBusPerformanceTests(unittest.TestCase):
                 test.finish(reason, self.now)
                 self.assertFalse(test.requested)
                 self.assertEqual(test.next_due(), self.now + timedelta(days=7))
+                test.recurrence = timedelta(days=14)
+                self.assertEqual(test.next_due(), self.now + timedelta(days=14))
 
     def test_active_workload_survives_growth_beyond_batch_limit(self):
         test = discovery.VBusPerformanceTest(periodic=False)
@@ -2102,6 +2110,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             "timedelta": timedelta,
             "monotonic": lambda: 100,
             "MIN_SCAN_INTERVAL": 5,
+            "STATIC_PROPERTY_REFRESH_INTERVAL": timedelta(seconds=60),
         }
         exec(  # noqa: S102
             compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"),
@@ -2122,11 +2131,25 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             inventory_pending=None,
             hardware_pending=False,
             operational_deadline=MagicMock(return_value=30),
+            static_deadline=MagicMock(return_value=60),
         )
         interval = namespace["_next_refresh_interval"]
         for seconds in (1, 5, 60, 120):
             owner.telemetry.update_interval = timedelta(seconds=seconds)
             self.assertEqual(interval(owner, result), timedelta(seconds=10))
+        owner.structural_refresh_interval = timedelta(seconds=900)
+        self.assertEqual(interval(owner, result), timedelta(seconds=30))
+        owner.static_refresh_interval = timedelta(seconds=30)
+        result.operational_deadline.return_value = 120
+        result.static_deadline.return_value = 30
+        self.assertEqual(interval(owner, result), timedelta(seconds=30))
+        result.static_deadline.return_value = 7
+        self.assertEqual(interval(owner, result), timedelta(seconds=7))
+        result.static_deadline.return_value = 0
+        self.assertEqual(interval(owner, result), timedelta(seconds=5))
+        result.static_deadline.return_value = 30
+        result.operational_deadline.return_value = 30
+        owner.structural_refresh_interval = timedelta(seconds=60)
         result.inventory_cursor = "remaining"
         self.assertEqual(interval(owner, result), timedelta(seconds=5))
         result.inventory_cursor = None
@@ -2207,6 +2230,11 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         owner._operating_timing_cycles = [(8, 2), (12, 3)]
         self.assertEqual(interval(owner), timedelta(seconds=12))
         self.assertEqual(lead(owner), timedelta(seconds=3))
+        owner.operational_minimum_seconds = 30
+        self.assertEqual(interval(owner), timedelta(seconds=30))
+        owner.operational_minimum_seconds = 5
+        self.assertEqual(interval(owner), timedelta(seconds=12))
+        owner.operational_minimum_seconds = 0
         owner._operating_timing_cycles = [(3, 5), (3, 5)]
         self.assertEqual(lead(owner), timedelta(seconds=2))
 
@@ -2514,6 +2542,19 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(routes["7131"]["status"], "conflicting_timestamps")
         self.assertNotIn("private-", json.dumps(evidence))
 
+    def test_checkpoint_attention_distinguishes_expected_reconciliation(self):
+        runtime = SimpleNamespace(
+            checkpoint_error="checkpoint_incompatible",
+            checkpoint_rejection_reason="catalogue_digest",
+        )
+        self.assertFalse(diagnostics.checkpoint_attention(runtime))
+        runtime.checkpoint_rejection_reason = "invalid_format"
+        self.assertTrue(diagnostics.checkpoint_attention(runtime))
+        runtime.checkpoint_error = "checkpoint_save_failed"
+        self.assertTrue(diagnostics.checkpoint_attention(runtime))
+        runtime.checkpoint_error = "checkpoint_waiting_for_controller"
+        self.assertFalse(diagnostics.checkpoint_attention(runtime))
+
     def test_selector_wait_reason_uses_actual_pending_work(self):
         relay = SimpleNamespace(
             data=SimpleNamespace(selector_coverage={"pending": 153}),
@@ -2554,6 +2595,13 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(reason(runtime), "selectors_wait_budget")
         relay.data.selector_coverage["pending"] = 0
         self.assertIsNone(reason(runtime))
+        relay.data.selector_coverage["cached"] = 1
+        self.assertEqual(reason(runtime), "selectors_wait_budget")
+        runtime.command_only = True
+        relay._command_only_bootstrapped = True
+        self.assertEqual(reason(runtime), "monitoring_disabled")
+        relay.last_update_success = False
+        self.assertEqual(reason(runtime), "parameter_unavailable")
 
     def test_telemetry_inventory_retains_routes_without_private_labels(self):
         diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
@@ -6999,6 +7047,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         ns = {
             "_catalog_identity": lambda _: (controller, source),
             "capture_identity": lambda _: controller,
+            "datetime": datetime,
             "source_for": catalog.source_for,
             "_async_catalog": AsyncMock(return_value=vendor),
             "ConfigurationCapture": discovery.ConfigurationCapture,

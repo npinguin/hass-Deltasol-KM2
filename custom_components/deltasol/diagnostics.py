@@ -13,7 +13,7 @@ from .configuration import (
     project_assignments,
 )
 from .const import CONF_VBUS_PASSWORD, DOMAIN
-from .discovery import compare_captures, verified_performance_sample
+from .discovery import PERFORMANCE_PERIOD, compare_captures, verified_performance_sample
 from .parameters import (
     OBSERVED_MODES,
     RelayDiscovery,
@@ -303,7 +303,10 @@ def controller_discovery_summary(runtime, target):
             row, stamp = evidence or (None, None)
             status, raw = read_evidence(row, index, 0, 0xFFFF)
             valid = raw is not None
-            assigned = ActorReferences.assigned_role(raw)
+            historical = exact_layout and ("output", slot) in snapshot.cached_hardware
+            if historical:
+                status = "historical"
+            assigned = not historical and ActorReferences.assigned_role(raw)
             group = next(
                 (group for group in profile.groups if group.key == group_key), None
             )
@@ -316,7 +319,7 @@ def controller_discovery_summary(runtime, target):
                     "assigned_role"
                     if assigned
                     else "role_unclassified"
-                    if valid
+                    if valid and not historical
                     else "not_confirmed"
                 ),
                 "role": raw & 0xFF if assigned else None,
@@ -370,7 +373,12 @@ def controller_discovery_summary(runtime, target):
                 (0, 1) if name.endswith("_Moeglich") else (-(2**31), 2**31 - 1)
             )
             status, raw = read_evidence(row, index, lower, upper)
-            decoded = options.get(raw) if options is not None else None
+            historical = ("input", name) in snapshot.cached_hardware
+            if historical:
+                status = "historical"
+            decoded = (
+                options.get(raw) if options is not None and not historical else None
+            )
             entry["definitions"][name] = {
                 "index": index,
                 "type": kind,
@@ -384,7 +392,7 @@ def controller_discovery_summary(runtime, target):
                     "configured_type_observed"
                     if name.endswith("_Type") and decoded is not None
                     else "type_unclassified"
-                    if name.endswith("_Type") and raw is not None
+                    if name.endswith("_Type") and raw is not None and not historical
                     else "not_confirmed"
                 ),
                 "availability_status": (
@@ -393,7 +401,8 @@ def controller_discovery_summary(runtime, target):
                 "observed_at": stamp.isoformat() if stamp else None,
                 "evidence": (
                     "historical"
-                    if input_catalog_status != "catalog_verified" and evidence
+                    if historical
+                    or (input_catalog_status != "catalog_verified" and evidence)
                     else "catalog_verified"
                     if input_catalog_status == "catalog_verified"
                     else "catalog_unavailable"
@@ -513,7 +522,8 @@ def controller_discovery_summary(runtime, target):
         attempted = [
             status
             for status, stamp in records
-            if stamp is not None and status not in ("not_confirmed", "catalog_declared")
+            if stamp is not None
+            and status not in ("not_confirmed", "catalog_declared", "historical")
         ]
         read = attempted.count("read")
         return {
@@ -663,6 +673,25 @@ def controller_discovery_summary(runtime, target):
             else None
         ),
         "selector_coverage": snapshot.selector_coverage if current else {},
+        "structural_reconciliation": {
+            "last_reconciled_at": (
+                stamp.isoformat()
+                if current and (stamp := getattr(relay, "_last_reconciled_at", None))
+                else None
+            ),
+            "historical_roles": len(snapshot.cached_hardware) if current else None,
+            "pending_rotation": (
+                bool(
+                    snapshot.inventory_cursor
+                    or snapshot.inventory_pending
+                    or snapshot.selector_coverage["pending"]
+                    or snapshot.cached_selectors
+                    or snapshot.hardware_pending
+                )
+                if current
+                else None
+            ),
+        },
         "native_function_inventory": {
             "value_semantics": "latest_live_selector_observations",
             "functions": functions,
@@ -717,6 +746,10 @@ def http_communication_summary(telemetry):
     normal = (
         telemetry._normal_http_interval or telemetry.update_interval
     ).total_seconds()
+    freshness = getattr(telemetry, "http_freshness_limits", None)
+    measurement_limit, action_limit = (
+        freshness(telemetry.data or {}) if freshness else (None, None)
+    )
     # Do not infer the physical packet period from sampled timestamp advances.
     # The independent commissioning policy requires repeated real windows;
     # normal diagnostics only corroborate the currently effective cadence.
@@ -764,6 +797,13 @@ def http_communication_summary(telemetry):
         "relevant_field_count": len(relevant) if telemetry.last_update_success else 0,
         "cached_relevant_field_count": len(relevant & telemetry.stale_http_keys),
         "maximum_reported_packet_age_seconds": max(ages, default=None),
+        "configured_packet_age_seconds": getattr(
+            telemetry, "http_packet_freshness_seconds", 0
+        ),
+        "effective_packet_age_seconds": measurement_limit,
+        "action_packet_age_seconds": (
+            min(measurement_limit, action_limit) if action_limit is not None else None
+        ),
         "recommended_poll_interval_seconds": normal if supported else None,
         "timing_status": telemetry.http_timing.status,
         "last_recalibration_at": (
@@ -802,10 +842,28 @@ def http_communication_summary(telemetry):
     }
 
 
+def checkpoint_attention(runtime):
+    """Distinguish a normal reconciliation request from a broken checkpoint."""
+    error = runtime.checkpoint_error
+    if not error or error in (
+        "checkpoint_waiting_for_controller",
+        "checkpoint_catalogue_missing",
+    ):
+        return False
+    return not (
+        error == "checkpoint_incompatible"
+        and runtime.checkpoint_rejection_reason
+        in ("changeset", "catalogue_digest", "controller_identity")
+    )
+
+
 def selector_wait_reason(runtime):
     """Explain current pending live Discovery using existing admission evidence."""
     relay = runtime.vbus_coordinator
-    if not relay or not relay.data or not relay.data.selector_coverage["pending"]:
+    if not relay or not relay.data:
+        return None
+    coverage = relay.data.selector_coverage
+    if not (coverage["pending"] or coverage.get("cached", 0)):
         return None
     if not runtime.coordinator.last_update_success:
         return "telemetry_unavailable"
@@ -814,6 +872,10 @@ def selector_wait_reason(runtime):
         "consecutive_transport_failures", 0
     ):
         return "parameter_unavailable"
+    if getattr(runtime, "command_only", False) and getattr(
+        relay, "_command_only_bootstrapped", False
+    ):
+        return "monitoring_disabled"
     if relay.has_priority_control_work():
         return "selectors_wait_controls"
     if relay._capture_waiting:
@@ -915,6 +977,23 @@ def vbus_communication_summary(runtime):
             **(
                 {
                     "effective_background_gap_seconds": relay._background_read_gap(),
+                    "operational_minimum_seconds": getattr(
+                        relay, "operational_minimum_seconds", 0
+                    ),
+                    "static_refresh_seconds": (
+                        relay.static_refresh_interval.total_seconds()
+                        if getattr(relay, "static_refresh_interval", None) is not None
+                        else None
+                    ),
+                    "structural_refresh_seconds": (
+                        relay.structural_refresh_interval.total_seconds()
+                        if getattr(relay, "structural_refresh_interval", None)
+                        is not None
+                        else None
+                    ),
+                    "performance_recalibration_days": getattr(
+                        runtime.performance_test, "recurrence", PERFORMANCE_PERIOD
+                    ).days,
                     "operational_target_seconds": (
                         relay._operational_refresh_interval().total_seconds()
                     ),

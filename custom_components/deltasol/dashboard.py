@@ -18,7 +18,15 @@ from pathlib import Path
 
 import voluptuous as vol
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
-from homeassistant.components import frontend, panel_custom, websocket_api
+from homeassistant.components import (
+    automation,
+    frontend,
+    group,
+    panel_custom,
+    script,
+    websocket_api,
+)
+from homeassistant.components.homeassistant import scene
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntryState
 from homeassistant.const import (
@@ -53,18 +61,25 @@ from .configuration_entity import configuration_name
 from .const import (
     CONF_DASHBOARD,
     CONF_ENGINEERING,
+    CONF_HTTP_PACKET_FRESHNESS,
     CONF_KEEP_CONNECTED,
+    CONF_PERFORMANCE_DAYS,
+    CONF_STATIC_REFRESH,
+    CONF_STRUCTURAL_REFRESH,
     CONF_VBUS_COMMAND_ONLY,
     CONF_VBUS_MAX_LOAD,
+    CONF_VBUS_OPERATIONAL_MINIMUM,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
     DEFAULT_HTTP_MINIMUM_INTERVAL,
     DOMAIN,
     communication_options,
+    timing_option,
 )
 from .diagnostics import (
     async_get_config_entry_diagnostics,
     capture_identity_current,
+    checkpoint_attention,
     menu_parameter_reason,
     selector_wait_reason,
     snapshot_capture,
@@ -77,8 +92,10 @@ from .parameters import (
     native_reference_sources,
 )
 from .sensor import (
+    apply_command_registry_cleanup,
     canonical_sensor_groups,
     canonical_sensor_primary,
+    command_registry_candidates,
     registered_sensor_ids,
 )
 from .vbus import ERROR_CODES, VBusError
@@ -306,6 +323,21 @@ def capability_availability(state, setting, cap, telemetry_current, parameter_cu
     if setting and cap is None:
         return "requirements_not_confirmed"
     return "unavailable"
+
+
+def pending_control_verification(snapshot, uid, setting):
+    """Explain only a retained, still unattempted binding, never a failed read."""
+    if (
+        snapshot is None
+        or setting is None
+        or uid not in snapshot.unverified_bindings
+        or uid in snapshot.configuration
+        or setting.name in snapshot.property_reasons
+        or snapshot.controller is None
+        or setting.object_key(snapshot.controller.address) in snapshot.failed_objects
+    ):
+        return False
+    return uid in snapshot.retained_settings
 
 
 def inherit_object_section(asset):
@@ -856,7 +888,8 @@ def project_native_inventory(
                 "solar_store": "store",
                 "weekly": "weekly_program",
             }.get(function["family"], "solar_function")
-        asset["object_number"] = function["number"] or function["slot"]
+        # Allocation slot and per-type instance number are different identities.
+        asset["object_number"] = function["number"]
         if function["status"] == "unused" or function["activity_mode"] == "disabled":
             asset["network_status"] = "inactive"
         elif function["activity_mode"] in ("enabled", "switch_controlled"):
@@ -881,6 +914,13 @@ def installation_configuration(entry):
             CONF_SCAN_INTERVAL,
             entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL),
         ),
+        "http_packet_freshness": timing_option(options, CONF_HTTP_PACKET_FRESHNESS),
+        "vbus_operational_minimum": timing_option(
+            options, CONF_VBUS_OPERATIONAL_MINIMUM
+        ),
+        "static_refresh": timing_option(options, CONF_STATIC_REFRESH),
+        "structural_refresh": timing_option(options, CONF_STRUCTURAL_REFRESH),
+        "performance_recalibration_days": timing_option(options, CONF_PERFORMANCE_DAYS),
         "vbus_maximum": options.get(CONF_VBUS_MAX_LOAD, 0),
         "performance_option": options.get(CONF_VBUS_PERFORMANCE, True),
     }
@@ -916,6 +956,14 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             and relay.last_update_success
             and snapshot
             and snapshot.controller == controller
+        )
+        parameter_starting = bool(
+            parameter_access
+            and relay.initial_refresh
+            and getattr(relay, "last_exception", None) is None
+            and not (telemetry.api.parameter_transport_health() or {}).get(
+                "consecutive_transport_failures", 0
+            )
         )
         catalog = relay._configuration_catalog() if relay else None
         native_functions = (
@@ -1432,6 +1480,20 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         else None
                     ),
                     "availability": availability,
+                    "verification_pending": bool(
+                        telemetry_current
+                        and (parameter_current or parameter_starting)
+                        and availability
+                        in (
+                            "unknown",
+                            "unavailable",
+                            "requirements_not_confirmed",
+                            "parameter_unavailable",
+                        )
+                        and pending_control_verification(
+                            snapshot, row.unique_id, setting
+                        )
+                    ),
                     "last_observed_value": (
                         OBSERVED_MODES.get(known.value)
                         if relay_control and known
@@ -1572,7 +1634,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             relation_maps=(assignments, retained_assignments),
         )
         stored_assignments = {}
-        if engineering and native_functions:
+        if native_functions and (user.is_admin or assignments):
             physical = visible_native_device(controller, visible_targets)
             if physical is not None:
                 admitted_by_slot, stored = snapshot.native_function_relationships(
@@ -1594,9 +1656,17 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     # Native admitted observations exist independently of
                     # whether HA registered a setting entity. Source targets
                     # remain limited to the exact readable native projection.
-                    admitted = assignments.setdefault(asset_id, set())
-                    admitted.update(admitted_by_slot.get(slot, ()))
-                    stored_assignments[asset_id] = stored.get(slot, ())
+                    if user.is_admin:
+                        admitted = assignments.setdefault(asset_id, set())
+                        admitted.update(admitted_by_slot.get(slot, ()))
+                    # Raw observations also participate in conflict detection
+                    # outside Engineering, but cannot add unrelated roles.
+                    evidence = stored.get(slot, ())
+                    if not engineering:
+                        names = {name for _, name, _ in assignments.get(asset_id, ())}
+                        evidence = {row for row in evidence if row[1] in names}
+                    if evidence:
+                        stored_assignments[asset_id] = evidence
         output_sources = (
             relay_output_sources(
                 relays,
@@ -1620,7 +1690,23 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if parameter_current and (assignments or stored_assignments)
             else {}
         )
+        parameter_names = {
+            row.entity_id: setting.name
+            for row, _, _, _, _, setting, *_ in visible_rows
+            if setting
+        }
         for asset in objects.values():
+            function = asset.get("native_function")
+            presentation = None
+            if profile and profile.native_function_presentation and function:
+
+                def presentation(name, asset=asset, function=function, profile=profile):
+                    return profile.native_function_presentation(
+                        asset.get("native_slot"), function, name
+                    )
+
+                for row in asset["capabilities"]:
+                    row.update(presentation(parameter_names.get(row["entity_id"])))
             current_assignments = assignments.get(asset["id"], ())
             asset["relations"] = project_assignments(
                 current_assignments,
@@ -1641,9 +1727,10 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     snapshot.native_reference_quality(
                         catalog, stored_assignments.get(asset["id"], ())
                     )
-                    if engineering and parameter_current and catalog is not None
+                    if parameter_current and catalog is not None
                     else {}
                 ),
+                presentation=presentation,
             )
         capture = entry.runtime_data.capture if engineering else None
         if objects:
@@ -1668,6 +1755,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         ),
                         "parameter_access": parameter_access,
                         "parameter_current": parameter_current,
+                        "parameter_starting": parameter_starting,
                         "generic_controller": (
                             telemetry_current
                             and profile is None
@@ -1690,6 +1778,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         "refresh_incomplete": bool(snapshot and snapshot.incomplete),
                         "refresh_failed": bool(snapshot and snapshot.failed_objects),
                         "checkpoint": entry.runtime_data.checkpoint_error,
+                        "checkpoint_attention": checkpoint_attention(
+                            entry.runtime_data
+                        ),
                         **(
                             {
                                 "capture": {
@@ -1837,6 +1928,63 @@ async def ws_engineering(hass, connection, msg):
         connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
         return
     connection.send_result(msg["id"], payload)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "deltasol/dashboard/registry_cleanup",
+        vol.Required("entry_id"): str,
+        vol.Required("action"): vol.In(
+            ("preview", "hide", "restore", "disable", "enable")
+        ),
+        vol.Optional("selection", default={}): {str: str},
+    }
+)
+@websocket_api.async_response
+async def ws_registry_cleanup(hass, connection, msg):
+    """Review current scoped packet evidence before native registry visibility edits."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if not engineering_enabled(entry, connection.user):
+        connection.send_error(msg["id"], "not_allowed", "Engineering is not enabled")
+        return
+    telemetry = entry.runtime_data.coordinator
+    current = telemetry.data or {} if telemetry.last_update_success else {}
+    profile, controller = find_profile(telemetry.observed_inventory if current else {})
+    if not current or profile is None or controller is None:
+        connection.send_error(
+            msg["id"], "not_available", "Current controller unverified"
+        )
+        return
+    registry = er.async_get(hass)
+
+    def references(entity_id):
+        return (
+            *automation.automations_with_entity(hass, entity_id),
+            *script.scripts_with_entity(hass, entity_id),
+            *scene.scenes_with_entity(hass, entity_id),
+            *group.groups_with_entity(hass, entity_id),
+        )
+
+    def candidates():
+        return command_registry_candidates(
+            er.async_entries_for_config_entry(registry, entry.entry_id),
+            entry.entry_id,
+            current,
+            profile,
+            controller,
+            references=references,
+        )
+
+    if msg["action"] != "preview":
+        try:
+            apply_command_registry_cleanup(
+                registry, candidates(), msg["selection"], msg["action"]
+            )
+        except ValueError as error:
+            connection.send_error(msg["id"], "review_required", str(error))
+            return
+    connection.send_result(msg["id"], {"candidates": candidates()})
 
 
 @websocket_api.require_admin
@@ -2409,6 +2557,7 @@ async def async_setup_dashboard(hass, entry_id):
             websocket_api.async_register_command(hass, ws_dashboard_list)
             websocket_api.async_register_command(hass, ws_dashboard_subscribe)
             websocket_api.async_register_command(hass, ws_engineering)
+            websocket_api.async_register_command(hass, ws_registry_cleanup)
             websocket_api.async_register_command(hass, ws_backup)
             websocket_api.async_register_command(hass, ws_protocol_test)
             websocket_api.async_register_command(hass, ws_action)

@@ -74,9 +74,14 @@ from .configuration import (
 from .const import (
     CONF_DASHBOARD,
     CONF_ENGINEERING,
+    CONF_HTTP_PACKET_FRESHNESS,
     CONF_KEEP_CONNECTED,
+    CONF_PERFORMANCE_DAYS,
+    CONF_STATIC_REFRESH,
+    CONF_STRUCTURAL_REFRESH,
     CONF_VBUS_COMMAND_ONLY,
     CONF_VBUS_MAX_LOAD,
+    CONF_VBUS_OPERATIONAL_MINIMUM,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
     DEFAULT_HTTP_MINIMUM_INTERVAL,
@@ -85,7 +90,9 @@ from .const import (
     DEFAULT_TIMEOUT,
     DOMAIN,
     MIN_SCAN_INTERVAL,
+    TIMING_OPTIONS,
     communication_options,
+    timing_option,
 )
 from .deltasolapi import DeltasolApi, DeltasolEndpoint
 from .discovery import (
@@ -100,6 +107,7 @@ from .discovery import (
 )
 from .parameters import (
     OBSERVED_MODES,
+    STATIC_PROPERTY_REFRESH_INTERVAL,
     ConfigurationConstraintRejected,
     ConfigurationWriteUncertain,
     RefreshScope,
@@ -298,6 +306,9 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         command_only=config_entry.options.get(CONF_VBUS_COMMAND_ONLY) is True,
         performance_test=VBusPerformanceTest(
             periodic=config_entry.options.get(CONF_VBUS_PERFORMANCE, True),
+            recurrence=timedelta(
+                days=timing_option(config_entry.options, CONF_PERFORMANCE_DAYS)
+            ),
             keep_connected=(
                 config_entry.options.get(CONF_KEEP_CONNECTED, True)
                 and not coordinator.api.dedicated_passive_stream
@@ -489,6 +500,8 @@ def _reload_config(entry):
         **entry.options,
     }
     options = communication_options(options)
+    for key, (default, _, _) in TIMING_OPTIONS.items():
+        options.setdefault(key, default)
     options.setdefault(CONF_VBUS_MAX_LOAD, 0)
     options.setdefault(CONF_VBUS_COMMAND_ONLY, False)
     options.setdefault(
@@ -716,6 +729,43 @@ async def _async_merge_checkpoint(runtime, changes):
                         ):
                             rows[key] = (stamp, row)
                 inventory[kind] = [row for _, row in rows.values()]
+            old_hardware = old["inventory"].get("hardware")
+            new_hardware = new["inventory"].get("hardware")
+            if isinstance(old_hardware, dict) and isinstance(new_hardware, dict):
+                hardware = dict(new_hardware)
+                old_digest = old_hardware.get("catalog_digest")
+                new_digest = new_hardware.get("catalog_digest")
+                # A missing optional catalogue must not erase the existing
+                # input checkpoint. A changed digest cannot inherit it.
+                if new_digest is None and old_digest is not None:
+                    hardware["catalog_digest"] = old_digest
+                    hardware["input_cursor"] = old_hardware.get("input_cursor", 0)
+                for kind in ("outputs", "inputs"):
+                    if (
+                        kind == "inputs"
+                        and new_digest is not None
+                        and new_digest != old_digest
+                    ):
+                        continue
+                    rows = {}
+                    for source in (old_hardware, new_hardware):
+                        entries = source.get(kind)
+                        if not isinstance(entries, dict):
+                            continue
+                        for name, row in entries.items():
+                            try:
+                                if not isinstance(row, list) or len(row) != 4:
+                                    continue
+                                stamp = datetime.fromisoformat(row[3])
+                                if stamp.tzinfo is None:
+                                    continue
+                            except (TypeError, ValueError):
+                                continue
+                            prior = rows.get(name)
+                            if prior is None or stamp >= prior[0]:
+                                rows[name] = (stamp, row)
+                    hardware[kind] = {name: row for name, (_, row) in rows.items()}
+                inventory["hardware"] = hardware
             changes = {
                 **changes,
                 "native_observations": {**new, "inventory": inventory},
@@ -760,10 +810,23 @@ async def _async_save_observations(runtime):
             if (
                 product["serial"] == controller.serial
                 and find_profile(telemetry.observed_inventory)[1] == controller
-                and any(
-                    snapshot.last_observation(uid)[1] is not None
-                    for uid in snapshot.capabilities.keys()
-                    | snapshot.configuration.keys()
+                and (
+                    any(
+                        snapshot.last_observation(uid)[1] is not None
+                        for uid in snapshot.capabilities.keys()
+                        | snapshot.configuration.keys()
+                    )
+                    or (
+                        getattr(relay, "last_update_success", False)
+                        and any(
+                            (kind, name) not in snapshot.cached_hardware
+                            for kind, roles in (
+                                ("input", snapshot.input_roles),
+                                ("output", snapshot.output_roles),
+                            )
+                            for name in roles
+                        )
+                    )
                 )
             ):
                 changes["native_observations"] = {
@@ -774,7 +837,9 @@ async def _async_save_observations(runtime):
                         controller.serial,
                     ],
                     "changeset": snapshot.changeset,
-                    "inventory": snapshot.inventory_checkpoint(),
+                    "inventory": snapshot.inventory_checkpoint(
+                        reconciled_at=getattr(relay, "_last_reconciled_at", None)
+                    ),
                 }
         await _async_merge_checkpoint(runtime, changes)
         runtime.last_observation_save = monotonic()
@@ -1112,9 +1177,20 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
         runtime.capture = capture
         runtime.capture_needs_confirmation = historical
         if not historical and not catalogue_changed:
-            # Even a complete capture is historical evidence. Revalidate
-            # installed native controls before returning to routine rotation.
-            runtime.vbus_coordinator.invalidate_inventory_refresh()
+            # An older compatible complete capture adds no inventory demand.
+            reconciled = getattr(runtime.vbus_coordinator, "_last_reconciled_at", None)
+            try:
+                finished = datetime.fromisoformat(capture.finished_at)
+                already_reconciled = (
+                    capture.status == "complete"
+                    and not capture.extension_pending
+                    and reconciled is not None
+                    and finished <= reconciled
+                )
+            except (TypeError, ValueError):
+                already_reconciled = False
+            if not already_reconciled:
+                runtime.vbus_coordinator.invalidate_inventory_refresh()
         runtime.resume_on_load = (
             stored.get("resume") is True or capture.extension_pending
         )
@@ -1147,7 +1223,14 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
         if isinstance(stored, dict) and isinstance(stored.get("capture"), dict):
             runtime.rejected_capture = stored["capture"]
         runtime.checkpoint_error = "checkpoint_incompatible"
-        _LOGGER.warning("RESOL Discovery checkpoint unavailable or incompatible")
+        if runtime.checkpoint_rejection_reason in (
+            "changeset",
+            "catalogue_digest",
+            "controller_identity",
+        ):
+            _LOGGER.info("RESOL Discovery checkpoint requires reconciliation")
+        else:
+            _LOGGER.warning("RESOL Discovery checkpoint unavailable or incompatible")
         return False
 
 
@@ -1936,16 +2019,20 @@ def current_telemetry(previous, current, *, clock_candidates=None, rebased=None)
     return valid
 
 
-def stale_packet_keys(previous, current, received_at, *, verified_interval=0):
+def stale_packet_keys(
+    previous, current, received_at, *, verified_interval=0, maximum_age_seconds=0
+):
     """Detect cached gateway packets, not the age of physical measurements.
 
     The gateway snapshot and packet timestamps share one clock. A repeated
     packet may also be timed from its original local receipt. Do not compare
     the gateway clock directly with Home Assistant's wall clock.
     """
-    # A verified complete source-renewal window can exceed the provisional
-    # startup limit. A trial or user-configured interval alone cannot widen it.
-    maximum_age = timedelta(seconds=max(2 * MIN_SCAN_INTERVAL, verified_interval))
+    # An explicit measurement age is distinct from the polling preference.
+    # The action path independently uses the original verified source bound.
+    maximum_age = timedelta(
+        seconds=maximum_age_seconds or max(2 * MIN_SCAN_INTERVAL, verified_interval)
+    )
     stale = set()
     for key, endpoint in current.items():
         packet = getattr(endpoint, "packet_at", None)
@@ -2121,6 +2208,18 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         """Initialize coordinator."""
         self.hass = hass
         self.entry_id = config.entry_id
+        self.http_packet_freshness_seconds = timing_option(
+            config.options, CONF_HTTP_PACKET_FRESHNESS
+        )
+        self.operational_minimum_seconds = timing_option(
+            config.options, CONF_VBUS_OPERATIONAL_MINIMUM
+        )
+        self.static_refresh_interval = timedelta(
+            seconds=timing_option(config.options, CONF_STATIC_REFRESH)
+        )
+        self.structural_refresh_interval = timedelta(
+            seconds=timing_option(config.options, CONF_STRUCTURAL_REFRESH)
+        )
         self._inventory_source = None
         self._inventory = {}
         self._module_groups_data = None
@@ -2181,6 +2280,9 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 0,
             ),
             periodic=config.options.get(CONF_VBUS_PERFORMANCE, True),
+            recurrence=timedelta(
+                days=timing_option(config.options, CONF_PERFORMANCE_DAYS)
+            ),
         )
         self.http_startup_trial = False
         self._http_runtime = None
@@ -2380,8 +2482,8 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             self.update_interval = self._normal_http_interval
             self._normal_http_interval = None
 
-    def _stale_packet_keys(self, previous, current, received_at):
-        """Use the verified cadence of this exact HTTP source cohort."""
+    def http_freshness_limits(self, current):
+        """Resolve the configured measurement age and independent action bound."""
         context, count, _ = self.http_timing_evidence(current)
         profile = self.http_timing.latest
         verified_interval = (
@@ -2391,8 +2493,19 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             and profile["route_count"] == count
             else 0
         )
+        action_limit = max(2 * MIN_SCAN_INTERVAL, verified_interval)
+        configured = getattr(self, "http_packet_freshness_seconds", 0)
+        return configured or action_limit, action_limit
+
+    def _stale_packet_keys(self, previous, current, received_at, *, action=False):
+        measurement_limit, action_limit = self.http_freshness_limits(current)
         return stale_packet_keys(
-            previous, current, received_at, verified_interval=verified_interval
+            previous,
+            current,
+            received_at,
+            maximum_age_seconds=(
+                min(measurement_limit, action_limit) if action else measurement_limit
+            ),
         )
 
     @property
@@ -2402,7 +2515,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             return {}
         live = self.data or {}
         stale = self.stale_http_keys | self._stale_packet_keys(
-            self.telemetry_observations, live, datetime.now(UTC)
+            self.telemetry_observations, live, datetime.now(UTC), action=True
         )
         return {
             key: endpoint
@@ -3490,6 +3603,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._control_recovery = False
         self._pending_weekly_owners = set()
         self._last_full_attempt = None
+        self._last_reconciled_at = None
         self._inventory_revision = 0
         self._measurement_retries = {}
         self._operating_timing_context = None
@@ -3497,6 +3611,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._operating_timing_elapsed = 0.0
         self._operating_timing_occupied = 0.0
         self._operating_timing_cycles = []
+        self.operational_minimum_seconds = telemetry.operational_minimum_seconds
+        self.static_refresh_interval = telemetry.static_refresh_interval
+        self.structural_refresh_interval = telemetry.structural_refresh_interval
         self._commissioning = False
         self.last_relay_action = None
         self.recent_relay_actions = ()
@@ -3545,6 +3662,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         """New selector evidence requires a fresh inventory plan."""
         self._inventory_revision += 1
         self._last_full_attempt = None
+        self._last_reconciled_at = None
         self._measurement_retries.clear()
 
     def _sync_transport_timing(self, snapshot):
@@ -3693,11 +3811,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
 
     def _operational_refresh_interval(self):
+        minimum = timedelta(seconds=getattr(self, "operational_minimum_seconds", 0))
         if len(self._operating_timing_cycles) == 2:
-            return timedelta(
-                seconds=max(target for target, _ in self._operating_timing_cycles)
+            return max(
+                minimum,
+                timedelta(
+                    seconds=max(target for target, _ in self._operating_timing_cycles)
+                ),
             )
-        return OPERATIONAL_REFRESH_INTERVAL
+        return max(minimum, OPERATIONAL_REFRESH_INTERVAL)
 
     def _operational_refresh_lead(self):
         """Start before expiry, using the existing bounded scheduling margin."""
@@ -3720,13 +3842,31 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return timedelta(seconds=30)
         # Use actual observation deadlines but never spin on an overdue
         # routine read. Explicit actions and recovery use their existing paths.
+        now = datetime.now(UTC)
         interval = result.operational_deadline(
-            datetime.now(UTC),
+            now,
             self._operational_refresh_interval(),
             lead=self._operational_refresh_lead(),
         )
+        # Static reads have their own age-based deadline. Keep the existing
+        # bounded polling floor for an overdue optional backlog.
+        interval = min(
+            interval,
+            max(
+                MIN_SCAN_INTERVAL,
+                result.static_deadline(
+                    now,
+                    getattr(
+                        self,
+                        "static_refresh_interval",
+                        STATIC_PROPERTY_REFRESH_INTERVAL,
+                    ),
+                ),
+            ),
+        )
         if (
             result.selector_coverage["pending"] > 0
+            or result.selector_coverage.get("cached", 0) > 0
             or result.inventory_cursor is not None
             or result.inventory_pending is not None
             or result.hardware_pending
@@ -3736,9 +3876,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return timedelta(seconds=max(1, min(MIN_SCAN_INTERVAL, interval)))
         if self._last_full_attempt is not None:
             # A scoped read must not reset the full-scan deadline.
-            remaining = INVENTORY_REFRESH_INTERVAL.total_seconds() - (
-                monotonic() - self._last_full_attempt
-            )
+            remaining = getattr(
+                self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL
+            ).total_seconds() - (monotonic() - self._last_full_attempt)
             interval = min(interval, remaining)
         test = self.runtime.performance_test
         if test.live_timing_context and (
@@ -4876,12 +5016,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     previous is not None
                     and (
                         previous.selector_coverage["pending"] > 0
+                        or previous.selector_coverage.get("cached", 0) > 0
                         or previous.inventory_cursor is not None
                         or previous.inventory_pending is not None
                     )
                 )
                 or monotonic() - self._last_full_attempt
-                >= INVENTORY_REFRESH_INTERVAL.total_seconds()
+                >= getattr(
+                    self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL
+                ).total_seconds()
             )
             scope = None
             optional_scope = None
@@ -5049,7 +5192,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     due = previous.due_scope(
                         now,
                         operating_interval,
-                        INVENTORY_REFRESH_INTERVAL,
+                        getattr(
+                            self,
+                            "static_refresh_interval",
+                            STATIC_PROPERTY_REFRESH_INTERVAL,
+                        ),
                         lead=lead,
                         excluded_names=disabled,
                     )
@@ -5243,7 +5390,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         due = result.due_scope(
                             datetime.now(UTC),
                             self._operational_refresh_interval(),
-                            INVENTORY_REFRESH_INTERVAL,
+                            getattr(
+                                self,
+                                "static_refresh_interval",
+                                STATIC_PROPERTY_REFRESH_INTERVAL,
+                            ),
                             lead=self._operational_refresh_lead(),
                             excluded_names=disabled,
                         )
@@ -5337,12 +5488,23 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # retained inventory before switching to due-only polling.
                     # A capture restored or completed during the grant sequence
                     # must not have its pending inventory scan consumed by it.
-                    self._last_full_attempt = (
-                        None
-                        if self.initial_refresh
-                        or inventory_revision != self._inventory_revision
-                        else monotonic()
-                    )
+                    restored_at = getattr(result, "inventory_reconciled_at", None)
+                    if (
+                        self.initial_refresh
+                        and inventory_revision == self._inventory_revision
+                        and restored_at is not None
+                    ):
+                        age = max(0, (datetime.now(UTC) - restored_at).total_seconds())
+                        self._last_full_attempt = monotonic() - age
+                        self._last_reconciled_at = restored_at
+                    else:
+                        self._last_full_attempt = (
+                            None
+                            if self.initial_refresh
+                            or inventory_revision != self._inventory_revision
+                            else monotonic()
+                        )
+                        self._last_reconciled_at = None
                     # A baseline revalidation without a relay recovery scope
                     # can omit an explicitly requested configuration property.
                     # Retain exact read demand once, only for the same layout.
@@ -5364,6 +5526,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and inventory_revision == self._inventory_revision
                 ):
                     self._last_full_attempt = monotonic()
+                    self._last_reconciled_at = None
+                if (
+                    scope
+                    and (scope.rotate_inventory or scope.hardware_only)
+                    and self._last_full_attempt is not None
+                    and getattr(self, "_last_reconciled_at", None) is None
+                    and inventory_revision == self._inventory_revision
+                    and not grant_metrics["deferred"]
+                    and not grant_metrics["faulted"]
+                    and not result.failed_objects
+                    and not result.inventory_cursor
+                    and result.inventory_pending is None
+                    and result.selector_coverage["pending"] == 0
+                    and not result.cached_selectors
+                    and not result.hardware_pending
+                    and not getattr(result, "cached_hardware", ())
+                ):
+                    # A final hardware-only turn can finish an already
+                    # attempted property rotation. Do not restart its deadline.
+                    self._last_reconciled_at = datetime.now(UTC)
                 if getattr(self, "_pending_relay_actions", None):
                     self._reconcile_relay_actions(result)
                 scoped_demand = bool(
@@ -5438,7 +5620,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         self._control_recovery = False
                     self.update_interval = (
                         self._recovery_interval()
-                        if restoring or self.has_priority_control_work()
+                        if restoring
+                        or self.has_priority_control_work()
+                        or (
+                            getattr(result, "unverified_bindings", ())
+                            and result.restoration_read_names(
+                                first_attempt=True,
+                                inventory=self.telemetry.observed_inventory,
+                                catalog=self._configuration_catalog(),
+                            )
+                        )
                         else self._next_refresh_interval(result)
                     )
                 if getattr(self.runtime, "command_only", False) and not (

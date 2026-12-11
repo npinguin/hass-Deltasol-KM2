@@ -47,6 +47,7 @@ class DashboardTests(unittest.TestCase):
             "capability_section",
             "capability_role",
             "capability_availability",
+            "pending_control_verification",
             "inherit_object_section",
             "engineering_catalogue",
             "pack_engineering_report",
@@ -85,6 +86,14 @@ class DashboardTests(unittest.TestCase):
             "CONF_VBUS_COMMAND_ONLY": "vbus_command_only_test",
             "CONF_VBUS_MAX_LOAD": "vbus_maximum_load",
             "CONF_VBUS_PERFORMANCE": "periodic_vbus_performance_test",
+            "CONF_HTTP_PACKET_FRESHNESS": "http_packet_freshness_seconds",
+            "CONF_VBUS_OPERATIONAL_MINIMUM": "vbus_operational_minimum_seconds",
+            "CONF_STATIC_REFRESH": "static_refresh_seconds",
+            "CONF_STRUCTURAL_REFRESH": "structural_refresh_seconds",
+            "CONF_PERFORMANCE_DAYS": "performance_recalibration_days",
+            "timing_option": importlib.import_module(
+                f"{package.__name__}.const"
+            ).timing_option,
             "DEFAULT_HTTP_MINIMUM_INTERVAL": 0,
             "communication_options": importlib.import_module(
                 f"{package.__name__}.const"
@@ -113,6 +122,27 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_pending_control_is_only_unattempted_retained_binding(self):
+        verify = self.ns["pending_control_verification"]
+        setting = SimpleNamespace(name="Test", object_key=lambda _: ("function", "A"))
+        snapshot = SimpleNamespace(
+            unverified_bindings={"uid"},
+            configuration={},
+            property_reasons={},
+            controller=SimpleNamespace(address=0x7112),
+            failed_objects=(),
+            retained_settings={"uid": object()},
+        )
+        self.assertTrue(verify(snapshot, "uid", setting))
+        snapshot.property_reasons["Test"] = "read_refused"
+        self.assertFalse(verify(snapshot, "uid", setting))
+        snapshot.property_reasons.clear()
+        snapshot.failed_objects = (("function", "A"),)
+        self.assertFalse(verify(snapshot, "uid", setting))
+        snapshot.failed_objects = ()
+        snapshot.configuration["uid"] = object()
+        self.assertFalse(verify(snapshot, "uid", setting))
 
     def test_installation_configuration_uses_native_options_without_credentials(self):
         project = self.ns["installation_configuration"]
@@ -146,12 +176,21 @@ class DashboardTests(unittest.TestCase):
                 "dashboard_option": True,
                 "engineering_option": True,
                 "http_minimum": 15,
+                "http_packet_freshness": 0,
+                "vbus_operational_minimum": 0,
+                "static_refresh": 60,
+                "structural_refresh": 60,
+                "performance_recalibration_days": 7,
                 "vbus_maximum": 20,
                 "performance_option": True,
                 "command_only_option": False,
             },
         )
         self.assertNotIn("not-exposed", repr(project(entry)))
+        entry.options["http_packet_freshness_seconds"] = 60
+        entry.options["structural_refresh_seconds"] = 900
+        self.assertEqual(project(entry)["http_packet_freshness"], 60)
+        self.assertEqual(project(entry)["structural_refresh"], 900)
         entry.options.pop("vbus_password")
         entry.data.pop("password")
         self.assertFalse(project(entry)["vbus_credentials"])
@@ -227,6 +266,10 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(
             objects["existing"]["native_function"], functions["Anlage_Wf1"]
         )
+        functions["Anlage_Wf1"]["number"] = None
+        project(objects, functions, profile, controller, [controller], visible, True)
+        self.assertIsNone(objects["existing"]["object_number"])
+        self.assertEqual(objects["existing"]["native_slot"], "Anlage_Wf1")
 
     def test_shared_heating_view_moves_only_permitted_existing_controls(self):
         project = self.ns["project_native_inventory"]
@@ -416,6 +459,53 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(read_only["rename_allowed"])
         self.assertEqual(read_only["capabilities"], [])
         self.assertEqual(read_only["object_kind"], "weekly_program")
+
+    def test_rpt_function_group_uses_native_type_and_role_not_display_name(self):
+        group = bx_plus.bx_plus_function_presentation
+        slot = "Anlage_Wf6"
+        fn = {"type": "Funktionsblock", "family": "arrangement", "status": "configured"}
+        for suffix, expected in (
+            ("Sensor1_Nr", "function_thermostat_1"),
+            ("Funktionsblock_TTh1Ein", "function_thermostat_1"),
+            ("Sensor2_Nr", "function_thermostat_2"),
+            ("Sensor3_Nr", "function_differential"),
+            ("Sensor4_Nr", "function_differential"),
+            ("Funktionsblock_dTSoll", "function_differential"),
+            ("Aktiviert_SensorSchalter_Nr", "function_activation"),
+            ("Funktionsblock_Bezugsrelais1_Nr", "function_reference_logic"),
+        ):
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+            )
+        self.assertEqual(group(slot, fn, "Anlage_Wf5_Sensor1_Nr"), {})
+        self.assertEqual(
+            group(slot, {**fn, "status": "unknown"}, slot + "_Sensor1_Nr"), {}
+        )
+        relations = configuration.project_assignments(
+            [("sensor_reference", slot + "_Sensor1_Nr", 22)],
+            {},
+            False,
+            presentation=lambda name: group(slot, fn, name),
+        )
+        self.assertEqual(relations[0]["function_group"], "function_thermostat_1")
+        self.assertNotIn("parameter", relations[0])
+
+    def test_conflicting_native_reference_cannot_link_operational_output(self):
+        name = "Anlage_Wf6_Aktor1_Nr"
+        for engineering in (False, True):
+            with self.subTest(engineering=engineering):
+                rows = configuration.project_assignments(
+                    [("relay_assignment", name, 6)],
+                    {6: ("controller", 6)},
+                    engineering,
+                    stored=[("actor_reference", name, 0)],
+                )
+                assignment = next(
+                    row for row in rows if row["kind"] == "relay_assignment"
+                )
+                self.assertEqual(assignment["resolution"], "ambiguous")
+                self.assertIsNone(assignment["source_object"])
+                self.assertEqual("parameter" in assignment, engineering)
 
     def test_native_type_and_activity_override_historical_property_hints(self):
         status = self.ns["network_object_status"]
