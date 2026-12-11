@@ -8598,6 +8598,44 @@ class ParameterTests(unittest.TestCase):
             self.assertIsNone(recovered.command_binding(uid))
             self.session.write_verified.assert_not_called()
 
+    def test_explicit_reconciliation_keeps_verified_earlier_grants(self):
+        setting = parameters_configuration.Setting
+        root = setting("Test_A", 100, "A", "switch", True)
+        dependent = setting(
+            "Test_B",
+            200,
+            "B",
+            "switch",
+            True,
+            dependencies=(parameters_configuration.Dependency(root.name, 100, (0, 1)),),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(root, dependent))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({row.name: (row.index, 1) for row in (root, dependent)})
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            ids = {cap.setting.name: uid for uid, cap in initial.configuration.items()}
+            names = frozenset({root.name, dependent.name})
+            previous = initial.invalidate_configuration(names)
+            self.values[root.name] = (100, 0)
+            # Each grant verifies its own exact dependencies. Recovering a
+            # historical selector in a later grant must not revoke the first.
+            grants = [((dependent,), False), ((root,), False)]
+            with patch.object(
+                parameters, "planned_setting_grants", return_value=(grants, ())
+            ):
+                result = self.api.discover(
+                    telemetry(),
+                    previous=previous,
+                    scope=parameters.RefreshScope(names=names),
+                ).reconcile(previous)
+            self.assertEqual(result.configuration[ids[root.name]].raw, 0)
+            uid = ids[dependent.name]
+            self.assertEqual(result.configuration[uid].raw, 1)
+            self.assertIsNotNone(result.command_binding(uid))
+            self.assertFalse(result.unresolved_control_reads(previous, names))
+            self.session.write_verified.assert_not_called()
+
     def test_named_refresh_preserves_sibling_in_same_object(self):
         setting = parameters_configuration.Setting
         first = setting("Test_A", 100, "A", "switch", True)
