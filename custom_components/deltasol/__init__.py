@@ -3857,7 +3857,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 result.static_deadline(
                     now,
                     getattr(
-                        self, "static_refresh_interval", STATIC_PROPERTY_REFRESH_INTERVAL
+                        self,
+                        "static_refresh_interval",
+                        STATIC_PROPERTY_REFRESH_INTERVAL,
                     ),
                 ),
             ),

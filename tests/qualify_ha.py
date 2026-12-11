@@ -10091,8 +10091,9 @@ async def keep_connected_lifecycle(
             assert new_owner.static_refresh_interval.total_seconds() == submitted.get(
                 "static_refresh_seconds", 60
             )
-            assert new_owner.structural_refresh_interval.total_seconds() == submitted.get(
-                "structural_refresh_seconds", 60
+            assert (
+                new_owner.structural_refresh_interval.total_seconds()
+                == submitted.get("structural_refresh_seconds", 60)
             )
             assert telemetry.http_packet_freshness_seconds == submitted.get(
                 "http_packet_freshness_seconds", 0
