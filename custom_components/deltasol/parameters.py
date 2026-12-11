@@ -2901,6 +2901,43 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
     return list(result.items())
 
 
+def warm_function_selector_order(selectors, catalog, hints, cached, profile):
+    """Prioritize exact installed-function evidence during bounded warm recovery.
+
+    Historical observations influence ordering only. The existing grant still
+    verifies layout, index and value; cached rows never become live by planning.
+    """
+    if not cached or not isinstance(catalog, Catalog):
+        return ()
+    identities = []
+    for fields in catalog.function_inventory_fields.values():
+        selector = fields.get("type")
+        kind = (
+            ordinal_options(selector).get(selector_observed_value(hints, selector))
+            if selector is not None
+            else None
+        )
+        if kind in (None, "Frei"):
+            continue
+        identities.extend(
+            definition.name
+            for role in ("type", "number", "activity")
+            if (definition := fields.get(role)) is not None
+        )
+    references = dict(reference_selector_layout((), catalog, hints, profile=profile))
+    if not identities and not references:
+        return ()
+    # Recover the actual installed roles before the theoretical free-slot
+    # inventory. Reuse the same catalogue expansion, including its exact
+    # predicate, actor and schedule dependencies.
+    layout = dict(selectors)
+    return tuple(
+        (name, layout[name])
+        for name in dict.fromkeys((*identities, *references))
+        if name in layout and (name in cached or name not in hints)
+    )
+
+
 def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile=None):
     """Retain old companions only as historical after a native identity change."""
     if not isinstance(catalog, Catalog):
@@ -5379,7 +5416,12 @@ class RelayParameters:
                         for name, index in selectors
                         if name not in selector_hints
                     ]
-                    if missing:
+                    warm_roles = warm_function_selector_order(
+                        selectors, exact_catalog, selector_hints, cached_selectors, profile
+                    )
+                    if warm_roles:
+                        batch = dict(warm_roles[:SELECTORS_PER_REFRESH])
+                    elif missing:
                         batch = dict(missing[:INITIAL_SELECTORS_PER_REFRESH])
                     elif cached_selectors:
                         # Revalidate historical selectors once before renewing live rows.
