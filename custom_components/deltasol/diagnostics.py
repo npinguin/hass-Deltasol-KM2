@@ -401,7 +401,8 @@ def controller_discovery_summary(runtime, target):
                 "observed_at": stamp.isoformat() if stamp else None,
                 "evidence": (
                     "historical"
-                    if historical or (input_catalog_status != "catalog_verified" and evidence)
+                    if historical
+                    or (input_catalog_status != "catalog_verified" and evidence)
                     else "catalog_verified"
                     if input_catalog_status == "catalog_verified"
                     else "catalog_unavailable"

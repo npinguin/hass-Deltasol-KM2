@@ -1941,9 +1941,8 @@ class RelayDiscovery:
                         ):
                             continue
                         observed_at = datetime.fromisoformat(stamp)
-                        if (
-                            observed_at.tzinfo is None
-                            or observed_at > datetime.now(UTC)
+                        if observed_at.tzinfo is None or observed_at > datetime.now(
+                            UTC
                         ):
                             continue
                         result[name] = (
@@ -1997,7 +1996,8 @@ class RelayDiscovery:
                 input_layout=input_layout,
                 input_roles=input_roles,
                 input_cursor=cursor(
-                    "input_cursor", sum(row[4] is not None for row in input_layout.values())
+                    "input_cursor",
+                    sum(row[4] is not None for row in input_layout.values()),
                 ),
                 input_catalog_digest=input_digest,
                 input_catalog_status=(

@@ -883,7 +883,9 @@ class ParameterTests(unittest.TestCase):
 
     def test_inventory_rotation_avoids_only_fresh_exact_scalar(self):
         profile = parameters.PROFILES[0]
-        identity = parameters.DeviceIdentity(0, profile.address, "controller", "gateway")
+        identity = parameters.DeviceIdentity(
+            0, profile.address, "controller", "gateway"
+        )
         setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
         cap = parameters_configuration.ConfigurationCapability(
             setting, identity, identity, profile.configuration_changeset, 1
@@ -1860,7 +1862,9 @@ class ParameterTests(unittest.TestCase):
         )
         name = "Sensor_Regler_S1_Type"
         stamp = datetime.now(UTC)
-        stored = json.loads(json.dumps(previous.inventory_checkpoint(reconciled_at=stamp)))
+        stored = json.loads(
+            json.dumps(previous.inventory_checkpoint(reconciled_at=stamp))
+        )
         restored = parameters.RelayDiscovery.restore_inventory(
             stored, profile, controller, profile.configuration_changeset, catalog
         )
