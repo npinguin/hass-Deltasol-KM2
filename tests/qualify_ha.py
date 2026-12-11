@@ -8668,7 +8668,11 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
     path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile("/reference/vbus_specification.vsf", path)
 
-    async def await_source(source, value, timeout):
+    async def await_source(
+        source, value, timeout, *, closed_after=None, connected_after=None
+    ):
+        # Native source selection and peer socket transitions are independent
+        # observations. Require both within the original scenario deadline.
         try:
             async with asyncio.timeout(timeout):
                 while True:
@@ -8678,6 +8682,14 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
                         and state.attributes.get("source") == source
                         and state.state not in ("unknown", "unavailable")
                         and float(state.state) == value
+                        and (
+                            closed_after is None
+                            or Peer.passive_loss_closures > closed_after
+                        )
+                        and (
+                            connected_after is None
+                            or Peer.passive_connections > connected_after
+                        )
                     ):
                         return state
                     await asyncio.sleep(0.1)
@@ -8695,6 +8707,9 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
                     if evidence
                     else None,
                     "peer_connections": Peer.passive_connections,
+                    "peer_loss_closures": Peer.passive_loss_closures,
+                    "closed_after": closed_after,
+                    "connected_after": connected_after,
                     "peer_http_polls": Peer.stream_http_polls,
                     "peer_passive_commands": Peer.passive_command_attempts,
                 },
@@ -8786,12 +8801,12 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
         connections = Peer.passive_connections
         closures = Peer.passive_loss_closures
         Peer.stream_temperature_raw = None
-        await await_source("http", 42, 12)
+        await await_source("http", 42, 12, closed_after=closures)
         assert Peer.passive_loss_closures > closures
         Peer.stream_temperature_raw = 496
         # The existing HTTP owner automatically reconnects the observer;
         # no native action, extra poller or test-only refresh is necessary.
-        await await_source("vbus_passive", 49.6, 25)
+        await await_source("vbus_passive", 49.6, 25, connected_after=connections)
         assert Peer.passive_connections > connections
         assert Peer.passive_command_attempts == 0
         assert registry.async_get(sensor).id == original.id
