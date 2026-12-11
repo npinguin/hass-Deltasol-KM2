@@ -3144,28 +3144,10 @@ def setting_batches(settings, controller_address, isolated_objects=()):
 
 
 def inventory_rotation(
-    profile,
-    contracts,
-    candidates,
-    previous,
-    scope,
-    hints,
-    new_names,
-    required_names=(),
+    profile, contracts, candidates, previous, scope, hints, new_names
 ):
     """Select one background batch, without I/O or advancing live state."""
     inactive = inactive_rotation_names(contracts, hints, previous.property_reasons)
-    # Do not repeat a fresh, exact scalar during the structural pass.
-    # Its independent due-read deadline and all explicit demand stay intact.
-    now = datetime.now(UTC)
-    variants = Counter(setting.name for setting in contracts)
-    fresh = {
-        cap.setting.name: cap.setting
-        for uid, cap in previous.configuration.items()
-        if (stamp := previous.observation_times.get(uid, previous.observed_at))
-        is not None
-        and timedelta(0) <= now - stamp < STATIC_PROPERTY_REFRESH_INTERVAL
-    }
     ordinary = []
     weekly = {}
     linked = weekly_rotation_slots(previous, profile.weekly_owners, hints)
@@ -3177,18 +3159,6 @@ def inventory_rotation(
             setting.name in candidates
             and setting.name not in inactive
             and setting.name not in scope.monitoring_disabled
-            and not (
-                scope.routine
-                and variants[setting.name] == 1
-                and fresh.get(setting.name) == setting
-                and setting.name not in required_names
-                and setting.name not in scope.names
-                and setting.name not in new_names
-                and setting.name not in previous.property_reasons
-                and setting.object_key(profile.address) not in previous.failed_objects
-                and setting.owner_relay is None
-                and not is_operating_control(setting)
-            )
         ):
             ordinary.append(setting)
     rotation = {}
@@ -5747,14 +5717,7 @@ class RelayParameters:
                 names.update(rotating - scope.monitoring_disabled)
             elif scope.rotate_inventory:
                 rotating, inventory_cursor = inventory_rotation(
-                    profile,
-                    contracts,
-                    candidates,
-                    previous,
-                    scope,
-                    hints,
-                    new_names,
-                    required_names=names | invalidated,
+                    profile, contracts, candidates, previous, scope, hints, new_names
                 )
                 names.update(rotating)
             selected_names = {

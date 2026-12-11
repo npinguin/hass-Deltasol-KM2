@@ -66,7 +66,11 @@
           "vbus_command_only_test": "Engineering: nur Befehle",
           "periodic_vbus_performance_test": "Regelmäßige Kommunikationskalibrierung",
           "scan_interval": "Minimales HTTP-Abfrageintervall (Sekunden)",
-          "vbus_maximum_load": "Maximale VBus-Kommunikationslast (%)"
+          "vbus_maximum_load": "Maximale VBus-Kommunikationslast (%)",
+          "vbus_operational_minimum_seconds": "Minimales betriebliches VBus-Intervall (Sekunden)",
+          "static_refresh_seconds": "Aktualisierung statischer Parameter (Sekunden)",
+          "structural_refresh_seconds": "Intervall der strukturellen Erkennung (Sekunden)",
+          "performance_recalibration_days": "Intervall der Kommunikationskalibrierung (Tage)"
         },
         "data_description": {
           "vbus_password": "Separat vom HTTP/Web-Passwort. In der Fernzugriff-Konfiguration des RESOL-Gateways einstellen.",
@@ -74,9 +78,13 @@
           "show_engineering": "Engineering nur für Administratoren im selben Dashboard.",
           "keep_connected": "TCP-Verbindung für Lesevorgänge wiederverwenden. Der Bus wird nach jedem Zugriff freigegeben. Die Leerlaufzeit wird automatisch ermittelt.",
           "vbus_command_only_test": "Nach der Initialisierung automatische VBus-Lesevorgänge, Discovery und Kalibrierung pausieren. Befehle prüfen weiterhin Identität, Rücklesen und Freigabe. Deaktivieren, um die normale Wiederherstellung fortzusetzen.",
-          "periodic_vbus_performance_test": "Alle sieben Tage begrenzte Nur-Lese-Kommunikationsmessungen nach der normalen Steuerung und Messung ausführen.",
+          "periodic_vbus_performance_test": "Begrenzte Nur-Lese-Kommunikationsmessungen im eingestellten Intervall nach der normalen Steuerung und Messung ausführen.",
           "scan_interval": "0 = Automatisch. Ein höheres Intervall begrenzt nur die normalen HTTP-Abfragen.",
-          "vbus_maximum_load": "0 = Automatisch. Zielwert für Hintergrundverkehr: 10, 20, 30 oder 50 %. Notwendige Steuerung und Wiederherstellung haben Vorrang; ein einzelner Zugriff kann den Zielwert überschreiten."
+          "vbus_maximum_load": "0 = Automatisch. Zielwert für Hintergrundverkehr: 10, 20, 30 oder 50 %. Notwendige Steuerung und Wiederherstellung haben Vorrang; ein einzelner Zugriff kann den Zielwert überschreiten.",
+          "vbus_operational_minimum_seconds": "0 = Automatisch. Sonst 5–3600 Sekunden. Ein langsameres gemessenes sicheres Intervall hat Vorrang; Steuerung und Wiederherstellung bleiben unabhängig.",
+          "static_refresh_seconds": "30–86400 Sekunden. Bekannte statische Parameter unabhängig von der strukturellen Erkennung aktualisieren.",
+          "structural_refresh_seconds": "60–86400 Sekunden. Struktur regelmäßig abgleichen. Unvollständige und manuelle Erkennung werden nicht verschoben.",
+          "performance_recalibration_days": "1–30 Tage. Gilt bei aktivierter regelmäßiger Kommunikationskalibrierung."
         }
       }
     }

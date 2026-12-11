@@ -938,6 +938,10 @@ def vbus_communication_summary(runtime):
             **(
                 {
                     "effective_background_gap_seconds": relay._background_read_gap(),
+                    "operational_minimum_seconds": getattr(relay, "operational_minimum_seconds", 0),
+                    "static_refresh_seconds": getattr(relay, "static_refresh_interval", None).total_seconds() if getattr(relay, "static_refresh_interval", None) is not None else None,
+                    "structural_refresh_seconds": getattr(relay, "structural_refresh_interval", None).total_seconds() if getattr(relay, "structural_refresh_interval", None) is not None else None,
+                    "performance_recalibration_days": runtime.performance_test.recurrence.days,
                     "operational_target_seconds": (
                         relay._operational_refresh_interval().total_seconds()
                     ),

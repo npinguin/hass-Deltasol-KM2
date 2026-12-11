@@ -66,7 +66,11 @@
           "vbus_command_only_test": "Engineering: alleen opdrachten",
           "periodic_vbus_performance_test": "Periodieke communicatieherkalibratie",
           "scan_interval": "Minimaal HTTP-pollinginterval (seconden)",
-          "vbus_maximum_load": "Maximale VBus-communicatiebelasting (%)"
+          "vbus_maximum_load": "Maximale VBus-communicatiebelasting (%)",
+          "vbus_operational_minimum_seconds": "Minimaal operationeel VBus-interval (seconden)",
+          "static_refresh_seconds": "Statische parameters vernieuwen (seconden)",
+          "structural_refresh_seconds": "Interval structurele Discovery (seconden)",
+          "performance_recalibration_days": "Interval communicatieherkalibratie (dagen)"
         },
         "data_description": {
           "vbus_password": "Niet hetzelfde als het HTTP/webwachtwoord. Stel het in bij Toegang op afstand op de RESOL-gateway.",
@@ -74,9 +78,13 @@
           "show_engineering": "Engineering voor beheerders binnen hetzelfde dashboard.",
           "keep_connected": "Hergebruik de TCP-verbinding voor reads. De bus wordt na iedere grant vrijgegeven. De idle timeout wordt automatisch bepaald.",
           "vbus_command_only_test": "Pauzeer na bootstrap automatische VBus-reads, Discovery en kalibratie. Commands behouden identiteitscontrole, readback en release. Schakel uit om normaal herstel te hervatten.",
-          "periodic_vbus_performance_test": "Voer elke zeven dagen begrensde alleen-lezen communicatiemetingen uit, na de normale bediening en metingen.",
+          "periodic_vbus_performance_test": "Voer begrensde alleen-lezen communicatiemetingen uit volgens het ingestelde interval, na de normale bediening en metingen.",
           "scan_interval": "0 = Automatisch. Stel alleen een hoger interval in om normale HTTP-polling te beperken.",
-          "vbus_maximum_load": "0 = Automatisch. Kies 10, 20, 30 of 50% als streefgrens voor achtergrondverkeer. Noodzakelijke bediening en herstel houden voorrang; een enkele grant kan de grens overschrijden."
+          "vbus_maximum_load": "0 = Automatisch. Kies 10, 20, 30 of 50% als streefgrens voor achtergrondverkeer. Noodzakelijke bediening en herstel houden voorrang; een enkele grant kan de grens overschrijden.",
+          "vbus_operational_minimum_seconds": "0 = Automatisch. Anders 5–3600 seconden. Een trager gemeten veilig interval heeft voorrang; bediening en herstel blijven onafhankelijk.",
+          "static_refresh_seconds": "30–86400 seconden. Vernieuw bekende statische parameters onafhankelijk van structurele Discovery.",
+          "structural_refresh_seconds": "60–86400 seconden. Reconcilieer de structuur periodiek. Onvoltooide en manuele Discovery worden niet uitgesteld.",
+          "performance_recalibration_days": "1–30 dagen. Geldt wanneer periodieke communicatieherkalibratie is ingeschakeld."
         }
       }
     }

@@ -66,7 +66,11 @@
           "vbus_command_only_test": "Engineering: solo comandi",
           "periodic_vbus_performance_test": "Ricalibrazione periodica della comunicazione",
           "scan_interval": "Intervallo HTTP minimo (secondi)",
-          "vbus_maximum_load": "Carico massimo di comunicazione VBus (%)"
+          "vbus_maximum_load": "Carico massimo di comunicazione VBus (%)",
+          "vbus_operational_minimum_seconds": "Intervallo VBus operativo minimo (secondi)",
+          "static_refresh_seconds": "Aggiornamento parametri statici (secondi)",
+          "structural_refresh_seconds": "Intervallo rilevamento strutturale (secondi)",
+          "performance_recalibration_days": "Intervallo ricalibrazione comunicazione (giorni)"
         },
         "data_description": {
           "vbus_password": "Separata dalla password HTTP/web. Impostarla nella configurazione di accesso remoto del gateway RESOL.",
@@ -74,9 +78,13 @@
           "show_engineering": "Strumenti tecnici riservati agli amministratori nello stesso dashboard.",
           "keep_connected": "Riutilizza la connessione TCP per le letture. Il bus viene rilasciato dopo ogni accesso. Il timeout di inattività è determinato automaticamente.",
           "vbus_command_only_test": "Dopo l’avvio iniziale, sospende letture automatiche VBus, rilevamento e calibrazione. I comandi mantengono verifica dell’identità, rilettura e rilascio. Disattivare per riprendere il ripristino normale.",
-          "periodic_vbus_performance_test": "Eseguire ogni sette giorni misurazioni di comunicazione limitate in sola lettura, dopo i normali controlli e misurazioni.",
+          "periodic_vbus_performance_test": "Eseguire misurazioni di comunicazione limitate in sola lettura all’intervallo configurato, dopo i normali controlli e misurazioni.",
           "scan_interval": "0 = Automatico. Impostare un intervallo maggiore solo per limitare le normali richieste HTTP.",
-          "vbus_maximum_load": "0 = Automatico. Obiettivo del 10, 20, 30 o 50% per il traffico ordinario. I comandi necessari e il ripristino mantengono la priorità; un singolo accesso può superare l’obiettivo."
+          "vbus_maximum_load": "0 = Automatico. Obiettivo del 10, 20, 30 o 50% per il traffico ordinario. I comandi necessari e il ripristino mantengono la priorità; un singolo accesso può superare l’obiettivo.",
+          "vbus_operational_minimum_seconds": "0 = Automatico. Altrimenti 5–3600 secondi. Un intervallo misurato sicuro più lento ha la precedenza; comandi e ripristino restano indipendenti.",
+          "static_refresh_seconds": "30–86400 secondi. Aggiornare i parametri statici noti indipendentemente dal rilevamento strutturale.",
+          "structural_refresh_seconds": "60–86400 secondi. Riconciliare la struttura periodicamente. Il rilevamento incompleto e manuale non viene rinviato.",
+          "performance_recalibration_days": "1–30 giorni. Si applica quando la ricalibrazione periodica è attiva."
         }
       }
     }

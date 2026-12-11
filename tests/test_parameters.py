@@ -881,43 +881,6 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(current.selector_coverage, previous.selector_coverage)
         self.assertEqual(current.configuration[uid].raw, 1)
 
-    def test_inventory_rotation_avoids_only_fresh_exact_scalar(self):
-        profile = parameters.PROFILES[0]
-        identity = parameters.DeviceIdentity(
-            0, profile.address, "controller", "gateway"
-        )
-        setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
-        cap = parameters_configuration.ConfigurationCapability(
-            setting, identity, identity, profile.configuration_changeset, 1
-        )
-        stamp = datetime.now(UTC)
-        snapshot = parameters.RelayDiscovery(
-            profile,
-            {},
-            {},
-            controller=identity,
-            changeset=profile.configuration_changeset,
-            configuration={cap.unique_id: cap},
-            observation_times={cap.unique_id: stamp},
-        )
-        scope = parameters.RefreshScope(rotate_inventory=True, routine=True)
-        rotation = parameters.inventory_rotation
-        args = (profile, (setting,), {setting.name})
-        self.assertEqual(rotation(*args, snapshot, scope, {}, set()), (set(), None))
-        overdue = replace(
-            snapshot,
-            observation_times={cap.unique_id: stamp - timedelta(seconds=61)},
-        )
-        for previous, required in ((overdue, set()), (snapshot, {setting.name})):
-            self.assertEqual(
-                rotation(*args, previous, scope, {}, set(), required_names=required),
-                ({setting.name}, None),
-            )
-        self.assertEqual(
-            rotation(*args, snapshot, replace(scope, routine=False), {}, set()),
-            ({setting.name}, None),
-        )
-
     def test_inactive_rotation_requires_exact_negative_selector_for_every_variant(self):
         setting = parameters_configuration.Setting
         dependency = parameters_configuration.Dependency
@@ -12875,6 +12838,17 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         }
         self.assertEqual(normalize(legacy), legacy)
         self.assertEqual(normalize({}), {})
+        for key, value, expected in (
+            ("vbus_operational_minimum_seconds", 0, 0),
+            ("vbus_operational_minimum_seconds", 2, 0),
+            ("vbus_operational_minimum_seconds", 30, 30),
+            ("static_refresh_seconds", 900, 900),
+            ("structural_refresh_seconds", 900, 900),
+            ("structural_refresh_seconds", 0, 60),
+            ("performance_recalibration_days", 30, 30),
+            ("performance_recalibration_days", True, 7),
+        ):
+            self.assertEqual(normalize({key: value}), {key: expected})
         explicit = {**legacy, "vbus_maximum_load": 20}
         self.assertEqual(normalize(explicit), explicit)
         self.assertEqual(
@@ -12967,6 +12941,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ("scan_interval", 90),
             ("enable_dashboard", True),
             ("future_option", True),
+            ("vbus_operational_minimum_seconds", 30),
+            ("static_refresh_seconds", 300),
+            ("structural_refresh_seconds", 900),
+            ("performance_recalibration_days", 14),
         ):
             with self.subTest(key=key):
                 entry.options = {key: value}

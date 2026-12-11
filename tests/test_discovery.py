@@ -2207,6 +2207,11 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         owner._operating_timing_cycles = [(8, 2), (12, 3)]
         self.assertEqual(interval(owner), timedelta(seconds=12))
         self.assertEqual(lead(owner), timedelta(seconds=3))
+        owner.operational_minimum_seconds = 30
+        self.assertEqual(interval(owner), timedelta(seconds=30))
+        owner.operational_minimum_seconds = 5
+        self.assertEqual(interval(owner), timedelta(seconds=12))
+        owner.operational_minimum_seconds = 0
         owner._operating_timing_cycles = [(3, 5), (3, 5)]
         self.assertEqual(lead(owner), timedelta(seconds=2))
 
@@ -6999,6 +7004,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         ns = {
             "_catalog_identity": lambda _: (controller, source),
             "capture_identity": lambda _: controller,
+            "datetime": datetime,
             "source_for": catalog.source_for,
             "_async_catalog": AsyncMock(return_value=vendor),
             "ConfigurationCapture": discovery.ConfigurationCapture,

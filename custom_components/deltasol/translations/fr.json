@@ -66,7 +66,11 @@
           "vbus_command_only_test": "Ingénierie : commandes uniquement",
           "periodic_vbus_performance_test": "Réétalonnage périodique de la communication",
           "scan_interval": "Intervalle HTTP minimal (secondes)",
-          "vbus_maximum_load": "Charge de communication VBus maximale (%)"
+          "vbus_maximum_load": "Charge de communication VBus maximale (%)",
+          "vbus_operational_minimum_seconds": "Intervalle VBus opérationnel minimal (secondes)",
+          "static_refresh_seconds": "Actualisation des paramètres statiques (secondes)",
+          "structural_refresh_seconds": "Intervalle de découverte structurelle (secondes)",
+          "performance_recalibration_days": "Intervalle de réétalonnage (jours)"
         },
         "data_description": {
           "vbus_password": "Distinct du mot de passe HTTP/web. Configurez-le dans les paramètres d'accès distant de la passerelle RESOL.",
@@ -74,9 +78,13 @@
           "show_engineering": "Outils techniques réservés aux administrateurs dans le même tableau de bord.",
           "keep_connected": "Réutiliser la connexion TCP pour les lectures. Le bus est libéré après chaque accès. Le délai d’inactivité est déterminé automatiquement.",
           "vbus_command_only_test": "Après le démarrage initial, suspend les lectures VBus automatiques, la découverte et le calibrage. Les commandes vérifient toujours l’identité, la relecture et la libération. Désactivez pour reprendre la récupération normale.",
-          "periodic_vbus_performance_test": "Exécuter tous les sept jours des mesures de communication limitées en lecture seule, après les commandes et mesures normales.",
+          "periodic_vbus_performance_test": "Exécuter des mesures de communication limitées en lecture seule à l’intervalle configuré, après les commandes et mesures normales.",
           "scan_interval": "0 = Automatique. Augmenter cet intervalle uniquement pour limiter les interrogations HTTP normales.",
-          "vbus_maximum_load": "0 = Automatique. Objectif de 10, 20, 30 ou 50 % pour le trafic ordinaire. Les commandes et la récupération nécessaires restent prioritaires ; un accès peut dépasser l’objectif."
+          "vbus_maximum_load": "0 = Automatique. Objectif de 10, 20, 30 ou 50 % pour le trafic ordinaire. Les commandes et la récupération nécessaires restent prioritaires ; un accès peut dépasser l’objectif.",
+          "vbus_operational_minimum_seconds": "0 = Automatique. Sinon 5–3600 secondes. Un intervalle mesuré sûr plus lent est prioritaire ; les commandes et la récupération restent indépendantes.",
+          "static_refresh_seconds": "30–86400 secondes. Actualiser les paramètres statiques connus indépendamment de la découverte structurelle.",
+          "structural_refresh_seconds": "60–86400 secondes. Réconcilier la structure périodiquement. Les découvertes incomplètes et manuelles ne sont pas reportées.",
+          "performance_recalibration_days": "1–30 jours. S’applique lorsque le réétalonnage périodique est activé."
         }
       }
     }
