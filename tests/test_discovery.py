@@ -795,7 +795,9 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(restored.last_result, timing.last_result)
         self.assertEqual(restored.latest["finished_at"], verified_at)
         self.assertEqual(restored.next_due(), timing.next_due())
-        changed = discovery.HttpTiming(minimum_interval=0, recurrence=timedelta(days=14))
+        changed = discovery.HttpTiming(
+            minimum_interval=0, recurrence=timedelta(days=14)
+        )
         changed.restore(timing.checkpoint(), "gateway")
         self.assertEqual(changed.next_due(), self.now + timedelta(days=14))
         self.assertEqual(changed.latest["finished_at"], verified_at)

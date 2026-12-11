@@ -61,14 +61,20 @@ from .configuration_entity import configuration_name
 from .const import (
     CONF_DASHBOARD,
     CONF_ENGINEERING,
+    CONF_HTTP_PACKET_FRESHNESS,
     CONF_KEEP_CONNECTED,
+    CONF_PERFORMANCE_DAYS,
+    CONF_STATIC_REFRESH,
+    CONF_STRUCTURAL_REFRESH,
     CONF_VBUS_COMMAND_ONLY,
     CONF_VBUS_MAX_LOAD,
+    CONF_VBUS_OPERATIONAL_MINIMUM,
     CONF_VBUS_PASSWORD,
     CONF_VBUS_PERFORMANCE,
     DEFAULT_HTTP_MINIMUM_INTERVAL,
     DOMAIN,
     communication_options,
+    timing_option,
 )
 from .diagnostics import (
     async_get_config_entry_diagnostics,
@@ -892,6 +898,11 @@ def installation_configuration(entry):
             CONF_SCAN_INTERVAL,
             entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL),
         ),
+        "http_packet_freshness": timing_option(options, CONF_HTTP_PACKET_FRESHNESS),
+        "vbus_operational_minimum": timing_option(options, CONF_VBUS_OPERATIONAL_MINIMUM),
+        "static_refresh": timing_option(options, CONF_STATIC_REFRESH),
+        "structural_refresh": timing_option(options, CONF_STRUCTURAL_REFRESH),
+        "performance_recalibration_days": timing_option(options, CONF_PERFORMANCE_DAYS),
         "vbus_maximum": options.get(CONF_VBUS_MAX_LOAD, 0),
         "performance_option": options.get(CONF_VBUS_PERFORMANCE, True),
     }

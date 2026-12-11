@@ -20,13 +20,15 @@ CONF_VBUS_OPERATIONAL_MINIMUM = "vbus_operational_minimum_seconds"
 CONF_STATIC_REFRESH = "static_refresh_seconds"
 CONF_STRUCTURAL_REFRESH = "structural_refresh_seconds"
 CONF_PERFORMANCE_DAYS = "performance_recalibration_days"
+CONF_HTTP_PACKET_FRESHNESS = "http_packet_freshness_seconds"
 
-# (default, minimum, maximum); operational zero means Automatic.
+# (default, minimum, maximum); zero defaults mean Automatic.
 TIMING_OPTIONS = {
     CONF_VBUS_OPERATIONAL_MINIMUM: (0, 5, 3600),
     CONF_STATIC_REFRESH: (60, 30, 86400),
     CONF_STRUCTURAL_REFRESH: (60, 60, 86400),
     CONF_PERFORMANCE_DAYS: (7, 1, 30),
+    CONF_HTTP_PACKET_FRESHNESS: (0, 10, 3600),
 }
 
 
@@ -37,6 +39,7 @@ def timing_option(options, key):
     if type(value) is int and (value == default or minimum <= value <= maximum):
         return value
     return default
+
 
 CONF_DASHBOARD = "enable_dashboard"
 CONF_ENGINEERING = "show_engineering"

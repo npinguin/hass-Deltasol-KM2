@@ -1976,6 +1976,23 @@ class TelemetryContinuityTests(unittest.TestCase):
             ),
             {"a"},
         )
+        # Explicit measurement age is independent of the verified action bound.
+        self.assertFalse(
+            stale({}, {"a": delayed}, UPDATE_TIME, maximum_age_seconds=60)
+        )
+        self.assertEqual(stale({}, {"a": delayed}, UPDATE_TIME), {"a"})
+        self.assertFalse(
+            stale(prior, {"a": first}, received, maximum_age_seconds=60)
+        )
+        self.assertEqual(
+            stale(
+                prior,
+                {"a": first},
+                UPDATE_TIME + timedelta(seconds=61),
+                maximum_age_seconds=60,
+            ),
+            {"a"},
+        )
         # Repeated packets still retain their original receipt and expire.
         self.assertEqual(
             stale(

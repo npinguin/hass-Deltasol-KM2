@@ -74,6 +74,7 @@ from .configuration import (
 from .const import (
     CONF_DASHBOARD,
     CONF_ENGINEERING,
+    CONF_HTTP_PACKET_FRESHNESS,
     CONF_KEEP_CONNECTED,
     CONF_PERFORMANCE_DAYS,
     CONF_STATIC_REFRESH,
@@ -1222,7 +1223,14 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
         if isinstance(stored, dict) and isinstance(stored.get("capture"), dict):
             runtime.rejected_capture = stored["capture"]
         runtime.checkpoint_error = "checkpoint_incompatible"
-        _LOGGER.warning("RESOL Discovery checkpoint unavailable or incompatible")
+        if runtime.checkpoint_rejection_reason in (
+            "changeset",
+            "catalogue_digest",
+            "controller_identity",
+        ):
+            _LOGGER.info("RESOL Discovery checkpoint requires reconciliation")
+        else:
+            _LOGGER.warning("RESOL Discovery checkpoint unavailable or incompatible")
         return False
 
 
@@ -2011,16 +2019,20 @@ def current_telemetry(previous, current, *, clock_candidates=None, rebased=None)
     return valid
 
 
-def stale_packet_keys(previous, current, received_at, *, verified_interval=0):
+def stale_packet_keys(
+    previous, current, received_at, *, verified_interval=0, maximum_age_seconds=0
+):
     """Detect cached gateway packets, not the age of physical measurements.
 
     The gateway snapshot and packet timestamps share one clock. A repeated
     packet may also be timed from its original local receipt. Do not compare
     the gateway clock directly with Home Assistant's wall clock.
     """
-    # A verified complete source-renewal window can exceed the provisional
-    # startup limit. A trial or user-configured interval alone cannot widen it.
-    maximum_age = timedelta(seconds=max(2 * MIN_SCAN_INTERVAL, verified_interval))
+    # An explicit measurement age is distinct from the polling preference.
+    # The action path independently uses the original verified source bound.
+    maximum_age = timedelta(
+        seconds=maximum_age_seconds or max(2 * MIN_SCAN_INTERVAL, verified_interval)
+    )
     stale = set()
     for key, endpoint in current.items():
         packet = getattr(endpoint, "packet_at", None)
@@ -2196,6 +2208,9 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         """Initialize coordinator."""
         self.hass = hass
         self.entry_id = config.entry_id
+        self.http_packet_freshness_seconds = timing_option(
+            config.options, CONF_HTTP_PACKET_FRESHNESS
+        )
         self.operational_minimum_seconds = timing_option(
             config.options, CONF_VBUS_OPERATIONAL_MINIMUM
         )
@@ -2467,8 +2482,8 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             self.update_interval = self._normal_http_interval
             self._normal_http_interval = None
 
-    def _stale_packet_keys(self, previous, current, received_at):
-        """Use the verified cadence of this exact HTTP source cohort."""
+    def http_freshness_limits(self, current):
+        """Resolve the configured measurement age and independent action bound."""
         context, count, _ = self.http_timing_evidence(current)
         profile = self.http_timing.latest
         verified_interval = (
@@ -2478,8 +2493,19 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             and profile["route_count"] == count
             else 0
         )
+        action_limit = max(2 * MIN_SCAN_INTERVAL, verified_interval)
+        configured = getattr(self, "http_packet_freshness_seconds", 0)
+        return configured or action_limit, action_limit
+
+    def _stale_packet_keys(self, previous, current, received_at, *, action=False):
+        measurement_limit, action_limit = self.http_freshness_limits(current)
         return stale_packet_keys(
-            previous, current, received_at, verified_interval=verified_interval
+            previous,
+            current,
+            received_at,
+            maximum_age_seconds=(
+                min(measurement_limit, action_limit) if action else measurement_limit
+            ),
         )
 
     @property
@@ -2489,7 +2515,7 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             return {}
         live = self.data or {}
         stale = self.stale_http_keys | self._stale_packet_keys(
-            self.telemetry_observations, live, datetime.now(UTC)
+            self.telemetry_observations, live, datetime.now(UTC), action=True
         )
         return {
             key: endpoint
@@ -5156,7 +5182,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         now,
                         operating_interval,
                         getattr(
-                            self, "static_refresh_interval", STATIC_PROPERTY_REFRESH_INTERVAL
+                            self,
+                            "static_refresh_interval",
+                            STATIC_PROPERTY_REFRESH_INTERVAL,
                         ),
                         lead=lead,
                         excluded_names=disabled,

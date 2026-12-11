@@ -740,6 +740,10 @@ def http_communication_summary(telemetry):
     normal = (
         telemetry._normal_http_interval or telemetry.update_interval
     ).total_seconds()
+    freshness = getattr(telemetry, "http_freshness_limits", None)
+    measurement_limit, action_limit = (
+        freshness(telemetry.data or {}) if freshness else (None, None)
+    )
     # Do not infer the physical packet period from sampled timestamp advances.
     # The independent commissioning policy requires repeated real windows;
     # normal diagnostics only corroborate the currently effective cadence.
@@ -787,6 +791,13 @@ def http_communication_summary(telemetry):
         "relevant_field_count": len(relevant) if telemetry.last_update_success else 0,
         "cached_relevant_field_count": len(relevant & telemetry.stale_http_keys),
         "maximum_reported_packet_age_seconds": max(ages, default=None),
+        "configured_packet_age_seconds": getattr(
+            telemetry, "http_packet_freshness_seconds", 0
+        ),
+        "effective_packet_age_seconds": measurement_limit,
+        "action_packet_age_seconds": (
+            min(measurement_limit, action_limit) if action_limit is not None else None
+        ),
         "recommended_poll_interval_seconds": normal if supported else None,
         "timing_status": telemetry.http_timing.status,
         "last_recalibration_at": (
@@ -948,7 +959,8 @@ def vbus_communication_summary(runtime):
                     ),
                     "structural_refresh_seconds": (
                         relay.structural_refresh_interval.total_seconds()
-                        if getattr(relay, "structural_refresh_interval", None) is not None
+                        if getattr(relay, "structural_refresh_interval", None)
+                        is not None
                         else None
                     ),
                     "performance_recalibration_days": getattr(

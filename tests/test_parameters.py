@@ -12815,7 +12815,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "communication_options": importlib.import_module(
                 f"{PACKAGE}.const"
             ).communication_options,
-            "TIMING_OPTIONS": importlib.import_module(f"{PACKAGE}.const").TIMING_OPTIONS,
+            "TIMING_OPTIONS": importlib.import_module(
+                f"{PACKAGE}.const"
+            ).TIMING_OPTIONS,
             "datetime": datetime,
             "UTC": UTC,
             "CONF_DASHBOARD": "enable_dashboard",
@@ -12848,6 +12850,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ("structural_refresh_seconds", 0, 60),
             ("performance_recalibration_days", 30, 30),
             ("performance_recalibration_days", True, 7),
+            ("http_packet_freshness_seconds", 0, 0),
+            ("http_packet_freshness_seconds", 60, 60),
+            ("http_packet_freshness_seconds", 3601, 0),
         ):
             self.assertEqual(normalize({key: value}), {key: expected})
         explicit = {**legacy, "vbus_maximum_load": 20}
@@ -12949,6 +12954,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ("static_refresh_seconds", 300),
             ("structural_refresh_seconds", 900),
             ("performance_recalibration_days", 14),
+            ("http_packet_freshness_seconds", 60),
         ):
             with self.subTest(key=key):
                 entry.options = {key: value}
