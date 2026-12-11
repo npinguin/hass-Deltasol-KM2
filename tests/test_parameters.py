@@ -8557,9 +8557,7 @@ class ParameterTests(unittest.TestCase):
             "B",
             "switch",
             True,
-            dependencies=(
-                parameters_configuration.Dependency(root.name, 100, (1,)),
-            ),
+            dependencies=(parameters_configuration.Dependency(root.name, 100, (1,)),),
         )
         sibling = setting("Test_C", 300, "C", "switch", True)
         profile = replace(parameters.PROFILES[0], settings=(root, dependent, sibling))
@@ -8574,7 +8572,9 @@ class ParameterTests(unittest.TestCase):
             changed = self.api.discover(
                 telemetry(),
                 previous=initial,
-                scope=parameters.RefreshScope(names=frozenset({root.name}), routine=True),
+                scope=parameters.RefreshScope(
+                    names=frozenset({root.name}), routine=True
+                ),
             ).reconcile(initial)
             self.assertEqual(changed.configuration[ids[root.name]].raw, 0)
             uid = ids[dependent.name]
