@@ -837,8 +837,12 @@ def bx_plus_reference_conditions(slot, type_value, name):
     suffix = name.removeprefix(slot + "_")
     if suffix == "Aktiviert_SensorSchalter_Nr":
         return (Dependency(slot + "_Aktiviert_Modus", 6566 + offset, (2,)),)
+    if type_value == 1 and suffix == "Bezugsrelais1_Nr":
+        return ()
     if type_value == 9:
         prefix = slot + "_Funktionsblock_"
+        if re.fullmatch(r"Funktionsblock_Bezugsrelais[1-5]_Nr", suffix):
+            return (Dependency(prefix + "OBezugsrelais", 6735 + offset, (1,)),)
         flags = {
             "Sensor1_Nr": ("OThermostat1", 6705),
             "Sensor2_Nr": ("OThermostat2", 6706),

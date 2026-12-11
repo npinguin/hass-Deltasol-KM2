@@ -8313,6 +8313,34 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 assert reference["source_port"] == "input/S1", reference
                 assert reference["resolution"] == "native_reference_only", reference
                 assert reference["source_object"] is None, reference
+                # Independently observed installed roles must also survive
+                # the archive/restoration path, not just the solar collector.
+                for slot, sensors in (
+                    ("Anlage_Wf2", (1, 2)),
+                    ("Anlage_Wf5", (1, 2, 3, 4)),
+                ):
+                    for number in sensors:
+                        name = f"{slot}_Sensor{number}_Nr"
+                        matches = [
+                            row
+                            for row in native["relationships"][slot]
+                            if row["parameter"] == name
+                        ]
+                        assert len(matches) == 1, (slot, name, matches)
+                        row = matches[0]
+                        assert row["number"] == number, row
+                        assert row["reference_quality"] == "read", row
+                        assert row["source_slot"] == f"controller/S{number}", row
+                        assert row["resolution"] == "native_reference_only", row
+                parallel = [
+                    row
+                    for row in native["relationships"]["Anlage_Wf9"]
+                    if row["parameter"] == "Anlage_Wf9_Bezugsrelais1_Nr"
+                ]
+                assert len(parallel) == 1, parallel
+                assert parallel[0]["number"] == 257, parallel
+                assert parallel[0]["source_slot"] == "controller/R1", parallel
+                assert parallel[0]["resolution"] == "native_reference_only", parallel
                 # Native diagnostics identify the exact port without leaking
                 # registry targets. Only the permission-filtered app links it.
                 if dashboard.enabled(entry) and entry.options.get("show_engineering"):

@@ -1299,6 +1299,7 @@ class RelayDiscovery:
         if (
             not self.profile
             or not self.profile.native_reference_conditions
+            or not isinstance(catalog, Catalog)
             or not isinstance(slot, str)
         ):
             return None
@@ -1362,6 +1363,11 @@ class RelayDiscovery:
                     result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "function_reference":
                     if self.native_function_targets(catalog, name, number):
+                        result.setdefault(slot, set()).add((kind, name, number))
+                elif kind == "output_reference":
+                    if self.native_output_reference_verified(
+                        catalog, slot, function, name, number
+                    ):
                         result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "actor_reference":
                     for output_kind, output in self.native_actor_outputs(
@@ -1445,11 +1451,63 @@ class RelayDiscovery:
                 | verified.get(slot, set())
                 | by_slot.get(function.get("native_alias"), set())
             )
+            # The existing live property binding is not evidence that a
+            # separately and positively disproved function role remains active.
+            admitted = {
+                row
+                for row in admitted
+                if self.native_sensor_role_applicability(
+                    catalog, slot, function, row[1]
+                )
+                is not False
+            }
             if admitted:
                 result[slot] = admitted
         return result, stored
 
-    def native_actor_outputs(self, catalog, name, number):
+    def native_output_reference_verified(self, catalog, slot, function, name, number):
+        """Read-only reference proof using the existing exact actor contract."""
+        if (
+            ActorReferences.decode_reference(number) is None
+            or self.native_sensor_role_applicability(catalog, slot, function, name)
+            is not True
+        ):
+            return False
+        contracts = {
+            reference
+            for setting in self.profile.dependent_settings(self.changeset, name)
+            if setting.native_slot
+            and setting.native_slot[0] == slot
+            and setting.installed_by.matches(
+                {slot + "_Type": function.get("type_value")}
+            )
+            for reference in setting.actor_references()
+            if name in dict(reference.references)
+        }
+        if len(contracts) != 1:
+            return False
+        reference = next(iter(contracts))
+        definition = catalog.by_name.get(name)
+        actor = catalog.by_name.get(reference.name)
+        if (
+            definition is None
+            or definition.index != dict(reference.references)[name]
+            or actor is None
+            or actor.index != reference.index
+            or name in self.cached_selectors
+            or selector_observed_value(self.selector_hints, definition) != number
+        ):
+            return False
+        return bool(
+            self.native_actor_outputs(
+                catalog,
+                reference.name,
+                selector_observed_value(self.selector_hints, actor),
+                references=reference.references,
+            )
+        )
+
+    def native_actor_outputs(self, catalog, name, number, *, references=()):
         """Resolve canonical output numbers using the same native role contract."""
         if (
             not self.profile
@@ -1466,7 +1524,7 @@ class RelayDiscovery:
             or definition.index in catalog.sensitive_indices
         ):
             return ()
-        reference = ActorReferences(name, definition.index, ())
+        reference = ActorReferences(name, definition.index, references)
         layout = {**reference.expected, **reference.actor_layout(number)}
         values = {}
         for key, index in layout.items():
@@ -1484,7 +1542,13 @@ class RelayDiscovery:
             return ()
         registry = self.profile.native_output_registry()
         outputs = reference.owner_outputs(values)
-        for output in outputs:
+        targets = set(outputs)
+        targets.update(
+            output
+            for field, _ in references
+            if (output := reference.decode_reference(values.get(field))) is not None
+        )
+        for output in sorted(targets):
             layout = reference.output_layout(output)
             role_name, index = next(iter(layout.items()))
             matches = [
@@ -2897,7 +2961,7 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
         ).items():
             result.setdefault(name, definition.index)
             if (
-                kind == "sensor_reference"
+                kind in ("sensor_reference", "output_reference")
                 and profile
                 and profile.native_reference_conditions
             ):

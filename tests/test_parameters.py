@@ -14674,6 +14674,97 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         cached = replace(snapshot, cached_selectors=frozenset({"Anlage_Wf9_Nr"}))
         self.assertEqual(cached.native_function_targets(vendor, mask.name, 5), ())
 
+    def test_reference_relay_is_independent_of_editable_setting(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Anlage_Wf1"
+        name = root + "_Bezugsrelais1_Nr"
+        words = {
+            root + "_Relais1_Nr": (6592, 2),
+            root + "_Relais1_Funktion": (6593, 275),
+            "Aktor2_Funktion": (2665, 275),
+            "Aktor2_RelaisNr": (2666, 2),
+            "Aktor2_AusgangNr": (2667, 0),
+            name: (6616, 257),
+        }
+        definitions = tuple(
+            catalog.Definition(
+                field,
+                index,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            )
+            for field, (index, _) in words.items()
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        hints = {
+            field: parameters.ParameterObservation(index, raw, "read")
+            for field, (index, raw) in words.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=config.DeviceIdentity(0, 0x7112, "Controller", "gateway"),
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            output_roles={
+                "controller/R1": (
+                    parameters.ParameterObservation(1971, 2, "read"),
+                    None,
+                ),
+                "controller/R2": (
+                    parameters.ParameterObservation(1985, 275, "read"),
+                    None,
+                ),
+            },
+        )
+        functions = {root: {"status": "configured", "type_value": 1}}
+        relation = ("output_reference", name, 257)
+        stored = {root: {relation}}
+        self.assertEqual(snapshot.configuration, {})
+        self.assertEqual(
+            snapshot.native_verified_references(vendor, functions, stored),
+            {root: {relation}},
+        )
+        for invalid in (
+            replace(snapshot, cached_selectors=frozenset({name})),
+            replace(snapshot, cached_selectors=frozenset({"Aktor2_Funktion"})),
+            replace(
+                snapshot, cached_hardware=frozenset({("output", "controller/R1")})
+            ),
+            replace(
+                snapshot,
+                output_roles={
+                    **snapshot.output_roles,
+                    "controller/R1": (
+                        parameters.ParameterObservation(1971, 0, "read"),
+                        None,
+                    ),
+                },
+            ),
+            replace(
+                snapshot,
+                selector_hints={
+                    **hints,
+                    name: parameters.ParameterObservation(6616, 258, "read"),
+                },
+            ),
+        ):
+            self.assertEqual(
+                invalid.native_verified_references(vendor, functions, stored), {}
+            )
+        self.assertEqual(
+            snapshot.native_verified_references(
+                vendor, {root: {"status": "configured", "type_value": 6}}, stored
+            ),
+            {},
+        )
+
     def test_actor_registry_resolution_requires_exact_current_role(self):
         from dataclasses import replace
 
