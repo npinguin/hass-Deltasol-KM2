@@ -6191,7 +6191,14 @@ class RelayParameters:
         pending_names = {setting.name for batch, _ in grants for setting in batch}
         dependency_previous = previous if same_layout else None
         prior_live = dependency_previous if progressive else None
-        known_before = previous.known_settings if same_layout else {}
+        external_due = same_layout and scoped and scope.routine
+        known_before = (
+            previous.known_settings
+            if external_due
+            else prior_live.configuration
+            if prior_live is not None
+            else {}
+        )
         invalidated = set()
         invalidated_bindings = set()
         attempted = set()
@@ -6347,7 +6354,7 @@ class RelayParameters:
                     )
                 )
             else:
-                if dependency_previous is not None:
+                if known_before:
                     dependents = invalidate(
                         {
                             cap.setting.name
@@ -6355,22 +6362,24 @@ class RelayParameters:
                             if uid in known_before and known_before[uid].raw != cap.raw
                         }
                     )
-                    # An external edit can arrive through an ordinary due
-                    # read, outside the structural selector turn. Withdraw
-                    # only affected known contracts until freshly verified.
-                    # Siblings and the verified batch retain their evidence.
-                    for uid, cap in known_before.items():
-                        name = cap.setting.name
-                        if name not in dependents or uid in observed:
-                            continue
-                        configuration.pop(uid, None)
-                        times.pop(uid, None)
-                        invalidated_bindings.add(uid)
-                        if reasons.get(name) not in (
-                            "monitoring_disabled",
-                            "layout_mismatch",
-                        ):
-                            reasons.pop(name, None)
+                    # Only ordinary due reads introduce this new withdrawal.
+                    # Explicit action reconciliation already invalidated its
+                    # affected cohort before reading it. A recovered historical
+                    # value is not a second external edit; do not discard
+                    # dependencies independently verified by earlier grants.
+                    if external_due:
+                        for uid, cap in known_before.items():
+                            name = cap.setting.name
+                            if name not in dependents or uid in observed:
+                                continue
+                            configuration.pop(uid, None)
+                            times.pop(uid, None)
+                            invalidated_bindings.add(uid)
+                            if reasons.get(name) not in (
+                                "monitoring_disabled",
+                                "layout_mismatch",
+                            ):
+                                reasons.pop(name, None)
                 configuration.update(observed)
                 reasons.update(quality)
                 times.update(dict.fromkeys(observed, stamp))
