@@ -10083,27 +10083,33 @@ async def keep_connected_lifecycle(
                 ("http_packet_freshness_seconds", 0),
             ):
                 assert entry.options.get(key, expected) == submitted.get(key, expected)
-            telemetry = entry.runtime_data.coordinator
-            new_owner = vbus_owner(entry.runtime_data)
-            assert new_owner.operational_minimum_seconds == submitted.get(
-                "vbus_operational_minimum_seconds", 0
-            )
-            assert new_owner.static_refresh_interval.total_seconds() == submitted.get(
-                "static_refresh_seconds", 60
-            )
-            assert (
-                new_owner.structural_refresh_interval.total_seconds()
-                == submitted.get("structural_refresh_seconds", 60)
-            )
-            assert telemetry.http_packet_freshness_seconds == submitted.get(
-                "http_packet_freshness_seconds", 0
-            )
-            assert telemetry.http_timing.recurrence.days == submitted.get(
-                "performance_recalibration_days", 7
-            )
-            assert entry.runtime_data.performance_test.recurrence.days == submitted.get(
-                "performance_recalibration_days", 7
-            )
+            # Comparative execution must also run against the exact released
+            # predecessor, which does not implement these new preferences.
+            # Candidate native lifecycle still requires every applied value.
+            if not comparison_only:
+                telemetry = entry.runtime_data.coordinator
+                new_owner = vbus_owner(entry.runtime_data)
+                assert new_owner.operational_minimum_seconds == submitted.get(
+                    "vbus_operational_minimum_seconds", 0
+                )
+                assert (
+                    new_owner.static_refresh_interval.total_seconds()
+                    == submitted.get("static_refresh_seconds", 60)
+                )
+                assert (
+                    new_owner.structural_refresh_interval.total_seconds()
+                    == submitted.get("structural_refresh_seconds", 60)
+                )
+                assert telemetry.http_packet_freshness_seconds == submitted.get(
+                    "http_packet_freshness_seconds", 0
+                )
+                assert telemetry.http_timing.recurrence.days == submitted.get(
+                    "performance_recalibration_days", 7
+                )
+                assert (
+                    entry.runtime_data.performance_test.recurrence.days
+                    == submitted.get("performance_recalibration_days", 7)
+                )
             assert entry.runtime_data.capture.status == "complete"
             restored = entry.runtime_data.capture
             assert (restored.started_at, restored.offset) == capture_marker
