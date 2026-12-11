@@ -2915,41 +2915,42 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
     return list(result.items())
 
 
-def warm_function_selector_order(selectors, catalog, hints, cached, profile):
-    """Prioritize exact installed-function evidence during bounded warm recovery.
+def pending_selector_batch(selectors, catalog, hints, cached, profile):
+    """Recover installed role evidence without slowing initial discovery.
 
-    Historical observations influence ordering only. The existing grant still
-    verifies layout, index and value; cached rows never become live by planning.
+    Historical observations only order exact reads. Preserve the initial
+    discovery budget and guaranteed progress before cached revalidation.
     """
-    if not cached or not isinstance(catalog, Catalog):
-        return ()
-    identities = []
-    for fields in catalog.function_inventory_fields.values():
-        selector = fields.get("type")
-        kind = (
-            ordinal_options(selector).get(selector_observed_value(hints, selector))
-            if selector is not None
-            else None
+    missing = {name: index for name, index in selectors if name not in hints}
+    eligible = missing or {
+        name: index for name, index in selectors if name in cached
+    }
+    limit = INITIAL_SELECTORS_PER_REFRESH if missing else SELECTORS_PER_REFRESH
+    preferred = {}
+    if cached and isinstance(catalog, Catalog):
+        identities = []
+        for fields in catalog.function_inventory_fields.values():
+            selector = fields.get("type")
+            kind = (
+                ordinal_options(selector).get(selector_observed_value(hints, selector))
+                if selector is not None
+                else None
+            )
+            if kind in (None, "Frei"):
+                continue
+            identities.extend(
+                definition.name
+                for role in ("type", "number", "activity")
+                if (definition := fields.get(role)) is not None
+            )
+        references = reference_selector_layout((), catalog, hints, profile=profile)
+        preferred.update(
+            (name, eligible[name])
+            for name in (*identities, *(name for name, _ in references))
+            if name in eligible
         )
-        if kind in (None, "Frei"):
-            continue
-        identities.extend(
-            definition.name
-            for role in ("type", "number", "activity")
-            if (definition := fields.get(role)) is not None
-        )
-    references = dict(reference_selector_layout((), catalog, hints, profile=profile))
-    if not identities and not references:
-        return ()
-    # Recover the actual installed roles before the theoretical free-slot
-    # inventory. Reuse the same catalogue expansion, including its exact
-    # predicate, actor and schedule dependencies.
-    layout = dict(selectors)
-    return tuple(
-        (name, layout[name])
-        for name in dict.fromkeys((*identities, *references))
-        if name in layout and (name in cached or name not in hints)
-    )
+    preferred.update(eligible)
+    return dict(list(preferred.items())[:limit])
 
 
 def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile=None):
@@ -5425,30 +5426,14 @@ class RelayParameters:
                     base_selectors, exact_catalog, selector_hints, profile=profile
                 )
                 if selectors:
-                    missing = [
-                        (name, index)
-                        for name, index in selectors
-                        if name not in selector_hints
-                    ]
-                    warm_roles = warm_function_selector_order(
+                    batch = pending_selector_batch(
                         selectors,
                         exact_catalog,
                         selector_hints,
                         cached_selectors,
                         profile,
                     )
-                    if warm_roles:
-                        batch = dict(warm_roles[:SELECTORS_PER_REFRESH])
-                    elif missing:
-                        batch = dict(missing[:INITIAL_SELECTORS_PER_REFRESH])
-                    elif cached_selectors:
-                        # Revalidate historical selectors once before renewing live rows.
-                        batch = dict(
-                            [row for row in selectors if row[0] in cached_selectors][
-                                :SELECTORS_PER_REFRESH
-                            ]
-                        )
-                    else:
+                    if not batch:
                         cursor %= len(selectors)
                         count = min(SELECTORS_PER_REFRESH, len(selectors))
                         batch = dict(

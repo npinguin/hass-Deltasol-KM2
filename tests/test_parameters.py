@@ -14340,27 +14340,44 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         }
         layout = [(d.name, d.index) for d in definitions]
         cached = frozenset(hints)
-        ordered = parameters.warm_function_selector_order(
+        ordered = parameters.pending_selector_batch(
             layout, vendor, hints, cached, profile
         )
-        self.assertEqual(ordered, tuple(layout[1:]))
+        self.assertEqual(list(ordered.items()), [*layout[1:], layout[0]])
         self.assertEqual(
-            parameters.warm_function_selector_order(
-                layout, vendor, hints, cached - {definitions[1].name}, profile
+            list(
+                parameters.pending_selector_batch(
+                    layout, vendor, hints, cached - {definitions[1].name}, profile
+                ).items()
             ),
-            (layout[2],),
+            [layout[2], layout[0]],
         )
         self.assertEqual(
-            parameters.warm_function_selector_order(
+            parameters.pending_selector_batch(
                 layout, vendor, hints, frozenset(), profile
             ),
-            (),
+            {},
+        )
+        # A partial archive contains both historical and unattempted
+        # selectors. Do not spend the initial 16-read grant on cached roles.
+        extra = [(f"Pending{i}", 20000 + i) for i in range(20)]
+        partial_hints = {
+            name: value for name, value in hints.items() if name != root + "_Sensor1_Nr"
+        }
+        batch = parameters.pending_selector_batch(
+            [*extra, *layout], vendor, partial_hints, frozenset(partial_hints), profile
         )
         self.assertEqual(
-            parameters.warm_function_selector_order(
+            list(batch.items()),
+            [layout[2], *extra[: parameters.INITIAL_SELECTORS_PER_REFRESH - 1]],
+        )
+        self.assertEqual(len(batch), parameters.INITIAL_SELECTORS_PER_REFRESH)
+        self.assertFalse(batch.keys() & partial_hints.keys())
+        self.assertEqual(
+            parameters.pending_selector_batch(
                 layout, vendor, hints, frozenset({definitions[0].name}), profile
             ),
-            (),
+            dict(layout[:1]),
         )
 
     def test_reference_rotation_excludes_only_proven_other_types(self):
