@@ -1679,8 +1679,8 @@ class ResolDashboard extends HTMLElement {
     // Only a known functional role or admitted relation belongs in operation.
     // Positive conflicts remain visible; absence of evidence is not inactivity.
     const relations=allRelations.filter(rel=>{
-      if(rel.resolution==="linked"||rel.resolution==="ambiguous")return true;
       if(rel.function_applicable===false||rel.function_technical_only)return false;
+      if(rel.resolution==="linked"||rel.resolution==="ambiguous")return true;
       if(["actor_reference","output_reference","function_reference","weekly_reference"].includes(rel.kind)&&!rel.function_role)return false;
       return true;
     });

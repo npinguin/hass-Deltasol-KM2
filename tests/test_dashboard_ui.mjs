@@ -1608,6 +1608,25 @@ test("operational RPT view keeps inactive and raw candidates in technical assign
   assert.ok(html.includes("Target sensor"));
   assert.ok(html.includes("Native actor ID"));
   assert.ok(html.includes("Sensor 4"));
+  // A stored or otherwise admitted assignment must not override a positive
+  // profile decision that the role is inactive or purely technical.
+  const source={id:"em1",name:"EM1",category:"physical",capabilities:[{entity_id:"sensor.inactive_input",name:"Inactive source",kind:"sensor",depth:"status",section:"overview"}]};
+  p.current().objects.push(source);
+  p._hass.states["sensor.inactive_input"]={state:"51.8",attributes:{unit_of_measurement:"°C"}};
+  const link={resolution:"linked",source_object:source.id,source_entity:"sensor.inactive_input",number:22};
+  Object.assign(asset.relations[1],link);
+  Object.assign(asset.relations[3],link);
+  const linkedHtml=p.objectDetail(asset),linkedOperational=linkedHtml.split('Native assignments')[0];
+  assert.ok(!linkedOperational.includes("Target sensor"));
+  assert.ok(!linkedOperational.includes("Sensor 4"));
+  assert.ok(!linkedOperational.includes("51.8"));
+  assert.ok(linkedHtml.includes("Target sensor"));
+  assert.ok(linkedHtml.includes("Sensor 4"));
+  asset.relations[0].resolution="ambiguous";
+  asset.relations[1].resolution="ambiguous";
+  const conflictHtml=p.objectDetail(asset).split('Native assignments')[0];
+  assert.ok(conflictHtml.includes("Heat source"));
+  assert.ok(!conflictHtml.includes("Target sensor"));
 });
 
 test("linked actuator shows exact readback even without a relay mode entity",()=>{
