@@ -1430,6 +1430,7 @@ class ParameterTests(unittest.TestCase):
             },
         )
         self.assertEqual(snapshot.operational_deadline(now, interval), 2)
+        self.assertEqual(snapshot.static_deadline(now, timedelta(minutes=1)), 0)
         self.assertEqual(
             snapshot.operational_deadline(now + timedelta(seconds=3), interval), 0
         )
@@ -1445,6 +1446,10 @@ class ParameterTests(unittest.TestCase):
         # The two-grant lead coalesces staggered operational observations.
         # It does not advance the deadline of a recent static setting.
         snapshot.observation_times["Display"] = now - timedelta(seconds=3)
+        self.assertEqual(snapshot.static_deadline(now, timedelta(minutes=1)), 57)
+        snapshot.property_reasons["Display"] = "monitoring_disabled"
+        self.assertEqual(snapshot.static_deadline(now, timedelta(minutes=1)), 60)
+        snapshot.property_reasons.clear()
         combined = snapshot.due_scope(
             now, interval, timedelta(minutes=1), lead=timedelta(seconds=3.5)
         )
@@ -11926,6 +11931,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _commissioning=False,
                     _inventory_revision=0,
                     _last_full_attempt=99,
+                    _last_reconciled_at=None,
                     _pending_names=set(),
                     _pending_weekly_owners=set(),
                     _pending_relay_recovery=set(),
@@ -12340,6 +12346,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIs(await refresh(owner), snapshot)
                         self.assertEqual(order, ["control", "hardware"])
                         self.assertEqual(owner._last_full_attempt, 99)
+                        self.assertIsNotNone(owner._last_reconciled_at)
                         self.assertFalse(snapshot.hardware_pending)
                     finally:
                         snapshot.hardware_pending = False

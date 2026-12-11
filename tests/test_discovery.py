@@ -2131,6 +2131,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             inventory_pending=None,
             hardware_pending=False,
             operational_deadline=MagicMock(return_value=30),
+            static_deadline=MagicMock(return_value=60),
         )
         interval = namespace["_next_refresh_interval"]
         for seconds in (1, 5, 60, 120):
@@ -2140,7 +2141,13 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(interval(owner, result), timedelta(seconds=30))
         owner.static_refresh_interval = timedelta(seconds=30)
         result.operational_deadline.return_value = 120
+        result.static_deadline.return_value = 30
         self.assertEqual(interval(owner, result), timedelta(seconds=30))
+        result.static_deadline.return_value = 7
+        self.assertEqual(interval(owner, result), timedelta(seconds=7))
+        result.static_deadline.return_value = 0
+        self.assertEqual(interval(owner, result), timedelta(seconds=5))
+        result.static_deadline.return_value = 30
         result.operational_deadline.return_value = 30
         owner.structural_refresh_interval = timedelta(seconds=60)
         result.inventory_cursor = "remaining"

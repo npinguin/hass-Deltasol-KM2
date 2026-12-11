@@ -10046,6 +10046,16 @@ async def keep_connected_lifecycle(
         ):
             visible = result["data_schema"].schema
             submitted = {key: value for key, value in options.items() if key in visible}
+            # Exercise the actual non-default Options Flow on the same
+            # installation; the following mode change restores the originals.
+            if exercise_overlap and enabled and not comparison_only:
+                submitted.update(
+                    vbus_operational_minimum_seconds=30,
+                    static_refresh_seconds=300,
+                    structural_refresh_seconds=900,
+                    performance_recalibration_days=14,
+                    http_packet_freshness_seconds=60,
+                )
             from homeassistant.helpers.selector import SelectSelector
 
             load = options.get("vbus_maximum_load", 0)
@@ -10072,7 +10082,27 @@ async def keep_connected_lifecycle(
                 ("performance_recalibration_days", 7),
                 ("http_packet_freshness_seconds", 0),
             ):
-                assert entry.options.get(key, expected) == options.get(key, expected)
+                assert entry.options.get(key, expected) == submitted.get(key, expected)
+            telemetry = entry.runtime_data.coordinator
+            new_owner = vbus_owner(entry.runtime_data)
+            assert new_owner.operational_minimum_seconds == submitted.get(
+                "vbus_operational_minimum_seconds", 0
+            )
+            assert new_owner.static_refresh_interval.total_seconds() == submitted.get(
+                "static_refresh_seconds", 60
+            )
+            assert new_owner.structural_refresh_interval.total_seconds() == submitted.get(
+                "structural_refresh_seconds", 60
+            )
+            assert telemetry.http_packet_freshness_seconds == submitted.get(
+                "http_packet_freshness_seconds", 0
+            )
+            assert telemetry.http_timing.recurrence.days == submitted.get(
+                "performance_recalibration_days", 7
+            )
+            assert entry.runtime_data.performance_test.recurrence.days == submitted.get(
+                "performance_recalibration_days", 7
+            )
             assert entry.runtime_data.capture.status == "complete"
             restored = entry.runtime_data.capture
             assert (restored.started_at, restored.offset) == capture_marker

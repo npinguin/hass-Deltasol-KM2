@@ -681,7 +681,13 @@ def controller_discovery_summary(runtime, target):
             ),
             "historical_roles": len(snapshot.cached_hardware) if current else None,
             "pending_rotation": (
-                bool(snapshot.inventory_cursor or snapshot.inventory_pending)
+                bool(
+                    snapshot.inventory_cursor
+                    or snapshot.inventory_pending
+                    or snapshot.selector_coverage["pending"]
+                    or snapshot.cached_selectors
+                    or snapshot.hardware_pending
+                )
                 if current
                 else None
             ),

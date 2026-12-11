@@ -3842,10 +3842,25 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return timedelta(seconds=30)
         # Use actual observation deadlines but never spin on an overdue
         # routine read. Explicit actions and recovery use their existing paths.
+        now = datetime.now(UTC)
         interval = result.operational_deadline(
-            datetime.now(UTC),
+            now,
             self._operational_refresh_interval(),
             lead=self._operational_refresh_lead(),
+        )
+        # Static reads have their own age-based deadline. Keep the existing
+        # bounded polling floor for an overdue optional backlog.
+        interval = min(
+            interval,
+            max(
+                MIN_SCAN_INTERVAL,
+                result.static_deadline(
+                    now,
+                    getattr(
+                        self, "static_refresh_interval", STATIC_PROPERTY_REFRESH_INTERVAL
+                    ),
+                ),
+            ),
         )
         if (
             result.selector_coverage["pending"] > 0
@@ -3863,12 +3878,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL
             ).total_seconds() - (monotonic() - self._last_full_attempt)
             interval = min(interval, remaining)
-        interval = min(
-            interval,
-            getattr(
-                self, "static_refresh_interval", STATIC_PROPERTY_REFRESH_INTERVAL
-            ).total_seconds(),
-        )
         test = self.runtime.performance_test
         if test.live_timing_context and (
             self._last_full_attempt is None
@@ -5515,13 +5524,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and inventory_revision == self._inventory_revision
                 ):
                     self._last_full_attempt = monotonic()
-                    self._last_reconciled_at = (
-                        datetime.now(UTC)
-                        if not result.hardware_pending
-                        and not result.cached_selectors
-                        and not getattr(result, "cached_hardware", ())
-                        else None
-                    )
+                    self._last_reconciled_at = None
+                if (
+                    scope
+                    and (scope.rotate_inventory or scope.hardware_only)
+                    and self._last_full_attempt is not None
+                    and getattr(self, "_last_reconciled_at", None) is None
+                    and inventory_revision == self._inventory_revision
+                    and not grant_metrics["deferred"]
+                    and not grant_metrics["faulted"]
+                    and not result.failed_objects
+                    and not result.inventory_cursor
+                    and result.inventory_pending is None
+                    and result.selector_coverage["pending"] == 0
+                    and not result.cached_selectors
+                    and not result.hardware_pending
+                    and not getattr(result, "cached_hardware", ())
+                ):
+                    # A final hardware-only turn can finish an already
+                    # attempted property rotation. Do not restart its deadline.
+                    self._last_reconciled_at = datetime.now(UTC)
                 if getattr(self, "_pending_relay_actions", None):
                     self._reconcile_relay_actions(result)
                 scoped_demand = bool(

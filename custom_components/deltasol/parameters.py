@@ -2190,6 +2190,22 @@ class RelayDiscovery:
             remaining = min(remaining, (stamp + interval - lead - now).total_seconds())
         return max(0, remaining)
 
+    def static_deadline(self, now, interval):
+        """Seconds until the oldest eligible static observation needs renewal."""
+        remaining = interval.total_seconds()
+        for uid, cap in self.configuration.items():
+            setting = cap.setting
+            if (
+                is_operating_control(setting)
+                or self.property_reasons.get(setting.name) == "monitoring_disabled"
+            ):
+                continue
+            stamp = self.observation_times.get(uid, self.observed_at)
+            if stamp is None:
+                return 0
+            remaining = min(remaining, (stamp + interval - now).total_seconds())
+        return max(0, remaining)
+
     def due_scope(
         self, now, interval, static_interval, *, lead=NO_REFRESH_LEAD, excluded_names=()
     ):

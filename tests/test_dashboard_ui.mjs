@@ -1044,6 +1044,11 @@ test("selector progress counts attempts separately from successful reads",()=>{
   p.current().health.selector_wait_reason="selectors_wait_controls";
   assert.ok(p.summary().includes(p.t("selectors_wait_controls")));
   p.current().health.selector_coverage.pending=0;
+  p.current().health.selector_coverage.attempted=169;
+  // Retained selectors still require live verification, even when every slot was attempted.
+  assert.ok(p.summary().includes(p.t("selectors_wait_controls")));
+  p.current().health.selector_coverage.cached=0;
+  p.current().health.selector_coverage.observed=156;
   assert.ok(!p.summary().includes(p.t("selectors_wait_controls")));
 });
 
