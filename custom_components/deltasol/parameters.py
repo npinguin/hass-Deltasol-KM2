@@ -83,6 +83,7 @@ RELAY_READ_ATTEMPTS = 3
 SESSION_FAILURE_GAPS = (2, 5, 10, 20, 30)
 NO_REFRESH_LEAD = timedelta(0)
 PROPERTY_RETRY_LIMIT = 3
+STATIC_PROPERTY_REFRESH_INTERVAL = timedelta(seconds=60)
 
 MODE_VALUES = {"Auto": 2, "Off": 0, "On": 4, "Min": 1, "Max": 3}
 OBSERVED_MODES = {value: name for name, value in MODE_VALUES.items()}
@@ -1940,7 +1941,10 @@ class RelayDiscovery:
                         ):
                             continue
                         observed_at = datetime.fromisoformat(stamp)
-                        if observed_at.tzinfo is None:
+                        if (
+                            observed_at.tzinfo is None
+                            or observed_at > datetime.now(UTC)
+                        ):
                             continue
                         result[name] = (
                             ParameterObservation(index, raw, status),
@@ -3140,10 +3144,28 @@ def setting_batches(settings, controller_address, isolated_objects=()):
 
 
 def inventory_rotation(
-    profile, contracts, candidates, previous, scope, hints, new_names
+    profile,
+    contracts,
+    candidates,
+    previous,
+    scope,
+    hints,
+    new_names,
+    required_names=(),
 ):
     """Select one background batch, without I/O or advancing live state."""
     inactive = inactive_rotation_names(contracts, hints, previous.property_reasons)
+    # Do not repeat a fresh, exact scalar during the structural pass.
+    # Its independent due-read deadline and all explicit demand stay intact.
+    now = datetime.now(UTC)
+    variants = Counter(setting.name for setting in contracts)
+    fresh = {
+        cap.setting.name: cap.setting
+        for uid, cap in previous.configuration.items()
+        if (stamp := previous.observation_times.get(uid, previous.observed_at))
+        is not None
+        and timedelta(0) <= now - stamp < STATIC_PROPERTY_REFRESH_INTERVAL
+    }
     ordinary = []
     weekly = {}
     linked = weekly_rotation_slots(previous, profile.weekly_owners, hints)
@@ -3155,6 +3177,18 @@ def inventory_rotation(
             setting.name in candidates
             and setting.name not in inactive
             and setting.name not in scope.monitoring_disabled
+            and not (
+                scope.routine
+                and variants[setting.name] == 1
+                and fresh.get(setting.name) == setting
+                and setting.name not in required_names
+                and setting.name not in scope.names
+                and setting.name not in new_names
+                and setting.name not in previous.property_reasons
+                and setting.object_key(profile.address) not in previous.failed_objects
+                and setting.owner_relay is None
+                and not is_operating_control(setting)
+            )
         ):
             ordinary.append(setting)
     rotation = {}
@@ -5713,7 +5747,14 @@ class RelayParameters:
                 names.update(rotating - scope.monitoring_disabled)
             elif scope.rotate_inventory:
                 rotating, inventory_cursor = inventory_rotation(
-                    profile, contracts, candidates, previous, scope, hints, new_names
+                    profile,
+                    contracts,
+                    candidates,
+                    previous,
+                    scope,
+                    hints,
+                    new_names,
+                    required_names=names | invalidated,
                 )
                 names.update(rotating)
             selected_names = {
@@ -5956,6 +5997,7 @@ class RelayParameters:
             resume_rotation = (
                 prior_roles is not None
                 and prior_roles.input_catalog_digest is not None
+                and hardware["input_catalog_status"] == "catalog_verified"
                 and prior_roles.input_catalog_digest == hardware["input_catalog_digest"]
                 and prior_roles.known_relays.keys() == capabilities.keys()
                 and (

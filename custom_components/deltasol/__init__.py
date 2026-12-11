@@ -100,6 +100,7 @@ from .discovery import (
 )
 from .parameters import (
     OBSERVED_MODES,
+    STATIC_PROPERTY_REFRESH_INTERVAL,
     ConfigurationConstraintRejected,
     ConfigurationWriteUncertain,
     RefreshScope,
@@ -145,7 +146,6 @@ UNRESOLVED_MEASUREMENT_RETRY_SECONDS = 30
 OPERATIONAL_REFRESH_INTERVAL = timedelta(seconds=MIN_SCAN_INTERVAL)
 OPERATIONAL_REFRESH_LEAD = timedelta(seconds=3.5)
 INVENTORY_REFRESH_INTERVAL = timedelta(seconds=60)
-STATIC_PROPERTY_REFRESH_INTERVAL = timedelta(seconds=60)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -798,10 +798,23 @@ async def _async_save_observations(runtime):
             if (
                 product["serial"] == controller.serial
                 and find_profile(telemetry.observed_inventory)[1] == controller
-                and any(
-                    snapshot.last_observation(uid)[1] is not None
-                    for uid in snapshot.capabilities.keys()
-                    | snapshot.configuration.keys()
+                and (
+                    any(
+                        snapshot.last_observation(uid)[1] is not None
+                        for uid in snapshot.capabilities.keys()
+                        | snapshot.configuration.keys()
+                    )
+                    or (
+                        getattr(relay, "last_update_success", False)
+                        and any(
+                            (kind, name) not in snapshot.cached_hardware
+                            for kind, roles in (
+                                ("input", snapshot.input_roles),
+                                ("output", snapshot.output_roles),
+                            )
+                            for name in roles
+                        )
+                    )
                 )
             ):
                 changes["native_observations"] = {
@@ -5400,7 +5413,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         self._last_full_attempt = monotonic() - age
                         self._last_reconciled_at = restored_at
                     else:
-                        self._last_full_attempt = None
+                        self._last_full_attempt = (
+                            None
+                            if self.initial_refresh
+                            or inventory_revision != self._inventory_revision
+                            else monotonic()
+                        )
                         self._last_reconciled_at = None
                     # A baseline revalidation without a relay recovery scope
                     # can omit an explicitly requested configuration property.
@@ -5423,7 +5441,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and inventory_revision == self._inventory_revision
                 ):
                     self._last_full_attempt = monotonic()
-                    self._last_reconciled_at = datetime.now(UTC)
+                    self._last_reconciled_at = (
+                        datetime.now(UTC)
+                        if not result.hardware_pending
+                        and not result.cached_selectors
+                        and not getattr(result, "cached_hardware", ())
+                        else None
+                    )
                 if getattr(self, "_pending_relay_actions", None):
                     self._reconcile_relay_actions(result)
                 scoped_demand = bool(

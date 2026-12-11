@@ -881,6 +881,41 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(current.selector_coverage, previous.selector_coverage)
         self.assertEqual(current.configuration[uid].raw, 1)
 
+    def test_inventory_rotation_avoids_only_fresh_exact_scalar(self):
+        profile = parameters.PROFILES[0]
+        identity = parameters.DeviceIdentity(0, profile.address, "controller", "gateway")
+        setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
+        cap = parameters_configuration.ConfigurationCapability(
+            setting, identity, identity, profile.configuration_changeset, 1
+        )
+        stamp = datetime.now(UTC)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=identity,
+            changeset=profile.configuration_changeset,
+            configuration={cap.unique_id: cap},
+            observation_times={cap.unique_id: stamp},
+        )
+        scope = parameters.RefreshScope(rotate_inventory=True, routine=True)
+        rotation = parameters.inventory_rotation
+        args = (profile, (setting,), {setting.name})
+        self.assertEqual(rotation(*args, snapshot, scope, {}, set()), (set(), None))
+        overdue = replace(
+            snapshot,
+            observation_times={cap.unique_id: stamp - timedelta(seconds=61)},
+        )
+        for previous, required in ((overdue, set()), (snapshot, {setting.name})):
+            self.assertEqual(
+                rotation(*args, previous, scope, {}, set(), required_names=required),
+                ({setting.name}, None),
+            )
+        self.assertEqual(
+            rotation(*args, snapshot, replace(scope, routine=False), {}, set()),
+            ({setting.name}, None),
+        )
+
     def test_inactive_rotation_requires_exact_negative_selector_for_every_variant(self):
         setting = parameters_configuration.Setting
         dependency = parameters_configuration.Dependency
@@ -1814,7 +1849,36 @@ class ParameterTests(unittest.TestCase):
                 "Sensor_Virtuell_Hk1_Status",
             },
         )
-        previous = parameters.RelayDiscovery(profile, {}, {}, **hardware)
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        previous = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            **hardware,
+        )
+        name = "Sensor_Regler_S1_Type"
+        stamp = datetime.now(UTC)
+        stored = json.loads(json.dumps(previous.inventory_checkpoint(reconciled_at=stamp)))
+        restored = parameters.RelayDiscovery.restore_inventory(
+            stored, profile, controller, profile.configuration_changeset, catalog
+        )
+        self.assertEqual(restored.input_roles, {name: hardware["input_roles"][name]})
+        self.assertIn(("input", name), restored.cached_hardware)
+        self.assertEqual(restored.inventory_reconciled_at, stamp)
+        stored["rotation"]["cursor"] = "foreign"
+        rejected_rotation = parameters.RelayDiscovery.restore_inventory(
+            stored, profile, controller, profile.configuration_changeset, catalog
+        )
+        self.assertIsNone(rejected_rotation.inventory_reconciled_at)
+        self.assertEqual(rejected_rotation.input_roles, restored.input_roles)
+        stored["hardware"]["catalog_digest"] = "foreign"
+        rejected_archive = parameters.RelayDiscovery.restore_inventory(
+            stored, profile, controller, profile.configuration_changeset, catalog
+        )
+        self.assertFalse(rejected_archive.input_roles)
+        self.assertIsNone(rejected_archive.inventory_reconciled_at)
         lost = parameters.read_hardware_registry(
             self.session, profile, profile.configuration_changeset, None, previous
         )
