@@ -451,6 +451,23 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(relations[0]["function_group"], "function_thermostat_1")
         self.assertNotIn("parameter", relations[0])
 
+    def test_conflicting_native_reference_cannot_link_operational_output(self):
+        name = "Anlage_Wf6_Aktor1_Nr"
+        for engineering in (False, True):
+            with self.subTest(engineering=engineering):
+                rows = configuration.project_assignments(
+                    [("relay_assignment", name, 6)],
+                    {6: ("controller", 6)},
+                    engineering,
+                    stored=[("actor_reference", name, 0)],
+                )
+                assignment = next(
+                    row for row in rows if row["kind"] == "relay_assignment"
+                )
+                self.assertEqual(assignment["resolution"], "ambiguous")
+                self.assertIsNone(assignment["source_object"])
+                self.assertEqual("parameter" in assignment, engineering)
+
     def test_native_type_and_activity_override_historical_property_hints(self):
         status = self.ns["network_object_status"]
 

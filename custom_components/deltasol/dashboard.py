@@ -1583,7 +1583,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             relation_maps=(assignments, retained_assignments),
         )
         stored_assignments = {}
-        if user.is_admin and native_functions:
+        if native_functions and (user.is_admin or assignments):
             physical = visible_native_device(controller, visible_targets)
             if physical is not None:
                 admitted_by_slot, stored = snapshot.native_function_relationships(
@@ -1605,10 +1605,17 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     # Native admitted observations exist independently of
                     # whether HA registered a setting entity. Source targets
                     # remain limited to the exact readable native projection.
-                    admitted = assignments.setdefault(asset_id, set())
-                    admitted.update(admitted_by_slot.get(slot, ()))
-                    if engineering:
-                        stored_assignments[asset_id] = stored.get(slot, ())
+                    if user.is_admin:
+                        admitted = assignments.setdefault(asset_id, set())
+                        admitted.update(admitted_by_slot.get(slot, ()))
+                    # Raw observations also participate in conflict detection
+                    # outside Engineering, but cannot add unrelated roles.
+                    evidence = stored.get(slot, ())
+                    if not engineering:
+                        names = {name for _, name, _ in assignments.get(asset_id, ())}
+                        evidence = {row for row in evidence if row[1] in names}
+                    if evidence:
+                        stored_assignments[asset_id] = evidence
         output_sources = (
             relay_output_sources(
                 relays,
@@ -1669,7 +1676,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     snapshot.native_reference_quality(
                         catalog, stored_assignments.get(asset["id"], ())
                     )
-                    if engineering and parameter_current and catalog is not None
+                    if parameter_current and catalog is not None
                     else {}
                 ),
                 presentation=presentation,
