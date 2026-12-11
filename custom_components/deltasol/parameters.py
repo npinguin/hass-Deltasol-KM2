@@ -6189,8 +6189,9 @@ class RelayParameters:
             if scoped and (key not in scope.objects or key not in selected)
         )
         pending_names = {setting.name for batch, _ in grants for setting in batch}
-        prior_live = previous if same_layout else None
-        known_before = prior_live.known_settings if prior_live is not None else {}
+        dependency_previous = previous if same_layout else None
+        prior_live = dependency_previous if progressive else None
+        known_before = previous.known_settings if same_layout else {}
         invalidated = set()
         invalidated_bindings = set()
         attempted = set()
@@ -6199,7 +6200,7 @@ class RelayParameters:
         def invalidate(changed):
             if not changed:
                 return set()
-            dependents, _, _ = prior_live.affected_configuration(*changed)
+            dependents, _, _ = dependency_previous.affected_configuration(*changed)
             affected = dependents | changed
             invalidated.update(affected)
             for name in affected:
@@ -6346,7 +6347,7 @@ class RelayParameters:
                     )
                 )
             else:
-                if prior_live is not None:
+                if dependency_previous is not None:
                     dependents = invalidate(
                         {
                             cap.setting.name
