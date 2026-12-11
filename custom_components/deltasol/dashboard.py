@@ -920,9 +920,7 @@ def installation_configuration(entry):
         ),
         "static_refresh": timing_option(options, CONF_STATIC_REFRESH),
         "structural_refresh": timing_option(options, CONF_STRUCTURAL_REFRESH),
-        "performance_recalibration_days": timing_option(
-            options, CONF_PERFORMANCE_DAYS
-        ),
+        "performance_recalibration_days": timing_option(options, CONF_PERFORMANCE_DAYS),
         "vbus_maximum": options.get(CONF_VBUS_MAX_LOAD, 0),
         "performance_option": options.get(CONF_VBUS_PERFORMANCE, True),
     }
@@ -1485,13 +1483,16 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "verification_pending": bool(
                         telemetry_current
                         and (parameter_current or parameter_starting)
-                        and availability in (
+                        and availability
+                        in (
                             "unknown",
                             "unavailable",
                             "requirements_not_confirmed",
                             "parameter_unavailable",
                         )
-                        and pending_control_verification(snapshot, row.unique_id, setting)
+                        and pending_control_verification(
+                            snapshot, row.unique_id, setting
+                        )
                     ),
                     "last_observed_value": (
                         OBSERVED_MODES.get(known.value)
@@ -1777,7 +1778,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         "refresh_incomplete": bool(snapshot and snapshot.incomplete),
                         "refresh_failed": bool(snapshot and snapshot.failed_objects),
                         "checkpoint": entry.runtime_data.checkpoint_error,
-                        "checkpoint_attention": checkpoint_attention(entry.runtime_data),
+                        "checkpoint_attention": checkpoint_attention(
+                            entry.runtime_data
+                        ),
                         **(
                             {
                                 "capture": {

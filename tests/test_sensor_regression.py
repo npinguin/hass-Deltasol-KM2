@@ -1977,13 +1977,9 @@ class TelemetryContinuityTests(unittest.TestCase):
             {"a"},
         )
         # Explicit measurement age is independent of the verified action bound.
-        self.assertFalse(
-            stale({}, {"a": delayed}, UPDATE_TIME, maximum_age_seconds=60)
-        )
+        self.assertFalse(stale({}, {"a": delayed}, UPDATE_TIME, maximum_age_seconds=60))
         self.assertEqual(stale({}, {"a": delayed}, UPDATE_TIME), {"a"})
-        self.assertFalse(
-            stale(prior, {"a": first}, received, maximum_age_seconds=60)
-        )
+        self.assertFalse(stale(prior, {"a": first}, received, maximum_age_seconds=60))
         self.assertEqual(
             stale(
                 prior,
@@ -2017,7 +2013,9 @@ class TelemetryContinuityTests(unittest.TestCase):
         ]
         namespace = reconcile.__globals__.copy()
         exec(  # noqa: S102
-            compile(ast.Module(body=nodes, type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            compile(
+                ast.Module(body=nodes, type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
             namespace,
         )
         owner = SimpleNamespace(
