@@ -1443,7 +1443,7 @@ class ResolDashboard extends HTMLElement {
     const historical=technical&&!this.valid(row)&&row.last_observed_at&&row.last_observed_value!=null&&!(row.return_auto_only&&state?.state==="unknown");
     const previous=historical?(typeof row.last_observed_value==="number"?this.formatNumber(row.last_observed_value):row.kind==="switch"?this.optionLabel(row.last_observed_value?"On":"Off"):this.optionLabel(row.last_observed_value))+(row.last_observed_unit?" "+row.last_observed_unit:""):"";
     const nativeReason=attrs["Measurement status"];
-    const fault=nativeReason==="sensor_fault"||status==="sensor_fault"||status==="requirements_not_confirmed";
+    const fault=nativeReason==="sensor_fault"||status==="sensor_fault"||(status==="requirements_not_confirmed"&&!row.verification_pending);
     const reason=fault?this.t(nativeReason||status):technical&&status!=="available"?this.t(nativeReason||status):"";
     const liveValue=row.kind==="sensor"&&row.depth==="status"&&this.valid(row)?' data-live-value="'+escape(row.entity_id)+'"'+(technical?' data-technical-value="true"':""):"";
     const evidence=technical?'<details data-disclosure="'+escape(JSON.stringify(["source",row.entity_id]))+'"><summary>'+escape(this.t("source"))+'</summary><pre>'+escape(JSON.stringify({entity_id:row.entity_id,parameter:row.parameter,index:row.reference_index,source_address:row.source_address,controller_address:row.controller_address,references:row.live_reference_context,telemetry_packet:row.telemetry_packet,telemetry_field:row.telemetry_field,telemetry_source:row.telemetry_source,telemetry_parameter_mapping:row.telemetry_parameter_mapping,property_identity:attrs.property_identity,capability_identity:attrs.capability_identity,freshness:attrs.freshness,availability:status},null,2))+'</pre></details>':"";
@@ -1524,7 +1524,7 @@ class ResolDashboard extends HTMLElement {
     if(!current)return items;
     const h=current.health;
     if(h?.telemetry===false)items.push({reason:"telemetry_unavailable",action:"connection_action",asset:null,rows:[]});
-    else if(h?.parameter_access&&h.parameter_current===false)items.push({reason:"parameter_unavailable",action:"parameter_action",asset:null,rows:[]});
+    else if(h?.parameter_access&&h.parameter_current===false&&!h.parameter_starting)items.push({reason:"parameter_unavailable",action:"parameter_action",asset:null,rows:[]});
     else if(h?.refresh_failed)items.push({reason:"refresh_incomplete",action:"parameter_action",asset:null,rows:[]});
     const delayed=[];
     for(const asset of current.objects){
@@ -1539,7 +1539,8 @@ class ResolDashboard extends HTMLElement {
         else if(!this.valid(row))reason=this.status(row);
         else if(row.kind==="sensor"&&this.state(row)?.attributes?.["Measurement status"]==="sensor_fault")reason="sensor_fault";
         else continue;
-        if(reason==="inactive"||reason==="module_not_observed"||reason==="input_unconfirmed"&&!row.renamed)continue;
+        if(reason==="inactive"||reason==="monitoring_disabled"||reason==="module_not_observed"||reason==="input_unconfirmed"&&!row.renamed)continue;
+        if(row.verification_pending&&["unknown","unavailable","requirements_not_confirmed","parameter_unavailable"].includes(reason))continue;
         if(["parameter_unavailable","telemetry_unavailable","packet_stale","field_missing","previously_observed_unavailable"].includes(reason)||(reason==="unknown"&&row.last_observed_at)){
           delayed.push(row);continue;
         }
@@ -1577,7 +1578,7 @@ class ResolDashboard extends HTMLElement {
     const mappingCounts=[["linked","mapping_linked"],["unassigned","unassigned_reference"],["unresolved","network_unresolved"],["stored_reference","stored_reference"],["native_reference_only","native_reference_only"],["ambiguous","mapping_ambiguous"],["last_known","last_known"]].map(([status,label])=>[label,relations.filter(rel=>rel.resolution===status).length]).filter(([,count])=>count);
     const hardwareSummary='<div><strong>'+escape(this.t("Hardware discovery"))+'</strong><p>'+escape(this.t(hardware?.status||"not_confirmed"))+'</p>'+(hardware?.profile?'<small>'+escape([hardware.profile,hardware.address,hardware.changeset].filter(Boolean).join(" · "))+'</small>':"")+'</div>';
     const mappingSummary='<div><strong>'+escape(this.t("mapping_inventory"))+'</strong>'+ (mappingCounts.length?mappingCounts.map(([label,count])=>'<p class="muted">'+escape(this.t(label))+': '+count+'</p>').join(""):'<p class="muted">'+escape(this.t("no_mapping_evidence"))+'</p>')+'</div>';
-    return '<section class="card" aria-label="'+escape(this.t("summary"))+'"><h2>'+this.pageHeading("discovery_heading","mdi:radar")+'</h2><div class="grid">'+hardwareSummary+(h.parameter_access?'<div><strong>'+escape(this.t("selectors"))+'</strong>'+discovery+(coverage.pending>0&&h.selector_wait_reason?'<p class="muted">'+escape(this.t(h.selector_wait_reason))+'</p>':"")+(!h.catalogue?'<p class="warning">'+escape(this.t("catalogue_pending"))+'</p>':"")+(h.parameter_current===false?'<p class="warning">'+escape(this.t("parameter_pending"))+'</p>':"")+'</div>':"")+mappingSummary+'</div>'+(h.generic_controller?'<p class="muted">'+escape(this.t("generic_controller"))+'</p>':"")+(h.checkpoint?'<p class="warning">'+escape(this.t("checkpoint"))+'</p>':"")+'</section>';
+    return '<section class="card" aria-label="'+escape(this.t("summary"))+'"><h2>'+this.pageHeading("discovery_heading","mdi:radar")+'</h2><div class="grid">'+hardwareSummary+(h.parameter_access?'<div><strong>'+escape(this.t("selectors"))+'</strong>'+discovery+((coverage.pending>0||coverage.cached>0)&&h.selector_wait_reason?'<p class="muted">'+escape(this.t(h.selector_wait_reason))+'</p>':"")+(!h.catalogue?'<p class="muted">'+escape(this.t("catalogue_pending"))+'</p>':"")+(h.parameter_current===false?'<p class="'+(h.parameter_starting?"muted":"warning")+'">'+escape(this.t("parameter_pending"))+'</p>':"")+'</div>':"")+mappingSummary+'</div>'+(h.generic_controller?'<p class="muted">'+escape(this.t("generic_controller"))+'</p>':"")+(h.checkpoint?'<p class="'+(h.checkpoint_attention===false?"muted":"warning")+'">'+escape(this.t("checkpoint"))+'</p>':"")+'</section>';
   }
   weekPrograms(assetId=this.object){
     const assets=this.current()?.objects||[];

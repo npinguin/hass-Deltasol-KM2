@@ -47,6 +47,7 @@ class DashboardTests(unittest.TestCase):
             "capability_section",
             "capability_role",
             "capability_availability",
+            "pending_control_verification",
             "inherit_object_section",
             "engineering_catalogue",
             "pack_engineering_report",
@@ -85,6 +86,14 @@ class DashboardTests(unittest.TestCase):
             "CONF_VBUS_COMMAND_ONLY": "vbus_command_only_test",
             "CONF_VBUS_MAX_LOAD": "vbus_maximum_load",
             "CONF_VBUS_PERFORMANCE": "periodic_vbus_performance_test",
+            "CONF_HTTP_PACKET_FRESHNESS": "http_packet_freshness_seconds",
+            "CONF_VBUS_OPERATIONAL_MINIMUM": "vbus_operational_minimum_seconds",
+            "CONF_STATIC_REFRESH": "static_refresh_seconds",
+            "CONF_STRUCTURAL_REFRESH": "structural_refresh_seconds",
+            "CONF_PERFORMANCE_DAYS": "performance_recalibration_days",
+            "timing_option": importlib.import_module(
+                f"{package.__name__}.const"
+            ).timing_option,
             "DEFAULT_HTTP_MINIMUM_INTERVAL": 0,
             "communication_options": importlib.import_module(
                 f"{package.__name__}.const"
@@ -113,6 +122,27 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_pending_control_is_only_unattempted_retained_binding(self):
+        verify = self.ns["pending_control_verification"]
+        setting = SimpleNamespace(name="Test", object_key=lambda _: ("function", "A"))
+        snapshot = SimpleNamespace(
+            unverified_bindings={"uid"},
+            configuration={},
+            property_reasons={},
+            controller=SimpleNamespace(address=0x7112),
+            failed_objects=(),
+            retained_settings={"uid": object()},
+        )
+        self.assertTrue(verify(snapshot, "uid", setting))
+        snapshot.property_reasons["Test"] = "read_refused"
+        self.assertFalse(verify(snapshot, "uid", setting))
+        snapshot.property_reasons.clear()
+        snapshot.failed_objects = (("function", "A"),)
+        self.assertFalse(verify(snapshot, "uid", setting))
+        snapshot.failed_objects = ()
+        snapshot.configuration["uid"] = object()
+        self.assertFalse(verify(snapshot, "uid", setting))
 
     def test_installation_configuration_uses_native_options_without_credentials(self):
         project = self.ns["installation_configuration"]

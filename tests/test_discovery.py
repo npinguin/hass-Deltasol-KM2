@@ -2535,6 +2535,19 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(routes["7131"]["status"], "conflicting_timestamps")
         self.assertNotIn("private-", json.dumps(evidence))
 
+    def test_checkpoint_attention_distinguishes_expected_reconciliation(self):
+        runtime = SimpleNamespace(
+            checkpoint_error="checkpoint_incompatible",
+            checkpoint_rejection_reason="catalogue_digest",
+        )
+        self.assertFalse(diagnostics.checkpoint_attention(runtime))
+        runtime.checkpoint_rejection_reason = "invalid_format"
+        self.assertTrue(diagnostics.checkpoint_attention(runtime))
+        runtime.checkpoint_error = "checkpoint_save_failed"
+        self.assertTrue(diagnostics.checkpoint_attention(runtime))
+        runtime.checkpoint_error = "checkpoint_waiting_for_controller"
+        self.assertFalse(diagnostics.checkpoint_attention(runtime))
+
     def test_selector_wait_reason_uses_actual_pending_work(self):
         relay = SimpleNamespace(
             data=SimpleNamespace(selector_coverage={"pending": 153}),
@@ -2575,6 +2588,13 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(reason(runtime), "selectors_wait_budget")
         relay.data.selector_coverage["pending"] = 0
         self.assertIsNone(reason(runtime))
+        relay.data.selector_coverage["cached"] = 1
+        self.assertEqual(reason(runtime), "selectors_wait_budget")
+        runtime.command_only = True
+        relay._command_only_bootstrapped = True
+        self.assertEqual(reason(runtime), "monitoring_disabled")
+        relay.last_update_success = False
+        self.assertEqual(reason(runtime), "parameter_unavailable")
 
     def test_telemetry_inventory_retains_routes_without_private_labels(self):
         diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")

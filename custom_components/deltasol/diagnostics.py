@@ -836,10 +836,28 @@ def http_communication_summary(telemetry):
     }
 
 
+def checkpoint_attention(runtime):
+    """Distinguish a normal reconciliation request from a broken checkpoint."""
+    error = runtime.checkpoint_error
+    if not error or error in (
+        "checkpoint_waiting_for_controller",
+        "checkpoint_catalogue_missing",
+    ):
+        return False
+    return not (
+        error == "checkpoint_incompatible"
+        and runtime.checkpoint_rejection_reason
+        in ("changeset", "catalogue_digest", "controller_identity")
+    )
+
+
 def selector_wait_reason(runtime):
     """Explain current pending live Discovery using existing admission evidence."""
     relay = runtime.vbus_coordinator
-    if not relay or not relay.data or not relay.data.selector_coverage["pending"]:
+    if not relay or not relay.data:
+        return None
+    coverage = relay.data.selector_coverage
+    if not (coverage["pending"] or coverage.get("cached", 0)):
         return None
     if not runtime.coordinator.last_update_success:
         return "telemetry_unavailable"
@@ -848,6 +866,10 @@ def selector_wait_reason(runtime):
         "consecutive_transport_failures", 0
     ):
         return "parameter_unavailable"
+    if getattr(runtime, "command_only", False) and getattr(
+        relay, "_command_only_bootstrapped", False
+    ):
+        return "monitoring_disabled"
     if relay.has_priority_control_work():
         return "selectors_wait_controls"
     if relay._capture_waiting:

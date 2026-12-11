@@ -2004,6 +2004,47 @@ class TelemetryContinuityTests(unittest.TestCase):
             {"a"},
         )
 
+    def test_configured_http_age_does_not_extend_action_authority(self):
+        _, reconcile = load_sensor_properties()
+        tree = ast.parse(
+            SENSOR_SOURCE.with_name("__init__.py").read_text(encoding="utf-8")
+        )
+        nodes = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("http_freshness_limits", "_stale_packet_keys")
+        ]
+        namespace = reconcile.__globals__.copy()
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            namespace,
+        )
+        owner = SimpleNamespace(
+            http_packet_freshness_seconds=60,
+            http_timing_evidence=lambda _: ("cohort", 1, 0),
+            http_timing=SimpleNamespace(
+                latest={"context": "cohort", "route_count": 1, "interval_seconds": 17}
+            ),
+        )
+        owner.http_freshness_limits = lambda data: namespace["http_freshness_limits"](
+            owner, data
+        )
+        self.assertEqual(owner.http_freshness_limits({}), (60, 17))
+        endpoint = SimpleNamespace(
+            packet_at=INITIAL_TIME,
+            snapshot_at=INITIAL_TIME + timedelta(seconds=30),
+        )
+        stale = namespace["_stale_packet_keys"]
+        self.assertFalse(stale(owner, {}, {"a": endpoint}, UPDATE_TIME))
+        self.assertEqual(
+            stale(owner, {}, {"a": endpoint}, UPDATE_TIME, action=True), {"a"}
+        )
+        owner.http_packet_freshness_seconds = 0
+        self.assertEqual(owner.http_freshness_limits({}), (17, 17))
+        owner.http_timing.latest["context"] = "other"
+        self.assertEqual(owner.http_freshness_limits({}), (10, 10))
+
     def test_lower_packet_epoch_recovers_only_after_consecutive_progress(self):
         _, reconcile = load_sensor_properties()
         current = reconcile.__globals__["current_telemetry"]

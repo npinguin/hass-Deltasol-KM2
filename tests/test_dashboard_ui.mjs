@@ -597,6 +597,22 @@ test("attention is grouped by observed condition and gateway failure is not repe
   p._hass.states[relay.entity_id].state="On";
   assert.ok(p.attentionItems().some(item=>item.reason==="override"));
 });
+test("pending verification and disabled monitoring are not faults but genuine failures remain",()=>{
+  const p=model(true,true),row=p.row("select.heating");
+  p.current().health={telemetry:true,parameter_access:true,parameter_current:false,parameter_starting:true};
+  p._hass.states[row.entity_id].state="unavailable";
+  row.availability="parameter_unavailable";row.verification_pending=true;
+  assert.equal(p.attentionItems().length,0);
+  p.current().health.parameter_starting=false;
+  assert.ok(p.attentionItems().some(item=>item.reason==="parameter_unavailable"));
+  p.current().health.parameter_current=true;row.verification_pending=false;
+  row.availability="monitoring_disabled";
+  assert.equal(p.attentionItems().length,0);
+  row.availability="requirements_not_confirmed";
+  assert.ok(p.attentionItems().some(item=>item.reason==="requirements_not_confirmed"));
+  p.current().health.refresh_failed=true;
+  assert.ok(p.attentionItems().some(item=>item.reason==="refresh_incomplete"));
+});
 test("unprofiled controller shows measurements, not advanced faults or empty tabs",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   asset.capabilities=[p.row("sensor.temperature")];

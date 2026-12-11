@@ -79,6 +79,7 @@ from .const import (
 from .diagnostics import (
     async_get_config_entry_diagnostics,
     capture_identity_current,
+    checkpoint_attention,
     menu_parameter_reason,
     selector_wait_reason,
     snapshot_capture,
@@ -322,6 +323,21 @@ def capability_availability(state, setting, cap, telemetry_current, parameter_cu
     if setting and cap is None:
         return "requirements_not_confirmed"
     return "unavailable"
+
+
+def pending_control_verification(snapshot, uid, setting):
+    """Explain only a retained, still unattempted binding, never a failed read."""
+    if (
+        snapshot is None
+        or setting is None
+        or uid not in snapshot.unverified_bindings
+        or uid in snapshot.configuration
+        or setting.name in snapshot.property_reasons
+        or snapshot.controller is None
+        or setting.object_key(snapshot.controller.address) in snapshot.failed_objects
+    ):
+        return False
+    return uid in snapshot.retained_settings
 
 
 def inherit_object_section(asset):
@@ -899,10 +915,14 @@ def installation_configuration(entry):
             entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_HTTP_MINIMUM_INTERVAL),
         ),
         "http_packet_freshness": timing_option(options, CONF_HTTP_PACKET_FRESHNESS),
-        "vbus_operational_minimum": timing_option(options, CONF_VBUS_OPERATIONAL_MINIMUM),
+        "vbus_operational_minimum": timing_option(
+            options, CONF_VBUS_OPERATIONAL_MINIMUM
+        ),
         "static_refresh": timing_option(options, CONF_STATIC_REFRESH),
         "structural_refresh": timing_option(options, CONF_STRUCTURAL_REFRESH),
-        "performance_recalibration_days": timing_option(options, CONF_PERFORMANCE_DAYS),
+        "performance_recalibration_days": timing_option(
+            options, CONF_PERFORMANCE_DAYS
+        ),
         "vbus_maximum": options.get(CONF_VBUS_MAX_LOAD, 0),
         "performance_option": options.get(CONF_VBUS_PERFORMANCE, True),
     }
@@ -938,6 +958,14 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             and relay.last_update_success
             and snapshot
             and snapshot.controller == controller
+        )
+        parameter_starting = bool(
+            parameter_access
+            and relay.initial_refresh
+            and getattr(relay, "last_exception", None) is None
+            and not (telemetry.api.parameter_transport_health() or {}).get(
+                "consecutive_transport_failures", 0
+            )
         )
         catalog = relay._configuration_catalog() if relay else None
         native_functions = (
@@ -1454,6 +1482,17 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         else None
                     ),
                     "availability": availability,
+                    "verification_pending": bool(
+                        telemetry_current
+                        and (parameter_current or parameter_starting)
+                        and availability in (
+                            "unknown",
+                            "unavailable",
+                            "requirements_not_confirmed",
+                            "parameter_unavailable",
+                        )
+                        and pending_control_verification(snapshot, row.unique_id, setting)
+                    ),
                     "last_observed_value": (
                         OBSERVED_MODES.get(known.value)
                         if relay_control and known
@@ -1715,6 +1754,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         ),
                         "parameter_access": parameter_access,
                         "parameter_current": parameter_current,
+                        "parameter_starting": parameter_starting,
                         "generic_controller": (
                             telemetry_current
                             and profile is None
@@ -1737,6 +1777,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         "refresh_incomplete": bool(snapshot and snapshot.incomplete),
                         "refresh_failed": bool(snapshot and snapshot.failed_objects),
                         "checkpoint": entry.runtime_data.checkpoint_error,
+                        "checkpoint_attention": checkpoint_attention(entry.runtime_data),
                         **(
                             {
                                 "capture": {
