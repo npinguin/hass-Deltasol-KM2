@@ -1831,14 +1831,16 @@ class HttpHandler(BaseHTTPRequestHandler):
                             ],
                         }
                     )
-                    result["headersets"][0]["packets"].append(
-                        {
-                            "timestamp": Peer.snapshot_timestamp - 55,
-                            "field_values": [
-                                {"raw_value": value} for _, _, value in fields.values()
-                            ],
-                        }
-                    )
+                    packet = {
+                        "field_values": [
+                            {"raw_value": value} for _, _, value in fields.values()
+                        ],
+                    }
+                    # Legacy gateway snapshots may omit timestamps entirely.
+                    # Retain the deliberately stale command timestamp when supplied.
+                    if Peer.snapshot_timestamp is not None:
+                        packet["timestamp"] = Peer.snapshot_timestamp - 55
+                    result["headersets"][0]["packets"].append(packet)
             if Peer.controller_packet_missing and self.server.server_port == 18080:
                 # The gateway still answers successfully with independent
                 # sources. Remove every BX Plus controller source packet,
