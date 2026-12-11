@@ -9480,35 +9480,89 @@ async def native_temperature_fallback(hass, entry, registry):
         assert SENSOR_UID not in telemetry.fallback_keys
         # The same exact demand must survive a poll while waiting to acquire
         # the serialized grant, but HTTP recovery must prevent the read.
-        planned = asyncio.Event()
-        original_plans = relay._measurement_plans
-        queued = None
+        # Let the normal coordinator finish admitted priority work first.
+        # Synchronize on the actual due measurement grant, not on a private
+        # call made while holding the lock that the priority owner needs.
+        from contextlib import asynccontextmanager
 
-        def observe_plan(*args, **kwargs):
-            plans = original_plans(*args, **kwargs)
-            if asyncio.current_task() is queued and SENSOR_UID in plans:
+        planned = asyncio.Event()
+        resume = asyncio.Event()
+        entering = asyncio.Event()
+        original_fallback = relay._async_refresh_missing_measurements
+        original_due = relay._due_measurement_plans
+        original_slot = deltasol.parameter_read_slot
+        fallback_tasks = set()
+        admitted_tasks = set()
+
+        async def observe_fallback(*args, **kwargs):
+            task = asyncio.current_task()
+            fallback_tasks.add(task)
+            try:
+                return await original_fallback(*args, **kwargs)
+            finally:
+                fallback_tasks.discard(task)
+                admitted_tasks.discard(task)
+
+        def observe_due(*args, **kwargs):
+            result = original_due(*args, **kwargs)
+            task = asyncio.current_task()
+            if task in fallback_tasks and SENSOR_UID in result[1]:
+                admitted_tasks.add(task)
+            return result
+
+        @asynccontextmanager
+        async def hold_admitted_slot(owner, *args, **kwargs):
+            if owner is relay._lock and asyncio.current_task() in admitted_tasks:
                 planned.set()
-            return plans
+                await resume.wait()
+                entering.set()
+            async with original_slot(owner, *args, **kwargs) as admitted:
+                yield admitted
+
+        async def drive_refresh():
+            while not resume.is_set():
+                await relay.async_refresh()
+                assert relay.last_update_success, relay.last_exception
+                if not planned.is_set():
+                    await asyncio.sleep(0.1)
 
         for recover in (False, True):
             planned.clear()
+            resume.clear()
+            entering.clear()
             queued = None
-            with patch.object(relay, "_measurement_plans", observe_plan):
+            with (
+                patch.object(
+                    relay, "_async_refresh_missing_measurements", observe_fallback
+                ),
+                patch.object(relay, "_due_measurement_plans", observe_due),
+                patch.object(deltasol, "parameter_read_slot", hold_admitted_slot),
+            ):
                 try:
-                    async with relay._lock:
-                        # Hold the actual grant lock before removing the
-                        # field and taking the counter baseline.
-                        before = Peer.temperature_reads
-                        Peer.temperature_missing = True
-                        Peer.snapshot_timestamp += 30
-                        await telemetry.async_refresh()
-                        assert SENSOR_UID not in telemetry.data
-                        queued = asyncio.create_task(
-                            relay._async_refresh_missing_measurements(
-                                relay.data.controller
-                            )
-                        )
+                    before = Peer.temperature_reads
+                    Peer.temperature_missing = True
+                    Peer.snapshot_timestamp += 30
+                    await telemetry.async_refresh()
+                    assert SENSOR_UID not in telemetry.data
+                    queued = asyncio.create_task(drive_refresh())
+                    try:
                         await asyncio.wait_for(planned.wait(), 10)
+                    except TimeoutError as error:
+                        raise AssertionError(
+                            "No admitted temperature fallback grant",
+                            {
+                                "recover": recover,
+                                "priority_work": relay.has_priority_control_work(),
+                                "routine_priority": relay._routine_priority,
+                                "pending_names": sorted(relay._pending_names),
+                                "pending_relays": sorted(relay._pending_relay_recovery),
+                                "stale_http_keys": sorted(telemetry.stale_http_keys),
+                                "transport": relay.api.parameter_transport_health(),
+                            },
+                        ) from error
+                    async with relay._lock:
+                        resume.set()
+                        await asyncio.wait_for(entering.wait(), 10)
                         Peer.snapshot_timestamp += 5
                         if recover:
                             Peer.packet_timestamp = Peer.snapshot_timestamp
@@ -9517,6 +9571,7 @@ async def native_temperature_fallback(hass, entry, registry):
                         assert (SENSOR_UID in telemetry.data) is recover
                         assert Peer.temperature_reads == before
                 finally:
+                    resume.set()
                     if queued is not None:
                         await queued
             if recover:
