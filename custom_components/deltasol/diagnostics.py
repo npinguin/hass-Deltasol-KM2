@@ -303,7 +303,7 @@ def controller_discovery_summary(runtime, target):
             row, stamp = evidence or (None, None)
             status, raw = read_evidence(row, index, 0, 0xFFFF)
             valid = raw is not None
-            historical = ("output", slot) in snapshot.cached_hardware if exact_layout else False
+            historical = exact_layout and ("output", slot) in snapshot.cached_hardware
             if historical:
                 status = "historical"
             assigned = not historical and ActorReferences.assigned_role(raw)
@@ -376,7 +376,9 @@ def controller_discovery_summary(runtime, target):
             historical = ("input", name) in snapshot.cached_hardware
             if historical:
                 status = "historical"
-            decoded = options.get(raw) if options is not None and not historical else None
+            decoded = (
+                options.get(raw) if options is not None and not historical else None
+            )
             entry["definitions"][name] = {
                 "index": index,
                 "type": kind,
@@ -670,6 +672,19 @@ def controller_discovery_summary(runtime, target):
             else None
         ),
         "selector_coverage": snapshot.selector_coverage if current else {},
+        "structural_reconciliation": {
+            "last_reconciled_at": (
+                stamp.isoformat()
+                if current and (stamp := getattr(relay, "_last_reconciled_at", None))
+                else None
+            ),
+            "historical_roles": len(snapshot.cached_hardware) if current else None,
+            "pending_rotation": (
+                bool(snapshot.inventory_cursor or snapshot.inventory_pending)
+                if current
+                else None
+            ),
+        },
         "native_function_inventory": {
             "value_semantics": "latest_live_selector_observations",
             "functions": functions,

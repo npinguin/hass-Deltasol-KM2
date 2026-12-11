@@ -812,7 +812,9 @@ async def _async_save_observations(runtime):
                         controller.serial,
                     ],
                     "changeset": snapshot.changeset,
-                    "inventory": snapshot.inventory_checkpoint(),
+                    "inventory": snapshot.inventory_checkpoint(
+                        reconciled_at=getattr(relay, "_last_reconciled_at", None)
+                    ),
                 }
         await _async_merge_checkpoint(runtime, changes)
         runtime.last_observation_save = monotonic()
@@ -1150,9 +1152,20 @@ async def _async_restore_capture(hass, runtime, *, catalog=None, historical=Fals
         runtime.capture = capture
         runtime.capture_needs_confirmation = historical
         if not historical and not catalogue_changed:
-            # Even a complete capture is historical evidence. Revalidate
-            # installed native controls before returning to routine rotation.
-            runtime.vbus_coordinator.invalidate_inventory_refresh()
+            # An older compatible complete capture adds no inventory demand.
+            reconciled = getattr(runtime.vbus_coordinator, "_last_reconciled_at", None)
+            try:
+                finished = datetime.fromisoformat(capture.finished_at)
+                already_reconciled = (
+                    capture.status == "complete"
+                    and not capture.extension_pending
+                    and reconciled is not None
+                    and finished <= reconciled
+                )
+            except (TypeError, ValueError):
+                already_reconciled = False
+            if not already_reconciled:
+                runtime.vbus_coordinator.invalidate_inventory_refresh()
         runtime.resume_on_load = (
             stored.get("resume") is True or capture.extension_pending
         )
@@ -3528,6 +3541,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._control_recovery = False
         self._pending_weekly_owners = set()
         self._last_full_attempt = None
+        self._last_reconciled_at = None
         self._inventory_revision = 0
         self._measurement_retries = {}
         self._operating_timing_context = None
@@ -3583,6 +3597,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         """New selector evidence requires a fresh inventory plan."""
         self._inventory_revision += 1
         self._last_full_attempt = None
+        self._last_reconciled_at = None
         self._measurement_retries.clear()
 
     def _sync_transport_timing(self, snapshot):
@@ -5375,12 +5390,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # retained inventory before switching to due-only polling.
                     # A capture restored or completed during the grant sequence
                     # must not have its pending inventory scan consumed by it.
-                    self._last_full_attempt = (
-                        None
-                        if self.initial_refresh
-                        or inventory_revision != self._inventory_revision
-                        else monotonic()
-                    )
+                    restored_at = getattr(result, "inventory_reconciled_at", None)
+                    if (
+                        self.initial_refresh
+                        and inventory_revision == self._inventory_revision
+                        and restored_at is not None
+                    ):
+                        age = max(0, (datetime.now(UTC) - restored_at).total_seconds())
+                        self._last_full_attempt = monotonic() - age
+                        self._last_reconciled_at = restored_at
+                    else:
+                        self._last_full_attempt = None
+                        self._last_reconciled_at = None
                     # A baseline revalidation without a relay recovery scope
                     # can omit an explicitly requested configuration property.
                     # Retain exact read demand once, only for the same layout.
@@ -5402,6 +5423,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and inventory_revision == self._inventory_revision
                 ):
                     self._last_full_attempt = monotonic()
+                    self._last_reconciled_at = datetime.now(UTC)
                 if getattr(self, "_pending_relay_actions", None):
                     self._reconcile_relay_actions(result)
                 scoped_demand = bool(

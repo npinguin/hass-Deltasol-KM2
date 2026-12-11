@@ -1390,6 +1390,7 @@ class ResolDashboard extends HTMLElement {
     const fields=(value,labels)=>Object.entries(labels).map(([key,label])=>line(label,value[key])).join("");
     const inventory=(value)=>Object.entries(value||{}).map(([key,status])=>line(key,status)).join("");
     let content=fields(hardware,{status:"Discovery status",profile:"Controller profile",profile_status:"Layout status",channel:"Bus channel",address:"Source address",changeset:"Changeset",observed_at:"Last observation"});
+    if(hardware.structural_reconciliation)content+=fields(hardware.structural_reconciliation,{last_reconciled_at:"Last structural reconciliation",historical_roles:"Retained hardware observations",pending_rotation:"Inventory pending"});
     if(hardware.protocol_capability)content+='<h3>'+escape(this.t("Controller protocol capability"))+'</h3>'+fields(hardware.protocol_capability,{parameter_protocol:"Parameter protocol",status:"Capability evidence",flags:"Advertised flags",bulk_transactions_advertised:"Bulk transactions advertised",observed_at:"Last observation"});
     if(hardware.hardware_coverage){
       const coverage=hardware.hardware_coverage;

@@ -14467,6 +14467,12 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(
             snapshot.native_actor_outputs(vendor, name, 1), (("relay", 1),)
         )
+        self.assertEqual(
+            replace(
+                snapshot, cached_hardware=frozenset({("output", "controller/R1")})
+            ).native_actor_outputs(vendor, name, 1),
+            (),
+        )
         self.assertEqual(snapshot.native_actor_outputs(vendor, name, 0), ())
         self.assertEqual(snapshot.native_actor_outputs(vendor, name, 2), ())
         functions = {

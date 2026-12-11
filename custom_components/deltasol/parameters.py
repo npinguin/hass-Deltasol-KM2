@@ -958,7 +958,7 @@ class RelayDiscovery:
     incomplete: bool = False
     failed_objects: tuple[tuple[str, str | int], ...] = ()
     property_reasons: dict[str, str] = field(default_factory=dict)
-    # Runtime-only cursor; a restart independently revalidates the inventory.
+    # A compatible checkpoint resumes this rotation after live verification.
     inventory_cursor: str | None = None
     # Unexecuted property names and the proposed next cursor of a paused turn.
     # This is scheduling evidence, never authority or persisted controller state.
@@ -989,6 +989,7 @@ class RelayDiscovery:
     # Restored role observations are scheduling/history evidence only.
     cached_hardware: frozenset[tuple[str, str]] = frozenset()
     input_catalog_digest: str | None = None
+    inventory_reconciled_at: datetime | None = None
 
     @property
     def pending_module_registry(self):
@@ -1728,7 +1729,7 @@ class RelayDiscovery:
             return "parameter_unavailable"
         return "requirements_not_confirmed"
 
-    def inventory_checkpoint(self):
+    def inventory_checkpoint(self, *, reconciled_at=None):
         """Persist observations, not authorization or serialized contracts."""
 
         def observation(cap):
@@ -1746,6 +1747,16 @@ class RelayDiscovery:
             }
 
         return {
+            "rotation": {
+                "catalog_digest": self.input_catalog_digest,
+                "cursor": self.inventory_cursor,
+                "pending": (
+                    [sorted(self.inventory_pending[0]), self.inventory_pending[1]]
+                    if self.inventory_pending is not None
+                    else None
+                ),
+                "reconciled_at": reconciled_at.isoformat() if reconciled_at else None,
+            },
             "hardware": {
                 "outputs": role_rows(self.output_roles),
                 "inputs": role_rows(self.input_roles),
@@ -1944,7 +1955,9 @@ class RelayDiscovery:
                 return value if type(value) is int and 0 <= value < size else 0
 
             outputs = (
-                profile.native_output_registry() if profile.native_output_registry else {}
+                profile.native_output_registry()
+                if profile.native_output_registry
+                else {}
             )
             output_roles = restore_roles(
                 hardware.get("outputs"),
@@ -1983,12 +1996,51 @@ class RelayDiscovery:
                     "input_cursor", sum(row[4] is not None for row in input_layout.values())
                 ),
                 input_catalog_digest=input_digest,
-                input_catalog_status="catalog_verified" if input_digest else "not_confirmed",
+                input_catalog_status=(
+                    "catalog_verified" if input_digest else "not_confirmed"
+                ),
                 cached_hardware=frozenset(
                     [("output", name) for name in output_roles]
                     + [("input", name) for name in input_roles]
                 ),
             )
+        rotation = stored.get("rotation")
+        if (
+            isinstance(rotation, dict)
+            and snapshot.input_catalog_digest is not None
+            and rotation.get("catalog_digest") == snapshot.input_catalog_digest
+        ):
+            names = {setting.name for setting in settings_contracts}
+            cursor = rotation.get("cursor")
+            pending = rotation.get("pending")
+            try:
+                if cursor is not None and cursor not in names:
+                    raise ValueError("Invalid rotation cursor")
+                if pending is not None:
+                    cohort, next_cursor = pending
+                    if (
+                        not isinstance(cohort, list)
+                        or not cohort
+                        or not set(cohort) <= names
+                        or (next_cursor is not None and next_cursor not in names)
+                    ):
+                        raise ValueError("Invalid rotation cohort")
+                    pending = (frozenset(cohort), next_cursor)
+                stamp = rotation.get("reconciled_at")
+                reconciled_at = datetime.fromisoformat(stamp) if stamp else None
+                if reconciled_at is not None and (
+                    reconciled_at.tzinfo is None or reconciled_at > datetime.now(UTC)
+                ):
+                    raise ValueError("Invalid rotation timestamp")
+                snapshot = replace(
+                    snapshot,
+                    inventory_cursor=cursor,
+                    inventory_pending=pending,
+                    inventory_reconciled_at=reconciled_at,
+                )
+            except (TypeError, ValueError):
+                # Older/incompatible/corrupt progress never suppresses a scan.
+                pass
         for setting in settings_contracts:
             key = (setting.name, setting.index, setting.kind)
             contracts.setdefault(key, []).append(setting)
@@ -2062,7 +2114,7 @@ class RelayDiscovery:
             if name not in self.output_roles
         }
         compatible_inputs = (
-            self.input_catalog_digest is None
+            not self.input_layout
             or self.input_catalog_digest == restored.input_catalog_digest
         )
         inputs = {
@@ -2076,16 +2128,26 @@ class RelayDiscovery:
         return replace(
             self,
             output_roles={**self.output_roles, **outputs},
-            output_cursor=self.output_cursor if self.output_roles else restored.output_cursor,
+            output_cursor=(
+                self.output_cursor if self.output_roles else restored.output_cursor
+            ),
             input_roles={**self.input_roles, **inputs},
-            input_layout=restored.input_layout if use_restored_layout else self.input_layout,
+            input_layout=(
+                restored.input_layout if use_restored_layout else self.input_layout
+            ),
             input_catalog_status=(
-                restored.input_catalog_status if use_restored_layout else self.input_catalog_status
+                restored.input_catalog_status
+                if use_restored_layout
+                else self.input_catalog_status
             ),
             input_catalog_digest=(
-                restored.input_catalog_digest if use_restored_layout else self.input_catalog_digest
+                restored.input_catalog_digest
+                if use_restored_layout
+                else self.input_catalog_digest
             ),
-            input_cursor=self.input_cursor if self.input_roles else restored.input_cursor,
+            input_cursor=(
+                self.input_cursor if self.input_roles else restored.input_cursor
+            ),
             cached_hardware=self.cached_hardware.union(
                 [("output", name) for name in outputs],
                 [("input", name) for name in inputs],
@@ -5891,6 +5953,21 @@ class RelayParameters:
             hardware = read_hardware_registry(
                 session, profile, changeset, catalog, prior_roles
             )
+            resume_rotation = (
+                prior_roles is not None
+                and prior_roles.input_catalog_digest is not None
+                and prior_roles.input_catalog_digest == hardware["input_catalog_digest"]
+                and prior_roles.known_relays.keys() == capabilities.keys()
+                and (
+                    not prior_roles.module_flags
+                    or prior_roles.module_flags == module_flags
+                )
+                and all(
+                    name not in prior_roles.selector_hints
+                    or prior_roles.selector_hints[name] == row
+                    for name, row in fresh_selectors.items()
+                )
+            )
             protocol_capability = None
             if changeset == profile.configuration_changeset:
                 if (
@@ -5923,6 +6000,15 @@ class RelayParameters:
                 cached_selectors=cached_selectors,
                 protocol_capability=protocol_capability,
                 module_flag_times=dict.fromkeys(module_flags, flag_stamp),
+                inventory_cursor=(
+                    prior_roles.inventory_cursor if resume_rotation else None
+                ),
+                inventory_pending=(
+                    prior_roles.inventory_pending if resume_rotation else None
+                ),
+                inventory_reconciled_at=(
+                    prior_roles.inventory_reconciled_at if resume_rotation else None
+                ),
                 **hardware,
             )
             return snapshot, settings, effective_hints, None
