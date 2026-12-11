@@ -1294,20 +1294,15 @@ class RelayDiscovery:
                 matches.add(targets)
         return next(iter(matches)) if len(matches) == 1 else ()
 
-    def native_sensor_role_applicable(self, catalog, slot, function, name, number):
-        """Resolve only a profile-confirmed role with exact current predicates."""
-        if (
-            not self.profile
-            or not self.profile.native_reference_conditions
-            or not self.profile.native_sensor_reference
-            or not self.profile.native_sensor_reference(number)
-        ):
-            return False
+    def native_sensor_role_applicability(self, catalog, slot, function, name):
+        """True, false or unknown from exact current profile predicates."""
+        if not self.profile or not self.profile.native_reference_conditions:
+            return None
         conditions = self.profile.native_reference_conditions(
             slot, function.get("type_value"), name
         )
         if conditions is None:
-            return False
+            return None
         values = {
             dep.name: selector_observed_value(self.selector_hints, definition)
             for dep in conditions
@@ -1317,7 +1312,22 @@ class RelayDiscovery:
             and dep.name in catalog.exact_index_names
             and dep.index not in catalog.sensitive_indices
         }
-        return all(dep.matches(values) for dep in conditions)
+        if any(
+            type(values.get(dep.name)) is int and not dep.matches(values)
+            for dep in conditions
+        ):
+            return False
+        return True if all(dep.matches(values) for dep in conditions) else None
+
+    def native_sensor_role_applicable(self, catalog, slot, function, name, number):
+        """Admit only a valid native reference with current role evidence."""
+        return bool(
+            self.profile
+            and self.profile.native_sensor_reference
+            and self.profile.native_sensor_reference(number)
+            and self.native_sensor_role_applicability(catalog, slot, function, name)
+            is True
+        )
 
     def native_verified_references(self, catalog, functions, stored):
         """Independent read-only applicability from exact profile predicates."""

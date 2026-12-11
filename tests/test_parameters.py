@@ -14261,6 +14261,20 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 for n, raw in ((1, 22), (2, 22), (3, 1), (4, 22))
             }
         }
+        self.assertIs(
+            snapshot.native_sensor_role_applicability(
+                vendor, root, fn[root], root + "_Sensor2_Nr"
+            ),
+            False,
+        )
+        self.assertIsNone(
+            replace(
+                snapshot,
+                cached_selectors=frozenset({root + "_Funktionsblock_OThermostat2"}),
+            ).native_sensor_role_applicability(
+                vendor, root, fn[root], root + "_Sensor2_Nr"
+            )
+        )
         expected = stored[root] - {("sensor_reference", root + "_Sensor2_Nr", 22)}
         self.assertEqual(
             snapshot.native_verified_references(vendor, fn, stored),
@@ -14279,6 +14293,74 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 vendor, fn, stored
             ),
             {},
+        )
+
+    def test_warm_selector_order_restores_installed_roles_before_free_slots(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = parameters.PROFILES[0]
+        root = "Anlage_Wf1"
+        free = "Anlage_Wf2"
+        definitions = (
+            catalog.Definition(
+                free + "_Type",
+                6810,
+                "unspecified",
+                "Anlage_WfX_Type",
+                {
+                    "type_chain": ["Anlage_WfX_Type"],
+                    "rpt_storage": "preferences",
+                    "value_text": [{"id": "Frei"}, {"id": "Feststoffkessel"}],
+                },
+            ),
+            catalog.Definition(
+                root + "_Type",
+                6559,
+                "unspecified",
+                "Anlage_WfX_Type",
+                {
+                    "type_chain": ["Anlage_WfX_Type"],
+                    "rpt_storage": "preferences",
+                    "value_text": [{"id": "Frei"}, {"id": "Feststoffkessel"}],
+                },
+            ),
+            catalog.Definition(
+                root + "_Sensor1_Nr",
+                6576,
+                "unspecified",
+                "SensorNr",
+                {"type_chain": ["SensorNr"], "rpt_storage": "preferences"},
+            ),
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        hints = {
+            definitions[0].name: parameters.ParameterObservation(6810, 0, "read"),
+            definitions[1].name: parameters.ParameterObservation(6559, 1, "read"),
+            definitions[2].name: parameters.ParameterObservation(6576, 1, "read"),
+        }
+        layout = [(d.name, d.index) for d in definitions]
+        cached = frozenset(hints)
+        ordered = parameters.warm_function_selector_order(
+            layout, vendor, hints, cached, profile
+        )
+        self.assertEqual(ordered, tuple(layout[1:]))
+        self.assertEqual(
+            parameters.warm_function_selector_order(
+                layout, vendor, hints, cached - {definitions[1].name}, profile
+            ),
+            (layout[2],),
+        )
+        self.assertEqual(
+            parameters.warm_function_selector_order(
+                layout, vendor, hints, frozenset(), profile
+            ),
+            (),
+        )
+        self.assertEqual(
+            parameters.warm_function_selector_order(
+                layout, vendor, hints, frozenset({definitions[0].name}), profile
+            ),
+            (),
         )
 
     def test_reference_rotation_excludes_only_proven_other_types(self):

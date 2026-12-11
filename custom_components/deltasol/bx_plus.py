@@ -941,7 +941,13 @@ def bx_plus_function_presentation(slot, function, name):
         elif kind in ("Feststoffkessel", "Waermeaustausch"):
             if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
                 group = "function_differential"
-                role = f"function_sensor_{suffix[6]}"
+                role = (
+                    "function_heat_source"
+                    if suffix == "Sensor1_Nr"
+                    else "function_heat_sink"
+                )
+            elif suffix == "Relais1_Nr":
+                role = "function_pump"
             elif suffix.startswith(prefix) and property_name in (
                 "dTEin",
                 "dTAus",
@@ -954,7 +960,9 @@ def bx_plus_function_presentation(slot, function, name):
                 group = "function_differential"
             elif kind == "Feststoffkessel":
                 if suffix == "Sensor3_Nr":
-                    group, role = "function_target", "function_sensor_3"
+                    group, role = "function_target", "function_target_sensor"
+                elif suffix == "Sensor4_Nr":
+                    return {"function_technical_only": True}
                 elif suffix.startswith(prefix) and property_name in (
                     "OZieltemperatur",
                     "Zieltemperatur_TZiel",
@@ -983,8 +991,11 @@ def bx_plus_function_presentation(slot, function, name):
         ):
             group = "function_conditions"
     return (
-        {"function_group": group, **({"function_role": role} if role else {})}
-        if group
+        {
+            **({"function_group": group} if group else {}),
+            **({"function_role": role} if role else {}),
+        }
+        if group or role
         else {}
     )
 

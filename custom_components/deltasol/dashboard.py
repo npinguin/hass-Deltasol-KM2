@@ -1701,9 +1701,15 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if profile and profile.native_function_presentation and function:
 
                 def presentation(name, asset=asset, function=function, profile=profile):
-                    return profile.native_function_presentation(
-                        asset.get("native_slot"), function, name
-                    )
+                    slot = asset.get("native_slot")
+                    result = profile.native_function_presentation(slot, function, name)
+                    if parameter_current and catalog is not None and name:
+                        applicable = snapshot.native_sensor_role_applicability(
+                            catalog, slot, function, name
+                        )
+                        if applicable is not None:
+                            result["function_applicable"] = applicable
+                    return result
 
                 for row in asset["capabilities"]:
                     row.update(presentation(parameter_names.get(row["entity_id"])))

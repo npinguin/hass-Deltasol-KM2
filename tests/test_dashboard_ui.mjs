@@ -1584,10 +1584,31 @@ test("native function groups co-locate each sensor role and its settings without
   assert.ok(html.includes("<h4>Thermostat 1</h4>"));
   assert.ok(html.includes("<h4>Differential temperature</h4>"));
   assert.equal(html.split("51.8 °C").length-1,2);
+  assert.ok(html.includes("Sensor 1 · EM1 S1"));
+  assert.ok(html.includes("Sensor 4 · EM1 S1"));
   assert.equal(html.split('data-input="number.thermostat"').length-1,1);
   assert.ok(!html.includes(p.t("unconfirmed")));
 });
 
+
+test("operational RPT view keeps inactive and raw candidates in technical assignments",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const asset={id:"wf1",name:"Solid fuel",category:"logical",capabilities:[],relations:[
+    {kind:"sensor_reference",function_group:"function_differential",function_role:"function_heat_source",resolution:"unresolved",function_applicable:true},
+    {kind:"sensor_reference",function_group:"function_target",function_role:"function_target_sensor",resolution:"unresolved",function_applicable:false},
+    {kind:"actor_reference",resolution:"unresolved"},
+    {kind:"sensor_reference",function_group:"function_conditions",function_role:"function_sensor_4",resolution:"unresolved",function_technical_only:true}
+  ]};
+  p.current().objects.push(asset);p.object=asset.id;
+  const html=p.objectDetail(asset),operational=html.split('Native assignments')[0];
+  assert.ok(operational.includes("Heat source"));
+  assert.ok(!operational.includes("Target sensor"));
+  assert.ok(!operational.includes("Native actor ID"));
+  assert.ok(!operational.includes("Sensor 4"));
+  assert.ok(html.includes("Target sensor"));
+  assert.ok(html.includes("Native actor ID"));
+  assert.ok(html.includes("Sensor 4"));
+});
 
 test("linked actuator shows exact readback even without a relay mode entity",()=>{
   const p=model(true,true);p._hass.language="en";p.tab="devices";
