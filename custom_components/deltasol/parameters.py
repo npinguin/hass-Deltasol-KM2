@@ -1296,7 +1296,11 @@ class RelayDiscovery:
 
     def native_sensor_role_applicability(self, catalog, slot, function, name):
         """True, false or unknown from exact current profile predicates."""
-        if not self.profile or not self.profile.native_reference_conditions:
+        if (
+            not self.profile
+            or not self.profile.native_reference_conditions
+            or not isinstance(slot, str)
+        ):
             return None
         conditions = self.profile.native_reference_conditions(
             slot, function.get("type_value"), name
@@ -5427,7 +5431,11 @@ class RelayParameters:
                         if name not in selector_hints
                     ]
                     warm_roles = warm_function_selector_order(
-                        selectors, exact_catalog, selector_hints, cached_selectors, profile
+                        selectors,
+                        exact_catalog,
+                        selector_hints,
+                        cached_selectors,
+                        profile,
                     )
                     if warm_roles:
                         batch = dict(warm_roles[:SELECTORS_PER_REFRESH])

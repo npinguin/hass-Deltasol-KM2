@@ -1700,7 +1700,15 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             presentation = None
             if profile and profile.native_function_presentation and function:
 
-                def presentation(name, asset=asset, function=function, profile=profile):
+                def presentation(
+                    name,
+                    asset=asset,
+                    function=function,
+                    profile=profile,
+                    parameter_current=parameter_current,
+                    catalog=catalog,
+                    snapshot=snapshot,
+                ):
                     slot = asset.get("native_slot")
                     result = profile.native_function_presentation(slot, function, name)
                     if parameter_current and catalog is not None and name:
