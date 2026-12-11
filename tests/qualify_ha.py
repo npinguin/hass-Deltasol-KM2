@@ -2216,8 +2216,9 @@ async def qualify_native_browser(
                     async with asyncio.timeout(timeout):
                         while True:
                             try:
-                                if await panel(expression):
-                                    return
+                                result = await panel(expression)
+                                if result:
+                                    return result
                             except AssertionError as err:
                                 # Navigation can replace the document.
                                 last_error = str(err)
@@ -2238,6 +2239,7 @@ async def qualify_native_browser(
                         "?.closest('[inert]'),"
                         "activeElement:document.activeElement?.localName,"
                         "panelActiveElement:p?.shadowRoot?.activeElement?.id||null,"
+                        "pointer:globalThis.resolQualificationPointer??null,"
                         "nativeDialogOpen:!!find(document,'ha-more-info-dialog')?._open,"
                         "nativeDialogEntity:!!find(document,'ha-more-info-dialog')?._entityId,"
                         "nativeModal:!!find(document,'dialog:modal'),"
@@ -2268,17 +2270,38 @@ async def qualify_native_browser(
                 # programmatic click of an element behind a modal would
                 # not establish usability.
                 await cdp("Page.bringToFront")
-                await ready(
+                # Resolve the current hit target after scroll/layout and
+                # native structural updates. A DOM query alone cannot prove
+                # that a nested shadow-root input receives the pointer.
+                point = await ready(
+                    "return (async()=>{"
                     "const search=p?.shadowRoot.querySelector('#technical-search');"
-                    "return !!search&&!search.disabled&&!search.closest('[inert]')"
-                    "&&!p.projectionUnavailable&&document.hasFocus()"
-                    "&&!find(document,'dialog:modal');"
-                )
-                point = await panel(
-                    "const search=p.shadowRoot.querySelector('#technical-search');"
-                    "search.scrollIntoView({block:'center',inline:'nearest'});"
-                    "const r=search.getBoundingClientRect();"
-                    "return {x:r.x+r.width/2,y:r.y+r.height/2};"
+                    "if(!search||search.disabled||search.closest('[inert]')"
+                    "||p.projectionUnavailable||!document.hasFocus()"
+                    "||find(document,'dialog:modal'))return false;"
+                    "search.scrollIntoView({block:'center',inline:'nearest',"
+                    "behavior:'instant'});"
+                    "await new Promise(resolve=>requestAnimationFrame("
+                    "()=>requestAnimationFrame(resolve)));"
+                    "if(!search.isConnected||"
+                    "p.shadowRoot.querySelector('#technical-search')!==search"
+                    "||!document.hasFocus())return false;"
+                    "const r=search.getBoundingClientRect(),"
+                    "x=r.x+r.width/2,y=r.y+r.height/2;"
+                    "let hit=document.elementFromPoint(x,y);"
+                    "while(hit?.shadowRoot){"
+                    "const child=hit.shadowRoot.elementFromPoint(x,y);"
+                    "if(!child||child===hit)break;hit=child;}"
+                    "if(hit!==search)return false;"
+                    "globalThis.resolQualificationPointer=null;"
+                    "document.addEventListener('pointerdown',event=>{"
+                    "const target=event.composedPath()[0];"
+                    "globalThis.resolQualificationPointer={"
+                    "target:target?.id||target?.localName,"
+                    "expected:target===p.shadowRoot.querySelector("
+                    "'#technical-search'),trusted:event.isTrusted};"
+                    "},{capture:true,once:true});"
+                    "return {x,y};})();"
                 )
                 await cdp(
                     "Input.dispatchMouseEvent",
@@ -2293,6 +2316,12 @@ async def qualify_native_browser(
                     button="left",
                     clickCount=1,
                     **point,
+                )
+                pointer = await panel("return globalThis.resolQualificationPointer;")
+                assert pointer and pointer["expected"] and pointer["trusted"], (
+                    "Native pointer did not reach the current search input",
+                    point,
+                    pointer,
                 )
                 await ready(
                     "const search=p?.shadowRoot.querySelector('#technical-search');"
