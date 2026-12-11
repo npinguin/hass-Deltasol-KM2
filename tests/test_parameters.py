@@ -14734,9 +14734,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         for invalid in (
             replace(snapshot, cached_selectors=frozenset({name})),
             replace(snapshot, cached_selectors=frozenset({"Aktor2_Funktion"})),
-            replace(
-                snapshot, cached_hardware=frozenset({("output", "controller/R1")})
-            ),
+            replace(snapshot, cached_hardware=frozenset({("output", "controller/R1")})),
             replace(
                 snapshot,
                 output_roles={
