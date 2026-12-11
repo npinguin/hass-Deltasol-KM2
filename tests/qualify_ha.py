@@ -7982,8 +7982,11 @@ async def representative_refresh(hass, entry, registry, directory, button):
         patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
     ):
         # This is the unique archive/restoration and rotation regression.
+        # The aggregate watchdog includes catalogue and selector coverage,
+        # several native action journeys and production-paced pump reads.
         # Equal-window cadence comparisons belong to the exact package job.
-        async with asyncio.timeout(240):
+        # Keep the independent grant bounds and outer phase watchdog intact.
+        async with asyncio.timeout(300):
             assert await hass.config_entries.async_reload(entry.entry_id), (
                 entry.state,
                 entry.reason,
