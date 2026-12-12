@@ -1808,6 +1808,26 @@ class ParameterTests(unittest.TestCase):
         self.assertIsNone(renewed.command_binding(M1_UID))
         fresh = self.api.discover(data)
         self.assertEqual(fresh.capabilities[M1_UID], first.capabilities[M1_UID])
+        # Combined discovery with a missing physical route still observes
+        # exact negative controller registration. Preserve that withdrawal
+        # when a later inconclusive read no longer reports the zero.
+        self.values["Modul1_Vorhanden"] = (193, 0)
+        missing = {**telemetry(), **module(2)}
+        combined = self.api.discover(
+            missing,
+            previous=previous,
+            scope=parameters.RefreshScope(
+                relays=True, rotate_inventory=True, routine=True
+            ),
+        ).reconcile(previous)
+        self.assertEqual(combined.group_status["M1"], "not_observed_or_ambiguous")
+        self.assertEqual(combined.module_flags["M1"]["Modul1_Vorhanden"].value, 0)
+        self.assertIsNone(combined.command_binding(M1_UID))
+        self.assertIn(M1_UID, combined.unverified_bindings)
+        uncertain = replace(
+            combined, module_flags={}, module_flag_times={}
+        ).reconcile(combined)
+        self.assertIsNone(uncertain.command_binding(M1_UID))
         self.session.write_verified.assert_not_called()
 
     def test_native_input_registry_uses_catalogue_and_shared_read_budget(self):
@@ -1931,11 +1951,35 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(lost["input_catalog_status"], "catalog_unavailable")
         self.assertEqual(lost["input_roles"], hardware["input_roles"])
+        self.assertIn(("input", name), lost["cached_hardware"])
         self.assertEqual(len(lost["output_roles"]), 9)
         incompatible = parameters.read_hardware_registry(
             self.session, profile, profile.configuration_changeset, object(), previous
         )
         self.assertEqual(incompatible["input_catalog_status"], "catalog_incompatible")
+        self.assertIn(("input", name), incompatible["cached_hardware"])
+        # A layout-only checkpoint still supplies the exact declarations
+        # when the catalogue becomes available after initial discovery.
+        layout_only = replace(
+            restored,
+            input_roles={},
+            output_roles={},
+            cached_hardware=frozenset(),
+            inventory_reconciled_at=None,
+        )
+        empty = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+        )
+        merged = empty.merge_restored_inventory(layout_only)
+        self.assertEqual(merged.input_layout, restored.input_layout)
+        self.assertEqual(merged.input_catalog_digest, restored.input_catalog_digest)
+        self.assertFalse(merged.input_roles)
+        self.assertFalse(merged.capabilities)
+        self.assertTrue(merged.hardware_pending)
         rejected = parameters.read_hardware_registry(
             self.session, profile, 12345, catalog, previous
         )

@@ -1750,7 +1750,12 @@ class RelayDiscovery:
     def _binding_disproved(self, cap):
         """Explicit admission withdrawal is distinct from a missing value."""
         if isinstance(cap, RelayCapability):
-            return self.group_status.get(cap.group.key) == "not_registered_or_present"
+            return (
+                self.group_status.get(cap.group.key) == "not_registered_or_present"
+                or _negative_module_registration(
+                    self.module_flags.get(cap.group.key, {})
+                )
+            )
         return self.property_reasons.get(cap.setting.name) in (
             "inactive",
             "layout_mismatch",
@@ -2400,7 +2405,16 @@ class RelayDiscovery:
             )
         )
         if not any(
-            (relays, settings, selectors, modules, outputs, inputs, resume_rotation)
+            (
+                relays,
+                settings,
+                selectors,
+                modules,
+                outputs,
+                inputs,
+                resume_rotation,
+                use_restored_layout and restored.input_layout,
+            )
         ):
             return self
         return replace(
@@ -2873,6 +2887,12 @@ def read_hardware_registry(
                 result["input_cursor"] = 0
             result["input_catalog_status"] = "catalog_verified"
             result["input_catalog_digest"] = catalog.digest
+    if result["input_catalog_status"] != "catalog_verified":
+        # Without the exact catalogue these are historical values, not
+        # current input role evidence. Keep their timestamps for recovery.
+        result["cached_hardware"] = result["cached_hardware"].union(
+            ("input", name) for name in result["input_roles"]
+        )
     inputs = (
         {
             name: row[1]
@@ -4411,6 +4431,14 @@ def _read_weekly_settings(
         if reasons is not None:
             reasons.pop(setting.name, None)
     return result
+
+
+def _negative_module_registration(rows):
+    """Only a normalized exact read of zero withdraws module registration."""
+    return any(
+        row.status == "read" and type(row.value) is int and row.value == 0
+        for row in rows.values()
+    )
 
 
 def _module_flag_evidence(expected, observed):
@@ -5967,9 +5995,8 @@ class RelayParameters:
                 withdrawn_groups = {
                     cap.group.key
                     for cap in previous.known_relays.values()
-                    if any(
-                        row.status == "read" and row.value == 0
-                        for row in observed_flags.get(cap.group.key, {}).values()
+                    if _negative_module_registration(
+                        observed_flags.get(cap.group.key, {})
                     )
                 }
                 if withdrawn_groups:
@@ -5980,9 +6007,7 @@ class RelayParameters:
                     }
                     status = {
                         **status,
-                        **dict.fromkeys(
-                            withdrawn_groups, "not_registered_or_present"
-                        ),
+                        **dict.fromkeys(withdrawn_groups, "not_registered_or_present"),
                     }
             if scope.relays or capabilities != previous.capabilities:
                 # A local controller action or withdrawn registration can
