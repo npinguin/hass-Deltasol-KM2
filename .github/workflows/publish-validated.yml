@@ -282,12 +282,12 @@ jobs:
       - name: Current HA — offline, paused and active capture recovery
         if: matrix.python-version == '3.14'
         run: bash tests/qualify_phase.sh developer-run smoke-recovery-stored
-      - name: Current HA — stop browser after native action coverage
-        if: matrix.python-version == '3.14'
-        run: bash tests/qualify_phase.sh browser-stop "$RUNNER_TEMP/deltasol-developer-smoke"
       - name: Current HA — exact archive, dependencies and inventory rotation
         if: matrix.python-version == '3.14'
         run: bash tests/qualify_phase.sh developer-run smoke-archive-stored
+      - name: Current HA — stop browser after native archive coverage
+        if: matrix.python-version == '3.14'
+        run: bash tests/qualify_phase.sh browser-stop "$RUNNER_TEMP/deltasol-developer-smoke"
       - name: Current HA — monitoring and HQM native restoration
         if: matrix.python-version == '3.14'
         run: bash tests/qualify_phase.sh developer-run smoke-monitoring-stored

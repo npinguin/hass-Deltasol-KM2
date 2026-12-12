@@ -125,7 +125,8 @@ function journey(){
   async function verifySharedScheduleOwnership(){
     extraObjects=[
       {id:"other_controller",name:"Second controller",category:"physical",network_status:"active",capabilities:[]},
-      {id:"schedule_function",name:"Scheduled function",category:"logical",physical_owner:"controller",network_status:"active",capabilities:[
+      {id:"schedule_function",name:"Scheduled function",category:"logical",physical_owner:"controller",network_status:"active",relations:[
+        {kind:"weekly_reference",number:3,resolution:"linked",source_object:"weekly_owner"}],capabilities:[
         {entity_id:"sensor.schedule_link",name:"Schedule assignment",depth:"status",section:"overview",kind:"sensor",linked_program:3}]},
       {id:"weekly_owner",name:"Week programme 3",category:"logical",physical_owner:"controller",object_kind:"weekly_program",object_number:3,network_status:"active",capabilities:[
         {entity_id:"text.linked_week",name:"Monday",depth:"settings",section:"schedule",kind:"text",control:true,schedule:true,program:3,day:"Mo"}]},

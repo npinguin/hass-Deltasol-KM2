@@ -4136,6 +4136,7 @@ class DiscoveryTests(unittest.TestCase):
                 for native_type, kind in (
                     ("AktorNr", "actor_reference"),
                     ("RelaisOderAusgangAlleNr", "output_reference"),
+                    ("RelaisAllNr", "output_reference"),
                     ("WochenschaltuhrNr", "weekly_reference"),
                 )
                 if native_type in seen
@@ -4266,6 +4267,56 @@ class DiscoveryTests(unittest.TestCase):
                 expected & native.function_reference_fields.get(generic, {}).keys(),
                 root,
             )
+        # Prove the independent read-only reference contracts against the
+        # actual pinned XML, not an isolated synthetic reference index.
+        # Keep the original assertion; report the actual descriptor before
+        # testing classification so a namespace mismatch is diagnosable.
+        for slot in range(1, 8):
+            meter = f"Wmz{slot}"
+            print(
+                "NATIVE_HQM_REFERENCE_DESCRIPTOR",
+                [
+                    (
+                        row.name,
+                        row.index,
+                        row.type_id,
+                        row.metadata,
+                        row.excluded,
+                    )
+                    for row in native.definitions
+                    if row.name.startswith(meter + "_") and "Bezugsrelais" in row.name
+                ],
+                flush=True,
+            )
+        for slot in range(1, 8):
+            meter = f"Wmz{slot}"
+            refs = native.function_reference_fields[meter]
+            name = meter + "_Bezugsrelais1_Nr"
+            self.assertIn(name, refs, sorted(refs))
+            self.assertEqual(refs[name][0], "output_reference")
+            descriptor = refs[name][1]
+            self.assertEqual(descriptor.index, 17373 + (slot - 1) * 133)
+            self.assertEqual(descriptor.metadata["type_chain"][-1], "RelaisAllNr")
+            self.assertEqual(descriptor.metadata["minimum"], "0")
+            self.assertEqual(descriptor.metadata["maximum"], "45")
+            flag = meter + "_OBezugsrelais1"
+            (condition,) = bx_plus.bx_plus_reference_conditions(
+                meter, 1, name, catalog=native
+            )
+            self.assertEqual((condition.name, condition.index), (flag, values[flag]))
+        for root in sorted(dedicated_roots):
+            name = root + "_Aktiviert_SensorSchalter_Nr"
+            refs = native.function_reference_fields.get(root, {})
+            activity = native.function_activity_field(root)
+            if activity is not None and name in refs:
+                (condition,) = bx_plus.bx_plus_reference_conditions(
+                    root, None, name, catalog=native
+                )
+                self.assertEqual(
+                    (condition.name, condition.index), (activity.name, activity.index)
+                )
+                self.assertTrue(condition.matches({activity.name: 2}))
+                self.assertFalse(condition.matches({activity.name: 1}))
         capture = discovery.ConfigurationCapture(native, None)
         requested = {
             definition.name: definition.index for definition in capture.candidates

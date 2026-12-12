@@ -1062,6 +1062,7 @@ FUNCTION_REFERENCE_TYPES = {
     "SensorLuftfeuchtigkeitNr": "sensor_reference",
     "AktorNr": "actor_reference",
     "RelaisOderAusgangAlleNr": "output_reference",
+    "RelaisAllNr": "output_reference",
     "WochenschaltuhrNr": "weekly_reference",
 }
 

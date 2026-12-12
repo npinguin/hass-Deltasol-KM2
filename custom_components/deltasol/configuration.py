@@ -361,9 +361,13 @@ class ActorReferences:
         }
 
     @staticmethod
-    def decode_reference(raw):
+    def decode_reference(raw, *, definition=None):
         if type(raw) is not int or not 0 < raw <= 0x7FFF:
             return None
+        # RelaisAllNr is the native 1..45 relay ordinal, not an encoded
+        # RelaisOderAusgangAlleNr reference. Zero is unassigned in both.
+        if definition and "RelaisAllNr" in definition.metadata.get("type_chain", ()):
+            return ("relay", raw) if raw <= 45 else None
         kind, number = divmod(raw, 256)
         if kind in (0, 1) and 1 <= number <= 45:
             return ("relay", number)
@@ -1337,6 +1341,7 @@ def project_assignments(
         # or timer read that can independently contradict the same namespace.
         if (
             kind in ("sensor_reference", "weekly_reference", "function_reference")
+            or (kind, name) in grouped
             or name not in admitted_names
             or name in raw_conflicts
         ):
@@ -1354,7 +1359,8 @@ def project_assignments(
         number = None if len(numbers) != 1 else next(iter(numbers))
         key = (kind, name)
         current = key in current_groups
-        admitted = key in grouped
+        role = presentation(name) if presentation else {}
+        admitted = key in grouped and role.get("function_applicable") is not False
         unassigned = number == 0 and kind in (
             "sensor_reference",
             "weekly_reference",
@@ -1374,8 +1380,17 @@ def project_assignments(
         ):
             if admitted:
                 reference = (reference_sources or {}).get((kind, name, number), {})
-                if kind.startswith("relay_"):
-                    source = output_sources.get(number)
+                native_output = (
+                    ActorReferences.decode_reference(number)
+                    if kind == "output_reference"
+                    else None
+                )
+                if kind.startswith("relay_") or (
+                    native_output and native_output[0] == "relay"
+                ):
+                    source = output_sources.get(
+                        native_output[1] if native_output else number
+                    )
                     if source and reference.get("source_object") not in (
                         None,
                         source[0],
@@ -1423,7 +1438,7 @@ def project_assignments(
                     else "stored_reference"
                 ),
                 **({"candidate_numbers": sorted(numbers)} if len(numbers) > 1 else {}),
-                **(presentation(name) if presentation else {}),
+                **role,
                 **({"parameter": name} if engineering else {}),
                 **(
                     {"reference_quality": reference_quality[name]}
@@ -1471,10 +1486,10 @@ def observed_function_assignments(setting, values):
         for kind, number in reference.owner_outputs(values):
             relations.add((kind + "_assignment", reference.name, number))
         for name, _ in reference.references:
-            output = reference.decode_reference(values.get(name))
-            if output:
-                kind, number = output
-                relations.add((kind + "_dependency", name, number))
+            raw = values.get(name)
+            if reference.decode_reference(raw):
+                # Both discovery paths must use the exact native reference.
+                relations.add(("output_reference", name, raw))
     return tuple(sorted(relations))
 
 

@@ -69,6 +69,9 @@ class DashboardTests(unittest.TestCase):
             "weekly_reference_sources",
             "function_reference_sources",
             "project_native_inventory",
+            "reconcile_native_relationships",
+            "scoped_native_reference_evidence",
+            "conflicting_function_slots",
             "installation_configuration",
         }
         cls.ns = {
@@ -122,6 +125,97 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_conflicting_dedicated_slots_also_withdraw_shared_alias(self):
+        conflicts = self.ns["conflicting_function_slots"]
+        profile = parameters.PROFILES[0]
+        function = {
+            "identity_conflict": True,
+            "family": "solar_optional",
+            "type": "Bypass",
+            "number": 2,
+        }
+        functions = {
+            "Solar_Wf1": function,
+            "Solar_Wf8": function,
+            "Solar_Wf4": {**function, "identity_conflict": False, "number": 1},
+        }
+        self.assertEqual(
+            conflicts(functions, profile),
+            {"Solar_Wf1", "Solar_Wf8", "Solar_Wf2_Bypass"},
+        )
+        self.assertEqual(conflicts({}, profile), set())
+
+    def test_applicable_independent_roles_remain_unresolved_only_for_admin(self):
+        scoped = self.ns["scoped_native_reference_evidence"]
+        permitted = ("sensor_reference", "permitted", 22)
+        required = ("sensor_reference", "required", None)
+        output = ("output_reference", "output", None)
+        inactive = ("sensor_reference", "inactive", 2)
+        uncertain = ("sensor_reference", "uncertain", 3)
+        actor = ("actor_reference", "actor", 1)
+        evidence = {permitted, required, output, inactive, uncertain, actor}
+        snapshot = MagicMock()
+        snapshot.native_sensor_role_applicability.side_effect = (
+            lambda catalog, slot, function, name: {
+                "required": True,
+                "output": True,
+                "inactive": False,
+                "uncertain": None,
+                "actor": True,
+            }.get(name)
+        )
+        for engineering, admin, expected in (
+            (False, False, {permitted}),
+            (False, True, {permitted, required, output}),
+            (True, True, evidence),
+        ):
+            self.assertEqual(
+                scoped(
+                    evidence,
+                    {"permitted"},
+                    engineering,
+                    admin,
+                    snapshot,
+                    None,
+                    "slot",
+                    {},
+                ),
+                expected,
+            )
+        projected = configuration.project_assignments(
+            (), {}, False, stored={required, output}
+        )
+        self.assertEqual({row["resolution"] for row in projected}, {"unresolved"})
+        self.assertTrue(all(row["source_object"] is None for row in projected))
+        self.assertTrue(all("parameter" not in row for row in projected))
+
+    def test_native_relationships_use_one_authority_and_preserve_resident_acl(self):
+        reconcile = self.ns["reconcile_native_relationships"]
+        sensor = ("sensor_reference", "Heizung_Wf1_Sensor1_Nr", 1)
+        old = ("weekly_reference", "Heizung_Wf1_SchaltuhrNr", 3)
+        new = ("weekly_reference", "Heizung_Wf1_SchaltuhrNr", 4)
+        denied = ("relay_assignment", "Heizung_Wf1_Relais1_Nr", 2)
+        for admin in (False, True):
+            asset = {
+                "id": "function",
+                "capabilities": [
+                    {"entity_id": "number.target", "linked_program": 3},
+                    {"entity_id": "number.other", "linked_program": 4},
+                ],
+            }
+            assignments = {"function": {sensor, old}, "other": {old}}
+            retained = {}
+            reconcile(asset, assignments, retained, {sensor, new, denied}, admin)
+            self.assertEqual(
+                assignments["function"], {sensor, new, denied} if admin else {sensor}
+            )
+            self.assertEqual(assignments["other"], {old})
+            self.assertEqual(retained, {"function": {old}})
+            self.assertIsNone(asset["capabilities"][0]["linked_program"])
+            self.assertEqual(
+                asset["capabilities"][1]["linked_program"], 4 if admin else None
+            )
 
     def test_pending_control_is_only_unattempted_retained_binding(self):
         verify = self.ns["pending_control_verification"]
@@ -489,6 +583,245 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(relations[0]["function_group"], "function_thermostat_1")
         self.assertNotIn("parameter", relations[0])
+
+    def test_native_arrangement_role_and_threshold_groups(self):
+        group = bx_plus.bx_plus_function_presentation
+        slot = "Anlage_Wf16"
+        for kind, suffix, expected in (
+            ("Mischer", "Sensor1_Nr", "function_target"),
+            ("Mischer", "Mischer_TZiel", "function_target"),
+            ("Boilerladung", "Sensor2_Nr", "function_thermostat_1"),
+            ("Boilerladung", "Boilerladung_TBoilerAus", "function_thermostat_1"),
+            ("Ruecklaufanhebung", "Sensor1_Nr", "function_differential"),
+            ("Ruecklaufanhebung", "Ruecklaufanhebung_dTEin", "function_differential"),
+            ("Ruecklaufanhebung", "Sensor3_Nr", "function_target"),
+            ("Ruecklaufanhebung", "Ruecklaufanhebung_TSommerAus", "function_target"),
+            ("RLBeimischung", "RLBeimischung_Mischerstellzeit", "function_mixer"),
+            ("Funktionsblock", "SensorVolumenstrom1_Nr", "function_flow"),
+        ):
+            fn = {"type": kind, "family": "arrangement", "status": "configured"}
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+            )
+
+    def test_native_heating_circuit_reuses_existing_function_blocks(self):
+        group = bx_plus.bx_plus_function_presentation
+        slot = "Heizung_Heizkreis7"
+        fn = {
+            "type": "Heizkreis",
+            "family": "heating_circuit",
+            "status": "configured",
+        }
+        for suffix, expected in (
+            ("Sensor1_Nr", "function_target"),
+            ("TVorlaufVorgabe", "function_target"),
+            ("Sensor2_Nr", "function_conditions"),
+            ("Heizkurve", "function_conditions"),
+            ("Kuehlung_ExtSchalter_Sensor1_Nr", "function_conditions"),
+            ("Sensor4_Nr", "function_differential"),
+            ("Nachheizung_dTEin", "function_differential"),
+            ("Energiesparbetrieb_Sensor1_Nr", "function_timing"),
+            ("Fernzugriff_SensorBAS_Nr", "function_conditions"),
+            ("Fernzugriff_SensorFV_Nr", "function_conditions"),
+        ):
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+            )
+
+    def test_room_thermostats_keep_exact_instance_and_role_groups(self):
+        group = bx_plus.bx_plus_function_presentation
+        for circuit in (1, 7):
+            slot = f"Heizung_Heizkreis{circuit}"
+            fn = {
+                "type": "Heizkreis",
+                "family": "heating_circuit",
+                "status": "configured",
+            }
+            for room in range(1, 6):
+                prefix = f"{slot}_Raumthermostat{room}_"
+                expected = f"function_thermostat_{room}"
+                for prop, role in (
+                    ("Sensor1_Nr", "function_sensor_1"),
+                    ("SensorSchalter1_Nr", "function_thermostat_switch"),
+                ):
+                    self.assertEqual(
+                        group(slot, fn, prefix + prop),
+                        {"function_group": expected, "function_role": role},
+                    )
+                for prop in (
+                    "Aktiviert",
+                    "OSchaltuhr",
+                    "TRaum_C",
+                    "dTRaum_K",
+                    "dTAbsenkung",
+                ):
+                    self.assertEqual(
+                        group(slot, fn, prefix + prop),
+                        {"function_group": expected},
+                    )
+                self.assertEqual(group(slot, fn, prefix + "SchaltuhrNr"), {})
+                self.assertEqual(
+                    group(slot, {**fn, "status": "unknown"}, prefix + "Sensor1_Nr"),
+                    {},
+                )
+            self.assertEqual(group(slot, fn, f"{slot}_Raumthermostat6_Sensor1_Nr"), {})
+
+    def test_native_solar_and_meter_roles_share_existing_function_blocks(self):
+        group = bx_plus.bx_plus_function_presentation
+        for kind, suffix, expected in (
+            ("Bypass", "Sensor1_Nr", "function_differential"),
+            ("Bypass", "dTein", "function_differential"),
+            ("ExtWT", "Sensor2_Nr", "function_target"),
+            ("ExtWT", "ZieltemperaturSekundaer", "function_target"),
+            ("CsBypass", "SensorEinstrahlung_Nr", "function_conditions"),
+            ("Zieltemperatur", "Sensor1_Nr", "function_target"),
+        ):
+            alias = f"Solar_Wf1_{kind}"
+            fn = {
+                "type": kind,
+                "family": "solar_optional",
+                "status": "configured",
+                "native_alias": alias,
+            }
+            self.assertEqual(
+                group("Solar_Wf8", fn, f"{alias}_{suffix}")["function_group"],
+                expected,
+            )
+        for family, slot, suffix, expected in (
+            ("solar_collector", "Solar_Kol3", "Sensor1_Nr", "function_conditions"),
+            ("solar_collector", "Solar_Kol3", "Tmin", "function_conditions"),
+            ("solar_store", "Solar_Sp4", "Sensor1_Nr", "function_target"),
+            ("solar_store", "Solar_Sp4", "Tsoll", "function_target"),
+            ("solar_store", "Solar_Sp4", "dTein", "function_differential"),
+        ):
+            fn = {"type": family, "family": family, "status": "configured"}
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+            )
+        meter = {"type": "Meter", "family": "heat_meter", "status": "configured"}
+        self.assertEqual(
+            group("Wmz1", meter, "Wmz1_Sensor3_Nr"),
+            {
+                "function_group": "function_meter_inputs",
+                "function_role": "function_sensor_3",
+            },
+        )
+
+    def test_native_heating_roles_group_with_corresponding_conditions(self):
+        group = bx_plus.bx_plus_function_presentation
+        slot = "Heizung_Wf16"
+        for kind, suffix, expected in (
+            ("ThBwErwaermung", "Sensor2_Nr", "function_thermostat_1"),
+            ("ThBwErwaermung", "ThBwErwaermung_TEin", "function_thermostat_1"),
+            ("BwVorerwaermung", "SensorDurchfluss1_Nr", "function_flow"),
+            ("BwVorerwaermung", "Sensor3_Nr", "function_differential"),
+            ("BwVorerwaermung", "BwVorerwaermung_dTAus", "function_differential"),
+            ("BwVorerwaermung", "Sensor1_Nr", "function_target"),
+            ("BwVorerwaermung", "BwVorerwaermung_TMax", "function_target"),
+            ("Zirkulation", "SensorSchalter1_Nr", "function_timing"),
+            ("Zirkulation", "Zirkulation_dtLaufzeit", "function_timing"),
+            ("Zirkulation", "Sensor1_Nr", "function_thermostat_1"),
+            ("Zirkulation", "Zirkulation_TAus", "function_thermostat_1"),
+        ):
+            with self.subTest(kind=kind, suffix=suffix):
+                fn = {
+                    "type": kind,
+                    "family": "heating_optional",
+                    "status": "configured",
+                }
+                self.assertEqual(
+                    group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+                )
+                self.assertEqual(group(slot, fn, f"Heizung_Wf1_{suffix}"), {})
+        fn = {
+            "type": "ThBwErwaermung",
+            "family": "heating_optional",
+            "status": "configured",
+        }
+        for reference, flag, role in (
+            (
+                "SensorBetriebsartenschalter1_Nr",
+                "OBetriebsartenschalterAus",
+                "function_operating_switch",
+            ),
+            (
+                "SensorSchalter1_Nr",
+                "ThBwErwaermung_OManuelleAufheizung",
+                "function_manual_heat_input",
+            ),
+        ):
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{reference}"),
+                {"function_group": "function_conditions", "function_role": role},
+            )
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{flag}"),
+                {"function_group": "function_conditions"},
+            )
+
+    def test_encoded_output_reference_has_one_relation_and_preserves_conflicts(self):
+        project = configuration.project_assignments
+        name = "Anlage_Wf9_Bezugsrelais1_Nr"
+        relation = ("output_reference", name, 257)
+        evidence = {
+            relation: {"source_object": "controller", "source_port": "output/R1"}
+        }
+        for engineering in (False, True):
+            with self.subTest(engineering=engineering):
+                (row,) = project(
+                    (relation, relation),
+                    {1: ("controller", 1)},
+                    engineering,
+                    reference_sources=evidence,
+                    stored=(relation,),
+                )
+                self.assertEqual(row["number"], 257)
+                self.assertEqual(row["resolution"], "linked")
+                self.assertEqual(row["source_output_number"], 1)
+                self.assertEqual("parameter" in row, engineering)
+                for other in (0, 258):
+                    (conflict,) = project(
+                        (relation,),
+                        {1: ("controller", 1)},
+                        engineering,
+                        reference_sources=evidence,
+                        stored=(("output_reference", name, other),),
+                    )
+                    self.assertEqual(conflict["resolution"], "ambiguous")
+                    self.assertIsNone(conflict["source_object"])
+                    self.assertEqual(
+                        conflict["candidate_numbers"], sorted((257, other))
+                    )
+        (stored,) = project((), {1: ("controller", 1)}, True, stored=(relation,))
+        self.assertEqual(stored["resolution"], "stored_reference")
+        self.assertIsNone(stored["source_object"])
+        (analog,) = project(
+            (("output_reference", name, 513),), {1: ("controller", 1)}, True
+        )
+        self.assertEqual(analog["resolution"], "native_reference_only")
+        self.assertIsNone(analog["source_object"])
+
+    def test_disproved_role_keeps_evidence_without_operational_link(self):
+        name = "Heizung_Wf1_Relais2_Nr"
+        relation = ("relay_assignment", name, 1)
+        evidence = {
+            relation: {"source_object": "controller", "source_port": "output/R1"}
+        }
+        for engineering in (False, True):
+            with self.subTest(engineering=engineering):
+                (row,) = configuration.project_assignments(
+                    (relation,),
+                    {1: ("controller", 1)},
+                    engineering,
+                    reference_sources=evidence,
+                    presentation=lambda _: {"function_applicable": False},
+                )
+                self.assertFalse(row["function_applicable"])
+                self.assertEqual(row["resolution"], "stored_reference")
+                self.assertIsNone(row["source_object"])
+                self.assertIsNone(row["source_output_number"])
+                self.assertEqual(row["source_port"], "output/R1")
+                self.assertEqual("parameter" in row, engineering)
 
     def test_conflicting_native_reference_cannot_link_operational_output(self):
         name = "Anlage_Wf6_Aktor1_Nr"
@@ -957,6 +1290,33 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(
             registry["M3"]["flags"]["Modul3_Aktiviert"]["status"], "not_confirmed"
         )
+        relay.data = replace(
+            snapshot,
+            retained_module_flags={
+                "M3": (
+                    {
+                        "Modul3_Aktiviert": parameters.ParameterObservation(
+                            203, 1, "read"
+                        )
+                    },
+                    stamp,
+                )
+            },
+        )
+        historical_modules = project(runtime, controller)
+        module = historical_modules["module_registry"]["M3"]
+        self.assertEqual(module["observed_at"], stamp.isoformat())
+        self.assertEqual(
+            module["flags"]["Modul3_Aktiviert"],
+            {"index": 203, "status": "historical", "value": 1},
+        )
+        self.assertEqual(
+            historical_modules["hardware_coverage"]["modules"]["attempted"], 0
+        )
+        self.assertEqual(
+            historical_modules["structural_reconciliation"]["historical_roles"], 1
+        )
+        relay.data = snapshot
         self.assertEqual(
             observed["groups"]["controller"]["profile_port_limits"][
                 "temperature_inputs"

@@ -896,6 +896,60 @@ def project_native_inventory(
             asset["network_status"] = "active"
 
 
+def conflicting_function_slots(functions, profile):
+    """Conflicting dedicated identities cannot admit either projection."""
+    conflicts = set()
+    for slot, function in functions.items():
+        if not function.get("identity_conflict"):
+            continue
+        conflicts.add(slot)
+        if profile and profile.native_function_alias:
+            alias = profile.native_function_alias(
+                function["family"], function["type"], function["number"]
+            )
+            if alias is not None:
+                conflicts.add(alias)
+    return conflicts
+
+
+def reconcile_native_relationships(asset, assignments, retained, admitted, admin):
+    """Use canonical role admission without widening native row permissions."""
+    key = asset["id"]
+    permitted = assignments.get(key, set())
+    current = set(admitted) if admin else permitted.intersection(admitted)
+    withdrawn = permitted - current
+    if withdrawn:
+        retained.setdefault(key, set()).update(withdrawn)
+    assignments[key] = current
+    # The schedule editor must follow the same accepted native relationship,
+    # not an independently retained per-property program reference.
+    programs = {number for kind, _, number in current if kind == "weekly_reference"}
+    for row in asset["capabilities"]:
+        if row.get("linked_program") not in programs:
+            row["linked_program"] = None
+
+
+def scoped_native_reference_evidence(
+    evidence, names, engineering, admin, snapshot, catalog, slot, function
+):
+    """Keep applicable independent roles visible without extending resident ACL."""
+    if engineering:
+        return evidence
+    return {
+        row
+        for row in evidence
+        if row[1] in names
+        or (
+            admin
+            and row[0] in ("sensor_reference", "output_reference")
+            and snapshot.native_sensor_role_applicability(
+                catalog, slot, function, row[1]
+            )
+            is True
+        )
+    }
+
+
 def installation_configuration(entry):
     """Read the same non-secret preferences as the native HA options flow."""
     options = communication_options(entry.options)
@@ -971,6 +1025,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if parameter_current and target_entity is None
             else {}
         )
+        conflicting_slots = conflicting_function_slots(native_functions, profile)
         controls = snapshot.configuration if snapshot else {}
         relays = snapshot.capabilities if snapshot else {}
         static_settings = (
@@ -1411,17 +1466,26 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                             physical_identifier(hass, controller)[1],
                         )
                     )
+            program_reference = None
             if confirmed:
                 relations = assignments.setdefault(device.id, set())
-                relations.update(cap.assignment_observations)
-                if setting.timer_reference and cap.program_reference:
-                    relations.add(
-                        (
-                            "weekly_reference",
-                            setting.timer_reference.name,
-                            cap.program_reference,
-                        )
+                active, withdrawn = snapshot.capability_relationships(cap, catalog)
+                if setting.native_slot and setting.native_slot[0] in conflicting_slots:
+                    withdrawn.update(active)
+                    active.clear()
+                relations.update(active)
+                if withdrawn:
+                    retained_assignments.setdefault(device.id, set()).update(withdrawn)
+                if (
+                    setting.timer_reference
+                    and (
+                        "weekly_reference",
+                        setting.timer_reference.name,
+                        cap.program_reference,
                     )
+                    in active
+                ):
+                    program_reference = cap.program_reference
             elif setting and known:
                 retained = retained_assignments.setdefault(device.id, set())
                 retained.update(known.assignment_observations)
@@ -1474,11 +1538,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "transport_only": aggregate is not None
                     or route_category == "source",
                     "priority": priority,
-                    "linked_program": (
-                        cap.program_reference
-                        if cap and availability == "available"
-                        else None
-                    ),
+                    "linked_program": program_reference,
                     "availability": availability,
                     "verification_pending": bool(
                         telemetry_current
@@ -1634,6 +1694,18 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             relation_maps=(assignments, retained_assignments),
         )
         stored_assignments = {}
+        if conflicting_slots:
+            physical = visible_native_device(controller, visible_targets)
+            if physical is not None:
+                for asset in objects.values():
+                    if (
+                        asset.get("physical_owner") == physical.id
+                        and asset.get("native_slot") in conflicting_slots
+                    ):
+                        asset["network_status"] = "unresolved"
+                        reconcile_native_relationships(
+                            asset, assignments, retained_assignments, (), False
+                        )
         if native_functions and (user.is_admin or assignments):
             physical = visible_native_device(controller, visible_targets)
             if physical is not None:
@@ -1653,18 +1725,29 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     if len(matches) != 1:
                         continue
                     asset_id = matches[0]["id"]
-                    # Native admitted observations exist independently of
-                    # whether HA registered a setting entity. Source targets
-                    # remain limited to the exact readable native projection.
-                    if user.is_admin:
-                        admitted = assignments.setdefault(asset_id, set())
-                        admitted.update(admitted_by_slot.get(slot, ()))
-                    # Raw observations also participate in conflict detection
-                    # outside Engineering, but cannot add unrelated roles.
-                    evidence = stored.get(slot, ())
-                    if not engineering:
-                        names = {name for _, name, _ in assignments.get(asset_id, ())}
-                        evidence = {row for row in evidence if row[1] in names}
+                    # Native role admission is authoritative for both admin
+                    # and resident; only admins gain independent read-only roles.
+                    names = {name for _, name, _ in assignments.get(asset_id, ())}
+                    reconcile_native_relationships(
+                        matches[0],
+                        assignments,
+                        retained_assignments,
+                        admitted_by_slot.get(slot, ()),
+                        user.is_admin,
+                    )
+                    names.update(name for _, name, _ in assignments.get(asset_id, ()))
+                    # Required independent roles stay visible as unresolved
+                    # in the administrator's ordinary function view.
+                    evidence = scoped_native_reference_evidence(
+                        stored.get(slot, ()),
+                        names,
+                        engineering,
+                        user.is_admin,
+                        snapshot,
+                        catalog,
+                        slot,
+                        function,
+                    )
                     if evidence:
                         stored_assignments[asset_id] = evidence
         output_sources = (
@@ -1700,10 +1783,24 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             presentation = None
             if profile and profile.native_function_presentation and function:
 
-                def presentation(name, asset=asset, function=function, profile=profile):
-                    return profile.native_function_presentation(
-                        asset.get("native_slot"), function, name
-                    )
+                def presentation(
+                    name,
+                    asset=asset,
+                    function=function,
+                    profile=profile,
+                    parameter_current=parameter_current,
+                    catalog=catalog,
+                    snapshot=snapshot,
+                ):
+                    slot = asset.get("native_slot")
+                    result = profile.native_function_presentation(slot, function, name)
+                    if parameter_current and catalog is not None and name:
+                        applicable = snapshot.native_sensor_role_applicability(
+                            catalog, slot, function, name
+                        )
+                        if applicable is not None:
+                            result["function_applicable"] = applicable
+                    return result
 
                 for row in asset["capabilities"]:
                     row.update(presentation(parameter_names.get(row["entity_id"])))
