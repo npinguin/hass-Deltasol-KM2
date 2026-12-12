@@ -995,6 +995,22 @@ class RelayDiscovery:
     # Actual completed selector-read timestamps; old checkpoints and capture
     # hints can lack a timestamp. This is provenance, not live authority.
     selector_observation_times: dict[str, datetime] = field(default_factory=dict)
+    # Historical module flags are deliberately separate from the live map
+    # consumed by relay registration, native assignment and write checks.
+    retained_module_flags: dict[
+        str, tuple[dict[str, ParameterObservation], datetime]
+    ] = field(default_factory=dict)
+
+    def module_observations(self):
+        """Return dated module history with current observations taking precedence."""
+        return {
+            **self.retained_module_flags,
+            **{
+                slot: (rows, self.module_flag_times[slot])
+                for slot, rows in self.module_flags.items()
+                if self.module_flag_times.get(slot) is not None
+            },
+        }
 
     @property
     def pending_module_registry(self):
@@ -1454,13 +1470,16 @@ class RelayDiscovery:
             or not catalog.matches(capability.controller.address, capability.changeset)
         ):
             return active, withdrawn
+        references = tuple(capability.setting.actor_references())
+        if not references:
+            return active, withdrawn
         context = dict(capability.reference_context)
         outputs = (
             self.profile.native_output_registry()
             if self.profile and self.profile.native_output_registry
             else {}
         )
-        for reference in capability.setting.actor_references():
+        for reference in references:
             # Compare the same exact owner, reference and registry context as
             # the original readback. Missing, refused, cached or older reads
             # cannot withdraw a verified binding.
@@ -1469,7 +1488,7 @@ class RelayDiscovery:
                 **reference.actor_layout(context.get(reference.name)),
             }
             changed = any(
-                name in context
+                type(context.get(name)) is int
                 and name not in self.cached_selectors
                 and (stamp := self.selector_observation_times.get(name)) is not None
                 and stamp > observed_at
@@ -1486,7 +1505,7 @@ class RelayDiscovery:
                 required = reference.output_dependencies(context)
                 changed = any(
                     required.get(name) == index
-                    and name in context
+                    and type(context.get(name)) is int
                     and ("output", slot) not in self.cached_hardware
                     and (evidence := self.output_roles.get(slot)) is not None
                     and evidence[1] is not None
@@ -1945,6 +1964,12 @@ class RelayDiscovery:
                 "reconciled_at": reconciled_at.isoformat() if reconciled_at else None,
             },
             "hardware": {
+                "modules": {
+                    slot: role_rows(
+                        {name: (row, stamp) for name, row in rows.items()}
+                    )
+                    for slot, (rows, stamp) in self.module_observations().items()
+                },
                 "outputs": role_rows(self.output_roles),
                 "inputs": role_rows(self.input_roles),
                 "output_cursor": self.output_cursor,
@@ -2163,6 +2188,20 @@ class RelayDiscovery:
                 if profile.native_output_registry
                 else {}
             )
+            module_history = {}
+            modules = hardware.get("modules")
+            if isinstance(modules, dict):
+                for slot, flags in profile.module_registry.items():
+                    rows = restore_roles(
+                        modules.get(slot),
+                        {name: (index, 0, 1) for name, index in flags},
+                    )
+                    stamps = {stamp for _, stamp in rows.values()}
+                    if len(stamps) == 1:
+                        module_history[slot] = (
+                            {name: row for name, (row, _) in rows.items()},
+                            next(iter(stamps)),
+                        )
             output_roles = restore_roles(
                 hardware.get("outputs"),
                 {slot: (row[1], 0, 0xFFFF) for slot, row in outputs.items()},
@@ -2192,6 +2231,7 @@ class RelayDiscovery:
                 )
             snapshot = replace(
                 snapshot,
+                retained_module_flags=module_history,
                 output_roles=output_roles,
                 output_cursor=cursor("output_cursor", len(outputs)),
                 input_layout=input_layout,
@@ -2313,6 +2353,11 @@ class RelayDiscovery:
             for name, row in restored.selector_hints.items()
             if name not in self.selector_hints
         }
+        modules = {
+            slot: row
+            for slot, row in restored.retained_module_flags.items()
+            if slot not in self.module_flags and slot not in self.retained_module_flags
+        }
         outputs = {
             name: row
             for name, row in restored.output_roles.items()
@@ -2341,10 +2386,13 @@ class RelayDiscovery:
                 or restored.inventory_pending is not None
             )
         )
-        if not any((relays, settings, selectors, outputs, inputs, resume_rotation)):
+        if not any(
+            (relays, settings, selectors, modules, outputs, inputs, resume_rotation)
+        ):
             return self
         return replace(
             self,
+            retained_module_flags={**self.retained_module_flags, **modules},
             output_roles={**self.output_roles, **outputs},
             output_cursor=(
                 self.output_cursor if self.output_roles else restored.output_cursor
@@ -2718,6 +2766,14 @@ class RelayDiscovery:
                 times[verified_uid] = datetime.now(UTC)
         return replace(
             self,
+            retained_module_flags={
+                slot: row
+                for slot, row in {
+                    **previous.module_observations(),
+                    **self.retained_module_flags,
+                }.items()
+                if slot not in self.module_flags
+            },
             retained_relays=retain(
                 previous.capabilities, previous.retained_relays, self.capabilities
             ),

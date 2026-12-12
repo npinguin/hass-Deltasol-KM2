@@ -504,9 +504,18 @@ def controller_discovery_summary(runtime, target):
         group = next((group for group in profile.groups if group.key == slot), None)
         observed = snapshot.module_flags.get(slot, {}) if exact_layout else {}
         stamp = snapshot.module_flag_times.get(slot) if exact_layout else None
+        historical = (
+            exact_layout
+            and slot not in snapshot.module_flags
+            and slot in snapshot.retained_module_flags
+        )
+        if historical:
+            observed, stamp = snapshot.retained_module_flags[slot]
         flags = {}
         for name, index in expected_flags:
             status, value = read_evidence(observed.get(name), index, 0, 1)
+            if historical and status == "read":
+                status = "historical"
             flags[name] = {"index": index, "status": status, "value": value}
         module_registry[slot] = {
             "physical_address": f"0x{group.address:04X}" if group else None,
@@ -679,7 +688,16 @@ def controller_discovery_summary(runtime, target):
                 if current and (stamp := getattr(relay, "_last_reconciled_at", None))
                 else None
             ),
-            "historical_roles": len(snapshot.cached_hardware) if current else None,
+            "historical_roles": (
+                len(snapshot.cached_hardware)
+                + sum(
+                    len(rows)
+                    for slot, (rows, _) in snapshot.retained_module_flags.items()
+                    if slot not in snapshot.module_flags
+                )
+                if current
+                else None
+            ),
             "pending_rotation": (
                 bool(
                     snapshot.inventory_cursor

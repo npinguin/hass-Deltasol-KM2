@@ -1122,6 +1122,33 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(
             registry["M3"]["flags"]["Modul3_Aktiviert"]["status"], "not_confirmed"
         )
+        relay.data = replace(
+            snapshot,
+            retained_module_flags={
+                "M3": (
+                    {
+                        "Modul3_Aktiviert": parameters.ParameterObservation(
+                            203, 1, "read"
+                        )
+                    },
+                    stamp,
+                )
+            },
+        )
+        historical_modules = project(runtime, controller)
+        module = historical_modules["module_registry"]["M3"]
+        self.assertEqual(module["observed_at"], stamp.isoformat())
+        self.assertEqual(
+            module["flags"]["Modul3_Aktiviert"],
+            {"index": 203, "status": "historical", "value": 1},
+        )
+        self.assertEqual(
+            historical_modules["hardware_coverage"]["modules"]["attempted"], 0
+        )
+        self.assertEqual(
+            historical_modules["structural_reconciliation"]["historical_roles"], 1
+        )
+        relay.data = snapshot
         self.assertEqual(
             observed["groups"]["controller"]["profile_port_limits"][
                 "temperature_inputs"

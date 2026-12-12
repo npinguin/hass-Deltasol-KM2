@@ -1923,6 +1923,35 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(flags["M5"]["Modul5_Aktiviert"].status, "layout_mismatch")
         self.assertEqual(flags["M5"]["Modul5_Vorhanden"].status, "not_resolved")
         self.assertEqual(set(snapshot.module_flag_times), set(flags))
+        stored = json.loads(json.dumps(snapshot.inventory_checkpoint()))
+        historical = parameters.RelayDiscovery.restore_inventory(
+            stored, snapshot.profile, snapshot.controller, snapshot.changeset, None
+        )
+        self.assertEqual(
+            historical.retained_module_flags["M3"],
+            (flags["M3"], snapshot.module_flag_times["M3"]),
+        )
+        self.assertNotIn("M4", historical.retained_module_flags)
+        self.assertNotIn("M5", historical.retained_module_flags)
+        self.assertFalse(historical.module_flags)
+        self.assertFalse(historical.module_flag_times)
+        self.assertFalse(historical.capabilities)
+        self.assertIn("M3", historical.pending_module_registry)
+        self.assertEqual(
+            historical.inventory_checkpoint()["hardware"]["modules"]["M3"],
+            stored["hardware"]["modules"]["M3"],
+        )
+        renewed = snapshot.reconcile(historical)
+        self.assertNotIn("M3", renewed.retained_module_flags)
+        self.assertEqual(renewed.module_flags["M3"], flags["M3"])
+        stored["hardware"]["modules"]["M3"]["Modul3_Aktiviert"][0] += 1
+        invalid = parameters.RelayDiscovery.restore_inventory(
+            stored, snapshot.profile, snapshot.controller, snapshot.changeset, None
+        )
+        self.assertNotIn(
+            "Modul3_Aktiviert", invalid.retained_module_flags["M3"][0]
+        )
+        self.assertIn("M3", invalid.pending_module_registry)
         self.session.read.return_value = 12345
         other = self.api.discover(telemetry())
         self.assertFalse(other.module_flags)
