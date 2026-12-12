@@ -14528,6 +14528,22 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 4397,
                 (("OBooster", 4392, 1),),
             ),
+            (
+                "Heizung_Wf16",
+                None,
+                2,
+                "SensorBetriebsartenschalter1_Nr",
+                11307 + 15 * 151,
+                (("OBetriebsartenschalterAus", 11287 + 15 * 151, 1),),
+            ),
+            (
+                "Heizung_Wf16",
+                None,
+                2,
+                "SensorSchalter1_Nr",
+                11311 + 15 * 151,
+                (("ThBwErwaermung_OManuelleAufheizung", 11387 + 15 * 151, 1),),
+            ),
         )
         for slot, alias, kind, suffix, index, flags in cases:
             with self.subTest(slot=slot, suffix=suffix):
