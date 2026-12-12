@@ -361,9 +361,13 @@ class ActorReferences:
         }
 
     @staticmethod
-    def decode_reference(raw):
+    def decode_reference(raw, *, definition=None):
         if type(raw) is not int or not 0 < raw <= 0x7FFF:
             return None
+        # RelaisAllNr is the native 1..45 relay ordinal, not an encoded
+        # RelaisOderAusgangAlleNr reference. Zero is unassigned in both.
+        if definition and "RelaisAllNr" in definition.metadata.get("type_chain", ()):
+            return ("relay", raw) if raw <= 45 else None
         kind, number = divmod(raw, 256)
         if kind in (0, 1) and 1 <= number <= 45:
             return ("relay", number)

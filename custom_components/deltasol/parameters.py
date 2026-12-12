@@ -1277,7 +1277,8 @@ class RelayDiscovery:
                 if kind == "sensor_reference"
                 else bool(ActorReferences.actor_layout(raw))
                 if kind == "actor_reference"
-                else ActorReferences.decode_reference(raw) is not None
+                else ActorReferences.decode_reference(raw, definition=definition)
+                is not None
                 if kind == "output_reference"
                 else 1 <= raw <= 50
                 if kind == "weekly_reference"
@@ -1682,8 +1683,12 @@ class RelayDiscovery:
 
     def native_output_reference_verified(self, catalog, slot, function, name, number):
         """Read-only reference proof using the existing exact actor contract."""
+        definition = catalog.by_name.get(name)
+        if definition is None:
+            return False
+        output = ActorReferences.decode_reference(number, definition=definition)
         if (
-            ActorReferences.decode_reference(number) is None
+            output is None
             or self.native_sensor_role_applicability(catalog, slot, function, name)
             is not True
         ):
@@ -1692,17 +1697,17 @@ class RelayDiscovery:
         # actuator. The profile admits only its exact applicable reference.
         if function.get("family") == "heat_meter":
             row = catalog.function_reference_fields.get(slot, {}).get(name)
-            if row is None or row[0] != "output_reference":
+            if (
+                row is None
+                or row[0] != "output_reference"
+                or "RelaisAllNr" not in definition.metadata.get("type_chain", ())
+            ):
                 return False
             definition = row[1]
             return (
                 name not in self.cached_selectors
                 and selector_observed_value(self.selector_hints, definition) == number
-                and bool(
-                    self.native_output_role_values(
-                        ActorReferences.decode_reference(number)
-                    )
-                )
+                and bool(self.native_output_role_values(output))
             )
         contracts = {
             reference
@@ -3155,7 +3160,9 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
             identity = None
         elif kind.startswith(("relay_", "analog_")) or kind == "output_reference":
             native = (
-                ActorReferences.decode_reference(number)
+                ActorReferences.decode_reference(
+                    number, definition=catalog.by_name.get(name)
+                )
                 if kind == "output_reference"
                 else (kind.split("_", 1)[0], number)
             )

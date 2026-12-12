@@ -14925,7 +14925,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         )
                     )
 
-    def test_independent_hqm_reference_requires_current_encoded_output_role(self):
+    def test_independent_hqm_reference_requires_current_native_relay_role(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration
         source = catalog.source_for(0x7112, 0x2734DABC)
@@ -14935,9 +14935,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             base = 17260 + (meter - 1) * 133
             name = slot + "_Bezugsrelais1_Nr"
             flag = slot + "_OBezugsrelais1"
-            # Reference index comes from the exact catalogue, not a guessed
-            # physical layout. This isolated fixture supplies its own index.
-            ref_index = base + 112
+            # The pinned RPT descriptor establishes this exact ordinal field.
+            ref_index = base + 113
             vendor = catalog.Catalog(
                 source.digest,
                 (
@@ -14960,9 +14959,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         name,
                         ref_index,
                         "unspecified",
-                        "RelaisOderAusgangAlleNr",
+                        "RelaisAllNr",
                         {
-                            "type_chain": ["RelaisOderAusgangAlleNr"],
+                            "type_chain": ["RelaisAllNr"],
+                            "minimum": "0",
+                            "maximum": "45",
                             "rpt_storage": "preferences",
                         },
                     ),
@@ -14986,7 +14987,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 return parameters.ParameterObservation(index, value, "read")
 
             hints = {
-                name: observation(ref_index, 271),
+                name: observation(ref_index, 15),
                 flag: observation(base + 111, 1),
             }
             snapshot = parameters.RelayDiscovery(
@@ -15004,12 +15005,35 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     }
                 },
             )
-            relation = ("output_reference", name, 271)
+            relation = ("output_reference", name, 15)
             stored = {slot: {relation}}
             self.assertEqual(
                 snapshot.native_verified_references(vendor, {slot: function}, stored),
                 stored,
             )
+            for raw in (0, 46, 257, 271, 513):
+                invalid = replace(
+                    snapshot,
+                    selector_hints={**hints, name: observation(ref_index, raw)},
+                )
+                candidate = {slot: {("output_reference", name, raw)}}
+                self.assertEqual(
+                    invalid.native_verified_references(
+                        vendor, {slot: function}, candidate
+                    ),
+                    {},
+                )
+                if raw:
+                    self.assertEqual(
+                        invalid.native_reference_quality(vendor, candidate[slot])[name],
+                        "invalid_value",
+                    )
+                    self.assertEqual(
+                        parameters.native_reference_sources(
+                            candidate[slot], invalid, vendor, {}
+                        ),
+                        {},
+                    )
             for invalid in (
                 replace(snapshot, cached_selectors=frozenset({name})),
                 replace(snapshot, cached_selectors=frozenset({flag})),

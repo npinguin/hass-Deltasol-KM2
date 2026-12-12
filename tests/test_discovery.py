@@ -4293,6 +4293,11 @@ class DiscoveryTests(unittest.TestCase):
             name = meter + "_Bezugsrelais1_Nr"
             self.assertIn(name, refs, sorted(refs))
             self.assertEqual(refs[name][0], "output_reference")
+            descriptor = refs[name][1]
+            self.assertEqual(descriptor.index, 17373 + (slot - 1) * 133)
+            self.assertEqual(descriptor.metadata["type_chain"][-1], "RelaisAllNr")
+            self.assertEqual(descriptor.metadata["minimum"], "0")
+            self.assertEqual(descriptor.metadata["maximum"], "45")
             flag = meter + "_OBezugsrelais1"
             (condition,) = bx_plus.bx_plus_reference_conditions(
                 meter, 1, name, catalog=native
