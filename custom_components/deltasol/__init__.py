@@ -3449,11 +3449,16 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         started = datetime.now(UTC)
         before = self.api.parameter_transport_health() or {}
         previous_packet_times = self.http_packet_times
-        self.http_packet_times = {}
-        self.http_poll_evidence = None
         async with asyncio.timeout(DEFAULT_TIMEOUT):
             try:
-                data = await self.hass.async_add_executor_job(self.api.fetch_data)
+                try:
+                    data = await self.hass.async_add_executor_job(self.api.fetch_data)
+                finally:
+                    # The prior completed poll remains valid evidence while
+                    # the executor is waiting, including for a concurrent
+                    # mutation baseline. A failed/cancelled fetch withdraws it.
+                    self.http_packet_times = {}
+                    self.http_poll_evidence = None
             except IntegrationError as error:
                 self.packet_clock_candidates.clear()
                 self.fallback_keys.clear()
