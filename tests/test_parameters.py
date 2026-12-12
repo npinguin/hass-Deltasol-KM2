@@ -14295,6 +14295,150 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
 
+    def test_native_optional_roles_follow_current_exact_profile_conditions(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = parameters.PROFILES[0]
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        cases = (
+            (
+                "Anlage_Wf",
+                251,
+                8,
+                "Sensor3_Nr",
+                6584,
+                "Ruecklaufanhebung_OSommerAus",
+                6694,
+                (1,),
+                (0,),
+            ),
+            (
+                "Heizung_Wf",
+                151,
+                2,
+                "Sensor2_Nr",
+                11294,
+                "ThBwErwaermung_Modus",
+                11378,
+                (1,),
+                (0,),
+            ),
+            (
+                "Heizung_Wf",
+                151,
+                3,
+                "Sensor2_Nr",
+                11294,
+                "BwVorerwaermung_ODifferenz",
+                11398,
+                (1,),
+                (0,),
+            ),
+            (
+                "Heizung_Wf",
+                151,
+                3,
+                "Sensor3_Nr",
+                11298,
+                "BwVorerwaermung_ODifferenz",
+                11398,
+                (1,),
+                (0,),
+            ),
+            (
+                "Heizung_Wf",
+                151,
+                4,
+                "Sensor1_Nr",
+                11290,
+                "Zirkulation_Variante",
+                11405,
+                (0, 2),
+                (1, 3, 4),
+            ),
+            (
+                "Heizung_Wf",
+                151,
+                4,
+                "SensorSchalter1_Nr",
+                11311,
+                "Zirkulation_Variante",
+                11405,
+                (3, 4),
+                (0, 1, 2),
+            ),
+        )
+        for family, stride, kind, suffix, index, flag, flag_index, yes, no in cases:
+            for slot in (1, 16):
+                with self.subTest(family=family, slot=slot, kind=kind, suffix=suffix):
+                    root = f"{family}{slot}"
+                    name = root + "_" + suffix
+                    condition = root + "_" + flag
+                    offset = stride * (slot - 1)
+                    definitions = tuple(
+                        catalog.Definition(
+                            field,
+                            position + offset,
+                            "unspecified",
+                            "Number",
+                            {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                        )
+                        for field, position in ((name, index), (condition, flag_index))
+                    )
+                    vendor = catalog.Catalog(source.digest, definitions, source)
+                    fn = {root: {"status": "configured", "type_value": kind}}
+                    relation = ("sensor_reference", name, 22)
+                    stored = {root: {relation}}
+                    snapshot = parameters.RelayDiscovery(
+                        profile,
+                        {},
+                        {},
+                        controller=controller,
+                        changeset=0x2734DABC,
+                        selector_hints={
+                            name: parameters.ParameterObservation(
+                                index + offset, 22, "read"
+                            )
+                        },
+                    )
+                    for raw in (*yes, *no):
+                        live = replace(
+                            snapshot,
+                            selector_hints={
+                                **snapshot.selector_hints,
+                                condition: parameters.ParameterObservation(
+                                    flag_index + offset, raw, "read"
+                                ),
+                            },
+                        )
+                        self.assertIs(
+                            live.native_sensor_role_applicability(
+                                vendor, root, fn[root], name
+                            ),
+                            raw in yes,
+                        )
+                        self.assertEqual(
+                            live.native_verified_references(vendor, fn, stored),
+                            stored if raw in yes else {},
+                        )
+                        cached = replace(live, cached_selectors=frozenset({condition}))
+                        self.assertIsNone(
+                            cached.native_sensor_role_applicability(
+                                vendor, root, fn[root], name
+                            )
+                        )
+                        self.assertEqual(
+                            cached.native_verified_references(vendor, fn, stored), {}
+                        )
+                    self.assertIsNone(
+                        snapshot.native_sensor_role_applicability(
+                            vendor, root, fn[root], name
+                        )
+                    )
+
     def test_warm_selector_order_restores_installed_roles_before_free_slots(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalog.source_for(0x7112, 0x2734DABC)
@@ -14405,7 +14549,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         references = tuple(
             catalog.Definition(
                 f"{root}_Sensor{number}_Nr",
-                6570 + number,
+                6572 + 4 * number,
                 "unspecified",
                 "SensorNr",
                 {
@@ -14478,7 +14622,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     current.native_verified_references(
                         vendor, current.native_functions(vendor), observed
                     ),
-                    {},
+                    {root: {("sensor_reference", references[0].name, 3)}}
+                    if raw == 2
+                    else {},
                 )
 
     def test_shared_heating_registry_inventory_preserves_physical_controls(self):

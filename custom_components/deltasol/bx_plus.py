@@ -830,11 +830,44 @@ WEEKLY_OWNERS = tuple(_weekly_owners())
 
 def bx_plus_reference_conditions(slot, type_value, name):
     """Exact read-only role applicability, independent of editable settings."""
+    if not isinstance(name, str) or not name.startswith(slot + "_"):
+        return None
+    suffix = name.removeprefix(slot + "_")
+    heating = re.fullmatch(r"Heizung_Wf([1-9]|1[0-6])", slot)
+    if heating:
+        offset = (int(heating[1]) - 1) * 151
+        if type_value in (2, 3, 4) and suffix == "Aktiviert_SensorSchalter_Nr":
+            return (Dependency(slot + "_Aktiviert_Modus", 11273 + offset, (2,)),)
+        if type_value == 2:
+            if suffix == "Sensor1_Nr":
+                return ()
+            if suffix == "Sensor2_Nr":
+                return (
+                    Dependency(slot + "_ThBwErwaermung_Modus", 11378 + offset, (1,)),
+                )
+        elif type_value == 3:
+            if suffix in ("Sensor1_Nr", "SensorDurchfluss1_Nr"):
+                return ()
+            if suffix in ("Sensor2_Nr", "Sensor3_Nr"):
+                return (
+                    Dependency(
+                        slot + "_BwVorerwaermung_ODifferenz", 11398 + offset, (1,)
+                    ),
+                )
+        elif type_value == 4:
+            # Exact RPT variant contract, also used by native activity and timer.
+            modes = {"Sensor1_Nr": (0, 2), "SensorSchalter1_Nr": (3, 4)}
+            if suffix in modes:
+                return (
+                    Dependency(
+                        slot + "_Zirkulation_Variante", 11405 + offset, modes[suffix]
+                    ),
+                )
+        return None
     match = re.fullmatch(r"Anlage_Wf([1-9]|1[0-6])", slot)
-    if not match or not name.startswith(slot + "_"):
+    if not match:
         return None
     offset = (int(match[1]) - 1) * 251
-    suffix = name.removeprefix(slot + "_")
     if suffix == "Aktiviert_SensorSchalter_Nr":
         return (Dependency(slot + "_Aktiviert_Modus", 6566 + offset, (2,)),)
     if type_value == 1 and suffix == "Bezugsrelais1_Nr":
@@ -853,15 +886,26 @@ def bx_plus_reference_conditions(slot, type_value, name):
         if suffix in flags:
             flag, index = flags[suffix]
             return (Dependency(prefix + flag, index + offset, (1,)),)
-    elif type_value in (5, 6):
+    elif type_value in (3, 5, 6, 8, 11):
         if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
             return ()
-        if type_value == 6 and suffix == "Sensor3_Nr":
-            return (
-                Dependency(
-                    slot + "_Feststoffkessel_OZieltemperatur", 6681 + offset, (1,)
-                ),
-            )
+        if suffix == "Sensor3_Nr":
+            if type_value == 6:
+                return (
+                    Dependency(
+                        slot + "_Feststoffkessel_OZieltemperatur", 6681 + offset, (1,)
+                    ),
+                )
+            if type_value == 8:
+                return (
+                    Dependency(
+                        slot + "_Ruecklaufanhebung_OSommerAus", 6694 + offset, (1,)
+                    ),
+                )
+            if type_value == 11:
+                return ()
+    elif type_value == 2 and suffix == "Sensor1_Nr":
+        return ()
     return None
 
 
@@ -976,6 +1020,42 @@ def bx_plus_function_presentation(slot, function, name):
                     property_name == "OMischer" or property_name.startswith("Mischer_")
                 ):
                     group = "function_mixer"
+    elif function.get("family") == "heating_optional":
+        prefix = kind + "_" if kind else ""
+        property_name = suffix.removeprefix(prefix) if prefix else suffix
+        if kind == "ThBwErwaermung":
+            if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
+                group, role = "function_thermostat_1", f"function_sensor_{suffix[6]}"
+            elif suffix.startswith(prefix) and property_name in ("Modus", "TEin", "TAus"):
+                group = "function_thermostat_1"
+        elif kind == "BwVorerwaermung":
+            if suffix in ("Sensor2_Nr", "Sensor3_Nr"):
+                group, role = "function_differential", f"function_sensor_{suffix[6]}"
+            elif suffix.startswith(prefix) and property_name in (
+                "ODifferenz",
+                "dTEin",
+                "dTAus",
+            ):
+                group = "function_differential"
+            elif suffix == "SensorDurchfluss1_Nr":
+                group, role = "function_flow", "function_flow"
+            elif suffix == "Sensor1_Nr":
+                group, role = "function_target", "function_sensor_1"
+            elif suffix.startswith(prefix) and property_name in ("TMax", "dTMax"):
+                group = "function_target"
+        elif kind == "Zirkulation":
+            if suffix == "Sensor1_Nr":
+                group, role = "function_thermostat_1", "function_sensor_1"
+            elif suffix.startswith(prefix) and property_name in ("TEin", "TAus"):
+                group = "function_thermostat_1"
+            elif suffix == "SensorSchalter1_Nr":
+                group, role = "function_timing", "function_external_switch"
+            elif suffix.startswith(prefix) and property_name in (
+                "dtLaufzeit",
+                "dtPausenzeit",
+                "dtVerzoegerung",
+            ):
+                group = "function_timing"
     elif function.get("family") == "heat_meter":
         if suffix == "OVolumenstromSensor" or re.fullmatch(
             r"Sensor[1-3]_Nr|Impulszaehler_Sensor1_Nr", suffix

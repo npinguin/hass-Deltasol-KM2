@@ -490,6 +490,29 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(relations[0]["function_group"], "function_thermostat_1")
         self.assertNotIn("parameter", relations[0])
 
+    def test_native_heating_roles_group_with_corresponding_conditions(self):
+        group = bx_plus.bx_plus_function_presentation
+        slot = "Heizung_Wf16"
+        for kind, suffix, expected in (
+            ("ThBwErwaermung", "Sensor2_Nr", "function_thermostat_1"),
+            ("ThBwErwaermung", "ThBwErwaermung_TEin", "function_thermostat_1"),
+            ("BwVorerwaermung", "SensorDurchfluss1_Nr", "function_flow"),
+            ("BwVorerwaermung", "Sensor3_Nr", "function_differential"),
+            ("BwVorerwaermung", "BwVorerwaermung_dTAus", "function_differential"),
+            ("BwVorerwaermung", "Sensor1_Nr", "function_target"),
+            ("BwVorerwaermung", "BwVorerwaermung_TMax", "function_target"),
+            ("Zirkulation", "SensorSchalter1_Nr", "function_timing"),
+            ("Zirkulation", "Zirkulation_dtLaufzeit", "function_timing"),
+            ("Zirkulation", "Sensor1_Nr", "function_thermostat_1"),
+            ("Zirkulation", "Zirkulation_TAus", "function_thermostat_1"),
+        ):
+            with self.subTest(kind=kind, suffix=suffix):
+                fn = {"type": kind, "family": "heating_optional", "status": "configured"}
+                self.assertEqual(
+                    group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+                )
+                self.assertEqual(group(slot, fn, f"Heizung_Wf1_{suffix}"), {})
+
     def test_encoded_output_reference_has_one_relation_and_preserves_conflicts(self):
         project = configuration.project_assignments
         name = "Anlage_Wf9_Bezugsrelais1_Nr"
