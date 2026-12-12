@@ -1765,6 +1765,51 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(renewed.group_status, result.group_status)
         self.session.write_verified.assert_not_called()
 
+    def test_independent_registry_zero_withdraws_only_affected_relay(self):
+        self.activate_modules()
+        self.session.read.return_value = 0x2734DABC
+        data = {**telemetry(), **module(1), **module(2)}
+        first = self.api.discover(data)
+        self.assertEqual(set(first.capabilities), {UID, M1_UID, M2_UID})
+        previous = replace(
+            first,
+            module_flag_times={
+                slot: stamp
+                for slot, stamp in first.module_flag_times.items()
+                if slot != "M1"
+            },
+        )
+        self.values["Modul1_Vorhanden"] = (193, 0)
+        scope = parameters.RefreshScope(hardware_only=True, routine=True)
+        result = self.api.discover(data, previous=previous, scope=scope)
+        self.assertEqual(set(result.capabilities), {UID, M2_UID})
+        self.assertEqual(result.group_status["M1"], "not_registered_or_present")
+        self.assertIsNone(result.command_binding(M1_UID))
+        reconciled = result.reconcile(previous)
+        self.assertEqual(reconciled.known_relays[M1_UID], first.capabilities[M1_UID])
+        self.assertIsNone(reconciled.command_binding(M1_UID))
+        for uid in (UID, M2_UID):
+            self.assertEqual(result.capabilities[uid], first.capabilities[uid])
+            self.assertEqual(
+                result.observation_times[uid], first.observation_times[uid]
+            )
+        # Positive registry evidence is not a new live mode observation.
+        self.values["Modul1_Vorhanden"] = (193, 1)
+        pending = replace(
+            reconciled,
+            module_flag_times={
+                slot: stamp
+                for slot, stamp in reconciled.module_flag_times.items()
+                if slot != "M1"
+            },
+        )
+        renewed = self.api.discover(data, previous=pending, scope=scope)
+        self.assertNotIn(M1_UID, renewed.capabilities)
+        self.assertIsNone(renewed.command_binding(M1_UID))
+        fresh = self.api.discover(data)
+        self.assertEqual(fresh.capabilities[M1_UID], first.capabilities[M1_UID])
+        self.session.write_verified.assert_not_called()
+
     def test_native_input_registry_uses_catalogue_and_shared_read_budget(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.CATALOG_SOURCES[0]

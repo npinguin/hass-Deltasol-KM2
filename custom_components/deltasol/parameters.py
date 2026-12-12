@@ -4422,7 +4422,11 @@ def _module_flag_evidence(expected, observed):
         if result.index is not None and result.index != expected_index:
             result = replace(result, value=None, status="layout_mismatch")
         elif result.status == "read":
-            if result.index == expected_index and result.value in (0, 1):
+            if (
+                result.index == expected_index
+                and type(result.value) is int
+                and result.value in (0, 1)
+            ):
                 flags[name] = result.value
             else:
                 result = replace(result, value=None, status="invalid_value")
@@ -5954,8 +5958,35 @@ class RelayParameters:
                     session, changeset, registry=registry
                 )
                 relay_stamp = datetime.now(UTC)
-                # A local controller action can invalidate pump properties just
-                # like an HA action. Revalidate only its known dependencies.
+            elif registry:
+                # A split P3 inventory turn must discover native registration
+                # even if no corresponding physical module or due relay exists.
+                _, observed_flags = read_registration(session, changeset, registry)
+                # Independent negative registration is the same evidence as
+                # in a relay turn. It can withdraw, but never restore, a mode.
+                withdrawn_groups = {
+                    cap.group.key
+                    for cap in previous.known_relays.values()
+                    if any(
+                        row.status == "read" and row.value == 0
+                        for row in observed_flags.get(cap.group.key, {}).values()
+                    )
+                }
+                if withdrawn_groups:
+                    capabilities = {
+                        uid: cap
+                        for uid, cap in capabilities.items()
+                        if cap.group.key not in withdrawn_groups
+                    }
+                    status = {
+                        **status,
+                        **dict.fromkeys(
+                            withdrawn_groups, "not_registered_or_present"
+                        ),
+                    }
+            if scope.relays or capabilities != previous.capabilities:
+                # A local controller action or withdrawn registration can
+                # invalidate pump properties. Revalidate known dependencies.
                 old_relays = (
                     previous.known_relays
                     if scope.control_recovery
@@ -5972,10 +6003,6 @@ class RelayParameters:
                     )
                     names.update(dependents)
                     owner_names.update(affected_owners)
-            elif registry:
-                # A split P3 inventory turn must discover native registration
-                # even if no corresponding physical module or due relay exists.
-                _, observed_flags = read_registration(session, changeset, registry)
             if observed_flags:
                 module_flags = {**module_flags, **observed_flags}
                 flag_times = {
