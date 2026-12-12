@@ -14909,6 +14909,85 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
 
+    def test_optional_heating_actor_requires_current_enable_flag(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Heizung_Wf1"
+        name = root + "_Relais2_Nr"
+        for kind, suffix, index in (
+            (2, "ThBwErwaermung_OLadepumpe", 11375),
+            (3, "BwVorerwaermung_OVentil", 11388),
+        ):
+            with self.subTest(kind=kind):
+                flag = root + "_" + suffix
+                values = {
+                    name: (11329, 1),
+                    root + "_Relais2_Funktion": (11330, 2),
+                    "Aktor1_Funktion": (2660, 2),
+                    "Aktor1_RelaisNr": (2661, 1),
+                    "Aktor1_AusgangNr": (2662, 0),
+                    flag: (index, 1),
+                }
+                definitions = tuple(
+                    catalog.Definition(
+                        key,
+                        position,
+                        "unspecified",
+                        "Number",
+                        {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                    )
+                    for key, (position, _) in values.items()
+                )
+                vendor = catalog.Catalog(source.digest, definitions, source)
+                hints = {
+                    key: parameters.ParameterObservation(position, raw, "read")
+                    for key, (position, raw) in values.items()
+                }
+                snapshot = parameters.RelayDiscovery(
+                    parameters.PROFILES[0],
+                    {},
+                    {},
+                    controller=config.DeviceIdentity(
+                        0, 0x7112, "Controller", "gateway"
+                    ),
+                    changeset=0x2734DABC,
+                    selector_hints=hints,
+                    output_roles={
+                        "controller/R1": (
+                            parameters.ParameterObservation(1971, 2, "read"),
+                            None,
+                        )
+                    },
+                )
+                functions = {root: {"status": "configured", "type_value": kind}}
+                stored = {root: {("actor_reference", name, 1)}}
+                self.assertEqual(
+                    snapshot.native_verified_references(vendor, functions, stored),
+                    {root: {("relay_assignment", name, 1)}},
+                )
+                for inactive in (
+                    replace(snapshot, cached_selectors=frozenset({flag})),
+                    replace(
+                        snapshot,
+                        selector_hints={
+                            **hints,
+                            flag: parameters.ParameterObservation(index, 0, "read"),
+                        },
+                    ),
+                ):
+                    self.assertEqual(
+                        inactive.native_verified_references(vendor, functions, stored),
+                        {},
+                    )
+                    # A valid actor ID and output role alone cannot establish
+                    # the applicability of the optional function relationship.
+                    self.assertEqual(
+                        inactive.native_actor_outputs(vendor, name, 1), (("relay", 1),)
+                    )
+
     def test_actor_registry_resolution_requires_exact_current_role(self):
         from dataclasses import replace
 

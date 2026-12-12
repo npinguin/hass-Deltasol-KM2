@@ -1355,7 +1355,8 @@ def project_assignments(
         number = None if len(numbers) != 1 else next(iter(numbers))
         key = (kind, name)
         current = key in current_groups
-        admitted = key in grouped
+        role = presentation(name) if presentation else {}
+        admitted = key in grouped and role.get("function_applicable") is not False
         unassigned = number == 0 and kind in (
             "sensor_reference",
             "weekly_reference",
@@ -1433,7 +1434,7 @@ def project_assignments(
                     else "stored_reference"
                 ),
                 **({"candidate_numbers": sorted(numbers)} if len(numbers) > 1 else {}),
-                **(presentation(name) if presentation else {}),
+                **role,
                 **({"parameter": name} if engineering else {}),
                 **(
                     {"reference_quality": reference_quality[name]}

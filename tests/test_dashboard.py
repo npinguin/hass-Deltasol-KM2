@@ -507,7 +507,11 @@ class DashboardTests(unittest.TestCase):
             ("Zirkulation", "Zirkulation_TAus", "function_thermostat_1"),
         ):
             with self.subTest(kind=kind, suffix=suffix):
-                fn = {"type": kind, "family": "heating_optional", "status": "configured"}
+                fn = {
+                    "type": kind,
+                    "family": "heating_optional",
+                    "status": "configured",
+                }
                 self.assertEqual(
                     group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
                 )
@@ -554,6 +558,28 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(analog["resolution"], "native_reference_only")
         self.assertIsNone(analog["source_object"])
+
+    def test_disproved_role_keeps_evidence_without_operational_link(self):
+        name = "Heizung_Wf1_Relais2_Nr"
+        relation = ("relay_assignment", name, 1)
+        evidence = {
+            relation: {"source_object": "controller", "source_port": "output/R1"}
+        }
+        for engineering in (False, True):
+            with self.subTest(engineering=engineering):
+                (row,) = configuration.project_assignments(
+                    (relation,),
+                    {1: ("controller", 1)},
+                    engineering,
+                    reference_sources=evidence,
+                    presentation=lambda _: {"function_applicable": False},
+                )
+                self.assertFalse(row["function_applicable"])
+                self.assertEqual(row["resolution"], "stored_reference")
+                self.assertIsNone(row["source_object"])
+                self.assertIsNone(row["source_output_number"])
+                self.assertEqual(row["source_port"], "output/R1")
+                self.assertEqual("parameter" in row, engineering)
 
     def test_conflicting_native_reference_cannot_link_operational_output(self):
         name = "Anlage_Wf6_Aktor1_Nr"

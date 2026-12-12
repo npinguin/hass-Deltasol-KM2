@@ -1370,6 +1370,21 @@ class RelayDiscovery:
                     ):
                         result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "actor_reference":
+                    conditions = (
+                        self.profile.native_reference_conditions(
+                            slot, function.get("type_value"), name
+                        )
+                        if self.profile.native_reference_conditions
+                        else None
+                    )
+                    if (
+                        conditions is not None
+                        and self.native_sensor_role_applicability(
+                            catalog, slot, function, name
+                        )
+                        is not True
+                    ):
+                        continue
                     for output_kind, output in self.native_actor_outputs(
                         catalog, name, number
                     ):
@@ -2961,7 +2976,7 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
         ).items():
             result.setdefault(name, definition.index)
             if (
-                kind in ("sensor_reference", "output_reference")
+                kind in ("sensor_reference", "output_reference", "actor_reference")
                 and profile
                 and profile.native_reference_conditions
             ):

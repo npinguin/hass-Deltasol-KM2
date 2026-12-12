@@ -845,6 +845,12 @@ def bx_plus_reference_conditions(slot, type_value, name):
                 return (
                     Dependency(slot + "_ThBwErwaermung_Modus", 11378 + offset, (1,)),
                 )
+            if suffix == "Relais2_Nr":
+                return (
+                    Dependency(
+                        slot + "_ThBwErwaermung_OLadepumpe", 11375 + offset, (1,)
+                    ),
+                )
         elif type_value == 3:
             if suffix in ("Sensor1_Nr", "SensorDurchfluss1_Nr"):
                 return ()
@@ -853,6 +859,10 @@ def bx_plus_reference_conditions(slot, type_value, name):
                     Dependency(
                         slot + "_BwVorerwaermung_ODifferenz", 11398 + offset, (1,)
                     ),
+                )
+            if suffix == "Relais2_Nr":
+                return (
+                    Dependency(slot + "_BwVorerwaermung_OVentil", 11388 + offset, (1,)),
                 )
         elif type_value == 4:
             # Exact RPT variant contract, also used by native activity and timer.
@@ -1026,7 +1036,11 @@ def bx_plus_function_presentation(slot, function, name):
         if kind == "ThBwErwaermung":
             if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
                 group, role = "function_thermostat_1", f"function_sensor_{suffix[6]}"
-            elif suffix.startswith(prefix) and property_name in ("Modus", "TEin", "TAus"):
+            elif suffix.startswith(prefix) and property_name in (
+                "Modus",
+                "TEin",
+                "TAus",
+            ):
                 group = "function_thermostat_1"
         elif kind == "BwVorerwaermung":
             if suffix in ("Sensor2_Nr", "Sensor3_Nr"):
