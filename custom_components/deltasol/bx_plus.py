@@ -828,7 +828,7 @@ def _weekly_owners():
 WEEKLY_OWNERS = tuple(_weekly_owners())
 
 
-def bx_plus_reference_conditions(slot, type_value, name):
+def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
     """Exact read-only role applicability, independent of editable settings."""
     if not isinstance(name, str) or not name.startswith(slot + "_"):
         return None
@@ -850,8 +850,37 @@ def bx_plus_reference_conditions(slot, type_value, name):
         elif type_value == 2 and suffix == "Impulszaehler_Sensor1_Nr":
             return ()
         return None
+    # The existing topology inventory establishes installed collector/store
+    # identities independently of a writable property.
+    if re.fullmatch(r"Solar_(?:Kol[1-3]|Sp[1-5])", slot):
+        if suffix == "Sensor1_Nr":
+            return ()
+        if slot.startswith("Solar_Sp") and suffix == "Aktiviert_SensorSchalter_Nr":
+            offset = (int(slot[-1]) - 1) * 36
+            return (Dependency(slot + "_Aktiviert_Modus", 3604 + offset, (2,)),)
+        return None
+    generic_solar = re.fullmatch(r"Solar_Wf([1-9]|1[0-6])", slot)
+    if generic_solar and type_value in (6, 7):
+        if suffix == "Aktiviert_SensorSchalter_Nr":
+            offset = (int(generic_solar[1]) - 1) * 120
+            return (Dependency(slot + "_Aktiviert_Modus", 4415 + offset, (2,)),)
     # Dedicated solar instances are selected by their exact native alias,
     # never by the generic registry slot number.
+    dedicated = re.fullmatch(r"Solar_Wf([1-9][0-9]*)_([A-Za-z]+)", slot)
+    if (
+        dedicated
+        and suffix == "Aktiviert_SensorSchalter_Nr"
+        and catalog is not None
+        and bx_plus_function_alias(
+            "solar_optional", dedicated[2], int(dedicated[1])
+        )
+        == slot
+        and (activity := catalog.function_activity_field(slot)) is not None
+        and (reference := catalog.function_reference_fields.get(slot, {}).get(name))
+        is not None
+        and reference[0] == "sensor_reference"
+    ):
+        return (Dependency(activity.name, activity.index, (2,)),)
     bypass = re.fullmatch(r"Solar_Wf([1-3])_Bypass", slot)
     exchanger = re.fullmatch(r"Solar_Wf([1-5])_ExtWT", slot)
     if bypass:
@@ -955,6 +984,12 @@ def bx_plus_reference_conditions(slot, type_value, name):
                     13706 + offset,
                     (0, 1) if suffix == "Sensor4_Nr" else (1,),
                 ),
+            )
+        if suffix == "Nachheizung_Aktiviert_SensorSchalter_Nr":
+            return (
+                heating_mode,
+                Dependency(slot + "_ONachheizung", 13705 + offset, (1,)),
+                Dependency(slot + "_Nachheizung_Aktiviert_Modus", 13708 + offset, (2,)),
             )
         if suffix == "Relais6_Nr":
             return (
@@ -1304,6 +1339,8 @@ def bx_plus_function_presentation(slot, function, name):
             role = (
                 "function_sensor_1" if suffix == "Sensor4_Nr" else "function_sensor_2"
             )
+        elif suffix == "Nachheizung_Aktiviert_SensorSchalter_Nr":
+            group, role = "function_differential", "function_external_switch"
         elif suffix.startswith("Nachheizung_") and not suffix.endswith("_Nr"):
             group = "function_differential"
         elif suffix == "Energiesparbetrieb_Sensor1_Nr":
@@ -1366,6 +1403,20 @@ def bx_plus_function_presentation(slot, function, name):
                 "dtVerzoegerung",
             ):
                 group = "function_timing"
+    elif function.get("family") == "solar_collector":
+        if suffix == "Sensor1_Nr":
+            group, role = "function_conditions", "function_sensor_1"
+        elif suffix in ("Omin", "Tmin"):
+            group = "function_conditions"
+    elif function.get("family") == "solar_store":
+        if suffix == "Sensor1_Nr":
+            group, role = "function_target", "function_sensor_1"
+        elif suffix in ("Tsoll", "Tmax", "Hmax"):
+            group = "function_target"
+        elif suffix in ("dTein", "dTaus", "dTsoll", "Anstieg"):
+            group = "function_differential"
+        elif suffix in ("tMin", "MinDrehzahl"):
+            group = "function_timing"
     elif function.get("family") == "solar_optional" and root == function.get(
         "native_alias"
     ):

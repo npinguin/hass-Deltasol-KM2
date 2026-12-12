@@ -1338,27 +1338,32 @@ class RelayDiscovery:
                 matches.add(targets)
         return next(iter(matches)) if len(matches) == 1 else ()
 
-    def native_role_conditions(self, slot, function, name):
+    def native_role_conditions(self, catalog, slot, function, name):
         """Use the same exact native instance as the reference read planner."""
         if (
             not self.profile
             or not self.profile.native_reference_conditions
             or not isinstance(slot, str)
             or not isinstance(name, str)
+            or function.get("status") != "configured"
             or function.get("identity_conflict")
         ):
             return None
         alias = function.get("native_alias")
         root = alias if alias and name.startswith(alias + "_") else slot
         return self.profile.native_reference_conditions(
-            root, function.get("type_value"), name
+            root, function.get("type_value"), name, catalog=catalog
         )
 
     def native_sensor_role_applicability(self, catalog, slot, function, name):
         """True, false or unknown from exact current profile predicates."""
-        if not isinstance(catalog, Catalog):
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
             return None
-        conditions = self.native_role_conditions(slot, function, name)
+        conditions = self.native_role_conditions(catalog, slot, function, name)
         if conditions is None:
             return None
 
@@ -1489,7 +1494,9 @@ class RelayDiscovery:
                     ):
                         result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "actor_reference":
-                    conditions = self.native_role_conditions(slot, function, name)
+                    conditions = self.native_role_conditions(
+                        catalog, slot, function, name
+                    )
                     if (
                         conditions is not None
                         and self.native_sensor_role_applicability(
@@ -3325,7 +3332,7 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
                 and profile.native_reference_conditions
             ):
                 conditions = profile.native_reference_conditions(
-                    root, native_types.get(root), name
+                    root, native_types.get(root), name, catalog=catalog
                 )
                 if conditions is not None:
                     for dep in conditions:

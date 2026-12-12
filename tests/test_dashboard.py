@@ -687,6 +687,17 @@ class DashboardTests(unittest.TestCase):
                 group("Solar_Wf8", fn, f"{alias}_{suffix}")["function_group"],
                 expected,
             )
+        for family, slot, suffix, expected in (
+            ("solar_collector", "Solar_Kol3", "Sensor1_Nr", "function_conditions"),
+            ("solar_collector", "Solar_Kol3", "Tmin", "function_conditions"),
+            ("solar_store", "Solar_Sp4", "Sensor1_Nr", "function_target"),
+            ("solar_store", "Solar_Sp4", "Tsoll", "function_target"),
+            ("solar_store", "Solar_Sp4", "dTein", "function_differential"),
+        ):
+            fn = {"type": family, "family": family, "status": "configured"}
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+            )
         meter = {"type": "Meter", "family": "heat_meter", "status": "configured"}
         self.assertEqual(
             group("Wmz1", meter, "Wmz1_Sensor3_Nr"),

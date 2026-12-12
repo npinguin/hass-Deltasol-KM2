@@ -15028,6 +15028,28 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         cases = (
             (
+                "Solar_Wf",
+                120,
+                6,
+                "Aktiviert_SensorSchalter_Nr",
+                4417,
+                "Aktiviert_Modus",
+                4415,
+                (2,),
+                (0, 1),
+            ),
+            (
+                "Solar_Wf",
+                120,
+                7,
+                "Aktiviert_SensorSchalter_Nr",
+                4417,
+                "Aktiviert_Modus",
+                4415,
+                (2,),
+                (0, 1),
+            ),
+            (
                 "Anlage_Wf",
                 251,
                 8,

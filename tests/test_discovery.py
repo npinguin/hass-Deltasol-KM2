@@ -4266,6 +4266,32 @@ class DiscoveryTests(unittest.TestCase):
                 expected & native.function_reference_fields.get(generic, {}).keys(),
                 root,
             )
+        # Prove the independent read-only reference contracts against the
+        # actual pinned XML, not an isolated synthetic reference index.
+        for slot in range(1, 8):
+            meter = f"Wmz{slot}"
+            refs = native.function_reference_fields[meter]
+            name = meter + "_Bezugsrelais1_Nr"
+            self.assertIn(name, refs, sorted(refs))
+            self.assertEqual(refs[name][0], "output_reference")
+            flag = meter + "_OBezugsrelais1"
+            (condition,) = bx_plus.bx_plus_reference_conditions(
+                meter, 1, name, catalog=native
+            )
+            self.assertEqual((condition.name, condition.index), (flag, values[flag]))
+        for root in sorted(dedicated_roots):
+            name = root + "_Aktiviert_SensorSchalter_Nr"
+            refs = native.function_reference_fields.get(root, {})
+            activity = native.function_activity_field(root)
+            if activity is not None and name in refs:
+                (condition,) = bx_plus.bx_plus_reference_conditions(
+                    root, None, name, catalog=native
+                )
+                self.assertEqual(
+                    (condition.name, condition.index), (activity.name, activity.index)
+                )
+                self.assertTrue(condition.matches({activity.name: 2}))
+                self.assertFalse(condition.matches({activity.name: 1}))
         capture = discovery.ConfigurationCapture(native, None)
         requested = {
             definition.name: definition.index for definition in capture.candidates
