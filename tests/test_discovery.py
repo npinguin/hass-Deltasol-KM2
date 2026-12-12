@@ -4283,8 +4283,7 @@ class DiscoveryTests(unittest.TestCase):
                         row.excluded,
                     )
                     for row in native.definitions
-                    if row.name.startswith(meter + "_")
-                    and "Bezugsrelais" in row.name
+                    if row.name.startswith(meter + "_") and "Bezugsrelais" in row.name
                 ],
                 flush=True,
             )
