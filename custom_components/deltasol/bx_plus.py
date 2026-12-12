@@ -882,6 +882,11 @@ def bx_plus_reference_conditions(slot, type_value, name):
             return ()
         if suffix == "Aktiviert_SensorSchalter_Nr":
             return (Dependency(slot + "_Aktiviert_Modus", activity, (2,)),)
+    if slot == "Solar_Wf1_DrainBack":
+        if suffix == "Relais1_Nr":
+            return (Dependency(slot + "_OBooster", 4392, (1,)),)
+        if suffix == "Aktiviert_SensorSchalter_Nr":
+            return (Dependency(slot + "_Aktiviert_Modus", 4384, (2,)),)
     tube = re.fullmatch(r"Solar_Wf([1-3])_Roehrenkollektor", slot)
     if tube and suffix == "Aktiviert_SensorSchalter_Nr":
         return (
@@ -959,6 +964,15 @@ def bx_plus_reference_conditions(slot, type_value, name):
                 heating_mode,
                 Dependency(slot + "_OEnergiesparbetrieb", 14158 + offset, (1,)),
             )
+        if suffix in ("Fernzugriff_SensorBAS_Nr", "Fernzugriff_SensorFV_Nr"):
+            return (
+                Dependency(slot + "_OFernzugriff", 14044 + offset, (1,)),
+                Dependency(
+                    slot + "_Fernzugriff_Modus",
+                    14045 + offset,
+                    (0,) if suffix == "Fernzugriff_SensorBAS_Nr" else (1,),
+                ),
+            )
         room = re.fullmatch(
             r"Raumthermostat([1-5])_(Sensor1_Nr|SensorSchalter1_Nr)", suffix
         )
@@ -986,12 +1000,17 @@ def bx_plus_reference_conditions(slot, type_value, name):
             ),
         )
     demand = re.fullmatch(r"Heizung_RelaisAnforderung([12])", slot)
-    if demand and type_value == 1 and suffix == "Ausgang_Vorlauf_Sensor1_Nr":
+    if demand and type_value == 1:
         offset = (int(demand[1]) - 1) * 221
-        return (
-            Dependency(slot + "_OAusgang1", 10744 + offset, (1,)),
-            Dependency(slot + "_Ausgang_OVorlauf", 10773 + offset, (1,)),
-        )
+        if suffix in ("Relais1_Nr", "ARelais1_Nr"):
+            return (Dependency(slot + "_ORelais1", 10734 + offset, (1,)),)
+        if suffix in ("Ausgang1_Nr", "AAusgang1_Nr"):
+            return (Dependency(slot + "_OAusgang1", 10744 + offset, (1,)),)
+        if suffix == "Ausgang_Vorlauf_Sensor1_Nr":
+            return (
+                Dependency(slot + "_OAusgang1", 10744 + offset, (1,)),
+                Dependency(slot + "_Ausgang_OVorlauf", 10773 + offset, (1,)),
+            )
     heating = re.fullmatch(r"Heizung_Wf([1-9]|1[0-6])", slot)
     if heating:
         offset = (int(heating[1]) - 1) * 151
@@ -1205,6 +1224,13 @@ def bx_plus_function_presentation(slot, function, name):
             group = "function_conditions"
         elif suffix in ("TVorlaufMin", "TVorlaufMax", "TVorlaufVorgabe"):
             group = "function_target"
+        elif suffix.startswith("Fernzugriff_") or suffix == "OFernzugriff":
+            if suffix == "Fernzugriff_SensorBAS_Nr":
+                group, role = "function_conditions", "function_external_switch"
+            elif suffix == "Fernzugriff_SensorFV_Nr":
+                group, role = "function_conditions", "function_target_sensor"
+            elif not suffix.endswith("_Nr"):
+                group = "function_conditions"
         elif suffix.startswith("Kuehlung_"):
             if suffix == "Kuehlung_ExtSchalter_Sensor1_Nr":
                 group, role = "function_conditions", "function_external_switch"
@@ -1292,6 +1318,18 @@ def bx_plus_function_presentation(slot, function, name):
                 group, role = "function_target", "function_sensor_1"
             elif suffix in ("Zieltemperatur", "Anstieg"):
                 group = "function_target"
+        elif kind == "DrainBack":
+            if suffix == "Relais1_Nr":
+                role = "function_pump"
+            elif suffix in (
+                "Befuellzeit",
+                "Erholungszeit",
+                "Initialisierungszeit",
+                "ODrainImpuls",
+                "DrainImpuls_Verzoegerung",
+                "DrainImpuls_Dauer",
+            ):
+                group = "function_timing"
     elif function.get("family") == "heat_meter":
         if suffix == "OVolumenstromSensor":
             group = "function_meter_inputs"

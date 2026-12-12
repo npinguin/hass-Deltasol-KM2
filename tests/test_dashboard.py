@@ -507,6 +507,8 @@ class DashboardTests(unittest.TestCase):
             ("Sensor4_Nr", "function_differential"),
             ("Nachheizung_dTEin", "function_differential"),
             ("Energiesparbetrieb_Sensor1_Nr", "function_timing"),
+            ("Fernzugriff_SensorBAS_Nr", "function_conditions"),
+            ("Fernzugriff_SensorFV_Nr", "function_conditions"),
         ):
             self.assertEqual(
                 group(slot, fn, f"{slot}_{suffix}")["function_group"], expected

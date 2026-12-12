@@ -14404,6 +14404,125 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     stored if expected is True else {},
                 )
 
+    def test_conditional_demand_remote_and_booster_roles(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = parameters.PROFILES[0]
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        cases = (
+            (
+                "Heizung_Heizkreis7",
+                None,
+                1,
+                "Fernzugriff_SensorBAS_Nr",
+                14047 + 6 * 495,
+                (
+                    ("OFernzugriff", 14044 + 6 * 495, 1),
+                    ("Fernzugriff_Modus", 14045 + 6 * 495, 0),
+                ),
+            ),
+            (
+                "Heizung_Heizkreis7",
+                None,
+                1,
+                "Fernzugriff_SensorFV_Nr",
+                14051 + 6 * 495,
+                (
+                    ("OFernzugriff", 14044 + 6 * 495, 1),
+                    ("Fernzugriff_Modus", 14045 + 6 * 495, 1),
+                ),
+            ),
+            (
+                "Heizung_RelaisAnforderung2",
+                None,
+                1,
+                "ARelais1_Nr",
+                10737 + 221,
+                (("ORelais1", 10734 + 221, 1),),
+            ),
+            (
+                "Heizung_RelaisAnforderung2",
+                None,
+                1,
+                "AAusgang1_Nr",
+                10747 + 221,
+                (("OAusgang1", 10744 + 221, 1),),
+            ),
+            (
+                "Solar_Wf8",
+                "Solar_Wf1_DrainBack",
+                10,
+                "Relais1_Nr",
+                4397,
+                (("OBooster", 4392, 1),),
+            ),
+        )
+        for slot, alias, kind, suffix, index, flags in cases:
+            with self.subTest(slot=slot, suffix=suffix):
+                root = alias or slot
+                name = root + "_" + suffix
+                values = {
+                    root + "_" + field: (position, raw)
+                    for field, position, raw in flags
+                }
+                definitions = tuple(
+                    catalog.Definition(
+                        field,
+                        position,
+                        "unspecified",
+                        "Number",
+                        {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                    )
+                    for field, (position, _) in values.items()
+                )
+                vendor = catalog.Catalog(source.digest, definitions, source)
+                fn = {
+                    "status": "configured",
+                    "type_value": kind,
+                    "native_alias": alias,
+                }
+                hints = {
+                    field: parameters.ParameterObservation(position, raw, "read")
+                    for field, (position, raw) in values.items()
+                }
+                snapshot = parameters.RelayDiscovery(
+                    profile,
+                    {},
+                    {},
+                    controller=controller,
+                    changeset=0x2734DABC,
+                    selector_hints=hints,
+                )
+                self.assertIs(
+                    snapshot.native_sensor_role_applicability(vendor, slot, fn, name),
+                    True,
+                )
+                for flag, (position, raw) in values.items():
+                    cached = replace(snapshot, cached_selectors=frozenset({flag}))
+                    self.assertIsNone(
+                        cached.native_sensor_role_applicability(
+                            vendor, slot, fn, name
+                        )
+                    )
+                    changed = replace(
+                        snapshot,
+                        selector_hints={
+                            **hints,
+                            flag: parameters.ParameterObservation(
+                                position, (raw + 1) % 3, "read"
+                            ),
+                        },
+                    )
+                    self.assertIs(
+                        changed.native_sensor_role_applicability(
+                            vendor, slot, fn, name
+                        ),
+                        False,
+                    )
+
     def test_native_meter_and_solar_alias_roles(self):
         from dataclasses import replace
 
