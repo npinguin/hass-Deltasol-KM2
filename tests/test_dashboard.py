@@ -603,9 +603,7 @@ class DashboardTests(unittest.TestCase):
             ("Relais1_Nr", "function_assigned_output"),
             ("Funktionsblock_Bezugsrelais1_Nr", "function_reference_relay"),
         ):
-            self.assertEqual(
-                group(slot, fn, f"{slot}_{suffix}")["function_role"], role
-            )
+            self.assertEqual(group(slot, fn, f"{slot}_{suffix}")["function_role"], role)
         parallel = {**fn, "type": "Parallelrelais"}
         self.assertEqual(
             group(slot, parallel, slot + "_Relais1_Nr")["function_role"],
