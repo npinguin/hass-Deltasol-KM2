@@ -1820,7 +1820,7 @@ class ParameterTests(unittest.TestCase):
                 relays=True, rotate_inventory=True, routine=True
             ),
         ).reconcile(previous)
-        self.assertEqual(combined.group_status["M1"], "not_observed_or_ambiguous")
+        self.assertEqual(combined.group_status["M1"], "not_registered_or_present")
         self.assertEqual(combined.module_flags["M1"]["Modul1_Vorhanden"].value, 0)
         self.assertIsNone(combined.command_binding(M1_UID))
         self.assertIn(M1_UID, combined.unverified_bindings)
@@ -1828,6 +1828,30 @@ class ParameterTests(unittest.TestCase):
             combined
         )
         self.assertIsNone(uncertain.command_binding(M1_UID))
+
+        # A missing route is not proof of removal, but the exact controller
+        # registry can settle it in the already admitted recovery grant.
+        recovery = parameters.RefreshScope(recovery_relays=frozenset({M1_UID}))
+        before = self.api.transport_health()["sessions"]
+        removed = self.api.discover(
+            missing, previous=first, scope=recovery
+        ).reconcile(first)
+        self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+        self.assertEqual(removed.group_status["M1"], "not_registered_or_present")
+        self.assertEqual(removed.module_flags["M1"]["Modul1_Vorhanden"].value, 0)
+        self.assertIsNone(removed.command_binding(M1_UID))
+        self.assertEqual(
+            removed.last_observation(M1_UID), first.last_observation(M1_UID)
+        )
+        self.assertEqual(removed.capabilities[UID], first.capabilities[UID])
+        self.assertEqual(removed.capabilities[M2_UID], first.capabilities[M2_UID])
+        self.values["Modul1_Vorhanden"] = (193, 1)
+        unresolved = self.api.discover(
+            missing, previous=first, scope=recovery
+        ).reconcile(first)
+        self.assertEqual(unresolved.group_status["M1"], "not_observed_or_ambiguous")
+        self.assertNotIn(M1_UID, unresolved.capabilities)
+        self.assertEqual(unresolved.module_flags["M1"]["Modul1_Vorhanden"].value, 1)
         self.session.write_verified.assert_not_called()
 
     def test_native_input_registry_uses_catalogue_and_shared_read_budget(self):

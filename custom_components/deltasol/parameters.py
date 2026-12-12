@@ -3354,9 +3354,7 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
             and selector_observed_value(hints, catalog.by_name.get(name)) is not None
         ]
         warm_count = min(len(recover), max(limit // 2, limit - len(missing)))
-        first = {
-            name: index for name, index in preferred.items() if name in missing
-        }
+        first = {name: index for name, index in preferred.items() if name in missing}
         first.update(missing)
         return dict([*recover[:warm_count], *list(first.items())[: limit - warm_count]])
     preferred.update(retained)
@@ -5755,6 +5753,9 @@ class RelayParameters:
                 registry or {},
                 (flag for group, _ in observed_groups for flag in group.flags),
             )
+            for key, rows in module_flags.items():
+                if key in status and _negative_module_registration(rows):
+                    status[key] = "not_registered_or_present"
             confirmed = []
             expected = {}
             for group, device in observed_groups:
@@ -5937,6 +5938,7 @@ class RelayParameters:
                 capabilities = {}
                 status = {}
                 module_flags = {}
+                missing_registry = {}
                 for group in profile.groups:
                     numbers = sorted(
                         {
@@ -5950,6 +5952,13 @@ class RelayParameters:
                     device = find_device(inventory, group.address)
                     if device is None or device.serial != controller.serial:
                         status[group.key] = "not_observed_or_ambiguous"
+                        if (
+                            changeset == profile.configuration_changeset
+                            and group.key in profile.module_registry
+                        ):
+                            missing_registry[group.key] = profile.module_registry[
+                                group.key
+                            ]
                         continue
                     status[group.key], relays = _read_group(
                         session,
@@ -5962,6 +5971,14 @@ class RelayParameters:
                         module_flags,
                     )
                     capabilities.update(relays)
+                if missing_registry and session is not None:
+                    _, observed = read_registration(
+                        session, changeset, missing_registry
+                    )
+                    module_flags.update(observed)
+                    for key, rows in observed.items():
+                        if _negative_module_registration(rows):
+                            status[key] = "not_registered_or_present"
                 stamp = datetime.now(UTC)
                 times = dict.fromkeys(capabilities, stamp)
                 flag_times = dict.fromkeys(module_flags, stamp)
