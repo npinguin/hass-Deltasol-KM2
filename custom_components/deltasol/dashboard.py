@@ -1413,7 +1413,10 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     )
             if confirmed:
                 relations = assignments.setdefault(device.id, set())
-                relations.update(cap.assignment_observations)
+                active, withdrawn = snapshot.assignment_evidence(cap, catalog)
+                relations.update(active)
+                if withdrawn:
+                    retained_assignments.setdefault(device.id, set()).update(withdrawn)
                 if setting.timer_reference and cap.program_reference:
                     relations.add(
                         (

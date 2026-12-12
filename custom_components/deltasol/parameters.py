@@ -1442,6 +1442,46 @@ class RelayDiscovery:
                         result.setdefault(slot, set()).add((kind, name, number))
         return result
 
+    def assignment_evidence(self, capability, catalog):
+        """Keep readback relationships unless newer exact actor evidence disproves them."""
+        active = set(capability.assignment_observations)
+        withdrawn = set()
+        _, observed_at = self.last_observation(capability.unique_id)
+        if (
+            not active
+            or observed_at is None
+            or not isinstance(catalog, Catalog)
+            or not catalog.matches(capability.controller.address, capability.changeset)
+        ):
+            return active, withdrawn
+        context = dict(capability.reference_context)
+        for reference in capability.setting.actor_references():
+            # Only compare the exact owner and its actor registry. A missing,
+            # refused, cached or older read cannot withdraw a verified binding.
+            layout = {
+                reference.name: reference.index,
+                reference.name.removesuffix("_Nr") + "_Funktion": reference.index + 1,
+                **reference.actor_layout(context.get(reference.name)),
+            }
+            if not any(
+                name in context
+                and name not in self.cached_selectors
+                and (stamp := self.selector_observation_times.get(name)) is not None
+                and stamp > observed_at
+                and (definition := catalog.by_name.get(name)) is not None
+                and definition.index == index
+                and name in catalog.exact_index_names
+                and index not in catalog.sensitive_indices
+                and (raw := selector_observed_value(self.selector_hints, definition))
+                is not None
+                and raw != context[name]
+                for name, index in layout.items()
+            ):
+                continue
+            affected = {reference.name, *(name for name, _ in reference.references)}
+            withdrawn.update(row for row in active if row[1] in affected)
+        return active - withdrawn, withdrawn
+
     def native_function_relationships(self, catalog, functions):
         """One controller-scoped evidence source for native HA and dashboard."""
         stored = self.native_reference_observations(catalog, functions)
@@ -1472,7 +1512,8 @@ class RelayDiscovery:
             ):
                 continue
             admitted = by_slot.setdefault(root, set())
-            admitted.update(cap.assignment_observations)
+            active, _ = self.assignment_evidence(cap, catalog)
+            admitted.update(active)
             if setting.timer_reference and cap.program_reference:
                 admitted.add(
                     (

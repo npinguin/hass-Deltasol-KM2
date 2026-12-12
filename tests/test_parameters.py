@@ -15364,6 +15364,93 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         inactive.native_actor_outputs(vendor, name, 1), (("relay", 1),)
                     )
 
+    def test_newer_actor_registry_evidence_withdraws_only_affected_assignments(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Anlage_Wf1"
+        name = root + "_Relais1_Nr"
+        ref = config.ActorReferences(name, 6592, ())
+        setting = config.Setting(
+            root + "_Test",
+            6608,
+            "Test",
+            "switch",
+            True,
+            installed_by=config.Dependency(root + "_Type", 6559, (9,)),
+            dependencies=(ref,),
+        )
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        assignment = ("relay_assignment", name, 1)
+        sensor = ("sensor_reference", root + "_Sensor1_Nr", 2)
+        values = {name: (6592, 1), "Aktor1_RelaisNr": (2661, 1)}
+        vendor = catalog.Catalog(
+            source.digest,
+            tuple(
+                catalog.Definition(
+                    field,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for field, (index, _) in values.items()
+            ),
+            source,
+        )
+        cap = config.ConfigurationCapability(
+            setting,
+            controller,
+            controller,
+            0x2734DABC,
+            1,
+            reference_context=tuple((key, raw) for key, (_, raw) in values.items()),
+            assignment_observations=(assignment, sensor),
+        )
+        stamp = datetime(2026, 12, 10, tzinfo=UTC)
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=controller,
+            changeset=cap.changeset,
+            configuration={cap.unique_id: cap},
+            observation_times={cap.unique_id: stamp},
+            selector_hints={
+                "Aktor1_RelaisNr": parameters.ParameterObservation(2661, 2, "read")
+            },
+            selector_observation_times={
+                "Aktor1_RelaisNr": stamp + timedelta(seconds=1)
+            },
+        )
+        self.assertEqual(
+            snapshot.assignment_evidence(cap, vendor), ({sensor}, {assignment})
+        )
+        for non_current in (
+            replace(snapshot, cached_selectors=frozenset({"Aktor1_RelaisNr"})),
+            replace(snapshot, selector_observation_times={"Aktor1_RelaisNr": stamp}),
+            replace(
+                snapshot,
+                selector_hints={
+                    "Aktor1_RelaisNr": parameters.ParameterObservation(
+                        2662, 2, "read"
+                    )
+                },
+            ),
+            replace(
+                snapshot,
+                selector_hints={
+                    "Aktor1_RelaisNr": parameters.ParameterObservation(
+                        2661, None, "read_refused"
+                    )
+                },
+            ),
+        ):
+            self.assertEqual(
+                non_current.assignment_evidence(cap, vendor),
+                ({assignment, sensor}, set()),
+            )
+
     def test_actor_registry_resolution_requires_exact_current_role(self):
         from dataclasses import replace
 
