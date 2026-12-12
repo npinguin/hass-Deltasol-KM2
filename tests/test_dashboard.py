@@ -583,6 +583,46 @@ class DashboardTests(unittest.TestCase):
                 group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
             )
 
+    def test_room_thermostats_keep_exact_instance_and_role_groups(self):
+        group = bx_plus.bx_plus_function_presentation
+        for circuit in (1, 7):
+            slot = f"Heizung_Heizkreis{circuit}"
+            fn = {
+                "type": "Heizkreis",
+                "family": "heating_circuit",
+                "status": "configured",
+            }
+            for room in range(1, 6):
+                prefix = f"{slot}_Raumthermostat{room}_"
+                expected = f"function_thermostat_{room}"
+                for prop, role in (
+                    ("Sensor1_Nr", "function_sensor_1"),
+                    ("SensorSchalter1_Nr", "function_thermostat_switch"),
+                ):
+                    self.assertEqual(
+                        group(slot, fn, prefix + prop),
+                        {"function_group": expected, "function_role": role},
+                    )
+                for prop in (
+                    "Aktiviert",
+                    "OSchaltuhr",
+                    "TRaum_C",
+                    "dTRaum_K",
+                    "dTAbsenkung",
+                ):
+                    self.assertEqual(
+                        group(slot, fn, prefix + prop),
+                        {"function_group": expected},
+                    )
+                self.assertEqual(group(slot, fn, prefix + "SchaltuhrNr"), {})
+                self.assertEqual(
+                    group(slot, {**fn, "status": "unknown"}, prefix + "Sensor1_Nr"),
+                    {},
+                )
+            self.assertEqual(
+                group(slot, fn, f"{slot}_Raumthermostat6_Sensor1_Nr"), {}
+            )
+
     def test_native_solar_and_meter_roles_share_existing_function_blocks(self):
         group = bx_plus.bx_plus_function_presentation
         for kind, suffix, expected in (

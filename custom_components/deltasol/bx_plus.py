@@ -1272,6 +1272,19 @@ def bx_plus_function_presentation(slot, function, name):
             group = "function_conditions"
         elif suffix in ("TVorlaufMin", "TVorlaufMax", "TVorlaufVorgabe"):
             group = "function_target"
+        elif room := re.fullmatch(r"Raumthermostat([1-5])_(.+)", suffix):
+            number, prop = room.groups()
+            if prop in ("Sensor1_Nr", "SensorSchalter1_Nr"):
+                group = f"function_thermostat_{number}"
+                role = (
+                    "function_sensor_1"
+                    if prop == "Sensor1_Nr"
+                    else "function_thermostat_switch"
+                )
+            elif prop in ("Option", "Aktiviert", "Typ", "OSchaltuhr") or re.fullmatch(
+                r"(?:TRaum|dTRaum|dTAbsenkung)(?:_[CFKR])?", prop
+            ):
+                group = f"function_thermostat_{number}"
         elif suffix.startswith("Fernzugriff_") or suffix == "OFernzugriff":
             if suffix == "Fernzugriff_SensorBAS_Nr":
                 group, role = "function_conditions", "function_sensor_1"

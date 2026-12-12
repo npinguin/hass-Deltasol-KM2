@@ -1622,6 +1622,31 @@ test("native function groups co-locate each sensor role and its settings without
 });
 
 
+test("room thermostat instances group exact inputs and existing controls separately",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const asset={id:"hc7",name:"Heating circuit 7",category:"logical",physical_owner:"device",network_status:"active",capabilities:[],relations:[]};
+  const source={id:"em1",name:"EM1",category:"physical",capabilities:[{entity_id:"sensor.room",name:"Room temperature",kind:"sensor",depth:"status",section:"overview"}]};
+  p.current().objects.push(asset,source);p.object=asset.id;
+  p._hass.states["sensor.room"]={state:"21.8",attributes:{unit_of_measurement:"°C"}};
+  for(const n of [3,5]){
+    const id="number.room"+n;
+    asset.capabilities.push({entity_id:id,name:"Room "+n+" setpoint",kind:"number",depth:"settings",section:"overview",control:true,function_group:"function_thermostat_"+n});
+    p._hass.states[id]={state:"22",attributes:{unit_of_measurement:"°C",min:10,max:30,step:1}};
+    asset.relations.push({kind:"sensor_reference",number:22,source_object:source.id,source_entity:"sensor.room",resolution:"linked",function_group:"function_thermostat_"+n,function_role:"function_sensor_1",function_applicable:true});
+  }
+  asset.relations.push({kind:"sensor_reference",number:23,resolution:"unresolved",function_group:"function_thermostat_4",function_role:"function_thermostat_switch",function_applicable:false});
+  const html=p.objectDetail(asset),operational=html.split("Native assignments")[0];
+  const third=operational.split("<h4>Thermostat 3</h4>")[1]?.split("</section>")[0]||"";
+  const fifth=operational.split("<h4>Thermostat 5</h4>")[1]?.split("</section>")[0]||"";
+  for(const [section,n] of [[third,3],[fifth,5]]){
+    assert.ok(section.includes("21.8 °C"));
+    assert.ok(section.includes('data-input="number.room'+n+'"'));
+    assert.equal(html.split('data-input="number.room'+n+'"').length-1,1);
+  }
+  assert.ok(!operational.includes("<h4>Thermostat 4</h4>"));
+  assert.ok(html.includes("Thermostat switch"));
+});
+
 test("operational RPT view keeps inactive and raw candidates in technical assignments",()=>{
   const p=model(true,true);p._hass.language="en";p.tab="devices";
   const asset={id:"wf1",name:"Solid fuel",category:"logical",capabilities:[],relations:[
