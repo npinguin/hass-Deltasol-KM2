@@ -9102,6 +9102,47 @@ class ParameterTests(unittest.TestCase):
                             snapshot.last_observation(uid), before.last_observation(uid)
                         )
 
+    def test_selector_backlog_does_not_restart_property_rotation(self):
+        setting = parameters_configuration.Setting
+        settings = tuple(
+            setting(f"Test_{name}", 100 + index, name, "switch", True)
+            for index, name in enumerate(("A", "B", "C"))
+        )
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        snapshot = parameters.RelayDiscovery(profile, {}, {})
+        scope = parameters.RefreshScope(rotate_inventory=True, routine=True)
+        candidates = {row.name for row in settings}
+
+        def plan(previous, new_names=(), *, backlog=True):
+            return parameters.inventory_rotation(
+                profile,
+                settings,
+                candidates,
+                previous,
+                scope,
+                {},
+                set(new_names),
+                selector_backlog=backlog,
+            )
+
+        with patch.object(parameters, "SETTINGS_PER_GRANT", 1):
+            self.assertEqual(plan(snapshot), (set(), None))
+            self.assertEqual(
+                plan(snapshot, {settings[1].name}), ({settings[1].name}, None)
+            )
+            self.assertEqual(
+                plan(replace(snapshot, inventory_cursor=settings[0].name)),
+                ({settings[1].name}, settings[1].name),
+            )
+            self.assertEqual(
+                plan(replace(snapshot, inventory_cursor=settings[1].name)),
+                ({settings[2].name}, None),
+            )
+            self.assertEqual(
+                plan(snapshot, backlog=False),
+                ({settings[0].name}, settings[0].name),
+            )
+
     def test_budget_deferred_rotation_resumes_without_repeating_planning(self):
         setting = parameters_configuration.Setting
         settings = tuple(
@@ -15332,6 +15373,27 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ),
             dict([*layout[1:], *extra[: parameters.INITIAL_SELECTORS_PER_REFRESH - 2]]),
         )
+        # A complete historical cohort still needs live verification; drain
+        # it with the first-pass budget, including refused/unknown rows.
+        retained = {
+            **refused,
+            **{
+                name: parameters.ParameterObservation(index, None, "read_refused")
+                for name, index in extra
+            },
+        }
+        retained_names = frozenset(retained)
+        all_layout = [*layout, *extra]
+        first = parameters.pending_selector_batch(
+            all_layout, vendor, retained, retained_names, profile
+        )
+        self.assertEqual(len(first), parameters.INITIAL_SELECTORS_PER_REFRESH)
+        self.assertEqual(list(first.items())[:2], layout[1:])
+        second = parameters.pending_selector_batch(
+            all_layout, vendor, retained, retained_names - first.keys(), profile
+        )
+        self.assertFalse(first.keys() & second.keys())
+        self.assertEqual(first.keys() | second.keys(), retained_names)
         # With a single missing selector, remaining space can restore the
         # known positive installed roles, but not the historical free slot.
         self.assertEqual(

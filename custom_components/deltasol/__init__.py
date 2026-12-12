@@ -5231,7 +5231,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             and previous.inventory_pending is None
                             and (
                                 not previous.capabilities
-                                or not previous.selector_coverage["pending"]
+                                or (
+                                    not previous.selector_coverage["pending"]
+                                    and not previous.cached_selectors
+                                )
                             )
                         ),
                         rotate_inventory=rotate,

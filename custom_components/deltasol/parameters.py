@@ -3362,7 +3362,9 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
     missing = {name: index for name, index in selectors if name not in hints}
     retained = {name: index for name, index in selectors if name in cached}
     eligible = {**missing, **retained}
-    limit = INITIAL_SELECTORS_PER_REFRESH if missing else SELECTORS_PER_REFRESH
+    # A restored cohort is unfinished discovery, not ordinary renewal.
+    # Use the same bounded budget as first-pass reads.
+    limit = INITIAL_SELECTORS_PER_REFRESH
     preferred = {}
     if retained and isinstance(catalog, Catalog):
         identities = []
@@ -3666,7 +3668,15 @@ def setting_batches(settings, controller_address, isolated_objects=()):
 
 
 def inventory_rotation(
-    profile, contracts, candidates, previous, scope, hints, new_names
+    profile,
+    contracts,
+    candidates,
+    previous,
+    scope,
+    hints,
+    new_names,
+    *,
+    selector_backlog=False,
 ):
     """Select one background batch, without I/O or advancing live state."""
     inactive = inactive_rotation_names(contracts, hints, previous.property_reasons)
@@ -3698,6 +3708,11 @@ def inventory_rotation(
     )
     if first is not None:
         return rotation[first], cursor
+    if cursor is None and selector_backlog:
+        # None is both the start and end of a property pass. Wait for the
+        # outstanding selector cohort before starting another broad pass.
+        # Newly discovered dependencies and already-started work still run.
+        return set(), None
     remaining = [key for key in rotation if cursor is None or key > cursor]
     if not remaining:
         return set(), None
@@ -6299,7 +6314,15 @@ class RelayParameters:
                 names.update(rotating - scope.monitoring_disabled)
             elif scope.rotate_inventory:
                 rotating, inventory_cursor = inventory_rotation(
-                    profile, contracts, candidates, previous, scope, hints, new_names
+                    profile,
+                    contracts,
+                    candidates,
+                    previous,
+                    scope,
+                    hints,
+                    new_names,
+                    selector_backlog=bool(cached_selectors)
+                    or len(selector_hints) < selector_total,
                 )
                 names.update(rotating)
             selected_names = {

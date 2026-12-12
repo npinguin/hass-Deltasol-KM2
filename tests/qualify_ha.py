@@ -12013,10 +12013,8 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert test.next_due() > datetime.now(UTC)
                 await relay.async_refresh()
                 assert test.latest == report and not test.active
-                with patch(
-                    "custom_components.deltasol.discovery.PERFORMANCE_PERIOD",
-                    timedelta(0),
-                ):
+                with patch.object(test, "recurrence", timedelta(0)):
+                    assert test.due(datetime.now(UTC))
                     while test.latest == report:
                         await relay.async_refresh()
                         if test.latest == report:
