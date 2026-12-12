@@ -15568,6 +15568,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         functions = {
             root: {
                 "status": "configured",
+                "type": "ThBwErwaermung",
                 "type_value": 2,
                 "type_index": 11266,
             }
