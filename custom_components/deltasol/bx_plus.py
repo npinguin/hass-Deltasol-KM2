@@ -874,9 +874,7 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
         dedicated
         and suffix == "Aktiviert_SensorSchalter_Nr"
         and catalog is not None
-        and bx_plus_function_alias(
-            "solar_optional", dedicated[2], int(dedicated[1])
-        )
+        and bx_plus_function_alias("solar_optional", dedicated[2], int(dedicated[1]))
         == slot
         and (activity := catalog.function_activity_field(slot)) is not None
         and (reference := catalog.function_reference_fields.get(slot, {}).get(name))
