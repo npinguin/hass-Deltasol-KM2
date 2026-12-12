@@ -15370,7 +15370,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         source = catalog.source_for(0x7112, 0x2734DABC)
         root = "Anlage_Wf1"
         name = root + "_Relais1_Nr"
-        ref = config.ActorReferences(name, 6592, ())
+        reference = root + "_Bezugsrelais1_Nr"
+        ref = config.ActorReferences(name, 6592, ((reference, 6616),))
         setting = config.Setting(
             root + "_Test",
             6608,
@@ -15382,8 +15383,15 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         assignment = ("relay_assignment", name, 1)
+        linked = ("output_reference", reference, 258)
         sensor = ("sensor_reference", root + "_Sensor1_Nr", 2)
-        values = {name: (6592, 1), "Aktor1_RelaisNr": (2661, 1)}
+        values = {
+            name: (6592, 1),
+            "Aktor1_RelaisNr": (2661, 1),
+            "Aktor1_AusgangNr": (2662, 0),
+            reference: (6616, 258),
+            "Relais_Regler_R1_AktorFunktion": (1971, 2),
+        }
         vendor = catalog.Catalog(
             source.digest,
             tuple(
@@ -15405,7 +15413,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             0x2734DABC,
             1,
             reference_context=tuple((key, raw) for key, (_, raw) in values.items()),
-            assignment_observations=(assignment, sensor),
+            assignment_observations=(assignment, linked, sensor),
         )
         stamp = datetime(2026, 12, 10, tzinfo=UTC)
         snapshot = parameters.RelayDiscovery(
@@ -15424,9 +15432,45 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            snapshot.assignment_evidence(cap, vendor), ({sensor}, {assignment})
+            snapshot.assignment_evidence(cap, vendor), ({sensor}, {assignment, linked})
         )
+        newer = stamp + timedelta(seconds=1)
+        changed_reference = replace(
+            snapshot,
+            selector_hints={
+                reference: parameters.ParameterObservation(6616, 259, "read")
+            },
+            selector_observation_times={reference: newer},
+        )
+        changed_output = replace(
+            snapshot,
+            selector_hints={},
+            output_roles={
+                "controller/R1": (
+                    parameters.ParameterObservation(1971, 3, "read"),
+                    newer,
+                )
+            },
+        )
+        for changed in (changed_reference, changed_output):
+            self.assertEqual(
+                changed.assignment_evidence(cap, vendor),
+                ({sensor}, {assignment, linked}),
+            )
         for non_current in (
+            replace(
+                changed_output,
+                cached_hardware=frozenset({("output", "controller/R1")}),
+            ),
+            replace(
+                changed_output,
+                output_roles={
+                    "controller/R1": (
+                        parameters.ParameterObservation(1971, 3, "read"),
+                        stamp,
+                    )
+                },
+            ),
             replace(snapshot, cached_selectors=frozenset({"Aktor1_RelaisNr"})),
             replace(snapshot, selector_observation_times={"Aktor1_RelaisNr": stamp}),
             replace(
@@ -15446,7 +15490,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         ):
             self.assertEqual(
                 non_current.assignment_evidence(cap, vendor),
-                ({assignment, sensor}, set()),
+                ({assignment, linked, sensor}, set()),
             )
 
     def test_actor_registry_resolution_requires_exact_current_role(self):

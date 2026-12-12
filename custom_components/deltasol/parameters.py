@@ -1455,15 +1455,20 @@ class RelayDiscovery:
         ):
             return active, withdrawn
         context = dict(capability.reference_context)
+        outputs = (
+            self.profile.native_output_registry()
+            if self.profile and self.profile.native_output_registry
+            else {}
+        )
         for reference in capability.setting.actor_references():
-            # Only compare the exact owner and its actor registry. A missing,
-            # refused, cached or older read cannot withdraw a verified binding.
+            # Compare the same exact owner, reference and registry context as
+            # the original readback. Missing, refused, cached or older reads
+            # cannot withdraw a verified binding.
             layout = {
-                reference.name: reference.index,
-                reference.name.removesuffix("_Nr") + "_Funktion": reference.index + 1,
+                **reference.expected,
                 **reference.actor_layout(context.get(reference.name)),
             }
-            if not any(
+            changed = any(
                 name in context
                 and name not in self.cached_selectors
                 and (stamp := self.selector_observation_times.get(name)) is not None
@@ -1476,10 +1481,25 @@ class RelayDiscovery:
                 is not None
                 and raw != context[name]
                 for name, index in layout.items()
-            ):
-                continue
-            affected = {reference.name, *(name for name, _ in reference.references)}
-            withdrawn.update(row for row in active if row[1] in affected)
+            )
+            if not changed:
+                required = reference.output_dependencies(context)
+                changed = any(
+                    required.get(name) == index
+                    and name in context
+                    and ("output", slot) not in self.cached_hardware
+                    and (evidence := self.output_roles.get(slot)) is not None
+                    and evidence[1] is not None
+                    and evidence[1] > observed_at
+                    and evidence[0].status == "read"
+                    and evidence[0].index == index
+                    and type(evidence[0].value) is int
+                    and evidence[0].value != context[name]
+                    for slot, (name, index, _, _) in outputs.items()
+                )
+            if changed:
+                affected = {reference.name, *(name for name, _ in reference.references)}
+                withdrawn.update(row for row in active if row[1] in affected)
         return active - withdrawn, withdrawn
 
     def native_function_relationships(self, catalog, functions):
