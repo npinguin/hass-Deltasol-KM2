@@ -896,6 +896,23 @@ def project_native_inventory(
             asset["network_status"] = "active"
 
 
+def reconcile_native_relationships(asset, assignments, retained, admitted, admin):
+    """Use canonical role admission without widening native row permissions."""
+    key = asset["id"]
+    permitted = assignments.get(key, set())
+    current = set(admitted) if admin else permitted.intersection(admitted)
+    withdrawn = permitted - current
+    if withdrawn:
+        retained.setdefault(key, set()).update(withdrawn)
+    assignments[key] = current
+    # The schedule editor must follow the same accepted native relationship,
+    # not an independently retained per-property program reference.
+    programs = {number for kind, _, number in current if kind == "weekly_reference"}
+    for row in asset["capabilities"]:
+        if row.get("linked_program") not in programs:
+            row["linked_program"] = None
+
+
 def installation_configuration(entry):
     """Read the same non-secret preferences as the native HA options flow."""
     options = communication_options(entry.options)
@@ -1411,20 +1428,19 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                             physical_identifier(hass, controller)[1],
                         )
                     )
+            program_reference = None
             if confirmed:
                 relations = assignments.setdefault(device.id, set())
-                active, withdrawn = snapshot.assignment_evidence(cap, catalog)
+                active, withdrawn = snapshot.capability_relationships(cap, catalog)
                 relations.update(active)
                 if withdrawn:
                     retained_assignments.setdefault(device.id, set()).update(withdrawn)
-                if setting.timer_reference and cap.program_reference:
-                    relations.add(
-                        (
-                            "weekly_reference",
-                            setting.timer_reference.name,
-                            cap.program_reference,
-                        )
-                    )
+                if setting.timer_reference and (
+                    "weekly_reference",
+                    setting.timer_reference.name,
+                    cap.program_reference,
+                ) in active:
+                    program_reference = cap.program_reference
             elif setting and known:
                 retained = retained_assignments.setdefault(device.id, set())
                 retained.update(known.assignment_observations)
@@ -1477,11 +1493,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "transport_only": aggregate is not None
                     or route_category == "source",
                     "priority": priority,
-                    "linked_program": (
-                        cap.program_reference
-                        if cap and availability == "available"
-                        else None
-                    ),
+                    "linked_program": program_reference,
                     "availability": availability,
                     "verification_pending": bool(
                         telemetry_current
@@ -1656,17 +1668,20 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     if len(matches) != 1:
                         continue
                     asset_id = matches[0]["id"]
-                    # Native admitted observations exist independently of
-                    # whether HA registered a setting entity. Source targets
-                    # remain limited to the exact readable native projection.
-                    if user.is_admin:
-                        admitted = assignments.setdefault(asset_id, set())
-                        admitted.update(admitted_by_slot.get(slot, ()))
-                    # Raw observations also participate in conflict detection
-                    # outside Engineering, but cannot add unrelated roles.
+                    # Native role admission is authoritative for both admin
+                    # and resident; only admins gain independent read-only roles.
+                    names = {name for _, name, _ in assignments.get(asset_id, ())}
+                    reconcile_native_relationships(
+                        matches[0],
+                        assignments,
+                        retained_assignments,
+                        admitted_by_slot.get(slot, ()),
+                        user.is_admin,
+                    )
+                    names.update(name for _, name, _ in assignments.get(asset_id, ()))
+                    # Raw observations explain conflicts only for permitted roles.
                     evidence = stored.get(slot, ())
                     if not engineering:
-                        names = {name for _, name, _ in assignments.get(asset_id, ())}
                         evidence = {row for row in evidence if row[1] in names}
                     if evidence:
                         stored_assignments[asset_id] = evidence

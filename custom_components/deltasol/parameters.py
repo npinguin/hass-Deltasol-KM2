@@ -1153,9 +1153,12 @@ class RelayDiscovery:
                     continue
                 # Dedicated functions do not use the generic slot's
                 # activity word, even if their native instance is unresolved.
-                if self.profile.native_function_alias(
-                    function["family"], function["type"], 1
-                ) is not None:
+                if (
+                    self.profile.native_function_alias(
+                        function["family"], function["type"], 1
+                    )
+                    is not None
+                ):
                     function["activity_mode"] = None
                 alias = self.profile.native_function_alias(
                     function["family"], function["type"], function["number"]
@@ -1594,15 +1597,32 @@ class RelayDiscovery:
                 withdrawn.update(row for row in active if row[1] in affected)
         return active - withdrawn, withdrawn
 
+    def capability_relationships(self, capability, catalog):
+        """One current/withdrawn relationship set for every verified property."""
+        active, withdrawn = self.assignment_evidence(capability, catalog)
+        timer = capability.setting.timer_reference
+        if timer and capability.program_reference:
+            owner = next(
+                (
+                    row
+                    for row in (self.profile.weekly_owners if self.profile else ())
+                    if row.name == timer.name
+                ),
+                None,
+            )
+            relation = ("weekly_reference", timer.name, capability.program_reference)
+            if self._weekly_relationship_disproved(capability, catalog, owner):
+                withdrawn.add(relation)
+                active.discard(relation)
+            else:
+                active.add(relation)
+        return active, withdrawn
+
     def native_function_relationships(self, catalog, functions):
         """One controller-scoped evidence source for native HA and dashboard."""
         stored = self.native_reference_observations(catalog, functions)
         verified = self.native_verified_references(catalog, functions, stored)
         by_slot = {}
-        owners = {
-            owner.name: owner
-            for owner in (self.profile.weekly_owners if self.profile else ())
-        }
         for cap in self.configuration.values():
             setting = cap.setting
             if (
@@ -1628,22 +1648,8 @@ class RelayDiscovery:
             ):
                 continue
             admitted = by_slot.setdefault(root, set())
-            active, _ = self.assignment_evidence(cap, catalog)
+            active, _ = self.capability_relationships(cap, catalog)
             admitted.update(active)
-            if (
-                setting.timer_reference
-                and cap.program_reference
-                and not self._weekly_relationship_disproved(
-                    cap, catalog, owners.get(setting.timer_reference.name)
-                )
-            ):
-                admitted.add(
-                    (
-                        "weekly_reference",
-                        setting.timer_reference.name,
-                        cap.program_reference,
-                    )
-                )
         result = {}
         for slot, function in functions.items():
             if function["status"] != "configured" or function.get("identity_conflict"):

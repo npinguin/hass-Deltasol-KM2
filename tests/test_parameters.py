@@ -15673,6 +15673,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(
                 changed.native_function_relationships(vendor, functions)[0], {}
             )
+            self.assertEqual(
+                changed.capability_relationships(cap, vendor),
+                (set(), relation[root]),
+            )
             for historical in (
                 replace(changed, cached_selectors=frozenset(values)),
                 replace(

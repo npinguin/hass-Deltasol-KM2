@@ -69,6 +69,7 @@ class DashboardTests(unittest.TestCase):
             "weekly_reference_sources",
             "function_reference_sources",
             "project_native_inventory",
+            "reconcile_native_relationships",
             "installation_configuration",
         }
         cls.ns = {
@@ -122,6 +123,33 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_native_relationships_use_one_authority_and_preserve_resident_acl(self):
+        reconcile = self.ns["reconcile_native_relationships"]
+        sensor = ("sensor_reference", "Heizung_Wf1_Sensor1_Nr", 1)
+        old = ("weekly_reference", "Heizung_Wf1_SchaltuhrNr", 3)
+        new = ("weekly_reference", "Heizung_Wf1_SchaltuhrNr", 4)
+        denied = ("relay_assignment", "Heizung_Wf1_Relais1_Nr", 2)
+        for admin in (False, True):
+            asset = {
+                "id": "function",
+                "capabilities": [
+                    {"entity_id": "number.target", "linked_program": 3},
+                    {"entity_id": "number.other", "linked_program": 4},
+                ],
+            }
+            assignments = {"function": {sensor, old}, "other": {old}}
+            retained = {}
+            reconcile(asset, assignments, retained, {sensor, new, denied}, admin)
+            self.assertEqual(
+                assignments["function"], {sensor, new, denied} if admin else {sensor}
+            )
+            self.assertEqual(assignments["other"], {old})
+            self.assertEqual(retained, {"function": {old}})
+            self.assertIsNone(asset["capabilities"][0]["linked_program"])
+            self.assertEqual(
+                asset["capabilities"][1]["linked_program"], 4 if admin else None
+            )
 
     def test_pending_control_is_only_unattempted_retained_binding(self):
         verify = self.ns["pending_control_verification"]
