@@ -4268,6 +4268,26 @@ class DiscoveryTests(unittest.TestCase):
             )
         # Prove the independent read-only reference contracts against the
         # actual pinned XML, not an isolated synthetic reference index.
+        # Keep the original assertion; report the actual descriptor before
+        # testing classification so a namespace mismatch is diagnosable.
+        for slot in range(1, 8):
+            meter = f"Wmz{slot}"
+            print(
+                "NATIVE_HQM_REFERENCE_DESCRIPTOR",
+                [
+                    (
+                        row.name,
+                        row.index,
+                        row.type_id,
+                        row.metadata,
+                        row.excluded,
+                    )
+                    for row in native.definitions
+                    if row.name.startswith(meter + "_")
+                    and "Bezugsrelais" in row.name
+                ],
+                flush=True,
+            )
         for slot in range(1, 8):
             meter = f"Wmz{slot}"
             refs = native.function_reference_fields[meter]
