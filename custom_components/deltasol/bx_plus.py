@@ -1036,7 +1036,9 @@ def bx_plus_reference_conditions(slot, type_value, name):
             if suffix == "SensorSchalter1_Nr":
                 return (
                     Dependency(
-                        slot + "_ThBwErwaermung_OManuelleAufheizung", 11387 + offset, (1,)
+                        slot + "_ThBwErwaermung_OManuelleAufheizung",
+                        11387 + offset,
+                        (1,),
                     ),
                 )
         elif type_value == 3:
@@ -1308,7 +1310,10 @@ def bx_plus_function_presentation(slot, function, name):
                 group, role = "function_conditions", "function_operating_switch"
             elif suffix == "SensorSchalter1_Nr":
                 group, role = "function_conditions", "function_manual_heat_input"
-            elif suffix in ("OBetriebsartenschalterAus", prefix + "OManuelleAufheizung"):
+            elif suffix in (
+                "OBetriebsartenschalterAus",
+                prefix + "OManuelleAufheizung",
+            ):
                 group = "function_conditions"
             elif suffix.startswith(prefix) and property_name in (
                 "Modus",
