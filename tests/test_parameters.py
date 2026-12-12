@@ -14637,7 +14637,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 value,
             )
         add_word(
-            "Anlage_Wf6_Aktiviert_SensorSchalter_Nr", 6567 + 5 * 251, 24, "SensorNr"
+            "Anlage_Wf6_Aktiviert_SensorSchalter_Nr", 6568 + 5 * 251, 24, "SensorNr"
         )
         hints.update(
             {
