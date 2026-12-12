@@ -1002,15 +1002,30 @@ class RelayDiscovery:
     ] = field(default_factory=dict)
 
     def module_observations(self):
-        """Return dated module history with current observations taking precedence."""
-        return {
-            **self.retained_module_flags,
-            **{
-                slot: (rows, self.module_flag_times[slot])
-                for slot, rows in self.module_flags.items()
-                if self.module_flag_times.get(slot) is not None
-            },
+        """Retain exact positive flag reads, never previous failed attempts."""
+        history = {
+            slot: row
+            for slot, row in self.retained_module_flags.items()
+            if slot not in self.module_flags
         }
+        registry = self.profile.module_registry if self.profile else {}
+        for slot, expected in registry.items():
+            stamp = self.module_flag_times.get(slot)
+            if stamp is None:
+                continue
+            rows = self.module_flags.get(slot, {})
+            positive = {
+                name: row
+                for name, index in expected
+                if (row := rows.get(name)) is not None
+                and row.status == "read"
+                and row.index == index
+                and type(row.value) is int
+                and row.value in (0, 1)
+            }
+            if positive:
+                history[slot] = (positive, stamp)
+        return history
 
     @property
     def pending_module_registry(self):
@@ -2769,8 +2784,12 @@ class RelayDiscovery:
             retained_module_flags={
                 slot: row
                 for slot, row in {
+                    **{
+                        slot: row
+                        for slot, row in self.retained_module_flags.items()
+                        if slot not in previous.module_flags
+                    },
                     **previous.module_observations(),
-                    **self.retained_module_flags,
                 }.items()
                 if slot not in self.module_flags
             },
