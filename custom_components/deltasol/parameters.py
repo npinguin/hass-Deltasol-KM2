@@ -1395,6 +1395,57 @@ class RelayDiscovery:
             is True
         )
 
+    def _weekly_selector_values(self, catalog, expected, *, after=None):
+        """Exact current weekly evidence, optionally newer than a readback."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
+        return {
+            field: live
+            for field, index in expected.items()
+            if field not in self.cached_selectors
+            and (
+                after is None
+                or (
+                    (stamp := self.selector_observation_times.get(field)) is not None
+                    and stamp > after
+                )
+            )
+            and (definition := catalog.by_name.get(field)) is not None
+            and definition.index == index
+            and field in catalog.exact_index_names
+            and index not in catalog.sensitive_indices
+            and (
+                live := selector_observed_value(self.selector_hints, definition)
+            )
+            is not None
+        }
+
+    def _weekly_relationship_disproved(self, capability, catalog, owner):
+        """Withdraw only on positive contradictory native owner evidence."""
+        timer = capability.setting.timer_reference
+        _, stamp = self.last_observation(capability.unique_id)
+        if timer is None or stamp is None:
+            return False
+        allocation, _ = WeeklyProgram.layout(capability.program_reference)
+        expected = {timer.name: timer.index, **allocation}
+        if owner is not None and owner.index == timer.index:
+            expected.update(owner.expected)
+        values = self._weekly_selector_values(catalog, expected, after=stamp)
+        number = values.get(timer.name)
+        return (
+            (number is not None and number != capability.program_reference)
+            or any(values.get(field) == 0 for field in allocation)
+            or (
+                owner is not None
+                and owner.index == timer.index
+                and owner.inactive(values)
+            )
+        )
+
     def native_verified_references(self, catalog, functions, stored):
         """Independent read-only applicability from exact profile predicates."""
         if (
@@ -1454,21 +1505,7 @@ class RelayDiscovery:
                     ):
                         continue
                     owner = owners[name]
-                    values = {
-                        field: live
-                        for field, index in owner.expected.items()
-                        if field not in self.cached_selectors
-                        and (definition := catalog.by_name.get(field)) is not None
-                        and definition.index == index
-                        and field in catalog.exact_index_names
-                        and index not in catalog.sensitive_indices
-                        and (
-                            live := selector_observed_value(
-                                self.selector_hints, definition
-                            )
-                        )
-                        is not None
-                    }
+                    values = self._weekly_selector_values(catalog, owner.expected)
                     if values.get(name) == number and owner.active(values):
                         result.setdefault(slot, set()).add((kind, name, number))
         return result
@@ -1537,10 +1574,7 @@ class RelayDiscovery:
                 required = reference.output_dependencies(context)
                 changed = any(
                     required.get(name) == index
-                    and (
-                        context.get(name) == 1
-                        or context.get(name + "#verified") == 1
-                    )
+                    and (context.get(name) == 1 or context.get(name + "#verified") == 1)
                     and (stamp := self.module_flag_times.get(slot)) is not None
                     and stamp > observed_at
                     and (row := self.module_flags.get(slot, {}).get(name)) is not None
@@ -1561,6 +1595,10 @@ class RelayDiscovery:
         stored = self.native_reference_observations(catalog, functions)
         verified = self.native_verified_references(catalog, functions, stored)
         by_slot = {}
+        owners = {
+            owner.name: owner
+            for owner in (self.profile.weekly_owners if self.profile else ())
+        }
         for cap in self.configuration.values():
             setting = cap.setting
             if (
@@ -1588,7 +1626,13 @@ class RelayDiscovery:
             admitted = by_slot.setdefault(root, set())
             active, _ = self.assignment_evidence(cap, catalog)
             admitted.update(active)
-            if setting.timer_reference and cap.program_reference:
+            if (
+                setting.timer_reference
+                and cap.program_reference
+                and not self._weekly_relationship_disproved(
+                    cap, catalog, owners.get(setting.timer_reference.name)
+                )
+            ):
                 admitted.add(
                     (
                         "weekly_reference",
@@ -1770,11 +1814,10 @@ class RelayDiscovery:
     def _binding_disproved(self, cap):
         """Explicit admission withdrawal is distinct from a missing value."""
         if isinstance(cap, RelayCapability):
-            return (
-                self.group_status.get(cap.group.key) == "not_registered_or_present"
-                or _negative_module_registration(
-                    self.module_flags.get(cap.group.key, {})
-                )
+            return self.group_status.get(
+                cap.group.key
+            ) == "not_registered_or_present" or _negative_module_registration(
+                self.module_flags.get(cap.group.key, {})
             )
         return self.property_reasons.get(cap.setting.name) in (
             "inactive",

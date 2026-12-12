@@ -1824,9 +1824,9 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(combined.module_flags["M1"]["Modul1_Vorhanden"].value, 0)
         self.assertIsNone(combined.command_binding(M1_UID))
         self.assertIn(M1_UID, combined.unverified_bindings)
-        uncertain = replace(
-            combined, module_flags={}, module_flag_times={}
-        ).reconcile(combined)
+        uncertain = replace(combined, module_flags={}, module_flag_times={}).reconcile(
+            combined
+        )
         self.assertIsNone(uncertain.command_binding(M1_UID))
         self.session.write_verified.assert_not_called()
 
@@ -15525,6 +15525,114 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         inactive.native_actor_outputs(vendor, name, 1), (("relay", 1),)
                     )
 
+    def test_newer_weekly_owner_evidence_withdraws_stale_relationship(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = parameters.PROFILES[0]
+        root = "Heizung_Wf1"
+        name = root + "_SchaltuhrNr"
+        owner = next(row for row in profile.weekly_owners if row.name == name)
+        timer = config.WeeklyProgram(name, owner.index)
+        setting = config.Setting(
+            root + "_Test",
+            11377,
+            "Test",
+            "switch",
+            True,
+            installed_by=config.Dependency(root + "_Type", 11266, (2, 4)),
+            dependencies=(timer,),
+        )
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        cap = config.ConfigurationCapability(
+            setting, controller, controller, 0x2734DABC, 1, program_reference=3
+        )
+        allocation, _ = timer.layout(3)
+        expected = {**owner.expected, **allocation}
+        vendor = catalog.Catalog(
+            source.digest,
+            tuple(
+                catalog.Definition(
+                    field,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for field, index in expected.items()
+            ),
+            source,
+        )
+        stamp = datetime(2026, 12, 10, tzinfo=UTC)
+        newer = stamp + timedelta(seconds=1)
+        functions = {
+            root: {
+                "status": "configured",
+                "type_value": 2,
+                "type_index": 11266,
+            }
+        }
+        relation = {root: {("weekly_reference", name, 3)}}
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=cap.changeset,
+            configuration={cap.unique_id: cap},
+            observation_times={cap.unique_id: stamp},
+        )
+
+        def observe(values):
+            return replace(
+                snapshot,
+                selector_hints={
+                    field: parameters.ParameterObservation(expected[field], raw, "read")
+                    for field, raw in values.items()
+                },
+                selector_observation_times=dict.fromkeys(values, newer),
+            )
+
+        self.assertEqual(
+            snapshot.native_function_relationships(vendor, functions)[0], relation
+        )
+        for values in (
+            {name: 4},
+            {name: 0},
+            {root + "_Type": 2, root + "_OSchaltuhr": 0},
+            {root + "_Aktiviert_Modus": 0},
+            {root + "_Type": 4, root + "_Zirkulation_Variante": 3},
+            *({field: 0} for field in allocation),
+        ):
+            changed = observe(values)
+            self.assertEqual(
+                changed.native_function_relationships(vendor, functions)[0], {}
+            )
+            for historical in (
+                replace(changed, cached_selectors=frozenset(values)),
+                replace(
+                    changed, selector_observation_times=dict.fromkeys(values, stamp)
+                ),
+            ):
+                self.assertEqual(
+                    historical.native_function_relationships(vendor, functions)[0],
+                    relation,
+                )
+        # The alternate circulation timer remains applicable when the
+        # ordinary timer flag is disabled; neither path alone disproves it.
+        for values in (
+            {root + "_OSchaltuhr": 0},
+            {
+                root + "_Type": 4,
+                root + "_OSchaltuhr": 0,
+                root + "_Zirkulation_Variante": 4,
+            },
+        ):
+            self.assertEqual(
+                observe(values).native_function_relationships(vendor, functions)[0],
+                relation,
+            )
+
     def test_newer_actor_registry_evidence_withdraws_only_affected_assignments(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration
@@ -15743,9 +15851,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     snapshot,
                     module_flags={
                         "M1": {
-                            field: parameters.ParameterObservation(
-                                index + 1, 0, "read"
-                            )
+                            field: parameters.ParameterObservation(index + 1, 0, "read")
                         }
                     },
                 ),
