@@ -70,6 +70,7 @@ class DashboardTests(unittest.TestCase):
             "function_reference_sources",
             "project_native_inventory",
             "reconcile_native_relationships",
+            "conflicting_function_slots",
             "installation_configuration",
         }
         cls.ns = {
@@ -123,6 +124,26 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+
+    def test_conflicting_dedicated_slots_also_withdraw_shared_alias(self):
+        conflicts = self.ns["conflicting_function_slots"]
+        profile = parameters.PROFILES[0]
+        function = {
+            "identity_conflict": True,
+            "family": "solar_optional",
+            "type": "Bypass",
+            "number": 2,
+        }
+        functions = {
+            "Solar_Wf1": function,
+            "Solar_Wf8": function,
+            "Solar_Wf4": {**function, "identity_conflict": False, "number": 1},
+        }
+        self.assertEqual(
+            conflicts(functions, profile),
+            {"Solar_Wf1", "Solar_Wf8", "Solar_Wf2_Bypass"},
+        )
+        self.assertEqual(conflicts({}, profile), set())
 
     def test_native_relationships_use_one_authority_and_preserve_resident_acl(self):
         reconcile = self.ns["reconcile_native_relationships"]

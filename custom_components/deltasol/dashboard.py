@@ -896,6 +896,22 @@ def project_native_inventory(
             asset["network_status"] = "active"
 
 
+def conflicting_function_slots(functions, profile):
+    """Conflicting dedicated identities cannot admit either projection."""
+    conflicts = set()
+    for slot, function in functions.items():
+        if not function.get("identity_conflict"):
+            continue
+        conflicts.add(slot)
+        if profile and profile.native_function_alias:
+            alias = profile.native_function_alias(
+                function["family"], function["type"], function["number"]
+            )
+            if alias is not None:
+                conflicts.add(alias)
+    return conflicts
+
+
 def reconcile_native_relationships(asset, assignments, retained, admitted, admin):
     """Use canonical role admission without widening native row permissions."""
     key = asset["id"]
@@ -988,6 +1004,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if parameter_current and target_entity is None
             else {}
         )
+        conflicting_slots = conflicting_function_slots(native_functions, profile)
         controls = snapshot.configuration if snapshot else {}
         relays = snapshot.capabilities if snapshot else {}
         static_settings = (
@@ -1432,14 +1449,21 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if confirmed:
                 relations = assignments.setdefault(device.id, set())
                 active, withdrawn = snapshot.capability_relationships(cap, catalog)
+                if setting.native_slot and setting.native_slot[0] in conflicting_slots:
+                    withdrawn.update(active)
+                    active.clear()
                 relations.update(active)
                 if withdrawn:
                     retained_assignments.setdefault(device.id, set()).update(withdrawn)
-                if setting.timer_reference and (
-                    "weekly_reference",
-                    setting.timer_reference.name,
-                    cap.program_reference,
-                ) in active:
+                if (
+                    setting.timer_reference
+                    and (
+                        "weekly_reference",
+                        setting.timer_reference.name,
+                        cap.program_reference,
+                    )
+                    in active
+                ):
                     program_reference = cap.program_reference
             elif setting and known:
                 retained = retained_assignments.setdefault(device.id, set())
@@ -1649,6 +1673,18 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             relation_maps=(assignments, retained_assignments),
         )
         stored_assignments = {}
+        if conflicting_slots:
+            physical = visible_native_device(controller, visible_targets)
+            if physical is not None:
+                for asset in objects.values():
+                    if (
+                        asset.get("physical_owner") == physical.id
+                        and asset.get("native_slot") in conflicting_slots
+                    ):
+                        asset["network_status"] = "unresolved"
+                        reconcile_native_relationships(
+                            asset, assignments, retained_assignments, (), False
+                        )
         if native_functions and (user.is_admin or assignments):
             physical = visible_native_device(controller, visible_targets)
             if physical is not None:
