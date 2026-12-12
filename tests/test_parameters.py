@@ -3101,6 +3101,9 @@ class ParameterTests(unittest.TestCase):
         profile, controller = parameters.find_profile(inventory)
         vbus = importlib.import_module(f"{PACKAGE}.vbus")
         session = vbus.VBusSession(Mock())
+        # The mocked wire reads run inside an acquired controller grant.
+        # Without its target, direct reads must repeat the Schema anchor.
+        session._target_address = profile.address
         wire_values = {index: value for index, value in self.values.values()}
 
         def resolve(address, name):
