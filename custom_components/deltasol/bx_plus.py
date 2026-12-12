@@ -266,6 +266,8 @@ def _temperature_reference(catalog, owner, number, suffix):
         row is None
         or row.index != index
         or row.excluded is not None
+        or name not in catalog.exact_index_names
+        or index in catalog.sensitive_indices
         or row.metadata.get("rpt_storage") != "volatile"
         or row.metadata.get("compound_ref") != parent
         or row.metadata.get("storeFactor") != "0.1"
@@ -301,6 +303,8 @@ def bx_plus_input_registry(catalog):
             or row.excluded is not None
             or is_sensitive(row)
             or row.index != index
+            or name not in catalog.exact_index_names
+            or index in catalog.sensitive_indices
             or row.metadata.get("rpt_storage") != storage
             or row.metadata.get("struct_ref") != native
             or row.metadata.get("unresolved_base")

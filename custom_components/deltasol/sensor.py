@@ -107,11 +107,11 @@ def sensor_identity(registry, entry_id, serial, field):
 
 
 def module_command_field(profile, controller, key, endpoint):
-    """Use only the existing exact profile binding, not a sensor label."""
+    """Return the exact semantic command identity, not a sensor label."""
     if profile is None or controller is None or not profile.telemetry_binding:
-        return False
+        return None
     binding = profile.telemetry_binding(key, endpoint, controller)
-    return bool(binding and binding[1].startswith("command/"))
+    return binding if binding and binding[1].startswith("command/") else None
 
 
 def command_registry_candidates(
@@ -121,10 +121,9 @@ def command_registry_candidates(
     routes = {}
     for key, endpoint in current.items():
         serial = endpoint.product_details["serial"]
+        binding = module_command_field(profile, controller, key, endpoint)
         for uid in (f"{serial}_{key}", key):
-            routes.setdefault(uid, []).append(
-                module_command_field(profile, controller, key, endpoint)
-            )
+            routes.setdefault(uid, set()).add(binding)
     candidates = []
     for row in rows:
         if (
@@ -138,7 +137,7 @@ def command_registry_candidates(
             continue
         options = row.options.get(DOMAIN, {})
         consumers = sorted(set(references(row.entity_id))) if references else []
-        if not all(evidence):
+        if None in evidence or len(evidence) != 1:
             action, reason = None, "ambiguous"
         elif row.name is not None or options.get("canonical_alias_of"):
             action, reason = None, "protected"
@@ -633,8 +632,8 @@ async def async_setup_entry(
                         data_key=key,
                         device_identifier=identifier,
                         device_name=device_name,
-                        technical_command=module_command_field(
-                            profile, controller, key, endpoint
+                        technical_command=bool(
+                            module_command_field(profile, controller, key, endpoint)
                         ),
                     )
                 )

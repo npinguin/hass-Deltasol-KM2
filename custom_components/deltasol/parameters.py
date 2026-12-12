@@ -3216,9 +3216,22 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
     # Reuse the hardware owner's exact catalogue layout. Native reference
     # numbers are not physical terminals, nor interchangeable measurement kinds.
     ports = {}
-    for slot, _, physical, _, _ in snapshot.input_layout.values():
-        if physical is not None:
-            ports.setdefault(slot, set()).add(physical)
+    for name, (slot, _, physical, _, _) in snapshot.input_layout.items():
+        if physical is None:
+            continue
+        measurement = (
+            "temperature"
+            if name.endswith(("_Wert_C", "_Wert_F"))
+            else "flow"
+            if name.endswith(("_Wert_LpH", "_Wert_GpH"))
+            else "pressure"
+            if name.endswith(("_Wert_Bar", "_Wert_Psi"))
+            else "irradiance"
+            if name.startswith("SensorEinstrahlung_") and name.endswith("_Wert")
+            else None
+        )
+        if measurement is not None:
+            ports.setdefault((slot, measurement), set()).add(physical)
     addresses = {group.key: group.address for group in profile.groups}
     outputs = profile.native_output_registry() if profile.native_output_registry else {}
     result = {}
@@ -3257,11 +3270,14 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
             if measurement == "irradiance":
                 slot = slot.replace("controller/", "controller/irradiance/")
             record["source_slot"] = slot
-            physical = ports.get(slot, set())
+            physical = ports.get((slot, measurement), set())
             if (
                 snapshot.input_catalog_status == "catalog_verified"
                 and len(physical) == 1
-                and measurement
+                # The exact BX Plus CSV repeats native S19 for the S12
+                # pressure route. Do not select either native pressure
+                # source while this conflict remains unresolved.
+                and not (measurement == "pressure" and slot == "controller/S20")
             ):
                 group, port = next(iter(physical))
                 if group in addresses:
@@ -3538,7 +3554,17 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
         warm_count = min(len(recover), max(limit // 2, limit - len(missing)))
         first = {name: index for name, index in preferred.items() if name in missing}
         first.update(missing)
-        return dict([*recover[:warm_count], *list(first.items())[: limit - warm_count]])
+        selected = dict(
+            [*recover[:warm_count], *list(first.items())[: limit - warm_count]]
+        )
+        # Only after first-pass coverage and preferred history have used
+        # their share may ordinary retained evidence fill unused capacity.
+        # This is not additional recovery priority or a larger grant.
+        for name, index in retained.items():
+            if len(selected) >= limit:
+                break
+            selected.setdefault(name, index)
+        return selected
     preferred.update(retained)
     return dict(list(preferred.items())[:limit])
 

@@ -1909,6 +1909,21 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(hardware["input_catalog_status"], "catalog_verified")
         self.assertEqual(len(hardware["input_layout"]), 4)
+        # Duplicate native scalar indices cannot establish a typed port or
+        # role even when one name has otherwise correct catalogue metadata.
+        collision = catalogue.Catalog(
+            source.digest,
+            (
+                *definitions,
+                definition("UnrelatedTemperature", 225, "volatile", "Number"),
+                definition("UnrelatedType", 227, "preferences", "Number"),
+            ),
+            source,
+        )
+        collision_layout = profile.native_input_registry(collision)
+        self.assertNotIn("Sensor_Regler_S1_Wert_C", collision_layout)
+        self.assertNotIn("Sensor_Regler_S1_Type", collision_layout)
+        self.assertIn("Sensor_Virtuell_Hk1_Status", collision_layout)
         self.assertEqual(len(hardware["input_roles"]), 3)
         self.assertEqual(len(hardware["output_roles"]), 3)
         self.assertEqual(
@@ -15813,16 +15828,22 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertFalse(first.keys() & second.keys())
         self.assertEqual(first.keys() | second.keys(), retained_names)
-        # With a single missing selector, remaining space can restore the
-        # known positive installed roles, but not the historical free slot.
+        # With a single missing selector, restore the preferred installed
+        # roles first, then use otherwise empty slots for ordinary history.
         self.assertEqual(
             list(
                 parameters.pending_selector_batch(
                     [*layout, extra[0]], vendor, hints, cached, profile
                 ).items()
             ),
-            [*layout[1:], extra[0]],
+            [*layout[1:], extra[0], layout[0]],
         )
+        mixed = parameters.pending_selector_batch(
+            all_layout, vendor, retained, retained_names - {extra[0][0]}, profile
+        )
+        # An already observed, current row never gets renewed in this turn.
+        self.assertNotIn(extra[0][0], mixed)
+        self.assertEqual(len(mixed), parameters.INITIAL_SELECTORS_PER_REFRESH)
         self.assertEqual(
             parameters.pending_selector_batch(
                 layout, vendor, hints, frozenset({definitions[0].name}), profile

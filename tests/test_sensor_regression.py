@@ -1142,6 +1142,28 @@ class TelemetryContinuityTests(unittest.TestCase):
                 }
             ],
         )
+        # A scoped UID can collide with a legacy raw key. Even two
+        # command-only routes must not admit a different destination or
+        # channel under one registry identity.
+        colliding = row("serial_other")
+        collision_rows = [*rows, colliding]
+        collision_data = {**known, "serial_other": endpoint}
+        collision_profile = SimpleNamespace(
+            telemetry_binding=lambda key, endpoint, controller: {
+                "other": (0x6651, "command/R1/1/speed"),
+                "serial_other": (0x6652, "command/R1/2/speed"),
+            }.get(key)
+        )
+        ambiguous = next(
+            item
+            for item in candidates(
+                collision_rows, "entry", collision_data, collision_profile, object()
+            )
+            if item["entity_id"] == colliding.entity_id
+        )
+        self.assertEqual(ambiguous["reason"], "ambiguous")
+        self.assertIsNone(ambiguous["action"])
+        self.assertFalse(ambiguous["can_disable"])
         distinct.name = "User command"
         self.assertIsNone(
             candidates(rows, "entry", known, profile, object())[0]["action"]

@@ -1570,6 +1570,20 @@ class DashboardTests(unittest.TestCase):
                     None,
                     None,
                 ),
+                "SensorVolumenstrom_Regler_S13_Wert_LpH": (
+                    "controller/S13",
+                    582,
+                    ("controller", "input/S9"),
+                    None,
+                    None,
+                ),
+                "SensorDruck_Regler_S20_Wert_Bar": (
+                    "controller/S20",
+                    722,
+                    ("controller", "input/S12"),
+                    None,
+                    None,
+                ),
             },
         )
         catalog = SimpleNamespace(
@@ -1582,6 +1596,9 @@ class DashboardTests(unittest.TestCase):
                 "switch": SimpleNamespace(
                     metadata={"type_chain": ["SensorSchalterNr"]}
                 ),
+                "pressure": SimpleNamespace(
+                    metadata={"type_chain": ["SensorDruckNr"]}
+                ),
             },
         )
         observations = (
@@ -1591,11 +1608,15 @@ class DashboardTests(unittest.TestCase):
             ("sensor_reference", "temperature", 52),
             ("analog_assignment", "actor", 1),
             ("output_reference", "encoded", 0x128),
+            ("sensor_reference", "pressure", 20),
+            ("sensor_reference", "flow", 22),
         )
         sources = {
             "gateway/00/6651/input/S1/temperature": {("module", "sensor.temp")},
             "gateway/00/7112/input/S9/flow": {("controller", "sensor.flow")},
             "gateway/00/7112/output/A/signal": {("controller", "sensor.pwm")},
+            "gateway/00/7112/input/S12/pressure": {("controller", "sensor.pressure")},
+            "gateway/00/6651/input/S1/flow": {("module", "sensor.unproven_flow")},
         }
         result = project(observations, snapshot, catalog, sources)
         self.assertEqual(result[observations[0]]["source_entity"], "sensor.temp")
@@ -1604,6 +1625,8 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(result[observations[3]], {"source_slot": "virtual/Hk1"})
         self.assertEqual(result[observations[4]]["source_entity"], "sensor.pwm")
         self.assertEqual(result[observations[5]], {"source_slot": "virtual/R1"})
+        self.assertEqual(result[observations[6]], {"source_slot": "controller/S20"})
+        self.assertEqual(result[observations[7]], {"source_slot": "M1/S1"})
         relay = ("relay_dependency", "relay", 15)
         relay_source = "gateway/00/6651/output/R1/actual_speed"
         sources[relay_source] = {("module", "sensor.speed")}
