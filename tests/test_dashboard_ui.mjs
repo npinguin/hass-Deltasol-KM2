@@ -1622,19 +1622,20 @@ test("registry cleanup previews and applies only selected same-entry reviewed vi
 test("native function groups co-locate each sensor role and its settings without duplicating controls",()=>{
   const p=model(true,true);p._hass.language="en";p.tab="devices";
   const asset={id:"wf6",name:"Function block 3",category:"logical",physical_owner:"device",network_status:"active",capabilities:[],relations:[]};
-  const setting={entity_id:"number.thermostat",name:"Switch-on threshold",kind:"number",depth:"settings",section:"overview",control:true,function_group:"function_thermostat_1"};
+  const setting={entity_id:"number.thermostat",name:"Switch-on threshold",kind:"number",depth:"settings",section:"overview",control:true,function_group:"function_thermostat_a"};
   asset.capabilities.push(setting);p._hass.states[setting.entity_id]={state:"55",attributes:{unit_of_measurement:"°C",min:0,max:100,step:1}};
   const source={id:"em1",name:"EM1",category:"physical",capabilities:[{entity_id:"sensor.shared_input",name:"EM1 S1",kind:"sensor",depth:"status",section:"overview"}]};
   p.current().objects.push(asset,source);p.object=asset.id;
   p._hass.states["sensor.shared_input"]={state:"51.8",attributes:{unit_of_measurement:"°C"}};
   const input={kind:"sensor_reference",number:22,source_object:source.id,source_entity:"sensor.shared_input",resolution:"linked"};
-  asset.relations=[{...input,function_group:"function_thermostat_1",function_role:"function_sensor_1"},{...input,function_group:"function_differential",function_role:"function_sensor_4"}];
+  asset.relations=[{...input,function_group:"function_thermostat_a",function_role:"function_thermostat_sensor"},{...input,function_group:"function_differential",function_role:"function_differential_sink"},{kind:"actor_reference",number:null,resolution:"unresolved",function_role:"function_assigned_output",function_applicable:true}];
   const html=p.objectDetail(asset);
-  assert.ok(html.includes("<h4>Thermostat 1</h4>"));
+  assert.ok(html.includes("<h4>Thermostat a</h4>"));
+  assert.ok(html.includes("Assigned output"));
   assert.ok(html.includes("<h4>Differential temperature</h4>"));
   assert.equal(html.split("51.8 °C").length-1,2);
-  assert.ok(html.includes("Sensor 1 · EM1 S1"));
-  assert.ok(html.includes("Sensor 4 · EM1 S1"));
+  assert.ok(html.includes("Thermostat sensor · EM1 S1"));
+  assert.ok(html.includes("Differential sink · EM1 S1"));
   assert.equal(html.split('data-input="number.thermostat"').length-1,1);
   assert.ok(!html.includes(p.t("unconfirmed")));
 });

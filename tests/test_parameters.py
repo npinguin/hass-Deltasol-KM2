@@ -14521,15 +14521,28 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             0, 0x7112, "Controller", "gateway"
         )
         kinds = (
-            "Frei", "Parallelrelais", "Mischer", "Boilerladung",
-            "Fehlerrelais", "Waermeaustausch", "Feststoffkessel",
-            "ZirkulationDeprecated", "Ruecklaufanhebung", "Funktionsblock",
+            "Frei",
+            "Parallelrelais",
+            "Mischer",
+            "Boilerladung",
+            "Fehlerrelais",
+            "Waermeaustausch",
+            "Feststoffkessel",
+            "ZirkulationDeprecated",
+            "Ruecklaufanhebung",
+            "Funktionsblock",
         )
         # Independent native capture of the mixed installed arrangement;
         # slot 8 is free despite a retained instance number.
         records = (
-            (6, 1, 1), (9, 1, 1), (1, 1, 1), (1, 2, 1),
-            (9, 2, 1), (9, 3, 2), (9, 4, 1), (0, 5, 2),
+            (6, 1, 1),
+            (9, 1, 1),
+            (1, 1, 1),
+            (1, 2, 1),
+            (9, 2, 1),
+            (9, 3, 2),
+            (9, 4, 1),
+            (0, 5, 2),
         )
         definitions = []
         hints = {}
@@ -14568,9 +14581,12 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             cached_selectors=frozenset(hints),
         )
         expected = (
-            ("Feststoffkessel", 1), ("Funktionsblock", 1),
-            ("Parallelrelais", 1), ("Parallelrelais", 2),
-            ("Funktionsblock", 2), ("Funktionsblock", 3),
+            ("Feststoffkessel", 1),
+            ("Funktionsblock", 1),
+            ("Parallelrelais", 1),
+            ("Parallelrelais", 2),
+            ("Funktionsblock", 2),
+            ("Funktionsblock", 3),
             ("Funktionsblock", 4),
         )
         retained = snapshot.native_functions(vendor)

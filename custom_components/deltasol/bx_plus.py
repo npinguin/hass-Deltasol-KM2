@@ -1110,6 +1110,10 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
     offset = (int(match[1]) - 1) * 251
     if suffix == "Aktiviert_SensorSchalter_Nr":
         return (Dependency(slot + "_Aktiviert_Modus", 6566 + offset, (2,)),)
+    if type_value in (1, 6, 9) and suffix == "Relais1_Nr":
+        # The installed native function has a primary actor role even
+        # while the actor record and physical output are being verified.
+        return ()
     if type_value == 1 and suffix == "Bezugsrelais1_Nr":
         return ()
     if type_value == 9:
@@ -1189,12 +1193,22 @@ def bx_plus_function_presentation(slot, function, name):
                         f"TTh{number}Aus",
                     )
                 ):
-                    group = f"function_thermostat_{number}"
+                    group = (
+                        "function_thermostat_a"
+                        if number == 1
+                        else "function_thermostat_b"
+                    )
                     if suffix == f"Sensor{number}_Nr":
-                        role = f"function_sensor_{number}"
+                        role = "function_thermostat_sensor"
             if suffix in ("Sensor3_Nr", "Sensor4_Nr"):
                 group = "function_differential"
-                role = f"function_sensor_{suffix[6]}"
+                role = (
+                    "function_differential_source"
+                    if suffix == "Sensor3_Nr"
+                    else "function_differential_sink"
+                )
+            elif suffix == "Relais1_Nr":
+                role = "function_assigned_output"
             elif suffix.startswith(prefix) and property_name in (
                 "ODifferenz",
                 "dTEin",
@@ -1216,18 +1230,24 @@ def bx_plus_function_presentation(slot, function, name):
                 or re.fullmatch(r"Bezugsrelais[1-5]_Nr", property_name)
             ):
                 group = "function_reference_logic"
+                if property_name.endswith("_Nr"):
+                    role = "function_reference_relay"
             elif suffix.startswith(prefix) and property_name in (
                 "OMindestausschaltzeit",
                 "dtMindestausschaltzeit",
             ):
                 group = "function_timing"
         elif kind == "Parallelrelais":
-            if suffix == "Bezugsrelais1_Nr" or (
+            if suffix == "Relais1_Nr":
+                role = "function_assigned_output"
+            elif suffix == "Bezugsrelais1_Nr" or (
                 suffix.startswith(prefix)
                 and property_name
                 in ("ONachlauf", "dtNachlauf", "OVerzoegerung", "dtVerzoegerung")
             ):
                 group = "function_reference_logic"
+                if suffix == "Bezugsrelais1_Nr":
+                    role = "function_reference_relay"
         elif kind == "Mischer":
             if suffix == "Sensor1_Nr":
                 group, role = "function_target", "function_target_sensor"

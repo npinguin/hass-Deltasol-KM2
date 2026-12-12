@@ -183,6 +183,19 @@ class DashboardTests(unittest.TestCase):
                 ),
                 expected,
             )
+        # An independently applicable primary actor is a required output
+        # role, unlike an unclassified raw actor reference.
+        snapshot.profile.native_function_presentation.return_value = {
+            "function_role": "function_assigned_output"
+        }
+        self.assertEqual(
+            scoped(evidence, {"permitted"}, False, True, snapshot, None, "slot", {}),
+            {permitted, required, output, actor},
+        )
+        self.assertEqual(
+            scoped(evidence, {"permitted"}, False, False, snapshot, None, "slot", {}),
+            {permitted},
+        )
         projected = configuration.project_assignments(
             (), {}, False, stored={required, output}
         )
@@ -559,9 +572,9 @@ class DashboardTests(unittest.TestCase):
         slot = "Anlage_Wf6"
         fn = {"type": "Funktionsblock", "family": "arrangement", "status": "configured"}
         for suffix, expected in (
-            ("Sensor1_Nr", "function_thermostat_1"),
-            ("Funktionsblock_TTh1Ein", "function_thermostat_1"),
-            ("Sensor2_Nr", "function_thermostat_2"),
+            ("Sensor1_Nr", "function_thermostat_a"),
+            ("Funktionsblock_TTh1Ein", "function_thermostat_a"),
+            ("Sensor2_Nr", "function_thermostat_b"),
             ("Sensor3_Nr", "function_differential"),
             ("Sensor4_Nr", "function_differential"),
             ("Funktionsblock_dTSoll", "function_differential"),
@@ -581,8 +594,27 @@ class DashboardTests(unittest.TestCase):
             False,
             presentation=lambda name: group(slot, fn, name),
         )
-        self.assertEqual(relations[0]["function_group"], "function_thermostat_1")
+        self.assertEqual(relations[0]["function_group"], "function_thermostat_a")
+        self.assertEqual(relations[0]["function_role"], "function_thermostat_sensor")
         self.assertNotIn("parameter", relations[0])
+        for suffix, role in (
+            ("Sensor3_Nr", "function_differential_source"),
+            ("Sensor4_Nr", "function_differential_sink"),
+            ("Relais1_Nr", "function_assigned_output"),
+            ("Funktionsblock_Bezugsrelais1_Nr", "function_reference_relay"),
+        ):
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{suffix}")["function_role"], role
+            )
+        parallel = {**fn, "type": "Parallelrelais"}
+        self.assertEqual(
+            group(slot, parallel, slot + "_Relais1_Nr")["function_role"],
+            "function_assigned_output",
+        )
+        self.assertEqual(
+            group(slot, parallel, slot + "_Bezugsrelais1_Nr")["function_role"],
+            "function_reference_relay",
+        )
 
     def test_native_arrangement_role_and_threshold_groups(self):
         group = bx_plus.bx_plus_function_presentation

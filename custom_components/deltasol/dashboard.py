@@ -941,7 +941,18 @@ def scoped_native_reference_evidence(
         if row[1] in names
         or (
             admin
-            and row[0] in ("sensor_reference", "output_reference")
+            and (
+                row[0] in ("sensor_reference", "output_reference")
+                or (
+                    row[0] == "actor_reference"
+                    and snapshot.profile
+                    and snapshot.profile.native_function_presentation
+                    and snapshot.profile.native_function_presentation(
+                        slot, function, row[1]
+                    ).get("function_role")
+                    in ("function_assigned_output", "function_pump")
+                )
+            )
             and snapshot.native_sensor_role_applicability(
                 catalog, slot, function, row[1]
             )

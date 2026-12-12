@@ -163,7 +163,7 @@ function journey(){
     document.addEventListener("hass-toggle-menu",event=>{check(event.bubbles&&event.composed,"HA navigation event must cross the panel boundary");menuEvents++;});
     click("[data-ha-menu]");
     check(menuEvents===1&&active("overview"),"Menu did not delegate to HA");
-    check(visible("Solid-fuel heating 1"),"No native function object");
+    check(visible("Solid fuel boiler 1"),"No native function object");
     check(query('[data-network-object="gateway"] [data-status="active"]'),"Missing native gateway status");
     check(!root.textContent.includes("Gateway connected"),"Redundant gateway banner in Overview");
     check(!root.textContent.includes("Historical discovery needs attention; live capabilities are checked separately."),"Technical checkpoint leaked into overview");
