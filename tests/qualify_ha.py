@@ -550,6 +550,7 @@ class Peer:
     """Network-side test state; never connect to site devices."""
 
     temperature = (42.0, "°C")
+    relationship_temperatures = {}
     secondary_unknown = False
     secondary_product = "KM2"
     secondary_filtered_reads = 0
@@ -1738,6 +1739,17 @@ class HttpHandler(BaseHTTPRequestHandler):
             if Peer.temperature_missing:
                 result["headers"][0]["fields"].pop(0)
                 result["headersets"][0]["packets"][0]["field_values"].pop(0)
+            for number, value in Peer.relationship_temperatures.items():
+                result["headers"][0]["fields"].append(
+                    {
+                        "id": f"{2 * (number - 1):03d}_2_0",
+                        "name": f"Temperature S{number}",
+                        "unit": "°C",
+                    }
+                )
+                result["headersets"][0]["packets"][0]["field_values"].append(
+                    {"raw_value": value}
+                )
             hqm = dict(Peer.hqm_fields)
             if not Peer.hqm_power_missing:
                 hqm["004_4_0"] = ("Power", Peer.thermal_power[1], Peer.thermal_power[0])
@@ -8385,6 +8397,49 @@ async def representative_refresh(hass, entry, registry, directory, button):
                         Peer.saves,
                         Peer.bulk_saves,
                     ) == traffic
+                    # Supply independent real packet fields to the existing HA
+                    # HTTP peer; do not inject relationship or dashboard state.
+                    with patch.dict(
+                        Peer.relationship_temperatures, {2: 51.5, 3: 62.5, 4: 73.5}
+                    ):
+                        await entry.runtime_data.coordinator.async_refresh()
+                        await hass.async_block_till_done()
+                        view = next(
+                            item
+                            for item in dashboard.dashboard_objects(hass, user)
+                            if item["id"] == entry.entry_id
+                        )
+                        for slot, numbers in (
+                            ("Anlage_Wf2", (1, 2)),
+                            ("Anlage_Wf5", (1, 2, 3, 4)),
+                            ("Wmz1", (1, 2)),
+                        ):
+                            (asset,) = [
+                                obj
+                                for obj in view["objects"]
+                                if obj.get("native_slot") == slot
+                            ]
+                            for number in numbers:
+                                name = f"{slot}_Sensor{number}_Nr"
+                                (relation,) = [
+                                    row
+                                    for row in asset["relations"]
+                                    if row["parameter"] == name
+                                ]
+                                uid = f"00_0010_7112_0100__{2 * (number - 1):03d}_2_0"
+                                source = registry.async_get_entity_id(
+                                    "sensor", "deltasol", f"isolated-gateway_{uid}"
+                                )
+                                assert source, (slot, name)
+                                assert relation["resolution"] == "linked", relation
+                                assert relation["source_entity"] == source, relation
+                                if number != 1:
+                                    assert float(hass.states.get(source).state) == (
+                                        Peer.relationship_temperatures[number]
+                                    )
+                    await entry.runtime_data.coordinator.async_refresh()
+                    await hass.async_block_till_done()
+                    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == traffic[1:]
                 print(
                     "NATIVE_CONTRACT RES-02/03 native relationship parity PASS",
                     flush=True,

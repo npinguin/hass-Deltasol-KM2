@@ -45,6 +45,7 @@ from .catalog import (
 )
 from .configuration import (
     ActorReferences,
+    AnyDependencies,
     ConfigurationCapability,
     DeviceIdentity,
     FunctionSelection,
@@ -1317,21 +1318,37 @@ class RelayDiscovery:
         conditions = self.native_role_conditions(slot, function, name)
         if conditions is None:
             return None
-        values = {
-            dep.name: selector_observed_value(self.selector_hints, definition)
-            for dep in conditions
-            if dep.name not in self.cached_selectors
-            and (definition := catalog.by_name.get(dep.name)) is not None
-            and definition.index == dep.index
-            and dep.name in catalog.exact_index_names
-            and dep.index not in catalog.sensitive_indices
-        }
-        if any(
-            type(values.get(dep.name)) is int and not dep.matches(values)
-            for dep in conditions
-        ):
-            return False
-        return True if all(dep.matches(values) for dep in conditions) else None
+        def evaluate(group):
+            results = []
+            for dep in group:
+                if isinstance(dep, AnyDependencies):
+                    alternatives = [evaluate(option) for option in dep.groups]
+                    results.append(
+                        True
+                        if True in alternatives
+                        else False
+                        if all(value is False for value in alternatives)
+                        else None
+                    )
+                    continue
+                definition = catalog.by_name.get(dep.name)
+                raw = (
+                    selector_observed_value(self.selector_hints, definition)
+                    if dep.name not in self.cached_selectors
+                    and definition is not None
+                    and definition.index == dep.index
+                    and dep.name in catalog.exact_index_names
+                    and dep.index not in catalog.sensitive_indices
+                    else None
+                )
+                results.append(
+                    dep.matches({dep.name: raw}) if type(raw) is int else None
+                )
+            if False in results:
+                return False
+            return True if all(value is True for value in results) else None
+
+        return evaluate(conditions)
 
     def native_sensor_role_applicable(self, catalog, slot, function, name, number):
         """Admit only a valid native reference with current role evidence."""
@@ -2945,6 +2962,13 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
                 if function["status"] == "configured"
             }
         )
+        native_types.update(
+            {
+                slot: function.get("type_value")
+                for slot, function in additional.items()
+                if function["status"] == "configured"
+            }
+        )
 
     def include_exact(expected):
         for name, index in expected.items():
@@ -2987,7 +3011,12 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
                     root, native_types.get(root), name
                 )
                 if conditions is not None:
-                    include_exact({dep.name: dep.index for dep in conditions})
+                    for dep in conditions:
+                        include_exact(
+                            dep.expected
+                            if isinstance(dep, AnyDependencies)
+                            else {dep.name: dep.index}
+                        )
             number = selector_observed_value(hints, definition)
             if kind == "actor_reference" and ActorReferences.actor_layout(number):
                 reference = ActorReferences(name, definition.index, ())

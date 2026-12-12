@@ -14295,6 +14295,77 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
 
+    def test_heating_outdoor_role_preserves_unknown_alternative(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Heizung_Heizkreis7"
+        offset = 6 * 495
+        name = root + "_Sensor2_Nr"
+        system = root + "_System"
+        heating = root + "_Heizsystem"
+        cooling = root + "_Kuehlung_Modus"
+        indices = {
+            name: 13800 + offset,
+            system: 13697 + offset,
+            heating: 13978 + offset,
+            cooling: 14066 + offset,
+        }
+        definitions = tuple(
+            catalog.Definition(
+                field,
+                index,
+                "unspecified",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            )
+            for field, index in indices.items()
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        fn = {"status": "configured", "type_value": 1}
+        stored = {root: {("sensor_reference", name, 22)}}
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=config.DeviceIdentity(0, 0x7112, "Controller", "gateway"),
+            changeset=0x2734DABC,
+        )
+        for mode, heat, cool, expected in (
+            (0, 1, None, True),
+            (0, 2, 0, False),
+            (1, None, 2, True),
+            (1, 1, 1, False),
+            (2, 2, None, None),
+            (2, 1, None, True),
+            (2, 2, 1, False),
+            (None, 1, 2, None),
+        ):
+            with self.subTest(mode=mode, heat=heat, cool=cool):
+                hints = {
+                    field: parameters.ParameterObservation(
+                        indices[field], value, "read"
+                    )
+                    for field, value in (
+                        (name, 22),
+                        (system, mode),
+                        (heating, heat),
+                        (cooling, cool),
+                    )
+                    if value is not None
+                }
+                live = replace(snapshot, selector_hints=hints)
+                self.assertIs(
+                    live.native_sensor_role_applicability(vendor, root, fn, name),
+                    expected,
+                )
+                self.assertEqual(
+                    live.native_verified_references(vendor, {root: fn}, stored),
+                    stored if expected is True else {},
+                )
+
     def test_native_meter_and_solar_alias_roles(self):
         from dataclasses import replace
 

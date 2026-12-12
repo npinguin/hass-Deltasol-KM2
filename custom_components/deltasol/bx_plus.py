@@ -891,6 +891,82 @@ def bx_plus_reference_conditions(slot, type_value, name):
                 (2,),
             ),
         )
+    circuit = re.fullmatch(r"Heizung_Heizkreis([1-7])", slot)
+    if circuit and type_value == 1:
+        offset = (int(circuit[1]) - 1) * 495
+        system = slot + "_System"
+        heating_mode = Dependency(system, 13697 + offset, (0, 2))
+        cooling_mode = Dependency(system, 13697 + offset, (1, 2))
+        if suffix == "Aktiviert_SensorSchalter_Nr":
+            return (Dependency(slot + "_Aktiviert_Modus", 13689 + offset, (2,)),)
+        if suffix == "Sensor1_Nr":
+            return ()
+        if suffix == "Sensor2_Nr":
+            # Outdoor sensor is used by weather-led heating OR cooling.
+            return (
+                AnyDependencies(
+                    (
+                        (
+                            heating_mode,
+                            Dependency(
+                                slot + "_Heizsystem", 13978 + offset, (1, 3, 5)
+                            ),
+                        ),
+                        (
+                            cooling_mode,
+                            Dependency(
+                                slot + "_Kuehlung_Modus", 14066 + offset, (0, 2)
+                            ),
+                        ),
+                    )
+                ),
+            )
+        if suffix == "Kuehlung_ExtSchalter_Sensor1_Nr":
+            return (
+                cooling_mode,
+                Dependency(slot + "_Kuehlung_Modus", 14066 + offset, (1, 2)),
+            )
+        if suffix == "Kuehlung_Relais1_Nr":
+            return (cooling_mode,)
+        if suffix == "Sensor5_Nr":
+            return (
+                heating_mode,
+                Dependency(slot + "_ONachheizung", 13705 + offset, (1,)),
+                Dependency(slot + "_Nachheizung_Modus", 13706 + offset, (1,)),
+            )
+        if suffix == "Relais6_Nr":
+            return (
+                heating_mode,
+                Dependency(slot + "_ONachheizung", 13705 + offset, (1,)),
+            )
+        if suffix == "Energiesparbetrieb_Sensor1_Nr":
+            return (Dependency(slot + "_OEnergiesparbetrieb", 14158 + offset, (1,)),)
+        room = re.fullmatch(
+            r"Raumthermostat([1-5])_(Sensor1_Nr|SensorSchalter1_Nr)", suffix
+        )
+        if room:
+            prefix = slot + "_Raumthermostat" + room[1]
+            base = 13819 + offset + 32 * (int(room[1]) - 1)
+            return (
+                heating_mode,
+                Dependency(prefix + "_Option", base, (1,)),
+                Dependency(prefix + "_Aktiviert", base + 1, (1,)),
+                Dependency(
+                    prefix + "_Typ", base + 4, (0 if room[2] == "Sensor1_Nr" else 1,)
+                ),
+            )
+        return None
+    pump = re.fullmatch(r"Heizung_RelaisPumpe([12])", slot)
+    if pump and type_value == 2 and suffix == "AnlaufNachlauf_Sensor1_Nr":
+        offset = (int(pump[1]) - 1) * 29
+        return (
+            AnyDependencies(
+                (
+                    (Dependency(slot + "_Anlauf_Modus", 11178 + offset, (1,)),),
+                    (Dependency(slot + "_Nachlauf_Modus", 11183 + offset, (1,)),),
+                )
+            ),
+        )
     heating = re.fullmatch(r"Heizung_Wf([1-9]|1[0-6])", slot)
     if heating:
         offset = (int(heating[1]) - 1) * 151
