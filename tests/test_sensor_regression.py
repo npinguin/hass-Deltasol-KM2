@@ -1848,6 +1848,23 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertTrue(
             renewed(owner, capability, baseline, released, controller_only=True)
         )
+        # Untimed controller evidence must not masquerade as renewal when
+        # only a module had a timed baseline or no timed packets were known.
+        for missing_controller in (
+            {},
+            {capability.device: baseline[capability.device]},
+            {capability.controller: {}},
+        ):
+            self.assertFalse(
+                renewed(
+                    owner, capability, missing_controller, released, controller_only=True
+                )
+            )
+        owner.http_packet_times[controller] = (INITIAL_TIME, now)
+        self.assertFalse(
+            renewed(owner, capability, baseline, released, controller_only=True)
+        )
+        owner.http_packet_times[controller] = (now, now)
         owner.http_packet_times[module] = (now, now)
         self.assertTrue(renewed(owner, capability, baseline, released))
         owner.has_action_identity.return_value = False

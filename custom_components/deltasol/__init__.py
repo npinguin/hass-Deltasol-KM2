@@ -2615,7 +2615,10 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         if not poll or datetime.fromisoformat(poll["started_at"]) < released_at:
             return False
         if controller_only:
-            if find_profile(device_inventory(live))[1] != capability.controller:
+            if (
+                not baseline.get(capability.controller)
+                or find_profile(device_inventory(live))[1] != capability.controller
+            ):
                 return False
         elif not self.has_action_identity(capability, live):
             return False
