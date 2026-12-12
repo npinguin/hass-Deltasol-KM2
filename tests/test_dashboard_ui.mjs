@@ -704,6 +704,24 @@ test("linked native schedule is reachable inline without installation Settings",
   assert.ok(!p.settingsView().includes('data-edit'));
 });
 
+test("engineering entry and projection updates do not fetch the complete report until requested",async()=>{
+  const p=model(true,true);p.render=()=>{};p.scheduleRender=()=>{};
+  const calls=[];
+  p._hass.callWS=async request=>{calls.push(request.type);return {configuration_discovery:{parameters:{Schema:{status:"read"}}}};};
+  p.selectTab("engineering");
+  p.applyProjection(JSON.parse(JSON.stringify(p.installations)));
+  assert.deepEqual(calls,[]);
+  assert.ok(p.engineeringView().includes(p.t("report_load")));
+  assert.ok(!p.engineeringView().includes('id="inventory"'));
+  assert.ok(p.configurationCapture().includes("data-backup-download"));
+  await p.engineering();
+  assert.deepEqual(calls,["deltasol/dashboard/engineering"]);
+  assert.ok(p.engineeringView().includes('id="inventory"'));
+  assert.equal(p.report.configuration_discovery.parameters.Schema.status,"read");
+  p.applyProjection(JSON.parse(JSON.stringify(p.installations)));
+  assert.equal(calls.length,1);
+});
+
 test("stale engineering response cannot replace a newer authorized request",async()=>{
   const p=model(true,true);p.tab="engineering";p.render=()=>{};const requests=[];p._hass.callWS=()=>new Promise(resolve=>requests.push(resolve));const first=p.engineering(),second=p.engineering();requests[1]({newer:true});await second;requests[0]({older:true});await first;assert.equal(p.report.newer,true);assert.equal(p.report.older,undefined);
 });
@@ -1278,7 +1296,8 @@ test("Diagnostics opens the retained protocol status instead of Engineering",()=
   p.selectTab("diagnostics");
   assert.deepEqual(calls,[["status",true]]);
   p.selectTab("engineering");
-  assert.deepEqual(calls,[["status",true],"engineering"]);
+  assert.deepEqual(calls,[["status",true]]);
+  assert.ok(p.engineeringView().includes("data-report-refresh"));
 });
 
 test("network cards expose native identity and owner, hide only confirmed inactive",()=>{

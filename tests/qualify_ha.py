@@ -2668,6 +2668,18 @@ async def qualify_native_browser(
                         "p.shadowRoot.querySelector('[data-tab=engineering]').click();"
                         "return true;"
                     )
+                    await ready(
+                        "return p.tab==='engineering' && "
+                        "!!p.shadowRoot.querySelector('[data-report-refresh]');"
+                    )
+                    assert await panel(
+                        "return !p.engineeringRequest && "
+                        "(!!p.report || !p.shadowRoot.querySelector('#inventory'));"
+                    )
+                    await panel(
+                        "if(!p.report)p.shadowRoot.querySelector("
+                        "'[data-report-refresh]').click();return true;"
+                    )
                     await ready("return !!p?.report && p.tab==='engineering';")
                     assert await panel(
                         "const root=p.shadowRoot;return !!root.querySelector('#inventory')"

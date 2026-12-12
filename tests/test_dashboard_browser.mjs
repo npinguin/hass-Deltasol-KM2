@@ -291,10 +291,16 @@ function journey(){
     check(root.textContent.includes("Heating"),"Shared schedule references missing");
     click("[data-save]");await tick();
     check(calls.some(x=>x.entity_id==="text.week"&&!x.preview&&x.expected==="08:00-10:00"&&x.reference_token==="known-links"),"Missing reviewed schedule save");
+    const reportCalls=()=>calls.filter(x=>x.type.endsWith("/engineering")).length;
+    const beforeReport=reportCalls();
     click('[data-tab="engineering"]');await tick();
     click("[data-ha-menu]");
     check(menuEvents===2&&active("engineering"),"Menu missing in Engineering");
-    check(root.textContent.includes("Schema"),"Missing native parameter inventory");
+    check(reportCalls()===beforeReport&&!query("#inventory"),"Full report fetched without catalogue demand");
+    check(query("[data-backup-download]"),"Backup depends on catalogue load");
+    click("[data-report-refresh]");
+    await until(()=>query("#inventory")&&root.textContent.includes("Schema"),"Missing native parameter inventory");
+    check(reportCalls()===beforeReport+1,"Duplicate report request");
     check(!root.querySelector("[data-device-card]"),"Duplicate device cards in Engineering");
     for(const attr of ["data-engineering-discovery","data-engineering-functions","data-engineering-mapping"]){
       const selector="["+attr+"]";
