@@ -1294,18 +1294,27 @@ class RelayDiscovery:
                 matches.add(targets)
         return next(iter(matches)) if len(matches) == 1 else ()
 
-    def native_sensor_role_applicability(self, catalog, slot, function, name):
-        """True, false or unknown from exact current profile predicates."""
+    def native_role_conditions(self, slot, function, name):
+        """Use the same exact native instance as the reference read planner."""
         if (
             not self.profile
             or not self.profile.native_reference_conditions
-            or not isinstance(catalog, Catalog)
             or not isinstance(slot, str)
+            or not isinstance(name, str)
+            or function.get("identity_conflict")
         ):
             return None
-        conditions = self.profile.native_reference_conditions(
-            slot, function.get("type_value"), name
+        alias = function.get("native_alias")
+        root = alias if alias and name.startswith(alias + "_") else slot
+        return self.profile.native_reference_conditions(
+            root, function.get("type_value"), name
         )
+
+    def native_sensor_role_applicability(self, catalog, slot, function, name):
+        """True, false or unknown from exact current profile predicates."""
+        if not isinstance(catalog, Catalog):
+            return None
+        conditions = self.native_role_conditions(slot, function, name)
         if conditions is None:
             return None
         values = {
@@ -1370,13 +1379,7 @@ class RelayDiscovery:
                     ):
                         result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "actor_reference":
-                    conditions = (
-                        self.profile.native_reference_conditions(
-                            slot, function.get("type_value"), name
-                        )
-                        if self.profile.native_reference_conditions
-                        else None
-                    )
+                    conditions = self.native_role_conditions(slot, function, name)
                     if (
                         conditions is not None
                         and self.native_sensor_role_applicability(

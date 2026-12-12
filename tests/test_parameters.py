@@ -14295,6 +14295,104 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
 
+    def test_native_meter_and_solar_alias_roles(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = parameters.PROFILES[0]
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        cases = (
+            ("Wmz7", None, 1, "Sensor3_Nr", 18165, "OVolumenstromSensor", 18068),
+            (
+                "Solar_Wf8",
+                "Solar_Wf5_ExtWT",
+                1,
+                "Sensor2_Nr",
+                4294,
+                "OZieltemperatur",
+                4287,
+            ),
+            (
+                "Solar_Wf8",
+                "Solar_Wf3_Bypass",
+                1,
+                "Aktiviert_SensorSchalter_Nr",
+                3952,
+                "Aktiviert_Modus",
+                3950,
+            ),
+        )
+        for slot, alias, kind, suffix, index, flag, flag_index in cases:
+            with self.subTest(slot=slot, alias=alias):
+                root = alias or slot
+                name = root + "_" + suffix
+                condition = root + "_" + flag
+                enabled = 2 if suffix == "Aktiviert_SensorSchalter_Nr" else 1
+                definitions = tuple(
+                    catalog.Definition(
+                        field,
+                        position,
+                        "unspecified",
+                        "Number",
+                        {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                    )
+                    for field, position in ((name, index), (condition, flag_index))
+                )
+                vendor = catalog.Catalog(source.digest, definitions, source)
+                fn = {
+                    "status": "configured",
+                    "type_value": kind,
+                    "native_alias": alias,
+                }
+                stored = {slot: {("sensor_reference", name, 22)}}
+                snapshot = parameters.RelayDiscovery(
+                    profile,
+                    {},
+                    {},
+                    controller=controller,
+                    changeset=0x2734DABC,
+                    selector_hints={
+                        name: parameters.ParameterObservation(index, 22, "read"),
+                        condition: parameters.ParameterObservation(
+                            flag_index, enabled, "read"
+                        ),
+                    },
+                )
+                self.assertEqual(
+                    snapshot.native_verified_references(vendor, {slot: fn}, stored),
+                    stored,
+                )
+                for inactive in (
+                    replace(snapshot, cached_selectors=frozenset({condition})),
+                    replace(
+                        snapshot,
+                        selector_hints={
+                            **snapshot.selector_hints,
+                            condition: parameters.ParameterObservation(
+                                flag_index, 0, "read"
+                            ),
+                        },
+                    ),
+                ):
+                    self.assertEqual(
+                        inactive.native_verified_references(vendor, {slot: fn}, stored),
+                        {},
+                    )
+                self.assertEqual(
+                    snapshot.native_verified_references(
+                        vendor, {slot: {**fn, "identity_conflict": True}}, stored
+                    ),
+                    {},
+                )
+                if alias:
+                    self.assertIsNone(
+                        snapshot.native_sensor_role_applicability(
+                            vendor, slot, {**fn, "native_alias": None}, name
+                        )
+                    )
+
     def test_native_optional_roles_follow_current_exact_profile_conditions(self):
         from dataclasses import replace
 

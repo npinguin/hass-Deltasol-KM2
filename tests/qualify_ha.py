@@ -8318,6 +8318,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 for slot, sensors in (
                     ("Anlage_Wf2", (1, 2)),
                     ("Anlage_Wf5", (1, 2, 3, 4)),
+                    ("Wmz1", (1, 2, 3)),
+                    ("Heizung_Wf1", (1,)),
                 ):
                     for number in sensors:
                         name = f"{slot}_Sensor{number}_Nr"

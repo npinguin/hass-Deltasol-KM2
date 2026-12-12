@@ -490,6 +490,36 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(relations[0]["function_group"], "function_thermostat_1")
         self.assertNotIn("parameter", relations[0])
 
+    def test_native_solar_and_meter_roles_share_existing_function_blocks(self):
+        group = bx_plus.bx_plus_function_presentation
+        for kind, suffix, expected in (
+            ("Bypass", "Sensor1_Nr", "function_differential"),
+            ("Bypass", "dTein", "function_differential"),
+            ("ExtWT", "Sensor2_Nr", "function_target"),
+            ("ExtWT", "ZieltemperaturSekundaer", "function_target"),
+            ("CsBypass", "SensorEinstrahlung_Nr", "function_conditions"),
+            ("Zieltemperatur", "Sensor1_Nr", "function_target"),
+        ):
+            alias = f"Solar_Wf1_{kind}"
+            fn = {
+                "type": kind,
+                "family": "solar_optional",
+                "status": "configured",
+                "native_alias": alias,
+            }
+            self.assertEqual(
+                group("Solar_Wf8", fn, f"{alias}_{suffix}")["function_group"],
+                expected,
+            )
+        meter = {"type": "Meter", "family": "heat_meter", "status": "configured"}
+        self.assertEqual(
+            group("Wmz1", meter, "Wmz1_Sensor3_Nr"),
+            {
+                "function_group": "function_meter_inputs",
+                "function_role": "function_sensor_3",
+            },
+        )
+
     def test_native_heating_roles_group_with_corresponding_conditions(self):
         group = bx_plus.bx_plus_function_presentation
         slot = "Heizung_Wf16"

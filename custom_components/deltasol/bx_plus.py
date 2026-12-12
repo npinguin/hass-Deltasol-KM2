@@ -833,6 +833,64 @@ def bx_plus_reference_conditions(slot, type_value, name):
     if not isinstance(name, str) or not name.startswith(slot + "_"):
         return None
     suffix = name.removeprefix(slot + "_")
+    meter = re.fullmatch(r"Wmz([1-7])", slot)
+    if meter:
+        offset = (int(meter[1]) - 1) * 133
+        if type_value == 1:
+            if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
+                return ()
+            if suffix == "Sensor3_Nr":
+                return (
+                    Dependency(slot + "_OVolumenstromSensor", 17270 + offset, (1,)),
+                )
+        elif type_value == 2 and suffix == "Impulszaehler_Sensor1_Nr":
+            return ()
+        return None
+    # Dedicated solar instances are selected by their exact native alias,
+    # never by the generic registry slot number.
+    bypass = re.fullmatch(r"Solar_Wf([1-3])_Bypass", slot)
+    exchanger = re.fullmatch(r"Solar_Wf([1-5])_ExtWT", slot)
+    if bypass:
+        if suffix == "Sensor1_Nr":
+            return ()
+        if suffix == "Aktiviert_SensorSchalter_Nr":
+            return (
+                Dependency(
+                    slot + "_Aktiviert_Modus",
+                    3888 + (int(bypass[1]) - 1) * 31,
+                    (2,),
+                ),
+            )
+    elif exchanger:
+        if suffix == "Sensor1_Nr":
+            return ()
+        if suffix == "Sensor2_Nr":
+            return (
+                Dependency(
+                    slot + "_OZieltemperatur",
+                    4091 + (int(exchanger[1]) - 1) * 49,
+                    (1,),
+                ),
+            )
+    elif slot in ("Solar_Wf1_CsBypass", "Solar_Wf1_Zieltemperatur"):
+        sensor, activity = (
+            ("SensorEinstrahlung_Nr", 3981)
+            if slot.endswith("_CsBypass")
+            else ("Sensor1_Nr", 4335)
+        )
+        if suffix == sensor:
+            return ()
+        if suffix == "Aktiviert_SensorSchalter_Nr":
+            return (Dependency(slot + "_Aktiviert_Modus", activity, (2,)),)
+    tube = re.fullmatch(r"Solar_Wf([1-3])_Roehrenkollektor", slot)
+    if tube and suffix == "Aktiviert_SensorSchalter_Nr":
+        return (
+            Dependency(
+                slot + "_Aktiviert_Modus",
+                3834 + (int(tube[1]) - 1) * 18,
+                (2,),
+            ),
+        )
     heating = re.fullmatch(r"Heizung_Wf([1-9]|1[0-6])", slot)
     if heating:
         offset = (int(heating[1]) - 1) * 151
@@ -1070,11 +1128,41 @@ def bx_plus_function_presentation(slot, function, name):
                 "dtVerzoegerung",
             ):
                 group = "function_timing"
+    elif function.get("family") == "solar_optional" and root == function.get(
+        "native_alias"
+    ):
+        if kind in ("Bypass", "ExtWT"):
+            if suffix == "Sensor1_Nr":
+                group, role = "function_differential", "function_sensor_1"
+            elif suffix in ("dTein", "dTaus"):
+                group = "function_differential"
+            elif kind == "ExtWT" and suffix == "Sensor2_Nr":
+                group, role = "function_target", "function_sensor_2"
+            elif kind == "ExtWT" and suffix in (
+                "OZieltemperatur",
+                "ZieltemperaturSekundaer",
+                "dTAnstieg",
+            ):
+                group = "function_target"
+        elif kind == "CsBypass":
+            if suffix == "SensorEinstrahlung_Nr":
+                group, role = "function_conditions", "function_sensor_1"
+            elif suffix == "Einstrahlung":
+                group = "function_conditions"
+            elif suffix == "Verzoegerung":
+                group = "function_timing"
+        elif kind == "Zieltemperatur":
+            if suffix == "Sensor1_Nr":
+                group, role = "function_target", "function_sensor_1"
+            elif suffix in ("Zieltemperatur", "Anstieg"):
+                group = "function_target"
     elif function.get("family") == "heat_meter":
-        if suffix == "OVolumenstromSensor" or re.fullmatch(
-            r"Sensor[1-3]_Nr|Impulszaehler_Sensor1_Nr", suffix
-        ):
+        if suffix == "OVolumenstromSensor":
             group = "function_meter_inputs"
+        elif sensor := re.fullmatch(r"Sensor([1-3])_Nr", suffix):
+            group, role = "function_meter_inputs", f"function_sensor_{sensor[1]}"
+        elif suffix == "Impulszaehler_Sensor1_Nr":
+            group, role = "function_meter_inputs", "function_sensor_1"
         elif re.fullmatch(r"O?Bezugsrelais1(?:_Nr)?", suffix):
             group = "function_reference_logic"
     # Other supported native functions keep their exact type-specific
