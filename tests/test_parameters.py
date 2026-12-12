@@ -4623,9 +4623,7 @@ class ParameterTests(unittest.TestCase):
         )
         session.resolve.reset_mock()
         session.read.reset_mock()
-        ordinary = parameters._checked_parameters(
-            session, profile, changeset, expected
-        )
+        ordinary = parameters._checked_parameters(session, profile, changeset, expected)
         dynamic_reads = session.read.call_count
         self.assertEqual(
             [call.args[1] for call in session.resolve.call_args_list], [NAME, SPEED]
@@ -16252,10 +16250,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             prefix + "OBezugsrelais": (6735, 1),
             first: (6737, 257),
             second: (6738, 271),
-            **{
-                prefix + f"Bezugsrelais{n}_Nr": (6736 + n, 0)
-                for n in range(3, 6)
-            },
+            **{prefix + f"Bezugsrelais{n}_Nr": (6736 + n, 0) for n in range(3, 6)},
         }
         vendor = catalog.Catalog(
             source.digest,
@@ -16276,8 +16271,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             return parameters.ParameterObservation(index, value, "read")
 
         hints = {
-            name: observation(index, value)
-            for name, (index, value) in words.items()
+            name: observation(index, value) for name, (index, value) in words.items()
         }
         snapshot = parameters.RelayDiscovery(
             parameters.PROFILES[0],
@@ -16442,10 +16436,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                             ),
                         ):
                             self.assertEqual(
-                                disabled.native_verified_references(
-                                    vendor, fn, stored
-                                ),
-                                {}
+                                disabled.native_verified_references(vendor, fn, stored),
+                                {},
                             )
 
     def test_native_shared_demand_actor_requires_matching_physical_ordinal(self):
@@ -16563,7 +16555,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         function = {"status": "configured", "type_value": 1}
         for field, index in (
-            (root + "_Relais2_Nr", 13772), (root + "_Relais3_Nr", 13780)
+            (root + "_Relais2_Nr", 13772),
+            (root + "_Relais3_Nr", 13780),
         ):
             self.assertIs(
                 snapshot.native_sensor_role_applicability(

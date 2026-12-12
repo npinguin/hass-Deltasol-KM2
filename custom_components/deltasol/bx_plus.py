@@ -997,7 +997,9 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
                 *(
                     PeerComparison(left, outputs[left], right, outputs[right], "ne")
                     for left, right in (
-                        (first, second), (first, third), (second, third)
+                        (first, second),
+                        (first, third),
+                        (second, third),
                     )
                 ),
             )

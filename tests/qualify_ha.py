@@ -8520,9 +8520,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             if row["parameter"] == slot + "_Relais1_Nr"
                         ]
                         assert assigned["kind"] == "relay_assignment", assigned
-                        assert assigned["function_role"] == "function_assigned_output", (
-                            assigned
-                        )
+                        assert (
+                            assigned["function_role"] == "function_assigned_output"
+                        ), assigned
                         assert assigned["resolution"] == "linked", assigned
                         assert assigned["source_slot"] == f"controller/R{output}"
                         assert assigned["source_output_number"] == output, assigned
