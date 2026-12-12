@@ -14569,6 +14569,82 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 hints[name] = parameters.ParameterObservation(
                     index + offset, raw, "read"
                 )
+        # Extend the same layout with the field assignment ordinals and
+        # exact native sensor roles. Reciprocal role words are independent
+        # fixture values, not a claim of captured live actuator evidence.
+        words = {}
+
+        def add_word(name, index, value, native_type="Number"):
+            words[name] = (index, value)
+            definitions.append(
+                catalog.Definition(
+                    name,
+                    index,
+                    "unspecified",
+                    native_type,
+                    {"type_chain": [native_type], "rpt_storage": "preferences"},
+                )
+            )
+
+        output_roles = {}
+        for slot, relay in enumerate((1, 2, 3, 4, 16, 15, 17), 1):
+            root = f"Anlage_Wf{slot}"
+            offset = (slot - 1) * 251
+            role = 19 | (slot << 8)
+            add_word(root + "_Relais1_Nr", 6592 + offset, slot, "AktorNr")
+            add_word(root + "_Relais1_Funktion", 6593 + offset, role)
+            base = 2660 + (slot - 1) * 5
+            add_word(f"Aktor{slot}_Funktion", base, role)
+            add_word(f"Aktor{slot}_RelaisNr", base + 1, relay)
+            add_word(f"Aktor{slot}_AusgangNr", base + 2, 0)
+            output_slot = (
+                f"controller/R{relay}" if relay < 15 else f"M1/R{relay - 14}"
+            )
+            index = (
+                1971 + 14 * (relay - 1)
+                if relay < 15
+                else 2167 + 14 * (relay - 15)
+            )
+            output_roles[output_slot] = (
+                parameters.ParameterObservation(index, role, "read"),
+                None,
+            )
+        for slot, sensor, raw in (
+            (1, 1, 1),
+            (1, 2, 2),
+            (6, 1, 22),
+            (6, 2, 22),
+            (6, 3, 1),
+            (6, 4, 22),
+            (7, 1, 6),
+        ):
+            offset = (slot - 1) * 251
+            add_word(
+                f"Anlage_Wf{slot}_Sensor{sensor}_Nr",
+                6576 + offset + 4 * (sensor - 1),
+                raw,
+                "SensorNr",
+            )
+        for slot, flag, index, value in (
+            (6, "OThermostat1", 6705, 1),
+            (6, "OThermostat2", 6706, 0),
+            (6, "ODifferenz", 6704, 1),
+            (7, "OThermostat1", 6705, 1),
+        ):
+            add_word(
+                f"Anlage_Wf{slot}_Funktionsblock_{flag}",
+                index + (slot - 1) * 251,
+                value,
+            )
+        add_word(
+            "Anlage_Wf6_Aktiviert_SensorSchalter_Nr", 6567 + 5 * 251, 24, "SensorNr"
+        )
+        hints.update(
+            {
+                name: parameters.ParameterObservation(index, value, "read")
+                for name, (index, value) in words.items()
+            }
+        )
         vendor = catalog.Catalog(source.digest, tuple(definitions), source)
         snapshot = parameters.RelayDiscovery(
             profile,
@@ -14579,6 +14655,13 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             selector_hints=hints,
             selector_total=len(hints),
             cached_selectors=frozenset(hints),
+            output_roles=output_roles,
+            module_flags={
+                "M1": {
+                    "Modul1_Aktiviert": parameters.ParameterObservation(191, 1, "read"),
+                    "Modul1_Vorhanden": parameters.ParameterObservation(193, 1, "read"),
+                }
+            },
         )
         expected = (
             ("Feststoffkessel", 1),
@@ -14614,7 +14697,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(partial["type"], "Parallelrelais")
         self.assertIsNone(partial["number"])
         self.assertNotIn("retained_identity", partial)
-        live = replace(snapshot, cached_selectors=frozenset()).native_functions(vendor)
+        current = replace(snapshot, cached_selectors=frozenset())
+        live = current.native_functions(vendor)
         for slot, (kind, number) in enumerate(expected, 1):
             function = live[f"Anlage_Wf{slot}"]
             self.assertEqual((function["type"], function["number"]), (kind, number))
@@ -14622,6 +14706,50 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertNotIn("retained_identity", function)
         self.assertEqual(live["Anlage_Wf8"]["status"], "unused")
         self.assertIsNone(live["Anlage_Wf8"]["number"])
+        observations = current.native_reference_observations(vendor, live)
+        verified = current.native_verified_references(vendor, live, observations)
+        for slot, relay in enumerate((1, 2, 3, 4, 16, 15, 17), 1):
+            root = f"Anlage_Wf{slot}"
+            self.assertIn(
+                ("relay_assignment", root + "_Relais1_Nr", relay), verified[root]
+            )
+        for slot, sensor, raw in (
+            (1, 1, 1),
+            (1, 2, 2),
+            (6, 1, 22),
+            (6, 3, 1),
+            (6, 4, 22),
+            (7, 1, 6),
+        ):
+            root = f"Anlage_Wf{slot}"
+            self.assertIn(
+                ("sensor_reference", root + f"_Sensor{sensor}_Nr", raw),
+                verified[root],
+            )
+        self.assertNotIn(
+            ("sensor_reference", "Anlage_Wf6_Sensor2_Nr", 22),
+            verified["Anlage_Wf6"],
+        )
+        self.assertIn(
+            ("sensor_reference", "Anlage_Wf6_Aktiviert_SensorSchalter_Nr", 24),
+            verified["Anlage_Wf6"],
+        )
+        self.assertNotIn("Anlage_Wf8", verified)
+        # Losing module evidence withdraws only the module assignments.
+        missing = replace(current, module_flags={})
+        renewed = missing.native_verified_references(vendor, live, observations)
+        for slot in (5, 6, 7):
+            self.assertFalse(
+                any(
+                    row[0] == "relay_assignment"
+                    for row in renewed.get(f"Anlage_Wf{slot}", ())
+                )
+            )
+        for slot in (1, 2, 3, 4):
+            self.assertIn(
+                ("relay_assignment", f"Anlage_Wf{slot}_Relais1_Nr", slot),
+                renewed[f"Anlage_Wf{slot}"],
+            )
 
     def test_native_function_block_roles_do_not_require_registered_setting(self):
         from dataclasses import replace
