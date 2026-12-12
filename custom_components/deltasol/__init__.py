@@ -366,7 +366,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
     if runtime.vbus_coordinator:
         config_entry.async_on_unload(
             coordinator.async_add_listener(
-                runtime.vbus_coordinator.async_update_listeners
+                runtime.vbus_coordinator.async_telemetry_updated
             )
         )
     reconcile_registered_routes(hass, config_entry.entry_id, coordinator)
@@ -4019,6 +4019,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "timed_sources": len(baseline),
             }
         return result
+
+    @callback
+    def async_telemetry_updated(self):
+        """Project independent HTTP renewal in the existing listener turn."""
+        if self.telemetry.last_update_success:
+            self._post_write_ready()
+        self.async_update_listeners()
 
     def _post_write_ready(self):
         """Observe renewal without gating other commands or ordinary reads."""

@@ -1597,7 +1597,9 @@ test("operational RPT view keeps inactive and raw candidates in technical assign
     {kind:"sensor_reference",function_group:"function_differential",function_role:"function_heat_source",resolution:"unresolved",function_applicable:true},
     {kind:"sensor_reference",function_group:"function_target",function_role:"function_target_sensor",resolution:"unresolved",function_applicable:false},
     {kind:"actor_reference",resolution:"unresolved"},
-    {kind:"sensor_reference",function_group:"function_conditions",function_role:"function_sensor_4",resolution:"unresolved",function_technical_only:true}
+    {kind:"sensor_reference",function_group:"function_conditions",function_role:"function_sensor_4",resolution:"unresolved",function_technical_only:true},
+    {kind:"sensor_reference",number:63,resolution:"stored_reference"},
+    {kind:"output_reference",function_group:"function_reference_logic",function_applicable:true,resolution:"unresolved"}
   ]};
   p.current().objects.push(asset);p.object=asset.id;
   const html=p.objectDetail(asset),operational=html.split('Native assignments')[0];
@@ -1605,6 +1607,9 @@ test("operational RPT view keeps inactive and raw candidates in technical assign
   assert.ok(!operational.includes("Target sensor"));
   assert.ok(!operational.includes("Native actor ID"));
   assert.ok(!operational.includes("Sensor 4"));
+  assert.ok(!operational.includes("63"));
+  assert.ok(operational.includes("Reference relay logic"));
+  assert.ok(html.includes("63"));
   assert.ok(html.includes("Target sensor"));
   assert.ok(html.includes("Native actor ID"));
   assert.ok(html.includes("Sensor 4"));

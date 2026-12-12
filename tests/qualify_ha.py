@@ -70,10 +70,10 @@ CONFIG_SELECTORS = {
     "Anlage_Wf2_Sensor3_Nr": (6835, 3),
     "Anlage_Wf2_Sensor2_Nr": (6831, 2),
     "Anlage_Wf2_Sensor1_Nr": (6827, 1),
-    "Anlage_Wf5_Sensor4_Nr": (7592, 4),
-    "Anlage_Wf5_Sensor3_Nr": (7588, 3),
+    "Anlage_Wf5_Sensor4_Nr": (7592, 22),
+    "Anlage_Wf5_Sensor3_Nr": (7588, 1),
     "Anlage_Wf5_Sensor2_Nr": (7584, 2),
-    "Anlage_Wf5_Sensor1_Nr": (7580, 1),
+    "Anlage_Wf5_Sensor1_Nr": (7580, 22),
     "Anlage_Wf7_Type": (8065, 8),
     "Anlage_Wf7_Aktiviert_Modus": (8072, 1),
     "Anlage_Wf7_Relais1_Nr": (8098, 2),
@@ -550,7 +550,7 @@ class Peer:
     """Network-side test state; never connect to site devices."""
 
     temperature = (42.0, "°C")
-    relationship_temperatures = {}
+    relationship_temperatures: ClassVar[dict[int, float]] = {}
     secondary_unknown = False
     secondary_product = "KM2"
     secondary_filtered_reads = 0
@@ -8329,11 +8329,11 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 # the archive/restoration path, not just the solar collector.
                 for slot, sensors in (
                     ("Anlage_Wf2", (1, 2)),
-                    ("Anlage_Wf5", (1, 2, 3, 4)),
+                    ("Anlage_Wf5", (22, 2, 1, 22)),
                     ("Wmz1", (1, 2, 3)),
                     ("Heizung_Wf1", (1,)),
                 ):
-                    for number in sensors:
+                    for number, reference_number in enumerate(sensors, 1):
                         name = f"{slot}_Sensor{number}_Nr"
                         matches = [
                             row
@@ -8342,9 +8342,14 @@ async def representative_refresh(hass, entry, registry, directory, button):
                         ]
                         assert len(matches) == 1, (slot, name, matches)
                         row = matches[0]
-                        assert row["number"] == number, row
+                        assert row["number"] == reference_number, row
                         assert row["reference_quality"] == "read", row
-                        assert row["source_slot"] == f"controller/S{number}", row
+                        expected_slot = (
+                            "M1/S1"
+                            if reference_number == 22
+                            else f"controller/S{reference_number}"
+                        )
+                        assert row["source_slot"] == expected_slot, row
                         assert row["resolution"] == "native_reference_only", row
                 parallel = [
                     row
@@ -8399,8 +8404,11 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     ) == traffic
                     # Supply independent real packet fields to the existing HA
                     # HTTP peer; do not inject relationship or dashboard state.
-                    with patch.dict(
-                        Peer.relationship_temperatures, {2: 51.5, 3: 62.5, 4: 73.5}
+                    with (
+                        patch.dict(Peer.relationship_temperatures, {2: 51.5}),
+                        patch.dict(
+                            Peer.module_temperature_packets, {"7E61": (62.5, "°C")}
+                        ),
                     ):
                         await entry.runtime_data.coordinator.async_refresh()
                         await hass.async_block_till_done()
@@ -8411,7 +8419,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                         )
                         for slot, numbers in (
                             ("Anlage_Wf2", (1, 2)),
-                            ("Anlage_Wf5", (1, 2, 3, 4)),
+                            ("Anlage_Wf5", (22, 2, 1, 22)),
                             ("Wmz1", (1, 2)),
                         ):
                             (asset,) = [
@@ -8419,24 +8427,39 @@ async def representative_refresh(hass, entry, registry, directory, button):
                                 for obj in view["objects"]
                                 if obj.get("native_slot") == slot
                             ]
-                            for number in numbers:
+                            for number, reference_number in enumerate(numbers, 1):
                                 name = f"{slot}_Sensor{number}_Nr"
                                 (relation,) = [
                                     row
                                     for row in asset["relations"]
                                     if row["parameter"] == name
                                 ]
-                                uid = f"00_0010_7112_0100__{2 * (number - 1):03d}_2_0"
+                                if reference_number == 22:
+                                    uid = "00_0010_7E61_0100__000_2_0"
+                                    expected = 62.5
+                                else:
+                                    field = 2 * (reference_number - 1)
+                                    uid = f"00_0010_7112_0100__{field:03d}_2_0"
+                                    expected = (
+                                        Peer.temperature[0]
+                                        if reference_number == 1
+                                        else Peer.relationship_temperatures[
+                                            reference_number
+                                        ]
+                                    )
                                 source = registry.async_get_entity_id(
                                     "sensor", "deltasol", f"isolated-gateway_{uid}"
                                 )
                                 assert source, (slot, name)
                                 assert relation["resolution"] == "linked", relation
                                 assert relation["source_entity"] == source, relation
-                                if number != 1:
-                                    assert float(hass.states.get(source).state) == (
-                                        Peer.relationship_temperatures[number]
-                                    )
+                                assert (
+                                    float(hass.states.get(source).state) == expected
+                                )
+                                assert hass.states.get(source).attributes[
+                                    "unit_of_measurement"
+                                ] == "°C"
+                                assert relation.get("function_role"), relation
                     await entry.runtime_data.coordinator.async_refresh()
                     await hass.async_block_till_done()
                     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == traffic[1:]
@@ -14157,6 +14180,7 @@ def qualification_peer_state():
     assert not Peer.release_other_first and not Peer.release_offer_after_write
     assert Peer.fail_bulk_subindex is None and Peer.refuse_after_save is None
     assert not Peer.temperature_missing and not Peer.temperature_refused
+    assert not Peer.relationship_temperatures
     assert not Peer.keep_connected
     assert not Peer.all_packet_timestamps and not Peer.unused_module_commands
     assert not Peer.observed_module_commands

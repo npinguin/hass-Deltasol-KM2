@@ -1681,7 +1681,9 @@ class ResolDashboard extends HTMLElement {
     const relations=allRelations.filter(rel=>{
       if(rel.function_applicable===false||rel.function_technical_only)return false;
       if(rel.resolution==="linked"||rel.resolution==="ambiguous")return true;
-      if(["actor_reference","output_reference","function_reference","weekly_reference"].includes(rel.kind)&&!rel.function_role&&!(rel.kind==="output_reference"&&rel.resolution==="native_reference_only"))return false;
+      if(rel.function_role||rel.function_applicable===true)return true;
+      if(["sensor_reference","output_reference"].includes(rel.kind))return rel.resolution==="native_reference_only";
+      if(["actor_reference","function_reference","weekly_reference"].includes(rel.kind))return false;
       return true;
     });
     // Only the controller profile supplies functional roles; the UI groups
