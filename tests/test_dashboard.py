@@ -490,6 +490,26 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(relations[0]["function_group"], "function_thermostat_1")
         self.assertNotIn("parameter", relations[0])
 
+    def test_native_arrangement_role_and_threshold_groups(self):
+        group = bx_plus.bx_plus_function_presentation
+        slot = "Anlage_Wf16"
+        for kind, suffix, expected in (
+            ("Mischer", "Sensor1_Nr", "function_target"),
+            ("Mischer", "Mischer_TZiel", "function_target"),
+            ("Boilerladung", "Sensor2_Nr", "function_thermostat_1"),
+            ("Boilerladung", "Boilerladung_TBoilerAus", "function_thermostat_1"),
+            ("Ruecklaufanhebung", "Sensor1_Nr", "function_differential"),
+            ("Ruecklaufanhebung", "Ruecklaufanhebung_dTEin", "function_differential"),
+            ("Ruecklaufanhebung", "Sensor3_Nr", "function_target"),
+            ("Ruecklaufanhebung", "Ruecklaufanhebung_TSommerAus", "function_target"),
+            ("RLBeimischung", "RLBeimischung_Mischerstellzeit", "function_mixer"),
+            ("Funktionsblock", "SensorVolumenstrom1_Nr", "function_flow"),
+        ):
+            fn = {"type": kind, "family": "arrangement", "status": "configured"}
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+            )
+
     def test_native_heating_circuit_reuses_existing_function_blocks(self):
         group = bx_plus.bx_plus_function_presentation
         slot = "Heizung_Heizkreis7"

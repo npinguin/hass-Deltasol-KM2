@@ -8453,12 +8453,13 @@ async def representative_refresh(hass, entry, registry, directory, button):
                                 assert source, (slot, name)
                                 assert relation["resolution"] == "linked", relation
                                 assert relation["source_entity"] == source, relation
+                                assert float(hass.states.get(source).state) == expected
                                 assert (
-                                    float(hass.states.get(source).state) == expected
+                                    hass.states.get(source).attributes[
+                                        "unit_of_measurement"
+                                    ]
+                                    == "°C"
                                 )
-                                assert hass.states.get(source).attributes[
-                                    "unit_of_measurement"
-                                ] == "°C"
                                 assert relation.get("function_role"), relation
                     await entry.runtime_data.coordinator.async_refresh()
                     await hass.async_block_till_done()

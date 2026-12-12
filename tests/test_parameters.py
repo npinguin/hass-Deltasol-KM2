@@ -14504,9 +14504,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 for flag, (position, raw) in values.items():
                     cached = replace(snapshot, cached_selectors=frozenset({flag}))
                     self.assertIsNone(
-                        cached.native_sensor_role_applicability(
-                            vendor, slot, fn, name
-                        )
+                        cached.native_sensor_role_applicability(vendor, slot, fn, name)
                     )
                     changed = replace(
                         snapshot,
@@ -14844,6 +14842,16 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertEqual(len(batch), parameters.INITIAL_SELECTORS_PER_REFRESH)
         self.assertFalse(batch.keys() & partial_hints.keys())
+        refused = {
+            **hints,
+            definitions[0].name: parameters.ParameterObservation(
+                6810, None, "read_refused"
+            ),
+        }
+        self.assertEqual(
+            parameters.pending_selector_batch(layout, vendor, refused, cached, profile),
+            dict(layout[:1]),
+        )
         self.assertEqual(
             parameters.pending_selector_batch(
                 layout, vendor, hints, frozenset({definitions[0].name}), profile

@@ -1318,6 +1318,7 @@ class RelayDiscovery:
         conditions = self.native_role_conditions(slot, function, name)
         if conditions is None:
             return None
+
         def evaluate(group):
             results = []
             for dep in group:
@@ -2289,7 +2290,9 @@ class RelayDiscovery:
                 restored.inventory_cursor if resume_rotation else self.inventory_cursor
             ),
             inventory_pending=(
-                restored.inventory_pending if resume_rotation else self.inventory_pending
+                restored.inventory_pending
+                if resume_rotation
+                else self.inventory_pending
             ),
             selector_hints={**self.selector_hints, **selectors},
             cached_selectors=self.cached_selectors.union(selectors),
@@ -3051,7 +3054,11 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
     Historical observations only order exact reads. Preserve the initial
     discovery budget and guaranteed progress before cached revalidation.
     """
-    missing = {name: index for name, index in selectors if name not in hints}
+    missing = {
+        name: index
+        for name, index in selectors
+        if name not in hints or (name in cached and hints[name].status != "read")
+    }
     eligible = missing or {name: index for name, index in selectors if name in cached}
     limit = INITIAL_SELECTORS_PER_REFRESH if missing else SELECTORS_PER_REFRESH
     preferred = {}

@@ -914,9 +914,7 @@ def bx_plus_reference_conditions(slot, type_value, name):
                     (
                         (
                             heating_mode,
-                            Dependency(
-                                slot + "_Heizsystem", 13978 + offset, (1, 3, 5)
-                            ),
+                            Dependency(slot + "_Heizsystem", 13978 + offset, (1, 3, 5)),
                         ),
                         (
                             heating_mode,
@@ -1157,6 +1155,8 @@ def bx_plus_function_presentation(slot, function, name):
                 in ("OVolumenstrom", "VolumenstromEin", "VolumenstromAus")
             ):
                 group = "function_flow"
+                if suffix == "SensorVolumenstrom1_Nr":
+                    role = "function_flow"
             elif suffix.startswith(prefix) and (
                 property_name in ("OBezugsrelais", "Bezugsrelais_Modus")
                 or re.fullmatch(r"Bezugsrelais[1-5]_Nr", property_name)
@@ -1174,6 +1174,38 @@ def bx_plus_function_presentation(slot, function, name):
                 in ("ONachlauf", "dtNachlauf", "OVerzoegerung", "dtVerzoegerung")
             ):
                 group = "function_reference_logic"
+        elif kind == "Mischer":
+            if suffix == "Sensor1_Nr":
+                group, role = "function_target", "function_target_sensor"
+            elif suffix.startswith(prefix) and property_name == "TZiel":
+                group = "function_target"
+            elif suffix.startswith(prefix):
+                group = "function_mixer"
+        elif kind == "Boilerladung":
+            if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
+                group = "function_thermostat_1"
+                role = f"function_sensor_{suffix[6]}"
+            elif suffix.startswith(prefix) and property_name in (
+                "TBoilerEin",
+                "TBoilerAus",
+            ):
+                group = "function_thermostat_1"
+        elif kind in ("Ruecklaufanhebung", "RLBeimischung"):
+            if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
+                group, role = "function_differential", f"function_sensor_{suffix[6]}"
+            elif suffix == "Sensor3_Nr":
+                group, role = "function_target", "function_sensor_3"
+            elif suffix.startswith(prefix):
+                if property_name in (
+                    "OSommerAus",
+                    "TSommerAus",
+                    "TMax_Kesselruecklauf",
+                ):
+                    group = "function_target"
+                elif property_name.startswith(("Mischer", "Justier", "OHeizkreis")):
+                    group = "function_mixer"
+                elif property_name in ("dTEin", "dTAus", "dTSoll"):
+                    group = "function_differential"
         elif kind in ("Feststoffkessel", "Waermeaustausch"):
             if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
                 group = "function_differential"
@@ -1238,12 +1270,16 @@ def bx_plus_function_presentation(slot, function, name):
                 group = "function_conditions"
         elif suffix in ("Sensor4_Nr", "Sensor5_Nr"):
             group = "function_differential"
-            role = "function_sensor_1" if suffix == "Sensor4_Nr" else "function_sensor_2"
+            role = (
+                "function_sensor_1" if suffix == "Sensor4_Nr" else "function_sensor_2"
+            )
         elif suffix.startswith("Nachheizung_") and not suffix.endswith("_Nr"):
             group = "function_differential"
         elif suffix == "Energiesparbetrieb_Sensor1_Nr":
             group, role = "function_timing", "function_target_sensor"
-        elif suffix == "OEnergiesparbetrieb" or suffix.startswith("Energiesparbetrieb_"):
+        elif suffix == "OEnergiesparbetrieb" or suffix.startswith(
+            "Energiesparbetrieb_"
+        ):
             group = "function_timing"
     elif function.get("family") == "heating_shared":
         if suffix in ("AnlaufNachlauf_Sensor1_Nr", "Ausgang_Vorlauf_Sensor1_Nr"):
