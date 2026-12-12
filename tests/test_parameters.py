@@ -1948,9 +1948,7 @@ class ParameterTests(unittest.TestCase):
         invalid = parameters.RelayDiscovery.restore_inventory(
             stored, snapshot.profile, snapshot.controller, snapshot.changeset, None
         )
-        self.assertNotIn(
-            "Modul3_Aktiviert", invalid.retained_module_flags["M3"][0]
-        )
+        self.assertNotIn("Modul3_Aktiviert", invalid.retained_module_flags["M3"][0])
         self.assertIn("M3", invalid.pending_module_registry)
         # A missing slot on a later partial turn retains positive evidence
         # only. A refused or invalid former read cannot count as coverage.

@@ -1980,9 +1980,7 @@ class RelayDiscovery:
             },
             "hardware": {
                 "modules": {
-                    slot: role_rows(
-                        {name: (row, stamp) for name, row in rows.items()}
-                    )
+                    slot: role_rows({name: (row, stamp) for name, row in rows.items()})
                     for slot, (rows, stamp) in self.module_observations().items()
                 },
                 "outputs": role_rows(self.output_roles),
