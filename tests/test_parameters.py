@@ -14468,6 +14468,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     root + "_" + field: (position, raw)
                     for field, position, raw in flags
                 }
+                observations = {name: (index, 1), **values}
                 definitions = tuple(
                     catalog.Definition(
                         field,
@@ -14476,7 +14477,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         "Number",
                         {"type_chain": ["Number"], "rpt_storage": "preferences"},
                     )
-                    for field, (position, _) in values.items()
+                    for field, (position, _) in observations.items()
                 )
                 vendor = catalog.Catalog(source.digest, definitions, source)
                 fn = {
@@ -14486,7 +14487,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 }
                 hints = {
                     field: parameters.ParameterObservation(position, raw, "read")
-                    for field, (position, raw) in values.items()
+                    for field, (position, raw) in observations.items()
                 }
                 snapshot = parameters.RelayDiscovery(
                     profile,
@@ -14512,7 +14513,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         selector_hints={
                             **hints,
                             flag: parameters.ParameterObservation(
-                                position, (raw + 1) % 3, "read"
+                                position, 0 if raw else 1, "read"
                             ),
                         },
                     )

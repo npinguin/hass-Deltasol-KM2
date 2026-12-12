@@ -1226,7 +1226,7 @@ def bx_plus_function_presentation(slot, function, name):
             group = "function_target"
         elif suffix.startswith("Fernzugriff_") or suffix == "OFernzugriff":
             if suffix == "Fernzugriff_SensorBAS_Nr":
-                group, role = "function_conditions", "function_external_switch"
+                group, role = "function_conditions", "function_sensor_1"
             elif suffix == "Fernzugriff_SensorFV_Nr":
                 group, role = "function_conditions", "function_target_sensor"
             elif not suffix.endswith("_Nr"):
