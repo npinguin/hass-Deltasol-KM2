@@ -8509,12 +8509,17 @@ async def representative_refresh(hass, entry, registry, directory, button):
                                         row["source_entity"], POLICY_READ
                                     )
                                 if row["resolution"] == "linked":
-                                    assert row["source_object"] in reader_objects
+                                    targets = set(row.get("source_objects", ()))
+                                    if row.get("source_object"):
+                                        targets.add(row["source_object"])
+                                    assert targets and targets <= reader_objects.keys()
                                     assert any(
                                         candidate["kind"] == row["kind"]
                                         and candidate["number"] == row["number"]
                                         and candidate["source_object"]
                                         == row["source_object"]
+                                        and set(row.get("source_objects", ()))
+                                        <= set(candidate.get("source_objects", ()))
                                         for candidate in admin_objects[asset["id"]][
                                             "relations"
                                         ]
