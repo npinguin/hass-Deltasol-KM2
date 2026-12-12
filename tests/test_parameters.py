@@ -15654,6 +15654,123 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 ({assignment, linked, sensor}, set()),
             )
 
+    def test_newer_module_registration_withdraws_affected_actor_relationship(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Anlage_Wf1"
+        name = root + "_Relais1_Nr"
+        ref = config.ActorReferences(name, 6592, ())
+        setting = config.Setting(
+            root + "_Test",
+            6608,
+            "Test",
+            "switch",
+            True,
+            installed_by=config.Dependency(root + "_Type", 6559, (9,)),
+            dependencies=(ref,),
+        )
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        assignment = ("relay_assignment", name, 15)
+        sensor = ("sensor_reference", root + "_Sensor1_Nr", 2)
+        activation = "Modul1_Aktiviert"
+        presence = "Modul1_Vorhanden"
+        values = {
+            name: (6592, 1),
+            "Aktor1_RelaisNr": (2661, 15),
+            "Aktor1_AusgangNr": (2662, 0),
+            "Relais_Modul1_R1_AktorFunktion": (2167, 2),
+            activation: (191, 1),
+            presence: (193, 1),
+        }
+        vendor = catalog.Catalog(
+            source.digest,
+            tuple(
+                catalog.Definition(
+                    field,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for field, (index, _) in values.items()
+            ),
+            source,
+        )
+        stamp = datetime(2026, 12, 10, tzinfo=UTC)
+        newer = stamp + timedelta(seconds=1)
+        for field in (activation, presence):
+            context = {key: raw for key, (_, raw) in values.items()}
+            if field == presence:
+                # The exact native physical-presence exception was verified
+                # independently in the original in-grant actor context.
+                context.pop(presence)
+                context[presence + "#verified"] = 1
+            cap = config.ConfigurationCapability(
+                setting,
+                controller,
+                controller,
+                0x2734DABC,
+                1,
+                reference_context=tuple(context.items()),
+                assignment_observations=(assignment, sensor),
+            )
+            index = values[field][0]
+            rows = {field: parameters.ParameterObservation(index, 0, "read")}
+            snapshot = parameters.RelayDiscovery(
+                parameters.PROFILES[0],
+                {},
+                {},
+                controller=controller,
+                changeset=cap.changeset,
+                configuration={cap.unique_id: cap},
+                observation_times={cap.unique_id: stamp},
+                module_flags={"M1": rows},
+                module_flag_times={"M1": newer},
+            )
+            self.assertEqual(
+                snapshot.assignment_evidence(cap, vendor), ({sensor}, {assignment})
+            )
+            for non_current in (
+                replace(snapshot, module_flag_times={"M1": stamp}),
+                replace(
+                    snapshot,
+                    module_flags={},
+                    module_flag_times={},
+                    retained_module_flags={"M1": (rows, newer)},
+                ),
+                replace(
+                    snapshot,
+                    module_flags={
+                        "M1": {
+                            field: parameters.ParameterObservation(
+                                index + 1, 0, "read"
+                            )
+                        }
+                    },
+                ),
+                replace(
+                    snapshot,
+                    module_flags={
+                        "M1": {
+                            field: parameters.ParameterObservation(
+                                index, None, "read_refused"
+                            )
+                        }
+                    },
+                ),
+                replace(
+                    snapshot,
+                    module_flags={
+                        "M1": {field: parameters.ParameterObservation(index, 1, "read")}
+                    },
+                ),
+            ):
+                self.assertEqual(
+                    non_current.assignment_evidence(cap, vendor),
+                    ({assignment, sensor}, set()),
+                )
+
     def test_actor_registry_resolution_requires_exact_current_role(self):
         from dataclasses import replace
 

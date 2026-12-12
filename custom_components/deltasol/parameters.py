@@ -1531,6 +1531,26 @@ class RelayDiscovery:
                     and evidence[0].value != context[name]
                     for slot, (name, index, _, _) in outputs.items()
                 )
+            if not changed and self.profile:
+                # The native module registry also contributes to the same
+                # actor contract, independently of physical output reads.
+                required = reference.output_dependencies(context)
+                changed = any(
+                    required.get(name) == index
+                    and (
+                        context.get(name) == 1
+                        or context.get(name + "#verified") == 1
+                    )
+                    and (stamp := self.module_flag_times.get(slot)) is not None
+                    and stamp > observed_at
+                    and (row := self.module_flags.get(slot, {}).get(name)) is not None
+                    and row.index == index
+                    and row.status == "read"
+                    and type(row.value) is int
+                    and row.value == 0
+                    for slot, flags in self.profile.module_registry.items()
+                    for name, index in flags
+                )
             if changed:
                 affected = {reference.name, *(name for name, _ in reference.references)}
                 withdrawn.update(row for row in active if row[1] in affected)
