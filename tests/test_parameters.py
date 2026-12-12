@@ -15432,9 +15432,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             replace(
                 snapshot,
                 selector_hints={
-                    "Aktor1_RelaisNr": parameters.ParameterObservation(
-                        2662, 2, "read"
-                    )
+                    "Aktor1_RelaisNr": parameters.ParameterObservation(2662, 2, "read")
                 },
             ),
             replace(

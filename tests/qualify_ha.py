@@ -2149,6 +2149,7 @@ async def qualify_native_browser(
     exercise_relay=False,
     module_relay=False,
     generic=False,
+    function_readings=None,
 ):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
     from aiohttp import ClientSession
@@ -2372,6 +2373,53 @@ async def qualify_native_browser(
                     + json.dumps(user.is_admin)
                     + ";"
                 )
+                if function_readings is not None:
+                    # Reuse the installed browser, native authentication and
+                    # public object navigation for the warm role journey.
+                    for slot, readings in function_readings.items():
+                        await panel(
+                            "p.shadowRoot.querySelector('[data-tab=overview]').click();"
+                            "return true;"
+                        )
+                        assert await panel(
+                            "const assets=p.current().objects.filter(a=>"
+                            f"a.native_slot==={json.dumps(slot)});"
+                            "if(assets.length!==1)return false;"
+                            "const asset=assets[0];"
+                            "const filter=asset.network_status==='inactive'"
+                            "?'#show-inactive':asset.network_status==='unresolved'"
+                            "?'#show-unresolved':null;"
+                            "const input=filter&&p.shadowRoot.querySelector(filter);"
+                            "if(input&&!input.checked)input.click();"
+                            "const button=[...p.shadowRoot.querySelectorAll("
+                            "'[data-open-object]')].find(b=>"
+                            "b.dataset.openObject===asset.id);"
+                            "if(!button)return false;button.click();"
+                            "return p.tab==='devices'&&p.object===asset.id;"
+                        ), slot
+                        await ready(
+                            "const card=[...p.shadowRoot.querySelectorAll("
+                            "'[data-device-card]')].find(c=>c.dataset.deviceCard===p.object);"
+                            "if(!card?.open)return false;"
+                            f"const expected={json.dumps(readings)};"
+                            "const roles=[...card.querySelectorAll('.function-role-reading')];"
+                            "return expected.every(([id,role,value,unit,name])=>{"
+                            "const matches=roles.filter(r=>{"
+                            "const b=r.querySelector('[data-inspect]');"
+                            "return b?.dataset.inspect===id&&"
+                            "b.getAttribute('aria-label').includes(p.t(role));});"
+                            "if(matches.length!==1)return false;"
+                            "const row=matches[0];"
+                            "const reading=row.querySelector('[data-live-value]');"
+                            "return reading?.dataset.liveValue===id&&"
+                            "reading.textContent===p.formatNumber(value)+' '+unit&&"
+                            "(!name||row.textContent.includes(name))&&"
+                            "!row.querySelector('[data-input]');})&&"
+                            "expected.every(([id])=>roles.filter(r=>"
+                            "r.querySelector('[data-inspect]')?.dataset.inspect===id).length"
+                            "===expected.filter(e=>e[0]===id).length);"
+                        )
+                    return
                 for width in (390, 768, 1280):
                     await cdp(
                         "Emulation.setDeviceMetricsOverride",
@@ -8417,6 +8465,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             for item in dashboard.dashboard_objects(hass, user)
                             if item["id"] == entry.entry_id
                         )
+                        browser_readings = {}
                         for slot, numbers in (
                             ("Anlage_Wf2", (1, 2)),
                             ("Anlage_Wf5", (22, 2, 1, 22)),
@@ -8461,6 +8510,50 @@ async def representative_refresh(hass, entry, registry, directory, button):
                                     == "°C"
                                 )
                                 assert relation.get("function_role"), relation
+                                if slot in ("Anlage_Wf2", "Anlage_Wf5"):
+                                    role = (
+                                        ("function_heat_source", "function_heat_sink")[
+                                            number - 1
+                                        ]
+                                        if slot == "Anlage_Wf2"
+                                        else f"function_sensor_{number}"
+                                    )
+                                    assert relation["function_role"] == role, relation
+                                    browser_readings.setdefault(slot, []).append(
+                                        [
+                                            source,
+                                            role,
+                                            expected,
+                                            "°C",
+                                            "Owner shared temperature"
+                                            if reference_number == 22
+                                            else None,
+                                        ]
+                                    )
+                        shared = registry.async_get_entity_id(
+                            "sensor",
+                            "deltasol",
+                            "isolated-gateway_00_0010_7E61_0100__000_2_0",
+                        )
+                        original_name = registry.async_get(shared).name
+                        try:
+                            registry.async_update_entity(
+                                shared, name="Owner shared temperature"
+                            )
+                            await hass.async_block_till_done()
+                            await qualify_native_browser(
+                                hass,
+                                user,
+                                entry.entry_id,
+                                function_readings=browser_readings,
+                            )
+                        finally:
+                            registry.async_update_entity(shared, name=original_name)
+                            await hass.auth.async_remove_user(user)
+                            await hass.async_block_till_done()
+                        print(
+                            "NATIVE_CONTRACT warm function role browser PASS", flush=True
+                        )
                     await entry.runtime_data.coordinator.async_refresh()
                     await hass.async_block_till_done()
                     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == traffic[1:]
