@@ -14898,6 +14898,45 @@ class NativeFunctionInventoryTests(unittest.TestCase):
 
 
 class AssignmentProjectionTests(unittest.TestCase):
+    def test_setting_and_discovery_share_encoded_output_reference(self):
+        config = parameters_configuration
+        root = "Anlage_Wf1"
+        name = root + "_Bezugsrelais1_Nr"
+        reference = config.ActorReferences(root + "_Relais1_Nr", 6592, ((name, 6616),))
+        setting = config.Setting(
+            root + "_Test",
+            6621,
+            "Test",
+            "switch",
+            True,
+            installed_by=config.Dependency(root + "_Type", 6559, (1,)),
+            dependencies=(reference,),
+        )
+        values = {
+            root + "_Type": 1,
+            reference.name: 2,
+            root + "_Relais1_Funktion": 275,
+            "Aktor2_Funktion": 275,
+            "Aktor2_RelaisNr": 2,
+            "Aktor2_AusgangNr": 0,
+            "Relais_Regler_R2_AktorFunktion": 275,
+            "Relais_Regler_R1_AktorFunktion": 2,
+            "Ausgang_Regler_A2_AktorFunktion": 2,
+        }
+        owner = ("relay_assignment", reference.name, 2)
+        for raw in (1, 257, 514):
+            with self.subTest(raw=raw):
+                expected = ("output_reference", name, raw)
+                admitted = config.observed_function_assignments(
+                    setting, {**values, name: raw}
+                )
+                self.assertEqual(set(admitted), {owner, expected})
+        for raw in (0, None, 768):
+            self.assertEqual(
+                config.observed_function_assignments(setting, {**values, name: raw}),
+                (),
+            )
+
     def test_native_sensor_reference_does_not_become_a_telemetry_mapping(self):
         config = parameters_configuration
         setting = config.Setting(

@@ -490,6 +490,48 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(relations[0]["function_group"], "function_thermostat_1")
         self.assertNotIn("parameter", relations[0])
 
+    def test_encoded_output_reference_has_one_relation_and_preserves_conflicts(self):
+        project = configuration.project_assignments
+        name = "Anlage_Wf9_Bezugsrelais1_Nr"
+        relation = ("output_reference", name, 257)
+        evidence = {
+            relation: {"source_object": "controller", "source_port": "output/R1"}
+        }
+        for engineering in (False, True):
+            with self.subTest(engineering=engineering):
+                (row,) = project(
+                    (relation, relation),
+                    {1: ("controller", 1)},
+                    engineering,
+                    reference_sources=evidence,
+                    stored=(relation,),
+                )
+                self.assertEqual(row["number"], 257)
+                self.assertEqual(row["resolution"], "linked")
+                self.assertEqual(row["source_output_number"], 1)
+                self.assertEqual("parameter" in row, engineering)
+                for other in (0, 258):
+                    (conflict,) = project(
+                        (relation,),
+                        {1: ("controller", 1)},
+                        engineering,
+                        reference_sources=evidence,
+                        stored=(("output_reference", name, other),),
+                    )
+                    self.assertEqual(conflict["resolution"], "ambiguous")
+                    self.assertIsNone(conflict["source_object"])
+                    self.assertEqual(
+                        conflict["candidate_numbers"], sorted((257, other))
+                    )
+        (stored,) = project((), {1: ("controller", 1)}, True, stored=(relation,))
+        self.assertEqual(stored["resolution"], "stored_reference")
+        self.assertIsNone(stored["source_object"])
+        (analog,) = project(
+            (("output_reference", name, 513),), {1: ("controller", 1)}, True
+        )
+        self.assertEqual(analog["resolution"], "native_reference_only")
+        self.assertIsNone(analog["source_object"])
+
     def test_conflicting_native_reference_cannot_link_operational_output(self):
         name = "Anlage_Wf6_Aktor1_Nr"
         for engineering in (False, True):
