@@ -4895,6 +4895,22 @@ class ParameterTests(unittest.TestCase):
             self.assertFalse(restored.configuration)
             self.assertFalse(restored.capabilities)
             self.assertEqual(restored.selector_hints, first.selector_hints)
+            self.assertEqual(
+                set(first.selector_observation_times), set(first.selector_hints)
+            )
+            self.assertEqual(
+                restored.selector_observation_times, first.selector_observation_times
+            )
+            legacy = json.loads(json.dumps(stored))
+            legacy["selectors"]["Type0"] = legacy["selectors"]["Type0"][:3]
+            legacy["selectors"]["Type1"][3] = "invalid"
+            compatible = parameters.RelayDiscovery.restore_inventory(
+                legacy, profile, first.controller, first.changeset, vendor
+            )
+            self.assertIn("Type0", compatible.cached_selectors)
+            self.assertNotIn("Type0", compatible.selector_observation_times)
+            self.assertNotIn("Type1", compatible.selector_hints)
+            self.assertNotIn("Type1", compatible.selector_observation_times)
             self.assertEqual(restored.selector_coverage["observed"], 0)
             self.assertEqual(restored.selector_coverage["cached"], 4)
             self.assertEqual(restored.selector_coverage["pending"], 1)
@@ -4938,6 +4954,12 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(second.selector_coverage["observed"], 1)
             self.assertEqual(second.selector_coverage["cached"], 4)
             self.assertEqual(second.selector_coverage["pending"], 0)
+            for name in second.cached_selectors:
+                self.assertEqual(
+                    second.selector_observation_times[name],
+                    first.selector_observation_times[name],
+                )
+            self.assertIn("Type4", second.selector_observation_times)
             capability = next(iter(second.configuration.values()))
             self.assertEqual(capability.setting.name, "Value4")
             self.assertEqual(capability.value, 5)

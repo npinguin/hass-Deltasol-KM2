@@ -1900,6 +1900,13 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "live_selector_coverage": (
                 discovery or RelayDiscovery(None, {}, {})
             ).selector_coverage,
+            "selector_observed_at": {
+                name: stamp.isoformat()
+                for name, stamp in (
+                    discovery.selector_observation_times.items() if discovery else ()
+                )
+                if name in discovery.selector_hints
+            },
             "live_selector_wait_reason": selector_wait_reason(runtime),
             "comparison_checkpoint_rejected": runtime.rejected_previous is not None,
             "transport": api.parameter_transport_health(),

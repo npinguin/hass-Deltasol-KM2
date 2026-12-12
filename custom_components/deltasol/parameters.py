@@ -992,6 +992,9 @@ class RelayDiscovery:
     cached_hardware: frozenset[tuple[str, str]] = frozenset()
     input_catalog_digest: str | None = None
     inventory_reconciled_at: datetime | None = None
+    # Actual completed selector-read timestamps; old checkpoints and capture
+    # hints can lack a timestamp. This is provenance, not live authority.
+    selector_observation_times: dict[str, datetime] = field(default_factory=dict)
 
     @property
     def pending_module_registry(self):
@@ -1883,7 +1886,16 @@ class RelayDiscovery:
                 "catalog_digest": self.input_catalog_digest,
             },
             "selectors": {
-                name: [row.index, row.value, row.status]
+                name: [
+                    row.index,
+                    row.value,
+                    row.status,
+                    (
+                        self.selector_observation_times[name].isoformat()
+                        if name in self.selector_observation_times
+                        else None
+                    ),
+                ]
                 for name, row in self.selector_hints.items()
                 if row.status in ("read", "read_refused", "not_resolved")
             },
@@ -1990,9 +2002,17 @@ class RelayDiscovery:
                         if name in snapshot.selector_hints:
                             continue
                         row = cached.get(name)
-                        if not isinstance(row, list) or len(row) != 3:
+                        if not isinstance(row, list) or len(row) not in (3, 4):
                             continue
-                        index, value, status = row
+                        index, value, status = row[:3]
+                        stamp = None
+                        if len(row) == 4 and row[3] is not None:
+                            try:
+                                stamp = datetime.fromisoformat(row[3])
+                                if stamp.tzinfo is None or stamp > datetime.now(UTC):
+                                    continue
+                            except (TypeError, ValueError):
+                                continue
                         if status == "read":
                             if (
                                 type(index) is not int
@@ -2017,6 +2037,8 @@ class RelayDiscovery:
                         snapshot.selector_hints[name] = ParameterObservation(
                             index, value, status
                         )
+                        if stamp is not None:
+                            snapshot.selector_observation_times[name] = stamp
                     expanded = dict(
                         reference_selector_layout(
                             base, catalog, snapshot.selector_hints, profile=profile
@@ -2300,6 +2322,14 @@ class RelayDiscovery:
                 else self.inventory_reconciled_at
             ),
             selector_hints={**self.selector_hints, **selectors},
+            selector_observation_times={
+                **self.selector_observation_times,
+                **{
+                    name: stamp
+                    for name, stamp in restored.selector_observation_times.items()
+                    if name in selectors
+                },
+            },
             cached_selectors=self.cached_selectors.union(selectors),
             selector_total=max(self.selector_total, restored.selector_total),
             selector_cursor=(
@@ -2474,6 +2504,7 @@ class RelayDiscovery:
         }
         capabilities = self.capabilities
         selector_hints = self.selector_hints
+        selector_times = self.selector_observation_times
         cached_selectors = self.cached_selectors
         inactive = set()
         if isinstance(capability, ConfigurationCapability):
@@ -2486,6 +2517,7 @@ class RelayDiscovery:
                         capability.setting.index, capability.raw, "read"
                     ),
                 }
+                selector_times = {**selector_times, name: datetime.now(UTC)}
                 cached_selectors = cached_selectors - {name}
         else:
             capabilities = {**capabilities, uid: capability}
@@ -2495,6 +2527,7 @@ class RelayDiscovery:
             capabilities=capabilities,
             configuration=configuration,
             selector_hints=selector_hints,
+            selector_observation_times=selector_times,
             cached_selectors=cached_selectors,
             retry_counts={
                 name: count
@@ -5501,6 +5534,7 @@ class RelayParameters:
 
         def read_selectors(session, changeset, contracts):
             selector_hints = {}
+            selector_times = {}
             fresh_selectors = {}
             batch = {}
             cursor = 0
@@ -5541,6 +5575,11 @@ class RelayParameters:
                             or row.status == "layout_mismatch"
                         )
                     )
+                    selector_times = {
+                        name: stamp
+                        for name, stamp in previous.selector_observation_times.items()
+                        if name in selector_hints
+                    }
                     cached_selectors = previous.cached_selectors.intersection(
                         selector_hints
                     )
@@ -5594,6 +5633,9 @@ class RelayParameters:
                         profile=profile,
                     )
                     selector_hints.update(fresh_selectors)
+                    selector_times.update(
+                        dict.fromkeys(fresh_selectors, datetime.now(UTC))
+                    )
                     # A newly read type may expand the exact stored reference
                     # scope; a free/unknown slot withdraws its reference plan.
                     selectors = reference_selector_layout(
@@ -5617,6 +5659,11 @@ class RelayParameters:
                 cursor,
                 len(selectors),
                 cached_selectors.difference(fresh_selectors),
+                {
+                    name: stamp
+                    for name, stamp in selector_times.items()
+                    if name in selector_hints
+                },
             )
 
         def verify_scoped_layout(session):
@@ -5803,6 +5850,7 @@ class RelayParameters:
             contracts = profile.settings_for(changeset, catalog)
             hints = {**(configuration_hints or {}), **previous.selector_hints}
             selector_hints = dict(previous.selector_hints)
+            selector_times = dict(previous.selector_observation_times)
             cached_selectors = previous.cached_selectors
             selector_cursor = previous.selector_cursor
             selector_total = previous.selector_total
@@ -5820,6 +5868,7 @@ class RelayParameters:
                     selector_cursor,
                     selector_total,
                     cached_selectors,
+                    selector_times,
                 ) = read_selectors(session, changeset, contracts)
                 live_names = {
                     cap.setting.name for cap in previous.configuration.values()
@@ -5878,14 +5927,14 @@ class RelayParameters:
                 if name not in observed
             }
             if remaining_owners:
-                observed.update(
-                    session.read_parameter_observations(
-                        profile.address,
-                        remaining_owners,
-                        changeset,
-                        expected=remaining_owners,
-                    )
+                renewed = session.read_parameter_observations(
+                    profile.address,
+                    remaining_owners,
+                    changeset,
+                    expected=remaining_owners,
                 )
+                observed.update(renewed)
+                selector_times.update(dict.fromkeys(renewed, datetime.now(UTC)))
             hints.update(observed)
             for name, index in owners.items():
                 slot = weekly_reference(observed, name, index)
@@ -6012,6 +6061,11 @@ class RelayParameters:
                 configuration=configuration,
                 observation_times=times,
                 selector_hints=selector_hints,
+                selector_observation_times={
+                    name: stamp
+                    for name, stamp in selector_times.items()
+                    if name in selector_hints
+                },
                 cached_selectors=cached_selectors,
                 selector_cursor=selector_cursor,
                 selector_total=selector_total,
@@ -6098,6 +6152,7 @@ class RelayParameters:
                 cursor,
                 total,
                 cached_selectors,
+                selector_times,
             ) = read_selectors(session, changeset, contracts)
             effective_hints = {
                 **(configuration_hints or {}),
@@ -6206,6 +6261,7 @@ class RelayParameters:
                 total,
                 property_reasons=reasons,
                 cached_selectors=cached_selectors,
+                selector_observation_times=selector_times,
                 protocol_capability=protocol_capability,
                 module_flag_times=dict.fromkeys(module_flags, flag_stamp),
                 inventory_cursor=(
