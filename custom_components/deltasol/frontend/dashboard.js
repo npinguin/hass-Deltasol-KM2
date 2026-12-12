@@ -1506,12 +1506,12 @@ class ResolDashboard extends HTMLElement {
     const related=new Set(id?[id]:[]);
     if(!selected)return related;
     if(selected.physical_owner)related.add(selected.physical_owner);
-    for(const relation of selected.relations||[])if(relation.resolution==="linked"){
+    for(const relation of this.operationalRelations(selected))if(relation.resolution==="linked"){
       if(relation.source_object)related.add(relation.source_object);
       for(const source of relation.source_objects||[])related.add(source);
     }
     for(const asset of objects){
-      if(asset.physical_owner===id||(asset.relations||[]).some(rel=>rel.resolution==="linked"&&(rel.source_object===id||(rel.source_objects||[]).includes(id))))related.add(asset.id);
+      if(asset.physical_owner===id||this.operationalRelations(asset).some(rel=>rel.resolution==="linked"&&(rel.source_object===id||(rel.source_objects||[]).includes(id))))related.add(asset.id);
     }
     return related;
   }
@@ -1589,7 +1589,7 @@ class ResolDashboard extends HTMLElement {
   weekPrograms(assetId=this.object){
     const assets=this.current()?.objects||[];
     const selected=assets.find(asset=>asset.id===assetId);
-    const linked=new Set((selected?.capabilities||[]).map(row=>row.linked_program).filter(Boolean));
+    const linked=selected?this.operationalRelations(selected).filter(rel=>rel.kind==="weekly_reference"&&rel.resolution==="linked"&&rel.source_object):[];
     const programs=new Map();
     for(const asset of assets)for(const row of asset.capabilities){
       if(!row.schedule||!row.program||!DAYS.includes(row.day))continue;
@@ -1601,9 +1601,10 @@ class ResolDashboard extends HTMLElement {
     const owner=selected?.physical_owner||(selected?.category==="physical"?selected.id:null);
     // Program numbers are controller-local. Without a unique verified owner
     // show the native schedule only on its own object, never guess a link.
-    const scoped=all.filter(program=>owner&&program.physicalOwner===owner&&linked.has(program.number));
+    const scoped=all.filter(program=>owner&&program.physicalOwner===owner);
     return all.filter(program=>!assetId||program.owner===assetId||
-      scoped.includes(program)&&scoped.filter(candidate=>candidate.number===program.number).length===1
+      scoped.includes(program)&&scoped.filter(candidate=>candidate.number===program.number).length===1&&
+      linked.some(rel=>rel.number===program.number&&rel.source_object===program.owner)
     ).sort((a,b)=>a.number-b.number);
   }
   weekView(editable=true,assetId=this.object,selected=null){

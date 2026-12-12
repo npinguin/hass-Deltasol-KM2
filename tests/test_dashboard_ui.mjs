@@ -434,6 +434,7 @@ test("function detail follows a positively observed shared program without dupli
   row.program=3;row.day="Mo";
   asset.capabilities=asset.capabilities.filter(item=>item!==row);
   asset.capabilities[0].linked_program=3;
+  asset.relations=[{kind:"weekly_reference",number:3,resolution:"linked",source_object:"program-owner"}];
   asset.physical_owner="controller";
   p.current().objects.push({id:"program-owner",physical_owner:"controller",capabilities:[row]});
   p.object=asset.id;
@@ -441,7 +442,18 @@ test("function detail follows a positively observed shared program without dupli
   assert.equal(p.weekPrograms()[0].number,3);
   assert.ok(!p.weekView(false).includes("data-edit"));
   assert.ok(p.weekView(true).includes("data-edit"));
-  asset.capabilities[0].linked_program=null;
+  // A stale property reference cannot revive the withdrawn native link.
+  asset.relations[0].resolution="last_known";
+  assert.equal(p.weekPrograms().length,0);
+  for(const resolution of ["unassigned","unresolved","ambiguous","stored_reference","native_reference_only"]){
+    asset.relations[0].resolution=resolution;
+    assert.equal(p.weekPrograms().length,0);
+  }
+  asset.relations[0].resolution="linked";
+  asset.relations[0].function_applicable=false;
+  assert.equal(p.weekPrograms().length,0);
+  delete asset.relations[0].function_applicable;
+  asset.relations[0].source_object="denied";
   assert.equal(p.weekPrograms().length,0);
 });
 
@@ -685,7 +697,7 @@ test("network click-through opens exact native object and clears unrelated page 
 });
 
 test("linked native schedule is reachable inline without installation Settings",()=>{
-  const p=model(true,true);p.render=()=>{};const asset=p.current().objects[0],row=p.row("text.week");row.program=3;row.day="Mo";asset.capabilities=[{entity_id:"sensor.temperature",depth:"status",section:"overview",linked_program:3}];asset.physical_owner="controller";p.current().objects.push({id:"program-owner",physical_owner:"controller",capabilities:[row]});
+  const p=model(true,true);p.render=()=>{};const asset=p.current().objects[0],row=p.row("text.week");row.program=3;row.day="Mo";asset.capabilities=[{entity_id:"sensor.temperature",depth:"status",section:"overview"}];asset.relations=[{kind:"weekly_reference",number:3,resolution:"linked",source_object:"program-owner"}];asset.physical_owner="controller";p.current().objects.push({id:"program-owner",physical_owner:"controller",capabilities:[row]});
   p.tab="devices";p.object=asset.id;
   assert.equal(p.weekPrograms().length,1);
   assert.ok(p.objectDetail(asset).includes('data-edit="text.week"'));
@@ -1284,6 +1296,14 @@ test("network cards expose native identity and owner, hide only confirmed inacti
   p.showInactive=true;p.showUnresolved=false;
   assert.ok(p.overviewView().includes('data-network-object="off"')&&!p.overviewView().includes('data-network-object="unknown"'));
   assert.deepEqual([...p.relatedObjects("on")].sort(),["device","module","on"]);
+  const relation=p.current().objects.find(asset=>asset.id==="on").relations[0];
+  relation.function_applicable=false;
+  assert.deepEqual([...p.relatedObjects("on")].sort(),["device","on"]);
+  assert.ok(!p.relatedObjects("module").has("on"));
+  delete relation.function_applicable;
+  relation.function_technical_only=true;
+  assert.deepEqual([...p.relatedObjects("on")].sort(),["device","on"]);
+  delete relation.function_technical_only;
   assert.equal(p.ownerAccent(controller),p.ownerAccent(p.current().objects[2]));
   controller.name="Renamed controller";
   assert.ok(p.identity(p.current().objects[2]).includes("Renamed controller"));
@@ -1331,6 +1351,7 @@ test("native device rename is scoped and only updates through HA registry",async
   const p=model(true,true),logical=p.current().objects[0],row=p.row("text.week");
   row.program=3;row.day="Mo";logical.category="logical";logical.physical_owner="controller-a";
   logical.capabilities=logical.capabilities.filter(item=>item!==row);logical.capabilities[0].linked_program=3;
+  logical.relations=[{kind:"weekly_reference",number:3,resolution:"linked",source_object:"weekly-a"}];
   const own={id:"weekly-a",category:"logical",physical_owner:"controller-a",object_kind:"weekly_program",capabilities:[row]};
   const otherRow={...row,entity_id:"text.other_week"};
   p._hass.states[otherRow.entity_id]={state:"11:00-12:00",attributes:{}};
