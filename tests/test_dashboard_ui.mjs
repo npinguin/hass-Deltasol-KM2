@@ -1373,6 +1373,24 @@ test("native device rename is scoped and only updates through HA registry",async
 });
 
 
+test("retained native identity is recognizable without claiming current allocation",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";
+  asset.name="RESOL Arrangement function 6";
+  asset.renamed=false;
+  asset.native_function={type:null,number:null,slot:6,status:"unknown",activity_mode:null,retained_identity:{type:"Funktionsblock",number:3}};
+  assert.equal(p.objectTitle(asset),"Function block 3 · "+p.t("last_known"));
+  assert.equal(asset.native_function.status,"unknown");
+  asset.renamed=true;asset.name="User named function";
+  assert.equal(p.objectTitle(asset),"User named function");
+  assert.ok(p.identity(asset).includes("Function block 3"));
+  asset.renamed=false;delete asset.native_function.retained_identity;
+  assert.ok(p.objectTitle(asset).includes(p.t("not_confirmed")));
+  assert.ok(!p.objectTitle(asset).includes("Arrangement function 6"));
+  asset.native_function={type:"Funktionsblock",number:3,slot:6,status:"configured",activity_mode:"switch_controlled"};
+  assert.equal(p.objectTitle(asset),"Function block 3");
+});
+
 test("native function type uses native instance number rather than allocation slot",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   asset.native_function={type:"Funktionsblock",slot:7,number:4,status:"configured",activity_mode:"enabled"};

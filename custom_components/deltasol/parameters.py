@@ -1099,8 +1099,10 @@ class RelayDiscovery:
         ):
             return {}
 
-        def observed(definition):
-            if definition is None or definition.name in self.cached_selectors:
+        def observed(definition, *, retained=False):
+            if definition is None or (
+                (definition.name in self.cached_selectors) != retained
+            ):
                 return None
             row = self.selector_hints.get(definition.name)
             if (
@@ -1146,6 +1148,23 @@ class RelayDiscovery:
                     else None
                 ),
             }
+            # Keep only an exact, wholly historical identity pair for the
+            # display. Never combine a newly read type with its old number,
+            # or admit activity, links or writes from the retained identity.
+            if status == "unknown":
+                retained_type = ordinal_options(selector).get(
+                    observed(fields.get("type"), retained=True)
+                )
+                retained_number = observed(fields.get("number"), retained=True)
+                if (
+                    retained_type not in (None, "Frei")
+                    and retained_number is not None
+                    and 1 <= retained_number <= 127
+                ):
+                    functions[name]["retained_identity"] = {
+                        "type": retained_type,
+                        "number": retained_number,
+                    }
         if self.profile and self.profile.native_function_alias:
             aliases = {}
             for function in functions.values():

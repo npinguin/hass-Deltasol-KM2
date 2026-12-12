@@ -14511,6 +14511,102 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
 
+    def test_field_arrangement_identity_during_warm_revalidation(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = parameters_configuration.DeviceIdentity(
+            0, 0x7112, "Controller", "gateway"
+        )
+        kinds = (
+            "Frei", "Parallelrelais", "Mischer", "Boilerladung",
+            "Fehlerrelais", "Waermeaustausch", "Feststoffkessel",
+            "ZirkulationDeprecated", "Ruecklaufanhebung", "Funktionsblock",
+        )
+        # Independent native capture of the mixed installed arrangement;
+        # slot 8 is free despite a retained instance number.
+        records = (
+            (6, 1, 1), (9, 1, 1), (1, 1, 1), (1, 2, 1),
+            (9, 2, 1), (9, 3, 2), (9, 4, 1), (0, 5, 2),
+        )
+        definitions = []
+        hints = {}
+        for slot, (kind, number, activity) in enumerate(records, 1):
+            root = f"Anlage_Wf{slot}"
+            index = 6559 + (slot - 1) * 251
+            for suffix, offset, raw, native_type in (
+                ("Type", 0, kind, "Anlage_WfX_Type"),
+                ("Nr", 1, number, "Number"),
+                ("Aktiviert_Modus", 7, activity, "ActivityMode"),
+            ):
+                name = root + "_" + suffix
+                metadata = {
+                    "type_chain": [native_type],
+                    "rpt_storage": "preferences",
+                }
+                if suffix == "Type":
+                    metadata["value_text"] = [{"id": item} for item in kinds]
+                definitions.append(
+                    catalog.Definition(
+                        name, index + offset, "unspecified", native_type, metadata
+                    )
+                )
+                hints[name] = parameters.ParameterObservation(
+                    index + offset, raw, "read"
+                )
+        vendor = catalog.Catalog(source.digest, tuple(definitions), source)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            selector_total=len(hints),
+            cached_selectors=frozenset(hints),
+        )
+        expected = (
+            ("Feststoffkessel", 1), ("Funktionsblock", 1),
+            ("Parallelrelais", 1), ("Parallelrelais", 2),
+            ("Funktionsblock", 2), ("Funktionsblock", 3),
+            ("Funktionsblock", 4),
+        )
+        retained = snapshot.native_functions(vendor)
+        for slot, (kind, number) in enumerate(expected, 1):
+            function = retained[f"Anlage_Wf{slot}"]
+            self.assertEqual(function["status"], "unknown")
+            self.assertIsNone(function["type"])
+            self.assertIsNone(function["number"])
+            self.assertIsNone(function["activity_mode"])
+            self.assertEqual(
+                function["retained_identity"], {"type": kind, "number": number}
+            )
+        self.assertNotIn("retained_identity", retained["Anlage_Wf8"])
+        self.assertEqual(snapshot.native_reference_observations(vendor, retained), {})
+        # A newly read changed type must not borrow the old instance number.
+        changed = "Anlage_Wf6_Type"
+        partial = replace(
+            snapshot,
+            selector_hints={
+                **hints,
+                changed: parameters.ParameterObservation(7814, 1, "read"),
+            },
+            cached_selectors=frozenset(hints) - {changed},
+        ).native_functions(vendor)["Anlage_Wf6"]
+        self.assertEqual(partial["type"], "Parallelrelais")
+        self.assertIsNone(partial["number"])
+        self.assertNotIn("retained_identity", partial)
+        live = replace(snapshot, cached_selectors=frozenset()).native_functions(vendor)
+        for slot, (kind, number) in enumerate(expected, 1):
+            function = live[f"Anlage_Wf{slot}"]
+            self.assertEqual((function["type"], function["number"]), (kind, number))
+            self.assertEqual(function["status"], "configured")
+            self.assertNotIn("retained_identity", function)
+        self.assertEqual(live["Anlage_Wf8"]["status"], "unused")
+        self.assertIsNone(live["Anlage_Wf8"]["number"])
+
     def test_native_function_block_roles_do_not_require_registered_setting(self):
         from dataclasses import replace
 

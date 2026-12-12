@@ -1462,14 +1462,18 @@ class ResolDashboard extends HTMLElement {
     return rows.filter(row=>row.depth!=="engineering"&&(this.object===asset.id||this.status(row)!=="module_not_observed"&&(this.status(row)!=="input_unconfirmed"||row.renamed)));
   }
   objectTitle(asset){
-    if(asset.native_function?.type&&!asset.renamed)return this.nativeTitle(asset);
+    if(asset.native_function&&!asset.renamed)return this.nativeTitle(asset);
     return asset.name||this.nativeTitle(asset);
   }
   nativeTitle(asset){
     const native=asset.native_function;
-    if(native?.type){
-      const label=NATIVE_FUNCTION_TYPES[this.language()]?.[native.type]||NATIVE_FUNCTION_TYPES.en[native.type]||this.t(native.type);
-      return label+" "+(native.number??(native.type==="Frei"?native.slot:this.t("native_slot")+" "+native.slot));
+    if(native){
+      const identity=native.type?native:native.retained_identity;
+      if(identity?.type){
+        const label=NATIVE_FUNCTION_TYPES[this.language()]?.[identity.type]||NATIVE_FUNCTION_TYPES.en[identity.type]||this.t(identity.type);
+        return label+" "+(identity.number??(identity.type==="Frei"?native.slot:this.t("native_slot")+" "+native.slot))+(identity!==native?" · "+this.t("last_known"):"");
+      }
+      return this.t("native_type")+" · "+this.t("not_confirmed")+" ("+this.t("native_slot")+" "+native.slot+")";
     }
     if(asset.object_kind)return this.t(asset.object_kind)+(asset.object_number!=null?" "+asset.object_number:"");
     return asset.native_name||asset.name||"RESOL";
