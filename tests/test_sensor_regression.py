@@ -1857,7 +1857,11 @@ class TelemetryContinuityTests(unittest.TestCase):
         ):
             self.assertFalse(
                 renewed(
-                    owner, capability, missing_controller, released, controller_only=True
+                    owner,
+                    capability,
+                    missing_controller,
+                    released,
+                    controller_only=True,
                 )
             )
         owner.http_packet_times[controller] = (INITIAL_TIME, now)
