@@ -14597,14 +14597,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             add_word(f"Aktor{slot}_Funktion", base, role)
             add_word(f"Aktor{slot}_RelaisNr", base + 1, relay)
             add_word(f"Aktor{slot}_AusgangNr", base + 2, 0)
-            output_slot = (
-                f"controller/R{relay}" if relay < 15 else f"M1/R{relay - 14}"
-            )
-            index = (
-                1971 + 14 * (relay - 1)
-                if relay < 15
-                else 2167 + 14 * (relay - 15)
-            )
+            output_slot = f"controller/R{relay}" if relay < 15 else f"M1/R{relay - 14}"
+            index = 1971 + 14 * (relay - 1) if relay < 15 else 2167 + 14 * (relay - 15)
             output_roles[output_slot] = (
                 parameters.ParameterObservation(index, role, "read"),
                 None,
@@ -16604,6 +16598,70 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             },
         )
         self.assertEqual(inactive.native_actor_outputs(vendor, name, 1), ())
+
+        # BX Plus cannot resolve the volatile presence lookup on this
+        # changeset. Use the same exact current registration evidence as
+        # relay discovery, not a fictional positive presence observation.
+        group = next(group for group in module.profile.groups if group.key == "M1")
+        device = config.DeviceIdentity(0, group.address, "EM1", "gateway")
+        cap = parameters.RelayCapability(
+            group,
+            1,
+            group.indices[0],
+            0x2734DABC,
+            controller,
+            device,
+            False,
+            2,
+            "activation_and_observed_module",
+        )
+        supported = replace(
+            module,
+            capabilities={cap.unique_id: cap},
+            group_status={"M1": "supported"},
+            module_flags={
+                "M1": {
+                    "Modul1_Aktiviert": observation(191, 1),
+                    "Modul1_Vorhanden": parameters.ParameterObservation(
+                        None, None, "not_resolved"
+                    ),
+                }
+            },
+        )
+        self.assertEqual(
+            supported.native_actor_outputs(vendor, name, 1), (("relay", 15),)
+        )
+        for invalid in (
+            replace(supported, capabilities={}),
+            replace(supported, group_status={"M1": "registration_unknown"}),
+            replace(supported, unverified_bindings=frozenset({cap.unique_id})),
+            replace(supported, capabilities={cap.unique_id: replace(cap, number=2)}),
+            replace(
+                supported,
+                capabilities={
+                    cap.unique_id: replace(
+                        cap, device=replace(device, serial="foreign")
+                    )
+                },
+            ),
+            *(
+                replace(
+                    supported,
+                    module_flags={
+                        "M1": {
+                            **supported.module_flags["M1"],
+                            "Modul1_Vorhanden": presence,
+                        }
+                    },
+                )
+                for presence in (
+                    observation(193, 0),
+                    parameters.ParameterObservation(193, None, "read_refused"),
+                    parameters.ParameterObservation(194, None, "not_resolved"),
+                )
+            ),
+        ):
+            self.assertEqual(invalid.native_actor_outputs(vendor, name, 1), ())
 
 
 class AssignmentProjectionTests(unittest.TestCase):

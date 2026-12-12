@@ -1797,6 +1797,41 @@ class RelayDiscovery:
                 and type(row.value) is int
             ):
                 values[flag] = row.value
+        if ActorReferences.output_role(output, values) is not None:
+            return values
+        # The exact-profile registration exception already used by relay
+        # discovery also applies to independent read-only assignment proof.
+        # Never substitute retained capabilities or a failed presence read.
+        if len(layout) > 1:
+            for cap in self.capabilities.values():
+                group = cap.group
+                if (
+                    group not in self.profile.groups
+                    or group.key != slot.split("/")[0]
+                    or len(group.flags) != 2
+                    or cap.controller != self.controller
+                    or cap.changeset != self.changeset
+                    or cap.unique_id in self.unverified_bindings
+                    or self.group_status.get(group.key) != "supported"
+                    or not 1 <= cap.number <= len(group.indices)
+                    or cap.index != group.indices[cap.number - 1]
+                    or group.parameter(cap.number, "AktorFunktion") != role_name
+                    or cap.registration_source != "activation_and_observed_module"
+                    or any(name not in flags for name, _ in group.flags)
+                ):
+                    continue
+                _, registration, _ = _group_registration(
+                    self.profile,
+                    self.changeset,
+                    group,
+                    self.controller,
+                    cap.device,
+                    flags,
+                )
+                if registration == "activation_and_observed_module":
+                    presence = group.flags[1][0]
+                    values[presence + "#verified"] = 1
+                    break
         return values if ActorReferences.output_role(output, values) is not None else {}
 
     def native_actor_outputs(self, catalog, name, number, *, references=()):
