@@ -2294,6 +2294,11 @@ class RelayDiscovery:
                 if resume_rotation
                 else self.inventory_pending
             ),
+            inventory_reconciled_at=(
+                restored.inventory_reconciled_at
+                if resume_rotation
+                else self.inventory_reconciled_at
+            ),
             selector_hints={**self.selector_hints, **selectors},
             cached_selectors=self.cached_selectors.union(selectors),
             selector_total=max(self.selector_total, restored.selector_total),
@@ -3054,11 +3059,10 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
     Historical observations only order exact reads. Preserve the initial
     discovery budget and guaranteed progress before cached revalidation.
     """
-    missing = {
-        name: index
-        for name, index in selectors
-        if name not in hints or (name in cached and hints[name].status != "read")
-    }
+    # Finish genuinely unattempted coverage before spending its budget on
+    # historical refusals. The next cached turn retries every retained row,
+    # including refused/unresolved ones, without withholding positive roles.
+    missing = {name: index for name, index in selectors if name not in hints}
     eligible = missing or {name: index for name, index in selectors if name in cached}
     limit = INITIAL_SELECTORS_PER_REFRESH if missing else SELECTORS_PER_REFRESH
     preferred = {}

@@ -1655,15 +1655,18 @@ class ParameterTests(unittest.TestCase):
             changeset=profile.configuration_changeset,
         )
         pending = (frozenset({"DisplayLanguage"}), "TemperatureHysteresisSelector")
+        stamp = datetime(2026, 12, 10, tzinfo=UTC)
         restored = replace(
             prior,
             input_catalog_digest="verified-layout",
             inventory_cursor="DisplayLanguage",
             inventory_pending=pending,
+            inventory_reconciled_at=stamp,
         )
         merged = prior.merge_restored_inventory(restored)
         self.assertEqual(merged.inventory_cursor, "DisplayLanguage")
         self.assertEqual(merged.inventory_pending, pending)
+        self.assertEqual(merged.inventory_reconciled_at, stamp)
         self.assertFalse(merged.configuration)
         self.assertFalse(merged.capabilities)
         current = replace(prior, inventory_cursor="newer")
@@ -14849,8 +14852,18 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ),
         }
         self.assertEqual(
-            parameters.pending_selector_batch(layout, vendor, refused, cached, profile),
-            dict(layout[:1]),
+            list(
+                parameters.pending_selector_batch(
+                    layout, vendor, refused, cached, profile
+                ).items()
+            ),
+            [*layout[1:], layout[0]],
+        )
+        self.assertEqual(
+            parameters.pending_selector_batch(
+                [*layout, *extra], vendor, refused, cached, profile
+            ),
+            dict(extra[: parameters.INITIAL_SELECTORS_PER_REFRESH]),
         )
         self.assertEqual(
             parameters.pending_selector_batch(
