@@ -845,6 +845,8 @@ def bx_plus_reference_conditions(slot, type_value, name):
                 return (
                     Dependency(slot + "_OVolumenstromSensor", 17270 + offset, (1,)),
                 )
+            if suffix == "Bezugsrelais1_Nr":
+                return (Dependency(slot + "_OBezugsrelais1", 17371 + offset, (1,)),)
         elif type_value == 2 and suffix == "Impulszaehler_Sensor1_Nr":
             return ()
         return None

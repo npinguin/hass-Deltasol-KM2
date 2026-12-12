@@ -929,6 +929,27 @@ def reconcile_native_relationships(asset, assignments, retained, admitted, admin
             row["linked_program"] = None
 
 
+def scoped_native_reference_evidence(
+    evidence, names, engineering, admin, snapshot, catalog, slot, function
+):
+    """Keep applicable independent roles visible without extending resident ACL."""
+    if engineering:
+        return evidence
+    return {
+        row
+        for row in evidence
+        if row[1] in names
+        or (
+            admin
+            and row[0] in ("sensor_reference", "output_reference")
+            and snapshot.native_sensor_role_applicability(
+                catalog, slot, function, row[1]
+            )
+            is True
+        )
+    }
+
+
 def installation_configuration(entry):
     """Read the same non-secret preferences as the native HA options flow."""
     options = communication_options(entry.options)
@@ -1715,10 +1736,18 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         user.is_admin,
                     )
                     names.update(name for _, name, _ in assignments.get(asset_id, ()))
-                    # Raw observations explain conflicts only for permitted roles.
-                    evidence = stored.get(slot, ())
-                    if not engineering:
-                        evidence = {row for row in evidence if row[1] in names}
+                    # Required independent roles stay visible as unresolved
+                    # in the administrator's ordinary function view.
+                    evidence = scoped_native_reference_evidence(
+                        stored.get(slot, ()),
+                        names,
+                        engineering,
+                        user.is_admin,
+                        snapshot,
+                        catalog,
+                        slot,
+                        function,
+                    )
                     if evidence:
                         stored_assignments[asset_id] = evidence
         output_sources = (

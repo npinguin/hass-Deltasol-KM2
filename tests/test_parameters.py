@@ -14903,6 +14903,119 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         )
                     )
 
+    def test_independent_hqm_reference_requires_current_encoded_output_role(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        for meter in (1, 7):
+            slot = f"Wmz{meter}"
+            base = 17260 + (meter - 1) * 133
+            name = slot + "_Bezugsrelais1_Nr"
+            flag = slot + "_OBezugsrelais1"
+            # Reference index comes from the exact catalogue, not a guessed
+            # physical layout. This isolated fixture supplies its own index.
+            ref_index = base + 112
+            vendor = catalog.Catalog(
+                source.digest,
+                (
+                    catalog.Definition(
+                        slot + "_Type",
+                        base,
+                        "unspecified",
+                        "WmzX_Type",
+                        {
+                            "type_chain": ["WmzX_Type"],
+                            "rpt_storage": "preferences",
+                            "value_text": [
+                                {"id": "Frei"},
+                                {"id": "Meter"},
+                                {"id": "Impulse"},
+                            ],
+                        },
+                    ),
+                    catalog.Definition(
+                        name,
+                        ref_index,
+                        "unspecified",
+                        "RelaisOderAusgangAlleNr",
+                        {
+                            "type_chain": ["RelaisOderAusgangAlleNr"],
+                            "rpt_storage": "preferences",
+                        },
+                    ),
+                    catalog.Definition(
+                        flag,
+                        base + 111,
+                        "unspecified",
+                        "Number",
+                        {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                    ),
+                ),
+                source,
+            )
+            function = {
+                "family": "heat_meter",
+                "status": "configured",
+                "type_value": 1,
+            }
+
+            def observation(index, value):
+                return parameters.ParameterObservation(index, value, "read")
+
+            hints = {
+                name: observation(ref_index, 271),
+                flag: observation(base + 111, 1),
+            }
+            snapshot = parameters.RelayDiscovery(
+                parameters.PROFILES[0],
+                {},
+                {},
+                controller=controller,
+                changeset=0x2734DABC,
+                selector_hints=hints,
+                output_roles={"M1/R1": (observation(2167, 2), None)},
+                module_flags={
+                    "M1": {
+                        "Modul1_Aktiviert": observation(191, 1),
+                        "Modul1_Vorhanden": observation(193, 1),
+                    }
+                },
+            )
+            relation = ("output_reference", name, 271)
+            stored = {slot: {relation}}
+            self.assertEqual(
+                snapshot.native_verified_references(vendor, {slot: function}, stored),
+                stored,
+            )
+            for invalid in (
+                replace(snapshot, cached_selectors=frozenset({name})),
+                replace(snapshot, cached_selectors=frozenset({flag})),
+                replace(
+                    snapshot,
+                    selector_hints={**hints, flag: observation(base + 111, 0)},
+                ),
+                replace(
+                    snapshot,
+                    cached_hardware=frozenset({("output", "M1/R1")}),
+                ),
+                replace(snapshot, module_flags={}),
+                replace(
+                    snapshot,
+                    output_roles={"M1/R1": (observation(2168, 2), None)},
+                ),
+            ):
+                self.assertEqual(
+                    invalid.native_verified_references(vendor, {slot: function}, stored),
+                    {},
+                )
+            self.assertEqual(
+                snapshot.native_verified_references(
+                    vendor, {slot: {**function, "type_value": 2}}, stored
+                ),
+                {},
+            )
+
     def test_native_optional_roles_follow_current_exact_profile_conditions(self):
         from dataclasses import replace
 

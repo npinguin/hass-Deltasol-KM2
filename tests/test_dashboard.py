@@ -70,6 +70,7 @@ class DashboardTests(unittest.TestCase):
             "function_reference_sources",
             "project_native_inventory",
             "reconcile_native_relationships",
+            "scoped_native_reference_evidence",
             "conflicting_function_slots",
             "installation_configuration",
         }
@@ -144,6 +145,50 @@ class DashboardTests(unittest.TestCase):
             {"Solar_Wf1", "Solar_Wf8", "Solar_Wf2_Bypass"},
         )
         self.assertEqual(conflicts({}, profile), set())
+
+    def test_applicable_independent_roles_remain_unresolved_only_for_admin(self):
+        scoped = self.ns["scoped_native_reference_evidence"]
+        permitted = ("sensor_reference", "permitted", 22)
+        required = ("sensor_reference", "required", None)
+        output = ("output_reference", "output", None)
+        inactive = ("sensor_reference", "inactive", 2)
+        uncertain = ("sensor_reference", "uncertain", 3)
+        actor = ("actor_reference", "actor", 1)
+        evidence = {permitted, required, output, inactive, uncertain, actor}
+        snapshot = MagicMock()
+        snapshot.native_sensor_role_applicability.side_effect = (
+            lambda catalog, slot, function, name: {
+                "required": True,
+                "output": True,
+                "inactive": False,
+                "uncertain": None,
+                "actor": True,
+            }.get(name)
+        )
+        for engineering, admin, expected in (
+            (False, False, {permitted}),
+            (False, True, {permitted, required, output}),
+            (True, True, evidence),
+        ):
+            self.assertEqual(
+                scoped(
+                    evidence,
+                    {"permitted"},
+                    engineering,
+                    admin,
+                    snapshot,
+                    None,
+                    "slot",
+                    {},
+                ),
+                expected,
+            )
+        projected = configuration.project_assignments(
+            (), {}, False, stored={required, output}
+        )
+        self.assertEqual({row["resolution"] for row in projected}, {"unresolved"})
+        self.assertTrue(all(row["source_object"] is None for row in projected))
+        self.assertTrue(all("parameter" not in row for row in projected))
 
     def test_native_relationships_use_one_authority_and_preserve_resident_acl(self):
         reconcile = self.ns["reconcile_native_relationships"]
@@ -619,9 +664,7 @@ class DashboardTests(unittest.TestCase):
                     group(slot, {**fn, "status": "unknown"}, prefix + "Sensor1_Nr"),
                     {},
                 )
-            self.assertEqual(
-                group(slot, fn, f"{slot}_Raumthermostat6_Sensor1_Nr"), {}
-            )
+            self.assertEqual(group(slot, fn, f"{slot}_Raumthermostat6_Sensor1_Nr"), {})
 
     def test_native_solar_and_meter_roles_share_existing_function_blocks(self):
         group = bx_plus.bx_plus_function_presentation

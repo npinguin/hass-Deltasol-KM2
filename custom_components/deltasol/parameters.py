@@ -1681,6 +1681,22 @@ class RelayDiscovery:
             is not True
         ):
             return False
+        # A heat meter consumes a reference output; it does not own an
+        # actuator. The profile admits only its exact applicable reference.
+        if function.get("family") == "heat_meter":
+            row = catalog.function_reference_fields.get(slot, {}).get(name)
+            if row is None or row[0] != "output_reference":
+                return False
+            definition = row[1]
+            return (
+                name not in self.cached_selectors
+                and selector_observed_value(self.selector_hints, definition) == number
+                and bool(
+                    self.native_output_role_values(
+                        ActorReferences.decode_reference(number)
+                    )
+                )
+            )
         contracts = {
             reference
             for setting in self.profile.dependent_settings(self.changeset, name)
@@ -1715,6 +1731,43 @@ class RelayDiscovery:
             )
         )
 
+    def native_output_role_values(self, output):
+        """Current assigned output role and exact module registration evidence."""
+        if not self.profile or not self.profile.native_output_registry:
+            return {}
+        layout = ActorReferences.output_layout(output)
+        if not layout:
+            return {}
+        role_name, index = next(iter(layout.items()))
+        matches = [
+            slot
+            for slot, entry in self.profile.native_output_registry().items()
+            if entry[:2] == (role_name, index)
+        ]
+        if len(matches) != 1:
+            return {}
+        slot = matches[0]
+        evidence = self.output_roles.get(slot)
+        if (
+            ("output", slot) in self.cached_hardware
+            or evidence is None
+            or evidence[0].status != "read"
+            or evidence[0].index != index
+        ):
+            return {}
+        values = {role_name: evidence[0].value}
+        flags = self.module_flags.get(slot.split("/")[0], {})
+        for flag, flag_index in tuple(layout.items())[1:]:
+            row = flags.get(flag)
+            if (
+                row is not None
+                and row.status == "read"
+                and row.index == flag_index
+                and type(row.value) is int
+            ):
+                values[flag] = row.value
+        return values if ActorReferences.output_role(output, values) is not None else {}
+
     def native_actor_outputs(self, catalog, name, number, *, references=()):
         """Resolve canonical output numbers using the same native role contract."""
         if (
@@ -1748,7 +1801,6 @@ class RelayDiscovery:
         actor_layout = reference.actor_layout(number)
         if not actor_layout or values.get(name) != number:
             return ()
-        registry = self.profile.native_output_registry()
         outputs = reference.owner_outputs(values)
         targets = set(outputs)
         targets.update(
@@ -1757,33 +1809,10 @@ class RelayDiscovery:
             if (output := reference.decode_reference(values.get(field))) is not None
         )
         for output in sorted(targets):
-            layout = reference.output_layout(output)
-            role_name, index = next(iter(layout.items()))
-            matches = [
-                slot
-                for slot, entry in registry.items()
-                if entry[:2] == (role_name, index)
-            ]
-            if len(matches) != 1:
+            evidence = self.native_output_role_values(output)
+            if not evidence:
                 return ()
-            slot = matches[0]
-            evidence = self.output_roles.get(slot)
-            if (
-                ("output", slot) in self.cached_hardware
-                or evidence is None
-                or evidence[0].status != "read"
-                or evidence[0].index != index
-            ):
-                return ()
-            values[role_name] = evidence[0].value
-            # Reuse the same native module registration prerequisites. A
-            # stored role in an unobserved/unregistered module is not a
-            # positively established output assignment.
-            flags = self.module_flags.get(slot.split("/")[0], {})
-            for flag, flag_index in tuple(layout.items())[1:]:
-                row = flags.get(flag)
-                if row and row.status == "read" and row.index == flag_index:
-                    values[flag] = row.value
+            values.update(evidence)
         return outputs if reference.matches(values) else ()
 
     @property
