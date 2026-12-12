@@ -1667,6 +1667,19 @@ class ResolDashboard extends HTMLElement {
     const disclosure=escape(JSON.stringify(["object-section",asset.id,key]));
     return '<details class="object-group '+kind+'" data-disclosure="'+disclosure+'" '+(open?"open":"")+'><summary>'+escape(this.t(key))+'</summary><div class="object-group-body">'+(body||'<p class="subtle-note">'+escape(this.t("not_confirmed"))+'</p>')+'</div></details>';
   }
+  operationalRelations(asset){
+    // Raw candidate IDs remain available in Native assignments/Engineering.
+    // Only a known functional role or admitted relation belongs in operation.
+    // Positive conflicts remain visible; absence of evidence is not inactivity.
+    return (asset.relations||[]).filter(rel=>{
+      if(rel.function_applicable===false||rel.function_technical_only)return false;
+      if(rel.resolution==="linked"||rel.resolution==="ambiguous")return true;
+      if(rel.function_role||rel.function_applicable===true)return true;
+      if(["sensor_reference","output_reference"].includes(rel.kind))return rel.resolution==="native_reference_only";
+      if(["actor_reference","function_reference","weekly_reference"].includes(rel.kind))return false;
+      return true;
+    });
+  }
   objectDetail(asset,selected=this.current()?.objects.find(item=>item.id===this.object)){
     const byPriority=(a,b)=>(b.priority||0)-(a.priority||0)||String(a.name).localeCompare(String(b.name));
     const technicalRows=asset.capabilities.filter(row=>row.depth!=="diagnostics"&&!this.isDiscoveryRow(row)&&(row.depth==="engineering"||row.transport_only||row.role==="module_command"||this.status(row)==="module_not_observed"||this.status(row)==="input_unconfirmed"&&!row.renamed));
@@ -1675,17 +1688,7 @@ class ResolDashboard extends HTMLElement {
     const outputs=rows.filter(row=>row.section==="outputs"&&row.output_number!=null);
     const ordinary=rows.filter(row=>!outputs.includes(row)&&!row.transport_only);
     const allRelations=asset.relations||[];
-    // Raw candidate IDs remain available in Native assignments/Engineering.
-    // Only a known functional role or admitted relation belongs in operation.
-    // Positive conflicts remain visible; absence of evidence is not inactivity.
-    const relations=allRelations.filter(rel=>{
-      if(rel.function_applicable===false||rel.function_technical_only)return false;
-      if(rel.resolution==="linked"||rel.resolution==="ambiguous")return true;
-      if(rel.function_role||rel.function_applicable===true)return true;
-      if(["sensor_reference","output_reference"].includes(rel.kind))return rel.resolution==="native_reference_only";
-      if(["actor_reference","function_reference","weekly_reference"].includes(rel.kind))return false;
-      return true;
-    });
+    const relations=this.operationalRelations(asset);
     // Only the controller profile supplies functional roles; the UI groups
     // the already authorized rows and exact read-only relations.
     const groups=new Map();
@@ -1704,8 +1707,8 @@ class ResolDashboard extends HTMLElement {
     const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':linkedMeasurementAvailable?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
     // A linked output can be shown in its physical card and in several
     // logical cards, but the selected visible object owns its inline editor.
-    const reservedOutputs=(selected&&selected.id!==asset.id?selected.relations||[]:[])
-      .filter(rel=>rel.kind!=="sensor_reference"&&!rel.function_group&&rel.resolution==="linked"&&rel.source_object===asset.id)
+    const reservedOutputs=(selected&&selected.id!==asset.id?this.operationalRelations(selected):[])
+      .filter(rel=>rel.kind!=="sensor_reference"&&rel.kind!=="weekly_reference"&&!rel.function_group&&rel.resolution==="linked"&&rel.source_object===asset.id)
       .map(rel=>rel.source_output_number??asset.capabilities.find(row=>row.entity_id===rel.source_entity&&row.role==="actual_speed")?.output_number);
     const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs,true,reservedOutputs):"");
     const schedule=ordinary.filter(row=>row.schedule&&(!row.program||!row.day)).map(row=>this.detail(row,true)).join("")+this.weekView(Boolean(this.current()?.settings)&&(this.object===asset.id||asset.object_kind==="weekly_program"),asset.id,selected);

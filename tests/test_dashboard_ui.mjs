@@ -1315,6 +1315,16 @@ test("native device rename is scoped and only updates through HA registry",async
   logical.relations[0].resolution="last_known";
   assert.ok(p.objectDetail(physical,logical).includes('data-input="select.shared"'));
   assert.ok(!p.objectDetail(logical).includes('data-input="select.shared"'));
+  logical.relations[0].resolution="linked";
+  for(const flag of ["function_technical_only","function_applicable"]){
+    logical.relations[0][flag]=flag==="function_technical_only";
+    assert.ok(p.objectDetail(physical,logical).includes('data-input="select.shared"'));
+    assert.ok(!p.objectDetail(logical).includes('data-input="select.shared"'));
+    delete logical.relations[0][flag];
+  }
+  logical.relations[0].function_group="function_reference_logic";
+  assert.ok(p.objectDetail(physical,logical).includes('data-input="select.shared"'));
+  assert.ok(!p.objectDetail(logical).includes('data-input="select.shared"'));
 });
 
  test("weekly program references stay controller-local and expose one editor across expanded objects",()=>{
