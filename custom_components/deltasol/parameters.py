@@ -1867,6 +1867,11 @@ class RelayDiscovery:
                 if stamp is not None
             }
 
+        selectors = {
+            name: [row.index, row.value, row.status]
+            for name, row in self.selector_hints.items()
+            if row.status in ("read", "read_refused", "not_resolved")
+        }
         return {
             "rotation": {
                 "catalog_digest": self.input_catalog_digest,
@@ -1885,19 +1890,12 @@ class RelayDiscovery:
                 "input_cursor": self.input_cursor,
                 "catalog_digest": self.input_catalog_digest,
             },
-            "selectors": {
-                name: [
-                    row.index,
-                    row.value,
-                    row.status,
-                    (
-                        self.selector_observation_times[name].isoformat()
-                        if name in self.selector_observation_times
-                        else None
-                    ),
-                ]
-                for name, row in self.selector_hints.items()
-                if row.status in ("read", "read_refused", "not_resolved")
+            # Preserve the three-field checkpoint rows for older readers.
+            "selectors": selectors,
+            "selector_observed_at": {
+                name: stamp.isoformat()
+                for name, stamp in self.selector_observation_times.items()
+                if name in selectors
             },
             "selector_cursor": self.selector_cursor,
             "selector_total": self.selector_total,
@@ -1993,6 +1991,9 @@ class RelayDiscovery:
             base = selector_layout(profile, settings_contracts, catalog)
             layout = dict(base)
             cached = stored.get("selectors")
+            stamps = stored.get("selector_observed_at")
+            if not isinstance(stamps, dict):
+                stamps = {}
             if isinstance(cached, dict):
                 # Restore typed roots first, then the exact reference and
                 # registry fields permitted by those historical roots. They
@@ -2002,13 +2003,13 @@ class RelayDiscovery:
                         if name in snapshot.selector_hints:
                             continue
                         row = cached.get(name)
-                        if not isinstance(row, list) or len(row) not in (3, 4):
+                        if not isinstance(row, list) or len(row) != 3:
                             continue
-                        index, value, status = row[:3]
+                        index, value, status = row
                         stamp = None
-                        if len(row) == 4 and row[3] is not None:
+                        if (raw_stamp := stamps.get(name)) is not None:
                             try:
-                                stamp = datetime.fromisoformat(row[3])
+                                stamp = datetime.fromisoformat(raw_stamp)
                                 if stamp.tzinfo is None or stamp > datetime.now(UTC):
                                     continue
                             except (TypeError, ValueError):

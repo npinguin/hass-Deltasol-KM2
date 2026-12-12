@@ -4901,9 +4901,15 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(
                 restored.selector_observation_times, first.selector_observation_times
             )
+            self.assertTrue(all(len(row) == 3 for row in stored["selectors"].values()))
             legacy = json.loads(json.dumps(stored))
-            legacy["selectors"]["Type0"] = legacy["selectors"]["Type0"][:3]
-            legacy["selectors"]["Type1"][3] = "invalid"
+            legacy.pop("selector_observed_at")
+            old = parameters.RelayDiscovery.restore_inventory(
+                legacy, profile, first.controller, first.changeset, vendor
+            )
+            self.assertEqual(old.cached_selectors, restored.cached_selectors)
+            self.assertFalse(old.selector_observation_times)
+            legacy["selector_observed_at"] = {"Type1": "invalid"}
             compatible = parameters.RelayDiscovery.restore_inventory(
                 legacy, profile, first.controller, first.changeset, vendor
             )
