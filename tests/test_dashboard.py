@@ -807,6 +807,59 @@ class DashboardTests(unittest.TestCase):
                 {"function_group": "function_conditions"},
             )
 
+    def test_native_heating_and_solar_output_roles_are_recognizable(self):
+        group = bx_plus.bx_plus_function_presentation
+        for family, kind, slot, suffix, role in (
+            (
+                "heating_circuit", "Heizkreis", "Heizung_Heizkreis1",
+                "Relais1_Nr", "function_pump",
+            ),
+            (
+                "heating_circuit", "Heizkreis", "Heizung_Heizkreis1",
+                "Relais2_Nr", "function_assigned_output",
+            ),
+            (
+                "heating_circuit", "Heizkreis", "Heizung_Heizkreis1",
+                "Kuehlung_Relais1_Nr", "function_assigned_output",
+            ),
+            (
+                "heating_optional", "ThBwErwaermung", "Heizung_Wf1",
+                "NhRelais1_Nr", "function_assigned_output",
+            ),
+            (
+                "heating_optional", "ThBwErwaermung", "Heizung_Wf1",
+                "Relais2_Nr", "function_pump",
+            ),
+            (
+                "heating_optional", "BwVorerwaermung", "Heizung_Wf1",
+                "Relais1_Nr", "function_pump",
+            ),
+            (
+                "heating_optional", "Zirkulation", "Heizung_Wf1",
+                "Relais1_Nr", "function_pump",
+            ),
+            (
+                "heating_shared", "heating_pump", "Heizung_RelaisPumpe1",
+                "Relais1_Nr", "function_pump",
+            ),
+            (
+                "heating_shared", "heating_demand", "Heizung_RelaisAnforderung1",
+                "ARelais1_Nr", "function_assigned_output",
+            ),
+            (
+                "solar_optional", "Parallelrelais", "Solar_Wf1",
+                "Relais1_Nr", "function_assigned_output",
+            ),
+            (
+                "heat_meter", "Meter", "Wmz1",
+                "Bezugsrelais1_Nr", "function_reference_relay",
+            ),
+        ):
+            fn = {"type": kind, "family": family, "status": "configured"}
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{suffix}")["function_role"], role
+            )
+
     def test_encoded_output_reference_has_one_relation_and_preserves_conflicts(self):
         project = configuration.project_assignments
         name = "Anlage_Wf9_Bezugsrelais1_Nr"

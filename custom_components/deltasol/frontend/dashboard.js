@@ -1078,7 +1078,7 @@ class ResolDashboard extends HTMLElement {
     this.projectionRevision=(this.projectionRevision||0)+1;
     this.projectionUnavailable=Boolean(this.loaded);
     this.loaded=false;this.loading=false;this.listRequest=null;this.failedSubscription=null;
-    this.engineeringRequest=null;this.backupRequest=null;
+    this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;
   }
   connectProjection(recover=false){
     if(!this._hass||this._hass.connected===false)return;
@@ -1127,10 +1127,10 @@ class ResolDashboard extends HTMLElement {
       this.failedSubscription=null;this.listRequest=null;this.loading=false;
       this.projectionRevision=(this.projectionRevision||0)+1;
       this.installations=[];this.context="";this.object="";this.report=null;this.editor=null;
-      this.engineeringRequest=null;this.backupRequest=null;this.loaded=false;this.projectionUnavailable=false;
+      this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;this.loaded=false;this.projectionUnavailable=false;
     }
     if(hass.connected===false){
-      this.engineeringRequest=null;this.backupRequest=null;
+      this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;
       if(!this.projectionUnavailable){this.projectionUnavailable=true;this.render();}
       return;
     }
@@ -1140,7 +1140,7 @@ class ResolDashboard extends HTMLElement {
       this.listRequest=null;this.loading=false;this.failedSubscription=null;
       this.projectionSubscription?.unsubscribe?.();this.projectionSubscription=null;
       this.projectionUnavailable=Boolean(this.loaded);this.loaded=false;
-      this.engineeringRequest=null;this.backupRequest=null;
+      this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;
     }
     this.connectProjection(reconnect);
     this.loadNativeLabels();
@@ -1227,7 +1227,7 @@ class ResolDashboard extends HTMLElement {
     }catch(error){
       if(active()){
         if(["not_allowed","unauthorized","forbidden"].includes(error?.code))this.applyProjection([]);
-        this.projectionUnavailable=true;this.editor=null;this.engineeringRequest=null;this.backupRequest=null;this.render();
+        this.projectionUnavailable=true;this.editor=null;this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;this.render();
       }
     }finally{if(this.listRequest===request){this.loading=false;this.listRequest=null;}}
   }
@@ -1240,7 +1240,7 @@ class ResolDashboard extends HTMLElement {
     const current=this.current(),action=this.actions?.get(this.context);
     if(oldContext!==this.context||action&&!this.row(action.id))this.notice="";
     const scopeChanged=oldContext!==this.context||before?.engineering!==current?.engineering||before?.settings!==current?.settings||scope(before)!==scope(current);
-    if(oldContext!==this.context||!current?.engineering){this.report=null;this.engineeringRequest=null;this.backupRequest=null;this.query="";this.filter="all";this.page=0;if(!current?.engineering)this.protocolTests?.delete(this.context);}
+    if(oldContext!==this.context||!current?.engineering){this.report=null;this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;this.query="";this.filter="all";this.page=0;if(!current?.engineering)this.protocolTests?.delete(this.context);}
     if(!this.tabs().includes(this.tab))this.tab="overview";
     if(this.object&&!this.objectsForTab().some(asset=>asset.id===this.object))this.object="";
     if(this.editor&&(oldContext!==this.context||!this.row(this.editor.id)?.control))this.editor=null;
@@ -1269,7 +1269,7 @@ class ResolDashboard extends HTMLElement {
     if(!this.tabs().includes(tab))return;
     if(this.tab!==tab)this.object="";
     this.tab=tab;
-    if(tab!=="engineering"){this.engineeringRequest=null;this.backupRequest=null;}
+    if(tab!=="engineering"){this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;}
     this.editor=null;this.renameObject="";this.notice="";this.page=0;
     this.render();
     if(tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);
@@ -1282,7 +1282,7 @@ class ResolDashboard extends HTMLElement {
     const asset=this.current()?.objects.find(item=>item.id===id);
     if(!asset||asset.native_function?.status==="unused")return;
     this.tab="devices";this.object=id;this.editor=null;this.renameObject="";
-    this.engineeringRequest=null;this.backupRequest=null;this.objectQuery="";this.objectCategory="all";
+    this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;this.objectQuery="";this.objectCategory="all";
     if(asset.network_status==="inactive")this.showInactive=true;
     if(asset.network_status==="unresolved")this.showUnresolved=true;
     this.render();
@@ -1831,25 +1831,26 @@ class ResolDashboard extends HTMLElement {
     if(!this.current()?.engineering)return "";
     const state=this.registryCleanup?.context===this.context?this.registryCleanup:null;
     const rows=state?.rows||[];
-    const busy=Boolean(state?.busy);
+    const busy=Boolean(state?.busy||this.projectionUnavailable||this._hass?.connected===false);
     const selected=action=>rows.some(row=>(row.action===action||action==="disable"&&row.can_disable)&&state?.selected?.has(row.entity_id));
     return '<section class="card"><details data-disclosure="registry-cleanup"><summary>'+escape(this.t("registry_cleanup"))+'</summary><p class="muted">'+escape(this.t("cleanup_notice"))+'</p><div class="toolbar"><button data-registry-cleanup="preview" '+(busy?"disabled":"")+'>'+escape(this.t("cleanup_review"))+'</button></div>'+(state?.error?'<p role="alert">'+escape(this.t("error"))+'</p>':"")+(state?.rows?'<div style="overflow:auto"><table><tbody>'+rows.map(row=>'<tr><td>'+(row.action?'<input type="checkbox" data-cleanup-entity="'+escape(row.entity_id)+'" aria-label="'+escape(row.entity_id)+'" '+(state.selected.has(row.entity_id)?"checked":"")+' '+(busy?"disabled":"")+'>':"")+'</td><td>'+escape(row.name)+'<div class="muted">'+escape(row.entity_id)+'</div></td><td>'+escape(this.t("cleanup_"+row.reason))+((row.references||[]).length?'<div class="muted">'+escape(this.t("cleanup_references"))+': '+escape(row.references.join(", "))+'</div>':"")+'</td></tr>').join("")+'</tbody></table></div>'+(rows.length?'':'<p>'+escape(this.t("none"))+'</p>')+'<div class="toolbar"><button data-registry-cleanup="hide" '+(busy||!selected("hide")?"disabled":"")+'>'+escape(this.t("cleanup_hide"))+'</button><button data-registry-cleanup="restore" '+(busy||!selected("restore")?"disabled":"")+'>'+escape(this.t("cleanup_restore"))+'</button><button data-registry-cleanup="disable" '+(busy||!selected("disable")?"disabled":"")+'>'+escape(this.t("cleanup_disable"))+'</button><button data-registry-cleanup="enable" '+(busy||!selected("enable")?"disabled":"")+'>'+escape(this.t("cleanup_enable"))+'</button></div>':"")+'</details></section>';
   }
   async reviewRegistryCleanup(action){
-    if(!this.current()?.engineering||this.projectionUnavailable||this._hass?.connected===false)return;
+    if(this.tab!=="engineering"||!this.current()?.engineering||this.projectionUnavailable||this._hass?.connected===false)return;
     const prior=this.registryCleanup?.context===this.context?this.registryCleanup:null;
     if(prior?.busy)return;
     const selection=Object.fromEntries((prior?.rows||[]).filter(row=>(row.action===action||action==="disable"&&row.can_disable)&&prior.selected.has(row.entity_id)).map(row=>[row.entity_id,row.unique_id]));
     if(action!=="preview"&&!Object.keys(selection).length)return;
-    const state={context:this.context,busy:true,rows:prior?.rows,selected:prior?.selected||new Set()};
+    const state={context:this.context,connection:this._hass.connection,user:this._hass.user?.id,busy:true,rows:prior?.rows,selected:prior?.selected||new Set()};
     this.registryCleanup=state;this.render();
+    const active=()=>this.registryCleanup===state&&this.context===state.context&&state.connection===this._hass?.connection&&state.user===this._hass?.user?.id&&this.tab==="engineering"&&this.current()?.engineering&&!this.projectionUnavailable&&this._hass?.connected!==false;
     try{
       const response=await this._hass.callWS({type:"deltasol/dashboard/registry_cleanup",entry_id:state.context,action,selection});
-      if(this.registryCleanup===state&&this.context===state.context&&this.current()?.engineering){
+      if(active()){
         state.rows=response.candidates;state.selected=new Set();
       }
-    }catch{if(this.registryCleanup===state){state.error=true;state.rows=null;state.selected=new Set();}}
-    finally{state.busy=false;if(this.registryCleanup===state&&this.context===state.context)this.render();}
+    }catch{if(active()){state.error=true;state.rows=null;state.selected=new Set();}}
+    finally{state.busy=false;if(active())this.render();}
   }
   engineeringPage(){
     const objects=this.objectsForTab("engineering").map(asset=>'<option value="'+escape(asset.id)+'" '+(this.object===asset.id?"selected":"")+'>'+escape(this.objectTitle(asset))+'</option>').join("");
@@ -2440,12 +2441,12 @@ class ResolDashboard extends HTMLElement {
   }
   change(event){
     const target=event.target;
-    if(target.dataset?.cleanupEntity!==undefined){const state=this.registryCleanup;if(state?.context===this.context&&!state.busy){if(target.checked)state.selected.add(target.dataset.cleanupEntity);else state.selected.delete(target.dataset.cleanupEntity);this.render();}return;}
+    if(target.dataset?.cleanupEntity!==undefined){const state=this.registryCleanup;if(state?.context===this.context&&!state.busy&&!this.projectionUnavailable&&this._hass?.connected!==false&&this.current()?.engineering){if(target.checked)state.selected.add(target.dataset.cleanupEntity);else state.selected.delete(target.dataset.cleanupEntity);this.render();}return;}
     if(target.id==="show-inactive"){this.showInactive=target.checked;this.render();return;}
     if(target.id==="show-unresolved"){this.showUnresolved=target.checked;this.render();return;}
     if(target.id==="protocol-mode"){this.protocolMode(target.value==="raw");return;}
     if(target.id?.startsWith("protocol-")){const state=this.protocolState();const fields={"protocol-relay":"entity","protocol-address":"address","protocol-timeout":"timeout","protocol-repeats":"repeats","protocol-reuse":"reuse","protocol-isolate":"isolate","protocol-passive":"passive","protocol-confirm":"confirmed"};const field=fields[target.id];if(field){state[field]=target.type==="checkbox"?target.checked:target.value;if(field!=="confirmed")state.confirmed=false;this.render();}return;}
-    if(target.id==="installation"){this.context=target.value;this.notice="";this.object="";this.networkSelection="";this.objectQuery="";this.objectCategory="all";this.renameObject="";this.editor=null;this.report=null;this.engineeringRequest=null;this.backupRequest=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);}
+    if(target.id==="installation"){this.context=target.value;this.notice="";this.object="";this.networkSelection="";this.objectQuery="";this.objectCategory="all";this.renameObject="";this.editor=null;this.report=null;this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);}
     if(target.id==="native-set"&&target.files?.[0])this.backup(target.files[0]);
     if(target.id==="object")this.selectObject(target.value);
     if(target.id==="technical-filter"){this.filter=target.value;this.page=0;this.renderInventory();}

@@ -49,6 +49,7 @@ from .configuration import (
     ConfigurationCapability,
     DeviceIdentity,
     FunctionSelection,
+    PeerComparison,
     Setting,
     SolarSelection,
     WeeklyOwner,
@@ -1417,18 +1418,24 @@ class RelayDiscovery:
                         else None
                     )
                     continue
-                definition = catalog.by_name.get(dep.name)
-                raw = (
-                    selector_observed_value(self.selector_hints, definition)
-                    if dep.name not in self.cached_selectors
-                    and definition is not None
-                    and definition.index == dep.index
-                    and dep.name in catalog.exact_index_names
-                    and dep.index not in catalog.sensitive_indices
-                    else None
+                expected = (
+                    dep.expected
+                    if isinstance(dep, PeerComparison)
+                    else {dep.name: dep.index}
                 )
+                values = {
+                    name: selector_observed_value(self.selector_hints, definition)
+                    for name, index in expected.items()
+                    if name not in self.cached_selectors
+                    and (definition := catalog.by_name.get(name)) is not None
+                    and definition.index == index
+                    and name in catalog.exact_index_names
+                    and index not in catalog.sensitive_indices
+                }
                 results.append(
-                    dep.matches({dep.name: raw}) if type(raw) is int else None
+                    dep.matches(values)
+                    if all(type(values.get(name)) is int for name in expected)
+                    else None
                 )
             if False in results:
                 return False
@@ -1889,7 +1896,12 @@ class RelayDiscovery:
             or definition.index in catalog.sensitive_indices
         ):
             return ()
-        reference = ActorReferences(name, definition.index, references)
+        physical = native_actor_physical_contracts(self.profile, name, definition.index)
+        if len(physical) > 1:
+            return ()
+        reference = ActorReferences(
+            name, definition.index, references, next(iter(physical), None)
+        )
         layout = {**reference.expected, **reference.actor_layout(number)}
         values = {}
         for key, index in layout.items():
@@ -1917,7 +1929,12 @@ class RelayDiscovery:
             if not evidence:
                 return ()
             values.update(evidence)
-        return outputs if reference.matches(values) else ()
+        if not reference.matches(values):
+            return ()
+        if reference.physical:
+            kind, field, _ = reference.physical
+            return ((kind, values[field]),)
+        return outputs
 
     @property
     def known_relays(self):
@@ -3232,6 +3249,8 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
                     "_SensorSchalter_Nr",
                     "_SensorSchalter1_Nr",
                     "_SensorBetriebsartenschalter1_Nr",
+                    "_ExtSchalter_Sensor1_Nr",
+                    "_Fernzugriff_SensorBAS_Nr",
                 )
             ):
                 measurement = None
@@ -3357,6 +3376,16 @@ def selector_observed_value(hints, definition):
     return None
 
 
+def native_actor_physical_contracts(profile, name, index):
+    """Reuse existing exact actor/physical ordinal dependencies for discovery."""
+    return {
+        reference.physical
+        for setting in profile.dependent_settings(profile.configuration_changeset, name)
+        for reference in setting.actor_references()
+        if reference.name == name and reference.index == index and reference.physical
+    }
+
+
 def reference_selector_layout(selectors, catalog, hints, *, profile=None):
     """Extend the existing bounded turn only for positively typed slots."""
     result = dict(selectors)
@@ -3448,13 +3477,18 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
                     for dep in conditions:
                         include_exact(
                             dep.expected
-                            if isinstance(dep, AnyDependencies)
+                            if isinstance(dep, (AnyDependencies, PeerComparison))
                             else {dep.name: dep.index}
                         )
             number = selector_observed_value(hints, definition)
             if kind == "actor_reference" and ActorReferences.actor_layout(number):
                 reference = ActorReferences(name, definition.index, ())
                 include_exact({**reference.expected, **reference.actor_layout(number)})
+                if profile:
+                    for _, field, index in sorted(
+                        native_actor_physical_contracts(profile, name, definition.index)
+                    ):
+                        include_exact({field: index})
             elif kind == "weekly_reference" and name in owners and number:
                 include_exact(owners[name].expected)
     return list(result.items())

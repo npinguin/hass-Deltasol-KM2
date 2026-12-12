@@ -1659,7 +1659,7 @@ test("free native slots stay out of both operational views even when inactive ob
 
 
 test("registry cleanup previews and applies only selected same-entry reviewed visibility",async()=>{
-  const p=model(true,true);p._hass.language="en";p.render=()=>{};
+  const p=model(true,true);p.tab="engineering";p._hass.language="en";p.render=()=>{};
   const calls=[];
   const rows=[{entity_id:"sensor.command",unique_id:"command",name:"Command",action:"hide",reason:"transport_only"},{entity_id:"sensor.protected",unique_id:"protected",name:"Protected",action:null,reason:"protected"}];
   p._hass.callWS=async request=>{calls.push(request);return {candidates:rows};};
@@ -1677,6 +1677,32 @@ test("registry cleanup previews and applies only selected same-entry reviewed vi
   assert.equal(p.registryCleanupView(),"");
 });
 
+
+test("registry cleanup discards reviewed selections and late responses after reconnect",async()=>{
+  const p=model(true,true);p.tab="engineering";p.render=()=>{};p.isConnected=true;
+  p._hass.connection={};
+  p.connectProjection=()=>{};p.loadNativeLabels=()=>{};p.loadBrand=()=>{};
+  let resolveOld;
+  p._hass.callWS=()=>new Promise(resolve=>{resolveOld=resolve;});
+  const old=p.reviewRegistryCleanup("preview");
+  p.hass={...p._hass,connected:false};
+  assert.equal(p.registryCleanup,null);
+  assert.ok(p.registryCleanupView().includes('data-registry-cleanup="preview" disabled'));
+  p.hass={...p._hass,connected:true,connection:{}};
+  p.applyProjection(p.installations);
+  const calls=[];
+  const row={entity_id:"sensor.current",unique_id:"current",name:"Current",action:"hide",reason:"transport_only"};
+  p._hass.callWS=async request=>{calls.push(request);return {candidates:[row]};};
+  await p.reviewRegistryCleanup("hide");assert.equal(calls.length,0);
+  await p.reviewRegistryCleanup("preview");
+  resolveOld({candidates:[{entity_id:"sensor.old"}]});await old;
+  assert.equal(p.registryCleanup.rows[0].entity_id,"sensor.current");
+  p.registryCleanup.selected.add(row.entity_id);
+  p.selectTab("overview");
+  assert.equal(p.registryCleanup,null);
+  p.selectTab("engineering");
+  await p.reviewRegistryCleanup("hide");assert.equal(calls.length,1);
+});
 
 test("native function groups co-locate each sensor role and its settings without duplicating controls",()=>{
   const p=model(true,true);p._hass.language="en";p.tab="devices";

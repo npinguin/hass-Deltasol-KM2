@@ -16427,6 +16427,148 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                                 {}
                             )
 
+    def test_native_shared_demand_actor_requires_matching_physical_ordinal(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        root = "Heizung_RelaisAnforderung1"
+        name = root + "_ARelais1_Nr"
+        physical = root + "_Relais1_Nr"
+        words = {
+            name: (10737, 1),
+            root + "_ARelais1_Funktion": (10738, 2),
+            physical: (10735, 1),
+            root + "_ORelais1": (10734, 1),
+            "Aktor1_Funktion": (2660, 2),
+            "Aktor1_RelaisNr": (2661, 1),
+            "Aktor1_AusgangNr": (2662, 0),
+        }
+        vendor = catalogue.Catalog(
+            source.digest,
+            tuple(
+                catalogue.Definition(
+                    field,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for field, (index, _) in words.items()
+            ),
+            source,
+        )
+        hints = {
+            field: parameters.ParameterObservation(index, raw, "read")
+            for field, (index, raw) in words.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=parameters_configuration.DeviceIdentity(
+                0, 0x7112, "Controller", "gateway"
+            ),
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            output_roles={
+                "controller/R1": (
+                    parameters.ParameterObservation(1971, 2, "read"),
+                    None,
+                )
+            },
+        )
+        functions = {root: {"status": "configured", "type_value": 1}}
+        stored = {root: {("actor_reference", name, 1)}}
+        self.assertEqual(
+            snapshot.native_verified_references(vendor, functions, stored),
+            {root: {("relay_assignment", name, 1)}},
+        )
+        for invalid in (
+            replace(snapshot, cached_selectors=frozenset({physical})),
+            replace(
+                snapshot,
+                selector_hints={
+                    **hints,
+                    physical: parameters.ParameterObservation(10735, 2, "read"),
+                },
+            ),
+            replace(
+                snapshot,
+                selector_hints={
+                    key: row for key, row in hints.items() if key != physical
+                },
+            ),
+        ):
+            self.assertEqual(
+                invalid.native_verified_references(vendor, functions, stored), {}
+            )
+
+    def test_heating_mixer_roles_require_current_distinct_actor_pair(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        root = "Heizung_Heizkreis1"
+        words = {
+            root + "_System": (13697, 0),
+            root + "_Relais1_Nr": (13764, 1),
+            root + "_Relais2_Nr": (13772, 2),
+            root + "_Relais3_Nr": (13780, 3),
+        }
+        vendor = catalogue.Catalog(
+            source.digest,
+            tuple(
+                catalogue.Definition(
+                    field,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for field, (index, _) in words.items()
+            ),
+            source,
+        )
+        hints = {
+            field: parameters.ParameterObservation(index, raw, "read")
+            for field, (index, raw) in words.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=parameters_configuration.DeviceIdentity(
+                0, 0x7112, "Controller", "gateway"
+            ),
+            changeset=0x2734DABC,
+            selector_hints=hints,
+        )
+        function = {"status": "configured", "type_value": 1}
+        for field, index in (
+            (root + "_Relais2_Nr", 13772), (root + "_Relais3_Nr", 13780)
+        ):
+            self.assertIs(
+                snapshot.native_sensor_role_applicability(
+                    vendor, root, function, field
+                ),
+                True,
+            )
+            for changed in (0, 1):
+                invalid = replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        field: parameters.ParameterObservation(index, changed, "read"),
+                    },
+                )
+                self.assertIs(
+                    invalid.native_sensor_role_applicability(
+                        vendor, root, function, field
+                    ),
+                    False,
+                )
+            cached = replace(snapshot, cached_selectors=frozenset({field}))
+            self.assertIsNone(
+                cached.native_sensor_role_applicability(vendor, root, function, field)
+            )
+
     def test_optional_heating_actor_requires_current_enable_flag(self):
         from dataclasses import replace
 
