@@ -3315,19 +3315,13 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
 
 
 def pending_selector_batch(selectors, catalog, hints, cached, profile):
-    """Recover installed role evidence without slowing initial discovery.
-
-    Historical observations only order exact reads. Preserve the initial
-    discovery budget and guaranteed progress before cached revalidation.
-    """
-    # Finish genuinely unattempted coverage before spending its budget on
-    # historical refusals. The next cached turn retries every retained row,
-    # including refused/unresolved ones, without withholding positive roles.
+    """Recover installed role evidence within the existing selector budget."""
     missing = {name: index for name, index in selectors if name not in hints}
-    eligible = missing or {name: index for name, index in selectors if name in cached}
+    retained = {name: index for name, index in selectors if name in cached}
+    eligible = {**missing, **retained}
     limit = INITIAL_SELECTORS_PER_REFRESH if missing else SELECTORS_PER_REFRESH
     preferred = {}
-    if cached and isinstance(catalog, Catalog):
+    if retained and isinstance(catalog, Catalog):
         identities = []
         for fields in catalog.function_inventory_fields.values():
             selector = fields.get("type")
@@ -3349,7 +3343,23 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
             for name in (*identities, *(name for name, _ in references))
             if name in eligible
         )
-    preferred.update(eligible)
+    if missing:
+        # A partial checkpoint may have hundreds of unattempted selectors.
+        # Recover positively identified functions without starving first-pass
+        # discovery. Refused/unknown historical rows get the ordinary turn.
+        recover = [
+            (name, index)
+            for name, index in preferred.items()
+            if name in retained
+            and selector_observed_value(hints, catalog.by_name.get(name)) is not None
+        ]
+        warm_count = min(len(recover), max(limit // 2, limit - len(missing)))
+        first = {
+            name: index for name, index in preferred.items() if name in missing
+        }
+        first.update(missing)
+        return dict([*recover[:warm_count], *list(first.items())[: limit - warm_count]])
+    preferred.update(retained)
     return dict(list(preferred.items())[:limit])
 
 

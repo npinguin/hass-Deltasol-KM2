@@ -15084,7 +15084,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
         # A partial archive contains both historical and unattempted
-        # selectors. Do not spend the initial 16-read grant on cached roles.
+        # selectors. Recover installed roles within the same initial budget.
         extra = [(f"Pending{i}", 20000 + i) for i in range(20)]
         partial_hints = {
             name: value for name, value in hints.items() if name != root + "_Sensor1_Nr"
@@ -15094,10 +15094,14 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertEqual(
             list(batch.items()),
-            [layout[2], *extra[: parameters.INITIAL_SELECTORS_PER_REFRESH - 1]],
+            [
+                layout[1],
+                layout[2],
+                *extra[: parameters.INITIAL_SELECTORS_PER_REFRESH - 2],
+            ],
         )
         self.assertEqual(len(batch), parameters.INITIAL_SELECTORS_PER_REFRESH)
-        self.assertFalse(batch.keys() & partial_hints.keys())
+        self.assertEqual(batch.keys() & partial_hints.keys(), {root + "_Type"})
         refused = {
             **hints,
             definitions[0].name: parameters.ParameterObservation(
@@ -15116,7 +15120,17 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             parameters.pending_selector_batch(
                 [*layout, *extra], vendor, refused, cached, profile
             ),
-            dict(extra[: parameters.INITIAL_SELECTORS_PER_REFRESH]),
+            dict([*layout[1:], *extra[: parameters.INITIAL_SELECTORS_PER_REFRESH - 2]]),
+        )
+        # With a single missing selector, remaining space can restore the
+        # known positive installed roles, but not the historical free slot.
+        self.assertEqual(
+            list(
+                parameters.pending_selector_batch(
+                    [*layout, extra[0]], vendor, hints, cached, profile
+                ).items()
+            ),
+            [*layout[1:], extra[0]],
         )
         self.assertEqual(
             parameters.pending_selector_batch(

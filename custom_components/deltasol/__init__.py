@@ -5533,6 +5533,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and result.inventory_pending is None
                     and not grant_metrics["deferred"]
                     and result.selector_coverage["pending"] == 0
+                    and not result.cached_selectors
                     and inventory_revision == self._inventory_revision
                 ):
                     self._last_full_attempt = monotonic()
