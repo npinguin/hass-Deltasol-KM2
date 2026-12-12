@@ -14782,6 +14782,50 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             verified["Anlage_Wf6"],
         )
         self.assertNotIn("Anlage_Wf8", verified)
+        # The switch and the temperature reference share the generic
+        # SensorNr type; even a real temperature route on M1/S3 cannot
+        # establish the external switch state.
+        module = next(group for group in profile.groups if group.key == "M1")
+        module_key = controller.key_for_address(module.address)
+        mapped = replace(
+            current,
+            input_catalog_status="catalog_verified",
+            input_layout={
+                "Sensor_Modul1_S1_Wert_C": (
+                    "M1/S1",
+                    920,
+                    ("M1", "input/S1"),
+                    "TemperatureCelsiusSensor",
+                    None,
+                ),
+                "Sensor_Modul1_S3_Wert_C": (
+                    "M1/S3",
+                    954,
+                    ("M1", "input/S3"),
+                    "TemperatureCelsiusSensor",
+                    None,
+                ),
+            },
+        )
+        sources = parameters.native_reference_sources(
+            verified["Anlage_Wf6"],
+            mapped,
+            vendor,
+            {
+                f"{module_key}/input/S1/temperature": {
+                    ("module", "sensor.shared_temperature")
+                },
+                f"{module_key}/input/S3/temperature": {
+                    ("module", "sensor.unrelated_temperature")
+                },
+            },
+        )
+        switch = ("sensor_reference", "Anlage_Wf6_Aktiviert_SensorSchalter_Nr", 24)
+        self.assertEqual(sources[switch], {"source_slot": "M1/S3"})
+        for number in (1, 4):
+            source = sources[("sensor_reference", f"Anlage_Wf6_Sensor{number}_Nr", 22)]
+            self.assertEqual(source["source_entity"], "sensor.shared_temperature")
+            self.assertEqual(source["source_port"], "input/S1")
         # Losing module evidence withdraws only the module assignments.
         missing = replace(current, module_flags={})
         renewed = missing.native_verified_references(vendor, live, observations)

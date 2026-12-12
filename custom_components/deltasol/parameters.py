@@ -3186,6 +3186,17 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
                 "SensorDruckNr": "pressure",
                 "SensorEinstrahlungNr": "irradiance",
             }.get(chain[-1] if chain else None)
+            # SensorNr also carries switch references in native function
+            # menus. A temperature packet on the same input is not proof of
+            # switch state. Keep the native slot without inventing a source.
+            if name.endswith(
+                (
+                    "_SensorSchalter_Nr",
+                    "_SensorSchalter1_Nr",
+                    "_SensorBetriebsartenschalter1_Nr",
+                )
+            ):
+                measurement = None
             if measurement == "irradiance":
                 slot = slot.replace("controller/", "controller/irradiance/")
             record["source_slot"] = slot
