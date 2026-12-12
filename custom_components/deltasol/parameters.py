@@ -1782,14 +1782,14 @@ class RelayDiscovery:
         # duplicates and self references, but prove physical role evidence
         # only for this target. The full actor contract still owns writes.
         targets = set()
-        for field, index in reference.references:
-            row = catalog.by_name.get(field)
+        for reference_name, index in reference.references:
+            row = catalog.by_name.get(reference_name)
             if (
                 row is None
                 or row.index != index
-                or field not in catalog.exact_index_names
+                or reference_name not in catalog.exact_index_names
                 or index in catalog.sensitive_indices
-                or field in self.cached_selectors
+                or reference_name in self.cached_selectors
             ):
                 return False
             raw = selector_observed_value(self.selector_hints, row)
