@@ -4014,6 +4014,7 @@ def _read_actor_dependencies(
     inventory,
     *,
     schema,
+    catalog=None,
 ):
     """Resolve only referenced registry records and physical output evidence."""
     dependencies = {
@@ -4028,11 +4029,19 @@ def _read_actor_dependencies(
     def read(expected):
         if not expected:
             return {}
-        return session.read_parameter_observations(
-            profile.address,
-            expected,
+        # Read-only discovery can reuse the exact stored index proof, but
+        # volatile registration names and independent actions still resolve.
+        return _read_operational_observations(
+            session,
+            profile,
             changeset,
-            expected=expected,
+            expected,
+            catalog,
+            exclude={
+                name
+                for flags in profile.module_registry.values()
+                for name, _ in flags
+            },
             schema=schema,
         )
 
@@ -4310,6 +4319,7 @@ def _read_settings(
         controller,
         inventory,
         schema=followup_schema,
+        catalog=catalog if reasons is not None and requested is None else None,
     )
     # Resolve the native pool only after observing the owner's exact reference.
     # A read-only refresh needs allocation/initialization; actual enable or

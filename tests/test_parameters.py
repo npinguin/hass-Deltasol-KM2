@@ -3112,7 +3112,7 @@ class ParameterTests(unittest.TestCase):
         session.resolve = Mock(side_effect=resolve)
         session.read = Mock(side_effect=read)
 
-        def observe(reasons=None):
+        def observe(reasons=None, catalog=None):
             return parameters._read_settings(
                 session,
                 profile,
@@ -3121,6 +3121,7 @@ class ParameterTests(unittest.TestCase):
                 controller,
                 inventory,
                 reasons=reasons,
+                catalog=catalog,
             )
 
         with session.read_only_lookup_cache():
@@ -3149,6 +3150,55 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(
             [call.args[1] for call in session.read.call_args_list].count(0),
             read_only_changeset_reads,
+        )
+        # Compare the same native wire workload with a verified catalogue.
+        # Only stored registry and output words are eligible for direct
+        # reads; the reciprocal values are still read and compared.
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, cap.changeset)
+        actor_words = {
+            name: index
+            for name, (index, _) in self.values.items()
+            if name.startswith("Aktor71_") or name.endswith("_AktorFunktion")
+        }
+        vendor = catalogue.Catalog(
+            source.digest,
+            tuple(
+                catalogue.Definition(
+                    name,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for name, index in actor_words.items()
+            ),
+            source,
+        )
+        session.resolve.reset_mock()
+        session.read.reset_mock()
+        with session.read_only_lookup_cache():
+            self.assertEqual(observe({})[cap.unique_id], cap)
+        old_lookups = len(session.resolve.call_args_list)
+        old_reads = len(session.read.call_args_list)
+        session.resolve.reset_mock()
+        session.read.reset_mock()
+        with session.read_only_lookup_cache():
+            self.assertEqual(observe({}, vendor)[cap.unique_id], cap)
+        self.assertLess(len(session.resolve.call_args_list), old_lookups)
+        self.assertEqual(len(session.read.call_args_list), old_reads)
+        self.assertFalse(
+            actor_words.keys()
+            & {call.args[1] for call in session.resolve.call_args_list}
+        )
+        # Independent command validation retains dynamic resolution even
+        # when a catalogue is available.
+        session.resolve.reset_mock()
+        session.read.reset_mock()
+        self.assertEqual(observe(catalog=vendor)[cap.unique_id], cap)
+        self.assertIn(
+            "Aktor71_RelaisNr",
+            {call.args[1] for call in session.resolve.call_args_list},
         )
         # Neither an incorrect initial Schema nor a layout change during
         # a later phase can produce a positively observed capability.
