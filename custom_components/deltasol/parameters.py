@@ -2242,9 +2242,22 @@ class RelayDiscovery:
             for name, row in restored.input_roles.items()
             if compatible_inputs and name not in self.input_roles
         }
-        if not relays and not settings and not selectors and not outputs and not inputs:
-            return self
         use_restored_layout = compatible_inputs and not self.input_layout
+        # A late catalogue can recover interrupted structural progress even
+        # when there are no new property rows. Never replace a live rotation.
+        resume_rotation = (
+            self.input_catalog_digest is None
+            and restored.input_catalog_digest is not None
+            and self.inventory_cursor is None
+            and self.inventory_pending is None
+            and self.inventory_reconciled_at is None
+            and (
+                restored.inventory_cursor is not None
+                or restored.inventory_pending is not None
+            )
+        )
+        if not any((relays, settings, selectors, outputs, inputs, resume_rotation)):
+            return self
         return replace(
             self,
             output_roles={**self.output_roles, **outputs},
@@ -2271,6 +2284,12 @@ class RelayDiscovery:
             cached_hardware=self.cached_hardware.union(
                 [("output", name) for name in outputs],
                 [("input", name) for name in inputs],
+            ),
+            inventory_cursor=(
+                restored.inventory_cursor if resume_rotation else self.inventory_cursor
+            ),
+            inventory_pending=(
+                restored.inventory_pending if resume_rotation else self.inventory_pending
             ),
             selector_hints={**self.selector_hints, **selectors},
             cached_selectors=self.cached_selectors.union(selectors),

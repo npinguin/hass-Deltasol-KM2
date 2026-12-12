@@ -902,7 +902,8 @@ def bx_plus_reference_conditions(slot, type_value, name):
         if suffix == "Sensor1_Nr":
             return ()
         if suffix == "Sensor2_Nr":
-            # Outdoor sensor is used by weather-led heating OR cooling.
+            # Independent weather-led regulation, summer cutoff and
+            # cooling curve/trigger can each require the same outdoor input.
             return (
                 AnyDependencies(
                     (
@@ -913,9 +914,19 @@ def bx_plus_reference_conditions(slot, type_value, name):
                             ),
                         ),
                         (
+                            heating_mode,
+                            Dependency(slot + "_OHeizgrenze", 13739 + offset, (1,)),
+                        ),
+                        (
                             cooling_mode,
                             Dependency(
                                 slot + "_Kuehlung_Modus", 14066 + offset, (0, 2)
+                            ),
+                        ),
+                        (
+                            cooling_mode,
+                            Dependency(
+                                slot + "_Kuehlung_Kuehlsystem", 14075 + offset, (1,)
                             ),
                         ),
                     )
@@ -928,11 +939,15 @@ def bx_plus_reference_conditions(slot, type_value, name):
             )
         if suffix == "Kuehlung_Relais1_Nr":
             return (cooling_mode,)
-        if suffix == "Sensor5_Nr":
+        if suffix in ("Sensor4_Nr", "Sensor5_Nr"):
             return (
                 heating_mode,
                 Dependency(slot + "_ONachheizung", 13705 + offset, (1,)),
-                Dependency(slot + "_Nachheizung_Modus", 13706 + offset, (1,)),
+                Dependency(
+                    slot + "_Nachheizung_Modus",
+                    13706 + offset,
+                    (0, 1) if suffix == "Sensor4_Nr" else (1,),
+                ),
             )
         if suffix == "Relais6_Nr":
             return (
@@ -940,7 +955,10 @@ def bx_plus_reference_conditions(slot, type_value, name):
                 Dependency(slot + "_ONachheizung", 13705 + offset, (1,)),
             )
         if suffix == "Energiesparbetrieb_Sensor1_Nr":
-            return (Dependency(slot + "_OEnergiesparbetrieb", 14158 + offset, (1,)),)
+            return (
+                heating_mode,
+                Dependency(slot + "_OEnergiesparbetrieb", 14158 + offset, (1,)),
+            )
         room = re.fullmatch(
             r"Raumthermostat([1-5])_(Sensor1_Nr|SensorSchalter1_Nr)", suffix
         )
@@ -966,6 +984,13 @@ def bx_plus_reference_conditions(slot, type_value, name):
                     (Dependency(slot + "_Nachlauf_Modus", 11183 + offset, (1,)),),
                 )
             ),
+        )
+    demand = re.fullmatch(r"Heizung_RelaisAnforderung([12])", slot)
+    if demand and type_value == 1 and suffix == "Ausgang_Vorlauf_Sensor1_Nr":
+        offset = (int(demand[1]) - 1) * 221
+        return (
+            Dependency(slot + "_OAusgang1", 10744 + offset, (1,)),
+            Dependency(slot + "_Ausgang_OVorlauf", 10773 + offset, (1,)),
         )
     heating = re.fullmatch(r"Heizung_Wf([1-9]|1[0-6])", slot)
     if heating:
@@ -1164,6 +1189,41 @@ def bx_plus_function_presentation(slot, function, name):
                     property_name == "OMischer" or property_name.startswith("Mischer_")
                 ):
                     group = "function_mixer"
+    elif function.get("family") == "heating_circuit":
+        if suffix == "Sensor1_Nr":
+            group, role = "function_target", "function_sensor_1"
+        elif suffix == "Sensor2_Nr":
+            group, role = "function_conditions", "function_sensor_2"
+        elif suffix in (
+            "Heizkurve",
+            "Heizsystem",
+            "OHeizgrenze",
+            "Heizgrenze",
+            "TSommerTag",
+            "TSommerNacht",
+        ):
+            group = "function_conditions"
+        elif suffix in ("TVorlaufMin", "TVorlaufMax", "TVorlaufVorgabe"):
+            group = "function_target"
+        elif suffix.startswith("Kuehlung_"):
+            if suffix == "Kuehlung_ExtSchalter_Sensor1_Nr":
+                group, role = "function_conditions", "function_external_switch"
+            elif not suffix.endswith("_Nr"):
+                group = "function_conditions"
+        elif suffix in ("Sensor4_Nr", "Sensor5_Nr"):
+            group = "function_differential"
+            role = "function_sensor_1" if suffix == "Sensor4_Nr" else "function_sensor_2"
+        elif suffix.startswith("Nachheizung_") and not suffix.endswith("_Nr"):
+            group = "function_differential"
+        elif suffix == "Energiesparbetrieb_Sensor1_Nr":
+            group, role = "function_timing", "function_target_sensor"
+        elif suffix == "OEnergiesparbetrieb" or suffix.startswith("Energiesparbetrieb_"):
+            group = "function_timing"
+    elif function.get("family") == "heating_shared":
+        if suffix in ("AnlaufNachlauf_Sensor1_Nr", "Ausgang_Vorlauf_Sensor1_Nr"):
+            group, role = "function_target", "function_sensor_1"
+        elif suffix.startswith(("Anlauf_", "Nachlauf_", "Ausgang_Vorlauf_")):
+            group = "function_target"
     elif function.get("family") == "heating_optional":
         prefix = kind + "_" if kind else ""
         property_name = suffix.removeprefix(prefix) if prefix else suffix

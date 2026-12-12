@@ -1644,6 +1644,33 @@ class ParameterTests(unittest.TestCase):
         self.assertNotIn(("output", slot), rejected.cached_hardware)
         self.session.write_verified.assert_not_called()
 
+    def test_late_catalogue_retains_unfinished_rotation_without_live_authority(self):
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        prior = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+        )
+        pending = (frozenset({"DisplayLanguage"}), "TemperatureHysteresisSelector")
+        restored = replace(
+            prior,
+            input_catalog_digest="verified-layout",
+            inventory_cursor="DisplayLanguage",
+            inventory_pending=pending,
+        )
+        merged = prior.merge_restored_inventory(restored)
+        self.assertEqual(merged.inventory_cursor, "DisplayLanguage")
+        self.assertEqual(merged.inventory_pending, pending)
+        self.assertFalse(merged.configuration)
+        self.assertFalse(merged.capabilities)
+        current = replace(prior, inventory_cursor="newer")
+        self.assertIs(current.merge_restored_inventory(restored), current)
+        foreign = replace(prior, changeset=prior.changeset + 1)
+        self.assertIs(foreign.merge_restored_inventory(restored), foreign)
+
     def test_hardware_only_turn_preserves_configuration_rotation(self):
         self.session.read.return_value = 0x2734DABC
         first = self.api.discover(telemetry())
@@ -14307,11 +14334,15 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         system = root + "_System"
         heating = root + "_Heizsystem"
         cooling = root + "_Kuehlung_Modus"
+        summer = root + "_OHeizgrenze"
+        curve = root + "_Kuehlung_Kuehlsystem"
         indices = {
             name: 13800 + offset,
             system: 13697 + offset,
             heating: 13978 + offset,
             cooling: 14066 + offset,
+            summer: 13739 + offset,
+            curve: 14075 + offset,
         }
         definitions = tuple(
             catalog.Definition(
@@ -14333,17 +14364,22 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             controller=config.DeviceIdentity(0, 0x7112, "Controller", "gateway"),
             changeset=0x2734DABC,
         )
-        for mode, heat, cool, expected in (
-            (0, 1, None, True),
-            (0, 2, 0, False),
-            (1, None, 2, True),
-            (1, 1, 1, False),
-            (2, 2, None, None),
-            (2, 1, None, True),
-            (2, 2, 1, False),
-            (None, 1, 2, None),
+        for mode, heat, cool, cutoff, linear, expected in (
+            (0, 1, None, 0, 0, True),
+            (0, 2, 0, 0, 0, False),
+            (0, 2, None, 1, None, True),
+            (0, 2, None, None, None, None),
+            (1, None, 2, 0, 0, True),
+            (1, 1, 1, 0, 0, False),
+            (1, None, 1, None, 1, True),
+            (2, 2, None, 0, 0, None),
+            (2, 1, None, 0, 0, True),
+            (2, 2, 1, 0, 0, False),
+            (None, 1, 2, 0, 0, None),
         ):
-            with self.subTest(mode=mode, heat=heat, cool=cool):
+            with self.subTest(
+                mode=mode, heat=heat, cool=cool, cutoff=cutoff, linear=linear
+            ):
                 hints = {
                     field: parameters.ParameterObservation(
                         indices[field], value, "read"
@@ -14353,6 +14389,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         (system, mode),
                         (heating, heat),
                         (cooling, cool),
+                        (summer, cutoff),
+                        (curve, linear),
                     )
                     if value is not None
                 }

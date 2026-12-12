@@ -490,6 +490,28 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(relations[0]["function_group"], "function_thermostat_1")
         self.assertNotIn("parameter", relations[0])
 
+    def test_native_heating_circuit_reuses_existing_function_blocks(self):
+        group = bx_plus.bx_plus_function_presentation
+        slot = "Heizung_Heizkreis7"
+        fn = {
+            "type": "Heizkreis",
+            "family": "heating_circuit",
+            "status": "configured",
+        }
+        for suffix, expected in (
+            ("Sensor1_Nr", "function_target"),
+            ("TVorlaufVorgabe", "function_target"),
+            ("Sensor2_Nr", "function_conditions"),
+            ("Heizkurve", "function_conditions"),
+            ("Kuehlung_ExtSchalter_Sensor1_Nr", "function_conditions"),
+            ("Sensor4_Nr", "function_differential"),
+            ("Nachheizung_dTEin", "function_differential"),
+            ("Energiesparbetrieb_Sensor1_Nr", "function_timing"),
+        ):
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+            )
+
     def test_native_solar_and_meter_roles_share_existing_function_blocks(self):
         group = bx_plus.bx_plus_function_presentation
         for kind, suffix, expected in (
