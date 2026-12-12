@@ -14645,6 +14645,26 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         cases = (
             (
+                "Solar_Sp4",
+                None,
+                None,
+                "Aktiviert_SensorSchalter_Nr",
+                3606 + 3 * 36,
+                (("Aktiviert_Modus", 3604 + 3 * 36, 2),),
+            ),
+            (
+                "Heizung_Heizkreis7",
+                None,
+                1,
+                "Nachheizung_Aktiviert_SensorSchalter_Nr",
+                13710 + 6 * 495,
+                (
+                    ("System", 13697 + 6 * 495, 0),
+                    ("ONachheizung", 13705 + 6 * 495, 1),
+                    ("Nachheizung_Aktiviert_Modus", 13708 + 6 * 495, 2),
+                ),
+            ),
+            (
                 "Heizung_Heizkreis7",
                 None,
                 1,
@@ -14751,6 +14771,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 sensor_role = suffix in (
                     "SensorBetriebsartenschalter1_Nr",
                     "SensorSchalter1_Nr",
+                    "Aktiviert_SensorSchalter_Nr",
+                    "Nachheizung_Aktiviert_SensorSchalter_Nr",
                 )
                 stored = {slot: {("sensor_reference", name, 1)}}
                 if sensor_role:

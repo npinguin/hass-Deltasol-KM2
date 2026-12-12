@@ -860,10 +860,13 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
             return (Dependency(slot + "_Aktiviert_Modus", 3604 + offset, (2,)),)
         return None
     generic_solar = re.fullmatch(r"Solar_Wf([1-9]|1[0-6])", slot)
-    if generic_solar and type_value in (6, 7):
-        if suffix == "Aktiviert_SensorSchalter_Nr":
-            offset = (int(generic_solar[1]) - 1) * 120
-            return (Dependency(slot + "_Aktiviert_Modus", 4415 + offset, (2,)),)
+    if (
+        generic_solar
+        and type_value in (6, 7)
+        and suffix == "Aktiviert_SensorSchalter_Nr"
+    ):
+        offset = (int(generic_solar[1]) - 1) * 120
+        return (Dependency(slot + "_Aktiviert_Modus", 4415 + offset, (2,)),)
     # Dedicated solar instances are selected by their exact native alias,
     # never by the generic registry slot number.
     dedicated = re.fullmatch(r"Solar_Wf([1-9][0-9]*)_([A-Za-z]+)", slot)
