@@ -4136,6 +4136,7 @@ class DiscoveryTests(unittest.TestCase):
                 for native_type, kind in (
                     ("AktorNr", "actor_reference"),
                     ("RelaisOderAusgangAlleNr", "output_reference"),
+                    ("RelaisAllNr", "output_reference"),
                     ("WochenschaltuhrNr", "weekly_reference"),
                 )
                 if native_type in seen
