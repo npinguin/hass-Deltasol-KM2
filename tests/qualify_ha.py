@@ -8552,7 +8552,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             await hass.auth.async_remove_user(user)
                             await hass.async_block_till_done()
                         print(
-                            "NATIVE_CONTRACT warm function role browser PASS", flush=True
+                            "NATIVE_CONTRACT warm function role browser PASS",
+                            flush=True,
                         )
                     await entry.runtime_data.coordinator.async_refresh()
                     await hass.async_block_till_done()
