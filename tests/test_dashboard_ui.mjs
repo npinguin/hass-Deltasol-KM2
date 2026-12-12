@@ -756,6 +756,29 @@ test("older Engineering failure cannot mark a newer report as failed",async()=>{
   assert.ok(!p.engineeringRequest.failed);
 });
 
+test("Engineering report requests cannot survive loss of projection or reconnect",async()=>{
+  const p=model(true,true);p.tab="engineering";p.render=()=>{};p.isConnected=true;
+  const connection={};
+  p._hass.connection=connection;
+  p.connectProjection=()=>{};p.loadNativeLabels=()=>{};p.loadBrand=()=>{};
+  let resolveOld;
+  p._hass.callWS=()=>new Promise(resolve=>{resolveOld=resolve;});
+  const old=p.engineering();
+  p.hass={...p._hass,connected:false};
+  assert.equal(p.engineeringRequest,null);
+  assert.ok(p.engineeringView().includes("data-report-refresh disabled"));
+  p.hass={...p._hass,connected:true,connection:{}};
+  p.applyProjection(p.installations);
+  assert.equal(p.report,undefined);
+  assert.equal(p.engineeringRequest,null);
+  p._hass.callWS=async()=>({current:true});
+  await p.engineering();
+  resolveOld({old:true});await old;
+  assert.equal(p.report.current,true);
+  assert.equal(p.report.old,undefined);
+  assert.equal(p.engineeringRequest.complete,true);
+});
+
 test("native projection updates invalidate reviewed values and permission changes even while editing",()=>{
   const p=model(true,true),row=p.row("text.week");
   p.render=()=>{};p.object="device";row.reference_token="original";
@@ -1140,9 +1163,26 @@ test("administrator configuration snapshot and native SET comparison use the rea
     await panel.backup(new Blob([Uint8Array.of(0,1,255)]));
     assert.equal(calls[1].native_set,"AAH/");
     assert.equal(downloads[1],"resol-set-comparison.json");
+    let resolveOld;
+    panel._hass.callWS=()=>new Promise(resolve=>{resolveOld=resolve;});
+    const oldBackup=panel.backup();
+    panel._hass.callWS=async()=>{throw Error("projection lost");};
+    await panel.load();
+    assert.equal(panel.backupRequest,null);
+    assert.ok(panel.configurationCapture().includes("data-backup-download disabled"));
+    panel.applyProjection(panel.installations);
+    resolveOld({observed_words:5,required_words:8214});
+    await oldBackup;
+    assert.equal(downloads.length,2);
+    panel._hass.callWS=async message=>{
+      calls.push(message);
+      return {observed_words:5,required_words:8214};
+    };
+    await panel.backup();
+    assert.equal(downloads.length,3);
     panel.installations[0].engineering=false;
     await panel.backup();
-    assert.equal(calls.length,2);
+    assert.equal(calls.length,3);
   }finally{Object.assign(scope,old);}
 });
 

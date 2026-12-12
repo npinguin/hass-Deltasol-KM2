@@ -1078,6 +1078,7 @@ class ResolDashboard extends HTMLElement {
     this.projectionRevision=(this.projectionRevision||0)+1;
     this.projectionUnavailable=Boolean(this.loaded);
     this.loaded=false;this.loading=false;this.listRequest=null;this.failedSubscription=null;
+    this.engineeringRequest=null;this.backupRequest=null;
   }
   connectProjection(recover=false){
     if(!this._hass||this._hass.connected===false)return;
@@ -1126,9 +1127,10 @@ class ResolDashboard extends HTMLElement {
       this.failedSubscription=null;this.listRequest=null;this.loading=false;
       this.projectionRevision=(this.projectionRevision||0)+1;
       this.installations=[];this.context="";this.object="";this.report=null;this.editor=null;
-      this.engineeringRequest=null;this.loaded=false;this.projectionUnavailable=false;
+      this.engineeringRequest=null;this.backupRequest=null;this.loaded=false;this.projectionUnavailable=false;
     }
     if(hass.connected===false){
+      this.engineeringRequest=null;this.backupRequest=null;
       if(!this.projectionUnavailable){this.projectionUnavailable=true;this.render();}
       return;
     }
@@ -1138,6 +1140,7 @@ class ResolDashboard extends HTMLElement {
       this.listRequest=null;this.loading=false;this.failedSubscription=null;
       this.projectionSubscription?.unsubscribe?.();this.projectionSubscription=null;
       this.projectionUnavailable=Boolean(this.loaded);this.loaded=false;
+      this.engineeringRequest=null;this.backupRequest=null;
     }
     this.connectProjection(reconnect);
     this.loadNativeLabels();
@@ -1224,7 +1227,7 @@ class ResolDashboard extends HTMLElement {
     }catch(error){
       if(active()){
         if(["not_allowed","unauthorized","forbidden"].includes(error?.code))this.applyProjection([]);
-        this.projectionUnavailable=true;this.editor=null;this.render();
+        this.projectionUnavailable=true;this.editor=null;this.engineeringRequest=null;this.backupRequest=null;this.render();
       }
     }finally{if(this.listRequest===request){this.loading=false;this.listRequest=null;}}
   }
@@ -1237,7 +1240,7 @@ class ResolDashboard extends HTMLElement {
     const current=this.current(),action=this.actions?.get(this.context);
     if(oldContext!==this.context||action&&!this.row(action.id))this.notice="";
     const scopeChanged=oldContext!==this.context||before?.engineering!==current?.engineering||before?.settings!==current?.settings||scope(before)!==scope(current);
-    if(oldContext!==this.context||!current?.engineering){this.report=null;this.engineeringRequest=null;this.query="";this.filter="all";this.page=0;if(!current?.engineering)this.protocolTests?.delete(this.context);}
+    if(oldContext!==this.context||!current?.engineering){this.report=null;this.engineeringRequest=null;this.backupRequest=null;this.query="";this.filter="all";this.page=0;if(!current?.engineering)this.protocolTests?.delete(this.context);}
     if(!this.tabs().includes(this.tab))this.tab="overview";
     if(this.object&&!this.objectsForTab().some(asset=>asset.id===this.object))this.object="";
     if(this.editor&&(oldContext!==this.context||!this.row(this.editor.id)?.control))this.editor=null;
@@ -1266,7 +1269,7 @@ class ResolDashboard extends HTMLElement {
     if(!this.tabs().includes(tab))return;
     if(this.tab!==tab)this.object="";
     this.tab=tab;
-    if(tab!=="engineering")this.engineeringRequest=null;
+    if(tab!=="engineering"){this.engineeringRequest=null;this.backupRequest=null;}
     this.editor=null;this.renameObject="";this.notice="";this.page=0;
     this.render();
     if(tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);
@@ -1279,7 +1282,7 @@ class ResolDashboard extends HTMLElement {
     const asset=this.current()?.objects.find(item=>item.id===id);
     if(!asset||asset.native_function?.status==="unused")return;
     this.tab="devices";this.object=id;this.editor=null;this.renameObject="";
-    this.engineeringRequest=null;this.objectQuery="";this.objectCategory="all";
+    this.engineeringRequest=null;this.backupRequest=null;this.objectQuery="";this.objectCategory="all";
     if(asset.network_status==="inactive")this.showInactive=true;
     if(asset.network_status==="unresolved")this.showUnresolved=true;
     this.render();
@@ -2239,11 +2242,11 @@ class ResolDashboard extends HTMLElement {
     this.restoreInteraction(this.shadowRoot,interaction);
   }
   async engineering(){
-    if(!this.current()?.engineering||this.projectionUnavailable)return;
-    const request={id:this.context};
+    if(!this.current()?.engineering||this.projectionUnavailable||this._hass.connected===false)return;
+    const request={id:this.context,connection:this._hass.connection,user:this._hass.user?.id};
     this.engineeringRequest=request;
     this.render();
-    const active=()=>this.engineeringRequest===request&&this.context===request.id&&this.tab==="engineering"&&this.current()?.engineering;
+    const active=()=>this.engineeringRequest===request&&this.context===request.id&&this.tab==="engineering"&&this.current()?.engineering&&!this.projectionUnavailable&&this._hass.connected!==false&&this._hass.connection===request.connection&&this._hass.user?.id===request.user;
     try{
       const payload=await this._hass.callWS({type:"deltasol/dashboard/engineering",entry_id:request.id});
       if(!active())return;
@@ -2255,10 +2258,10 @@ class ResolDashboard extends HTMLElement {
     if(active())this.render();
   }
   async backup(file){
-    if(!this.current()?.engineering||this.backupRequest||this.projectionUnavailable)return;
-    const request={id:this.context};
+    if(!this.current()?.engineering||this.backupRequest||this.projectionUnavailable||this._hass.connected===false)return;
+    const request={id:this.context,connection:this._hass.connection,user:this._hass.user?.id};
     this.backupRequest=request;
-    const active=()=>this.backupRequest===request&&this.context===request.id&&this.tab==="engineering"&&this.current()?.engineering;
+    const active=()=>this.backupRequest===request&&this.context===request.id&&this.tab==="engineering"&&this.current()?.engineering&&!this.projectionUnavailable&&this._hass.connected!==false&&this._hass.connection===request.connection&&this._hass.user?.id===request.user;
     this.notice=this.t("backup_running");this.render();
     try{
       const message={type:"deltasol/dashboard/backup",entry_id:request.id};
@@ -2318,7 +2321,7 @@ class ResolDashboard extends HTMLElement {
   }
   engineeringView(){
     if(!this.report){
-      if(this.engineeringRequest?.failed)return '<div class="toolbar"><p class="grow" role="alert">'+escape(this.t("error"))+'</p><button data-report-refresh>'+escape(this.t("refresh"))+'</button></div>';
+      if(this.engineeringRequest?.failed)return '<div class="toolbar"><p class="grow" role="alert">'+escape(this.t("error"))+'</p><button data-report-refresh '+(this.projectionUnavailable?"disabled":"")+'>'+escape(this.t("refresh"))+'</button></div>';
       if(this.engineeringRequest)return '<p>'+escape(this.t("report_loading"))+'</p>';
       return '<section class="card"><div class="toolbar"><h2 class="grow">'+this.pageHeading("parameter_catalogue","mdi:database-outline")+'</h2><button data-report-refresh '+(this.projectionUnavailable?"disabled":"")+'>'+escape(this.t("report_load"))+'</button></div></section>';
     }
@@ -2326,7 +2329,7 @@ class ResolDashboard extends HTMLElement {
     const object=this.current()?.objects.find(asset=>asset.id===this.object);
     const refreshing=this.engineeringRequest&&!this.engineeringRequest.complete&&!this.engineeringRequest.failed;
 
-    return '<section class="card"><div class="toolbar"><h2 class="grow">'+this.pageHeading("parameter_catalogue","mdi:database-outline")+'</h2><button data-report-refresh '+(refreshing?"disabled":"")+'>'+escape(this.t("refresh"))+'</button></div><p class="muted">'+escape([access.status,access.reference_profile,access.discovery_changeset].filter(Boolean).join(" · ")||this.t("not_confirmed"))+'</p>'+(this.engineeringRequest?.failed?'<p role="alert" class="warning">'+escape(this.t("error"))+'</p>':"")+(object?'<p>'+escape(this.objectTitle(object))+'</p>':"")+'<div class="toolbar"><input id="technical-search" aria-label="'+escape(this.t("search"))+'" placeholder="'+escape(this.t("search"))+'" value="'+escape(this.query)+'"><select id="technical-filter" aria-label="'+escape(this.t("filter"))+'">'+["all","live","readonly","changes","object"].map(key=>'<option value="'+key+'" '+(this.filter===key?"selected":"")+'>'+escape(this.t(key))+'</option>').join("")+'</select></div><div class="technical" id="inventory"></div></section>';
+    return '<section class="card"><div class="toolbar"><h2 class="grow">'+this.pageHeading("parameter_catalogue","mdi:database-outline")+'</h2><button data-report-refresh '+(refreshing||this.projectionUnavailable?"disabled":"")+'>'+escape(this.t("refresh"))+'</button></div><p class="muted">'+escape([access.status,access.reference_profile,access.discovery_changeset].filter(Boolean).join(" · ")||this.t("not_confirmed"))+'</p>'+(this.engineeringRequest?.failed?'<p role="alert" class="warning">'+escape(this.t("error"))+'</p>':"")+(object?'<p>'+escape(this.objectTitle(object))+'</p>':"")+'<div class="toolbar"><input id="technical-search" aria-label="'+escape(this.t("search"))+'" placeholder="'+escape(this.t("search"))+'" value="'+escape(this.query)+'"><select id="technical-filter" aria-label="'+escape(this.t("filter"))+'">'+["all","live","readonly","changes","object"].map(key=>'<option value="'+key+'" '+(this.filter===key?"selected":"")+'>'+escape(this.t(key))+'</option>').join("")+'</select></div><div class="technical" id="inventory"></div></section>';
 
   }
   configurationCapture(){
@@ -2341,7 +2344,7 @@ class ResolDashboard extends HTMLElement {
     const changes=Object.keys(comparison.changes||{}).length;
     const compare=this.report?'<div><h3>'+escape(this.t("comparison"))+'</h3><p>'+escape(this.t(comparison.status||"not_confirmed"))+' · '+changes+' '+escape(this.t("changes"))+'</p></div>':"";
     const fallback=!capture&&this.report?'<div><strong>'+escape(this.t("capture"))+'</strong><p>'+escape(this.t(discovery.status||"unknown"))+'</p><p>'+escape(discovery.finished_at||discovery.started_at||"")+'</p></div>':"";
-    const actions='<div class="toolbar"><button data-backup-download '+(this.backupRequest?"disabled":"")+'>'+escape(this.t("backup_download"))+'</button><button data-backup-compare '+(this.backupRequest?"disabled":"")+'>'+escape(this.t("backup_compare"))+'</button><input id="native-set" type="file" accept=".set" hidden></div><p class="muted">'+escape(this.t("backup_notice"))+'</p>';
+    const actions='<div class="toolbar"><button data-backup-download '+(this.backupRequest||this.projectionUnavailable?"disabled":"")+'>'+escape(this.t("backup_download"))+'</button><button data-backup-compare '+(this.backupRequest||this.projectionUnavailable?"disabled":"")+'>'+escape(this.t("backup_compare"))+'</button><input id="native-set" type="file" accept=".set" hidden></div><p class="muted">'+escape(this.t("backup_notice"))+'</p>';
     return '<section class="card"><h2>'+this.pageHeading("configuration_capture","mdi:archive-outline")+'</h2><div class="grid">'+captureProgress+fallback+compare+'</div>'+captureAction+actions+'</section>';
   }
   inventoryEntries(){
@@ -2442,7 +2445,7 @@ class ResolDashboard extends HTMLElement {
     if(target.id==="show-unresolved"){this.showUnresolved=target.checked;this.render();return;}
     if(target.id==="protocol-mode"){this.protocolMode(target.value==="raw");return;}
     if(target.id?.startsWith("protocol-")){const state=this.protocolState();const fields={"protocol-relay":"entity","protocol-address":"address","protocol-timeout":"timeout","protocol-repeats":"repeats","protocol-reuse":"reuse","protocol-isolate":"isolate","protocol-passive":"passive","protocol-confirm":"confirmed"};const field=fields[target.id];if(field){state[field]=target.type==="checkbox"?target.checked:target.value;if(field!=="confirmed")state.confirmed=false;this.render();}return;}
-    if(target.id==="installation"){this.context=target.value;this.notice="";this.object="";this.networkSelection="";this.objectQuery="";this.objectCategory="all";this.renameObject="";this.editor=null;this.report=null;this.engineeringRequest=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);}
+    if(target.id==="installation"){this.context=target.value;this.notice="";this.object="";this.networkSelection="";this.objectQuery="";this.objectCategory="all";this.renameObject="";this.editor=null;this.report=null;this.engineeringRequest=null;this.backupRequest=null;if(!this.tabs().includes(this.tab))this.tab="overview";this.render();if(this.tab==="diagnostics"&&this.current()?.engineering)this.protocolRefresh(true);}
     if(target.id==="native-set"&&target.files?.[0])this.backup(target.files[0]);
     if(target.id==="object")this.selectObject(target.value);
     if(target.id==="technical-filter"){this.filter=target.value;this.page=0;this.renderInventory();}
