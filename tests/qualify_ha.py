@@ -8358,7 +8358,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # application consume the same verified controller relationships.
             # The exact published predecessor has no live relationship view.
             if hasattr(relay.data, "native_function_relationships"):
-                from homeassistant.auth.const import GROUP_ID_ADMIN
+                from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_READ_ONLY
+                from homeassistant.auth.permissions.const import POLICY_READ
 
                 from custom_components.deltasol import dashboard
 
@@ -8459,6 +8460,67 @@ async def representative_refresh(hass, entry, registry, directory, button):
                         relation["source_object"]
                         == registry.async_get(sensor).device_id
                     )
+                    # The parallel function reads the actual existing R1
+                    # through the same canonical output relation.
+                    (parallel_asset,) = [
+                        obj
+                        for obj in view["objects"]
+                        if obj.get("native_slot") == "Anlage_Wf9"
+                    ]
+                    (parallel_relation,) = [
+                        row
+                        for row in parallel_asset["relations"]
+                        if row["parameter"] == "Anlage_Wf9_Bezugsrelais1_Nr"
+                    ]
+                    assert parallel_relation["resolution"] == "linked", (
+                        parallel_relation
+                    )
+                    assert parallel_relation["source_slot"] == "controller/R1"
+                    assert parallel_relation["source_output_number"] == 1
+                    assert (
+                        parallel_relation["source_object"]
+                        == registry.async_get(sensor).device_id
+                    )
+                    # Real HA read-only authorization must not expose raw
+                    # native evidence or turn a relation into a control.
+                    reader = await hass.auth.async_create_user(
+                        "Native relationship reader", group_ids=[GROUP_ID_READ_ONLY]
+                    )
+                    try:
+                        reader_view = next(
+                            item
+                            for item in dashboard.dashboard_objects(hass, reader)
+                            if item["id"] == entry.entry_id
+                        )
+                        assert not reader_view["engineering"]
+                        admin_objects = {obj["id"]: obj for obj in view["objects"]}
+                        reader_objects = {
+                            obj["id"]: obj for obj in reader_view["objects"]
+                        }
+                        for asset in reader_objects.values():
+                            assert all(
+                                not row.get("control") for row in asset["capabilities"]
+                            )
+                            for row in asset.get("relations", ()):
+                                assert "parameter" not in row
+                                assert "reference_quality" not in row
+                                if row.get("source_entity"):
+                                    assert reader.permissions.check_entity(
+                                        row["source_entity"], POLICY_READ
+                                    )
+                                if row["resolution"] == "linked":
+                                    assert row["source_object"] in reader_objects
+                                    assert any(
+                                        candidate["kind"] == row["kind"]
+                                        and candidate["number"] == row["number"]
+                                        and candidate["source_object"]
+                                        == row["source_object"]
+                                        for candidate in admin_objects[asset["id"]][
+                                            "relations"
+                                        ]
+                                    ), row
+                    finally:
+                        await hass.auth.async_remove_user(reader)
                     assert (
                         Peer.sessions,
                         Peer.writes,

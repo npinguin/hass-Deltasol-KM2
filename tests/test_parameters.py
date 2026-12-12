@@ -15006,7 +15006,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 ),
             ):
                 self.assertEqual(
-                    invalid.native_verified_references(vendor, {slot: function}, stored),
+                    invalid.native_verified_references(
+                        vendor, {slot: function}, stored
+                    ),
                     {},
                 )
             self.assertEqual(
