@@ -1753,14 +1753,35 @@ class RelayDiscovery:
             or selector_observed_value(self.selector_hints, definition) != number
         ):
             return False
-        return bool(
-            self.native_actor_outputs(
-                catalog,
-                reference.name,
-                selector_observed_value(self.selector_hints, actor),
-                references=reference.references,
-            )
+        # A reference relay is a distinct read-only role. Require the
+        # complete current ordinal list (including zero entries) to reject
+        # duplicates and self references, but prove physical role evidence
+        # only for this target. The full actor contract still owns writes.
+        targets = set()
+        for field, index in reference.references:
+            row = catalog.by_name.get(field)
+            if (
+                row is None
+                or row.index != index
+                or field not in catalog.exact_index_names
+                or index in catalog.sensitive_indices
+                or field in self.cached_selectors
+            ):
+                return False
+            raw = selector_observed_value(self.selector_hints, row)
+            if raw == 0:
+                continue
+            target = ActorReferences.decode_reference(raw, definition=row)
+            if target is None or target in targets:
+                return False
+            targets.add(target)
+        outputs = self.native_actor_outputs(
+            catalog,
+            reference.name,
+            selector_observed_value(self.selector_hints, actor),
+            references=((name, definition.index),),
         )
+        return bool(outputs) and targets.isdisjoint(outputs)
 
     def native_output_role_values(self, output):
         """Current assigned output role and exact module registration evidence."""

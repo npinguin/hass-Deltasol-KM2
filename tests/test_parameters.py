@@ -16127,6 +16127,115 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
 
+    def test_reference_relay_sibling_does_not_hide_verified_target(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Anlage_Wf1"
+        prefix = root + "_Funktionsblock_"
+        first, second = (prefix + f"Bezugsrelais{n}_Nr" for n in (1, 2))
+        words = {
+            root + "_Relais1_Nr": (6592, 2),
+            root + "_Relais1_Funktion": (6593, 275),
+            "Aktor2_Funktion": (2665, 275),
+            "Aktor2_RelaisNr": (2666, 2),
+            "Aktor2_AusgangNr": (2667, 0),
+            prefix + "OBezugsrelais": (6735, 1),
+            first: (6737, 257),
+            second: (6738, 271),
+            **{
+                prefix + f"Bezugsrelais{n}_Nr": (6736 + n, 0)
+                for n in range(3, 6)
+            },
+        }
+        vendor = catalog.Catalog(
+            source.digest,
+            tuple(
+                catalog.Definition(
+                    name,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for name, (index, _) in words.items()
+            ),
+            source,
+        )
+
+        def observation(index, value):
+            return parameters.ParameterObservation(index, value, "read")
+
+        hints = {
+            name: observation(index, value)
+            for name, (index, value) in words.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=config.DeviceIdentity(0, 0x7112, "Controller", "gateway"),
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            output_roles={
+                "controller/R1": (observation(1971, 2), None),
+                "controller/R2": (observation(1985, 275), None),
+            },
+        )
+        functions = {root: {"status": "configured", "type_value": 9}}
+        local = ("output_reference", first, 257)
+        remote = ("output_reference", second, 271)
+        stored = {root: {local, remote}}
+        self.assertEqual(
+            snapshot.native_verified_references(vendor, functions, stored),
+            {root: {local}},
+        )
+        # Independent controls retain the original all-target actor check.
+        references = tuple(
+            (prefix + f"Bezugsrelais{n}_Nr", 6736 + n) for n in range(1, 6)
+        )
+        self.assertEqual(
+            snapshot.native_actor_outputs(
+                vendor, root + "_Relais1_Nr", 2, references=references
+            ),
+            (),
+        )
+        supported = replace(
+            snapshot,
+            output_roles={
+                **snapshot.output_roles,
+                "M1/R1": (observation(2167, 2), None),
+            },
+            module_flags={
+                "M1": {
+                    "Modul1_Aktiviert": observation(191, 1),
+                    "Modul1_Vorhanden": observation(193, 1),
+                }
+            },
+        )
+        self.assertEqual(
+            supported.native_verified_references(vendor, functions, stored),
+            stored,
+        )
+        for invalid in (
+            replace(snapshot, cached_selectors=frozenset({second})),
+            replace(
+                snapshot,
+                selector_hints={**hints, second: observation(6738, 1)},
+            ),
+            replace(
+                snapshot,
+                selector_hints={**hints, second: observation(6738, 258)},
+            ),
+            replace(
+                snapshot,
+                selector_hints={**hints, second: observation(6738, 768)},
+            ),
+        ):
+            self.assertEqual(
+                invalid.native_verified_references(vendor, functions, stored), {}
+            )
+
     def test_optional_heating_actor_requires_current_enable_flag(self):
         from dataclasses import replace
 
