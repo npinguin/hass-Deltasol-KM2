@@ -1833,9 +1833,9 @@ class ParameterTests(unittest.TestCase):
         # registry can settle it in the already admitted recovery grant.
         recovery = parameters.RefreshScope(recovery_relays=frozenset({M1_UID}))
         before = self.api.transport_health()["sessions"]
-        removed = self.api.discover(
-            missing, previous=first, scope=recovery
-        ).reconcile(first)
+        removed = self.api.discover(missing, previous=first, scope=recovery).reconcile(
+            first
+        )
         self.assertEqual(self.api.transport_health()["sessions"], before + 1)
         self.assertEqual(removed.group_status["M1"], "not_registered_or_present")
         self.assertEqual(removed.module_flags["M1"]["Modul1_Vorhanden"].value, 0)

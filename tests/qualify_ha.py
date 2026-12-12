@@ -2911,26 +2911,7 @@ async def qualify_native_browser(
                                 assert Peer.post_write_renewal["renewed"] == 0
                                 Peer.module_packet_timestamp = None
                                 Peer.post_write_renewal["hold"] = False
-                                await telemetry.async_refresh()
-                                await telemetry.async_refresh()
-                                await relay.async_refresh()
-                                assert relay.post_write_status["status"] == "renewed", {
-                                    "relay": relay_key,
-                                    "post_write_status": relay.post_write_status,
-                                    "peer_renewal": Peer.post_write_renewal,
-                                    "peer_packet_before": packet_before,
-                                    "peer_packet_after": Peer.packet_timestamp,
-                                    "peer_snapshot": Peer.snapshot_timestamp,
-                                    "peer_bus_owned": Peer.owner.locked(),
-                                    "http_poll": telemetry.http_poll_evidence,
-                                    "http_renewal": telemetry.http_statistics[
-                                        "renewal_evidence"
-                                    ],
-                                    "stale_field_count": len(telemetry.stale_http_keys),
-                                    "unobserved_module_field_count": len(
-                                        telemetry.unobserved_module_keys
-                                    ),
-                                }
+                                await await_post_write_renewal(relay, packet_before)
                                 assert Peer.writes == mutations[0] + 2
                                 print(
                                     "NATIVE_CONTRACT browser stale-cache "
@@ -3334,6 +3315,40 @@ def verify_healthy_http_policy(telemetry, native, minimum):
         assert attributes["last_verified_at"] == profile["finished_at"], evidence
         verify_http_profile(profile, minimum)
     return evidence
+
+
+async def await_post_write_renewal(relay, packet_before):
+    """Observe actual independent peer and native renewal, not a poll count."""
+    telemetry = relay.telemetry
+    try:
+        async with asyncio.timeout(10):
+            while True:
+                await telemetry.async_refresh()
+                if (
+                    Peer.post_write_renewal["renewed"] > 0
+                    and Peer.packet_timestamp > packet_before
+                    and relay.post_write_status["status"] == "renewed"
+                ):
+                    break
+                await asyncio.sleep(0.1)
+    except TimeoutError as error:
+        raise AssertionError(
+            "Independent HTTP renewal not established",
+            {
+                "post_write_status": relay.post_write_status,
+                "peer_renewal": Peer.post_write_renewal,
+                "peer_packet_before": packet_before,
+                "peer_packet_after": Peer.packet_timestamp,
+                "peer_snapshot": Peer.snapshot_timestamp,
+                "peer_bus_owned": Peer.owner.locked(),
+                "http_poll": telemetry.http_poll_evidence,
+                "http_renewal": telemetry.http_statistics["renewal_evidence"],
+                "stale_field_count": len(telemetry.stale_http_keys),
+                "unobserved_module_field_count": len(telemetry.unobserved_module_keys),
+            },
+        ) from error
+    await relay.async_refresh()
+    assert relay.post_write_status["status"] == "renewed"
 
 
 async def await_http_profile(telemetry, previous=None):
@@ -11521,13 +11536,8 @@ async def native_failed_action_recovery(
             # Only the external peer renews the HTTP source; a successful
             # VBus write may not synthesize a fresh HTTP packet.
             Peer.module_packet_timestamp = None
-            Peer.packet_timestamp = Peer.snapshot_timestamp + 1
-            Peer.snapshot_timestamp = Peer.packet_timestamp
             Peer.post_write_renewal["hold"] = False
-            await telemetry.async_refresh()
-            await telemetry.async_refresh()
-            await relay.async_refresh()
-            assert relay.post_write_status["status"] == "renewed"
+            await await_post_write_renewal(relay, packet_before)
             assert Peer.writes == before[0] + 4
             evidence = relay.last_relay_action
             assert evidence["relay"] == logical_key
@@ -12524,24 +12534,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert Peer.writes == mutations[0] + 1
                 Peer.module_packet_timestamp = None
                 Peer.post_write_renewal["hold"] = False
-                await telemetry.async_refresh()
-                await telemetry.async_refresh()
-                await relay.async_refresh()
-                assert relay.post_write_status["status"] == "renewed", {
-                    "uid": uid,
-                    "post_write_status": relay.post_write_status,
-                    "peer_renewal": Peer.post_write_renewal,
-                    "peer_packet_before": packet_before,
-                    "peer_packet_after": Peer.packet_timestamp,
-                    "peer_snapshot": Peer.snapshot_timestamp,
-                    "peer_bus_owned": Peer.owner.locked(),
-                    "http_poll": telemetry.http_poll_evidence,
-                    "http_renewal": telemetry.http_statistics["renewal_evidence"],
-                    "stale_field_count": len(telemetry.stale_http_keys),
-                    "unobserved_module_field_count": len(
-                        telemetry.unobserved_module_keys
-                    ),
-                }
+                await await_post_write_renewal(relay, packet_before)
                 assert Peer.post_write_renewal["renewed"] > 0
                 assert Peer.packet_timestamp > packet_before
                 assert Peer.writes == mutations[0] + 1
