@@ -366,7 +366,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
     if runtime.vbus_coordinator:
         config_entry.async_on_unload(
             coordinator.async_add_listener(
-                runtime.vbus_coordinator.async_update_listeners
+                runtime.vbus_coordinator.async_telemetry_updated
             )
         )
     reconcile_registered_routes(hass, config_entry.entry_id, coordinator)
@@ -2615,7 +2615,10 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         if not poll or datetime.fromisoformat(poll["started_at"]) < released_at:
             return False
         if controller_only:
-            if find_profile(device_inventory(live))[1] != capability.controller:
+            if (
+                not baseline.get(capability.controller)
+                or find_profile(device_inventory(live))[1] != capability.controller
+            ):
                 return False
         elif not self.has_action_identity(capability, live):
             return False
@@ -3446,11 +3449,16 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         started = datetime.now(UTC)
         before = self.api.parameter_transport_health() or {}
         previous_packet_times = self.http_packet_times
-        self.http_packet_times = {}
-        self.http_poll_evidence = None
         async with asyncio.timeout(DEFAULT_TIMEOUT):
             try:
-                data = await self.hass.async_add_executor_job(self.api.fetch_data)
+                try:
+                    data = await self.hass.async_add_executor_job(self.api.fetch_data)
+                finally:
+                    # The prior completed poll remains valid evidence while
+                    # the executor is waiting, including for a concurrent
+                    # mutation baseline. A failed/cancelled fetch withdraws it.
+                    self.http_packet_times = {}
+                    self.http_poll_evidence = None
             except IntegrationError as error:
                 self.packet_clock_candidates.clear()
                 self.fallback_keys.clear()
@@ -4019,6 +4027,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "timed_sources": len(baseline),
             }
         return result
+
+    @callback
+    def async_telemetry_updated(self):
+        """Project independent HTTP renewal in the existing listener turn."""
+        if self.telemetry.last_update_success:
+            self._post_write_ready()
+        self.async_update_listeners()
 
     def _post_write_ready(self):
         """Observe renewal without gating other commands or ordinary reads."""
@@ -5523,6 +5538,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and result.inventory_pending is None
                     and not grant_metrics["deferred"]
                     and result.selector_coverage["pending"] == 0
+                    and not result.cached_selectors
                     and inventory_revision == self._inventory_revision
                 ):
                     self._last_full_attempt = monotonic()

@@ -45,6 +45,7 @@ from .catalog import (
 )
 from .configuration import (
     ActorReferences,
+    AnyDependencies,
     ConfigurationCapability,
     DeviceIdentity,
     FunctionSelection,
@@ -991,6 +992,40 @@ class RelayDiscovery:
     cached_hardware: frozenset[tuple[str, str]] = frozenset()
     input_catalog_digest: str | None = None
     inventory_reconciled_at: datetime | None = None
+    # Actual completed selector-read timestamps; old checkpoints and capture
+    # hints can lack a timestamp. This is provenance, not live authority.
+    selector_observation_times: dict[str, datetime] = field(default_factory=dict)
+    # Historical module flags are deliberately separate from the live map
+    # consumed by relay registration, native assignment and write checks.
+    retained_module_flags: dict[
+        str, tuple[dict[str, ParameterObservation], datetime]
+    ] = field(default_factory=dict)
+
+    def module_observations(self):
+        """Retain exact positive flag reads, never previous failed attempts."""
+        history = {
+            slot: row
+            for slot, row in self.retained_module_flags.items()
+            if slot not in self.module_flags
+        }
+        registry = self.profile.module_registry if self.profile else {}
+        for slot, expected in registry.items():
+            stamp = self.module_flag_times.get(slot)
+            if stamp is None:
+                continue
+            rows = self.module_flags.get(slot, {})
+            positive = {
+                name: row
+                for name, index in expected
+                if (row := rows.get(name)) is not None
+                and row.status == "read"
+                and row.index == index
+                and type(row.value) is int
+                and row.value in (0, 1)
+            }
+            if positive:
+                history[slot] = (positive, stamp)
+        return history
 
     @property
     def pending_module_registry(self):
@@ -1116,6 +1151,15 @@ class RelayDiscovery:
             for function in functions.values():
                 if function["status"] != "configured":
                     continue
+                # Dedicated functions do not use the generic slot's
+                # activity word, even if their native instance is unresolved.
+                if (
+                    self.profile.native_function_alias(
+                        function["family"], function["type"], 1
+                    )
+                    is not None
+                ):
+                    function["activity_mode"] = None
                 alias = self.profile.native_function_alias(
                     function["family"], function["type"], function["number"]
                 )
@@ -1294,30 +1338,125 @@ class RelayDiscovery:
                 matches.add(targets)
         return next(iter(matches)) if len(matches) == 1 else ()
 
-    def native_sensor_role_applicable(self, catalog, slot, function, name, number):
-        """Resolve only a profile-confirmed role with exact current predicates."""
+    def native_role_conditions(self, catalog, slot, function, name):
+        """Use the same exact native instance as the reference read planner."""
         if (
             not self.profile
             or not self.profile.native_reference_conditions
-            or not self.profile.native_sensor_reference
-            or not self.profile.native_sensor_reference(number)
+            or not isinstance(slot, str)
+            or not isinstance(name, str)
+            or function.get("status") != "configured"
+            or function.get("identity_conflict")
         ):
-            return False
-        conditions = self.profile.native_reference_conditions(
-            slot, function.get("type_value"), name
+            return None
+        alias = function.get("native_alias")
+        root = alias if alias and name.startswith(alias + "_") else slot
+        return self.profile.native_reference_conditions(
+            root, function.get("type_value"), name, catalog=catalog
         )
+
+    def native_sensor_role_applicability(self, catalog, slot, function, name):
+        """True, false or unknown from exact current profile predicates."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return None
+        conditions = self.native_role_conditions(catalog, slot, function, name)
         if conditions is None:
-            return False
-        values = {
-            dep.name: selector_observed_value(self.selector_hints, definition)
-            for dep in conditions
-            if dep.name not in self.cached_selectors
-            and (definition := catalog.by_name.get(dep.name)) is not None
-            and definition.index == dep.index
-            and dep.name in catalog.exact_index_names
-            and dep.index not in catalog.sensitive_indices
+            return None
+
+        def evaluate(group):
+            results = []
+            for dep in group:
+                if isinstance(dep, AnyDependencies):
+                    alternatives = [evaluate(option) for option in dep.groups]
+                    results.append(
+                        True
+                        if True in alternatives
+                        else False
+                        if all(value is False for value in alternatives)
+                        else None
+                    )
+                    continue
+                definition = catalog.by_name.get(dep.name)
+                raw = (
+                    selector_observed_value(self.selector_hints, definition)
+                    if dep.name not in self.cached_selectors
+                    and definition is not None
+                    and definition.index == dep.index
+                    and dep.name in catalog.exact_index_names
+                    and dep.index not in catalog.sensitive_indices
+                    else None
+                )
+                results.append(
+                    dep.matches({dep.name: raw}) if type(raw) is int else None
+                )
+            if False in results:
+                return False
+            return True if all(value is True for value in results) else None
+
+        return evaluate(conditions)
+
+    def native_sensor_role_applicable(self, catalog, slot, function, name, number):
+        """Admit only a valid native reference with current role evidence."""
+        return bool(
+            self.profile
+            and self.profile.native_sensor_reference
+            and self.profile.native_sensor_reference(number)
+            and self.native_sensor_role_applicability(catalog, slot, function, name)
+            is True
+        )
+
+    def _weekly_selector_values(self, catalog, expected, *, after=None):
+        """Exact current weekly evidence, optionally newer than a readback."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
+        return {
+            field: live
+            for field, index in expected.items()
+            if field not in self.cached_selectors
+            and (
+                after is None
+                or (
+                    (stamp := self.selector_observation_times.get(field)) is not None
+                    and stamp > after
+                )
+            )
+            and (definition := catalog.by_name.get(field)) is not None
+            and definition.index == index
+            and field in catalog.exact_index_names
+            and index not in catalog.sensitive_indices
+            and (live := selector_observed_value(self.selector_hints, definition))
+            is not None
         }
-        return all(dep.matches(values) for dep in conditions)
+
+    def _weekly_relationship_disproved(self, capability, catalog, owner):
+        """Withdraw only on positive contradictory native owner evidence."""
+        timer = capability.setting.timer_reference
+        _, stamp = self.last_observation(capability.unique_id)
+        if timer is None or stamp is None:
+            return False
+        allocation, _ = WeeklyProgram.layout(capability.program_reference)
+        expected = {timer.name: timer.index, **allocation}
+        if owner is not None and owner.index == timer.index:
+            expected.update(owner.expected)
+        values = self._weekly_selector_values(catalog, expected, after=stamp)
+        number = values.get(timer.name)
+        return (
+            (number is not None and number != capability.program_reference)
+            or any(values.get(field) == 0 for field in allocation)
+            or (
+                owner is not None
+                and owner.index == timer.index
+                and owner.inactive(values)
+            )
+        )
 
     def native_verified_references(self, catalog, functions, stored):
         """Independent read-only applicability from exact profile predicates."""
@@ -1349,7 +1488,23 @@ class RelayDiscovery:
                 elif kind == "function_reference":
                     if self.native_function_targets(catalog, name, number):
                         result.setdefault(slot, set()).add((kind, name, number))
+                elif kind == "output_reference":
+                    if self.native_output_reference_verified(
+                        catalog, slot, function, name, number
+                    ):
+                        result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "actor_reference":
+                    conditions = self.native_role_conditions(
+                        catalog, slot, function, name
+                    )
+                    if (
+                        conditions is not None
+                        and self.native_sensor_role_applicability(
+                            catalog, slot, function, name
+                        )
+                        is not True
+                    ):
+                        continue
                     for output_kind, output in self.native_actor_outputs(
                         catalog, name, number
                     ):
@@ -1364,24 +1519,111 @@ class RelayDiscovery:
                     ):
                         continue
                     owner = owners[name]
-                    values = {
-                        field: live
-                        for field, index in owner.expected.items()
-                        if field not in self.cached_selectors
-                        and (definition := catalog.by_name.get(field)) is not None
-                        and definition.index == index
-                        and field in catalog.exact_index_names
-                        and index not in catalog.sensitive_indices
-                        and (
-                            live := selector_observed_value(
-                                self.selector_hints, definition
-                            )
-                        )
-                        is not None
-                    }
+                    values = self._weekly_selector_values(catalog, owner.expected)
                     if values.get(name) == number and owner.active(values):
                         result.setdefault(slot, set()).add((kind, name, number))
         return result
+
+    def assignment_evidence(self, capability, catalog):
+        """Keep readback relationships unless newer exact actor evidence disproves them."""
+        active = set(capability.assignment_observations)
+        withdrawn = set()
+        _, observed_at = self.last_observation(capability.unique_id)
+        if (
+            not active
+            or observed_at is None
+            or not isinstance(catalog, Catalog)
+            or not catalog.matches(capability.controller.address, capability.changeset)
+        ):
+            return active, withdrawn
+        references = tuple(capability.setting.actor_references())
+        if not references:
+            return active, withdrawn
+        context = dict(capability.reference_context)
+        outputs = (
+            self.profile.native_output_registry()
+            if self.profile and self.profile.native_output_registry
+            else {}
+        )
+        for reference in references:
+            # Compare the same exact owner, reference and registry context as
+            # the original readback. Missing, refused, cached or older reads
+            # cannot withdraw a verified binding.
+            layout = {
+                **reference.expected,
+                **reference.actor_layout(context.get(reference.name)),
+            }
+            changed = any(
+                type(context.get(name)) is int
+                and name not in self.cached_selectors
+                and (stamp := self.selector_observation_times.get(name)) is not None
+                and stamp > observed_at
+                and (definition := catalog.by_name.get(name)) is not None
+                and definition.index == index
+                and name in catalog.exact_index_names
+                and index not in catalog.sensitive_indices
+                and (raw := selector_observed_value(self.selector_hints, definition))
+                is not None
+                and raw != context[name]
+                for name, index in layout.items()
+            )
+            if not changed:
+                required = reference.output_dependencies(context)
+                changed = any(
+                    required.get(name) == index
+                    and type(context.get(name)) is int
+                    and ("output", slot) not in self.cached_hardware
+                    and (evidence := self.output_roles.get(slot)) is not None
+                    and evidence[1] is not None
+                    and evidence[1] > observed_at
+                    and evidence[0].status == "read"
+                    and evidence[0].index == index
+                    and type(evidence[0].value) is int
+                    and evidence[0].value != context[name]
+                    for slot, (name, index, _, _) in outputs.items()
+                )
+            if not changed and self.profile:
+                # The native module registry also contributes to the same
+                # actor contract, independently of physical output reads.
+                required = reference.output_dependencies(context)
+                changed = any(
+                    required.get(name) == index
+                    and (context.get(name) == 1 or context.get(name + "#verified") == 1)
+                    and (stamp := self.module_flag_times.get(slot)) is not None
+                    and stamp > observed_at
+                    and (row := self.module_flags.get(slot, {}).get(name)) is not None
+                    and row.index == index
+                    and row.status == "read"
+                    and type(row.value) is int
+                    and row.value == 0
+                    for slot, flags in self.profile.module_registry.items()
+                    for name, index in flags
+                )
+            if changed:
+                affected = {reference.name, *(name for name, _ in reference.references)}
+                withdrawn.update(row for row in active if row[1] in affected)
+        return active - withdrawn, withdrawn
+
+    def capability_relationships(self, capability, catalog):
+        """One current/withdrawn relationship set for every verified property."""
+        active, withdrawn = self.assignment_evidence(capability, catalog)
+        timer = capability.setting.timer_reference
+        if timer and capability.program_reference:
+            owner = next(
+                (
+                    row
+                    for row in (self.profile.weekly_owners if self.profile else ())
+                    if row.name == timer.name
+                ),
+                None,
+            )
+            relation = ("weekly_reference", timer.name, capability.program_reference)
+            if self._weekly_relationship_disproved(capability, catalog, owner):
+                withdrawn.add(relation)
+                active.discard(relation)
+            else:
+                active.add(relation)
+        return active, withdrawn
 
     def native_function_relationships(self, catalog, functions):
         """One controller-scoped evidence source for native HA and dashboard."""
@@ -1413,15 +1655,8 @@ class RelayDiscovery:
             ):
                 continue
             admitted = by_slot.setdefault(root, set())
-            admitted.update(cap.assignment_observations)
-            if setting.timer_reference and cap.program_reference:
-                admitted.add(
-                    (
-                        "weekly_reference",
-                        setting.timer_reference.name,
-                        cap.program_reference,
-                    )
-                )
+            active, _ = self.capability_relationships(cap, catalog)
+            admitted.update(active)
         result = {}
         for slot, function in functions.items():
             if function["status"] != "configured" or function.get("identity_conflict"):
@@ -1431,11 +1666,116 @@ class RelayDiscovery:
                 | verified.get(slot, set())
                 | by_slot.get(function.get("native_alias"), set())
             )
+            # The existing live property binding is not evidence that a
+            # separately and positively disproved function role remains active.
+            admitted = {
+                row
+                for row in admitted
+                if self.native_sensor_role_applicability(
+                    catalog, slot, function, row[1]
+                )
+                is not False
+            }
             if admitted:
                 result[slot] = admitted
         return result, stored
 
-    def native_actor_outputs(self, catalog, name, number):
+    def native_output_reference_verified(self, catalog, slot, function, name, number):
+        """Read-only reference proof using the existing exact actor contract."""
+        if (
+            ActorReferences.decode_reference(number) is None
+            or self.native_sensor_role_applicability(catalog, slot, function, name)
+            is not True
+        ):
+            return False
+        # A heat meter consumes a reference output; it does not own an
+        # actuator. The profile admits only its exact applicable reference.
+        if function.get("family") == "heat_meter":
+            row = catalog.function_reference_fields.get(slot, {}).get(name)
+            if row is None or row[0] != "output_reference":
+                return False
+            definition = row[1]
+            return (
+                name not in self.cached_selectors
+                and selector_observed_value(self.selector_hints, definition) == number
+                and bool(
+                    self.native_output_role_values(
+                        ActorReferences.decode_reference(number)
+                    )
+                )
+            )
+        contracts = {
+            reference
+            for setting in self.profile.dependent_settings(self.changeset, name)
+            if setting.native_slot
+            and setting.native_slot[0] == slot
+            and setting.installed_by.matches(
+                {slot + "_Type": function.get("type_value")}
+            )
+            for reference in setting.actor_references()
+            if name in dict(reference.references)
+        }
+        if len(contracts) != 1:
+            return False
+        reference = next(iter(contracts))
+        definition = catalog.by_name.get(name)
+        actor = catalog.by_name.get(reference.name)
+        if (
+            definition is None
+            or definition.index != dict(reference.references)[name]
+            or actor is None
+            or actor.index != reference.index
+            or name in self.cached_selectors
+            or selector_observed_value(self.selector_hints, definition) != number
+        ):
+            return False
+        return bool(
+            self.native_actor_outputs(
+                catalog,
+                reference.name,
+                selector_observed_value(self.selector_hints, actor),
+                references=reference.references,
+            )
+        )
+
+    def native_output_role_values(self, output):
+        """Current assigned output role and exact module registration evidence."""
+        if not self.profile or not self.profile.native_output_registry:
+            return {}
+        layout = ActorReferences.output_layout(output)
+        if not layout:
+            return {}
+        role_name, index = next(iter(layout.items()))
+        matches = [
+            slot
+            for slot, entry in self.profile.native_output_registry().items()
+            if entry[:2] == (role_name, index)
+        ]
+        if len(matches) != 1:
+            return {}
+        slot = matches[0]
+        evidence = self.output_roles.get(slot)
+        if (
+            ("output", slot) in self.cached_hardware
+            or evidence is None
+            or evidence[0].status != "read"
+            or evidence[0].index != index
+        ):
+            return {}
+        values = {role_name: evidence[0].value}
+        flags = self.module_flags.get(slot.split("/")[0], {})
+        for flag, flag_index in tuple(layout.items())[1:]:
+            row = flags.get(flag)
+            if (
+                row is not None
+                and row.status == "read"
+                and row.index == flag_index
+                and type(row.value) is int
+            ):
+                values[flag] = row.value
+        return values if ActorReferences.output_role(output, values) is not None else {}
+
+    def native_actor_outputs(self, catalog, name, number, *, references=()):
         """Resolve canonical output numbers using the same native role contract."""
         if (
             not self.profile
@@ -1452,7 +1792,7 @@ class RelayDiscovery:
             or definition.index in catalog.sensitive_indices
         ):
             return ()
-        reference = ActorReferences(name, definition.index, ())
+        reference = ActorReferences(name, definition.index, references)
         layout = {**reference.expected, **reference.actor_layout(number)}
         values = {}
         for key, index in layout.items():
@@ -1468,36 +1808,18 @@ class RelayDiscovery:
         actor_layout = reference.actor_layout(number)
         if not actor_layout or values.get(name) != number:
             return ()
-        registry = self.profile.native_output_registry()
         outputs = reference.owner_outputs(values)
-        for output in outputs:
-            layout = reference.output_layout(output)
-            role_name, index = next(iter(layout.items()))
-            matches = [
-                slot
-                for slot, entry in registry.items()
-                if entry[:2] == (role_name, index)
-            ]
-            if len(matches) != 1:
+        targets = set(outputs)
+        targets.update(
+            output
+            for field, _ in references
+            if (output := reference.decode_reference(values.get(field))) is not None
+        )
+        for output in sorted(targets):
+            evidence = self.native_output_role_values(output)
+            if not evidence:
                 return ()
-            slot = matches[0]
-            evidence = self.output_roles.get(slot)
-            if (
-                ("output", slot) in self.cached_hardware
-                or evidence is None
-                or evidence[0].status != "read"
-                or evidence[0].index != index
-            ):
-                return ()
-            values[role_name] = evidence[0].value
-            # Reuse the same native module registration prerequisites. A
-            # stored role in an unobserved/unregistered module is not a
-            # positively established output assignment.
-            flags = self.module_flags.get(slot.split("/")[0], {})
-            for flag, flag_index in tuple(layout.items())[1:]:
-                row = flags.get(flag)
-                if row and row.status == "read" and row.index == flag_index:
-                    values[flag] = row.value
+            values.update(evidence)
         return outputs if reference.matches(values) else ()
 
     @property
@@ -1538,7 +1860,11 @@ class RelayDiscovery:
     def _binding_disproved(self, cap):
         """Explicit admission withdrawal is distinct from a missing value."""
         if isinstance(cap, RelayCapability):
-            return self.group_status.get(cap.group.key) == "not_registered_or_present"
+            return self.group_status.get(
+                cap.group.key
+            ) == "not_registered_or_present" or _negative_module_registration(
+                self.module_flags.get(cap.group.key, {})
+            )
         return self.property_reasons.get(cap.setting.name) in (
             "inactive",
             "layout_mismatch",
@@ -1750,6 +2076,11 @@ class RelayDiscovery:
                 if stamp is not None
             }
 
+        selectors = {
+            name: [row.index, row.value, row.status]
+            for name, row in self.selector_hints.items()
+            if row.status in ("read", "read_refused", "not_resolved")
+        }
         return {
             "rotation": {
                 "catalog_digest": self.input_catalog_digest,
@@ -1762,16 +2093,22 @@ class RelayDiscovery:
                 "reconciled_at": reconciled_at.isoformat() if reconciled_at else None,
             },
             "hardware": {
+                "modules": {
+                    slot: role_rows({name: (row, stamp) for name, row in rows.items()})
+                    for slot, (rows, stamp) in self.module_observations().items()
+                },
                 "outputs": role_rows(self.output_roles),
                 "inputs": role_rows(self.input_roles),
                 "output_cursor": self.output_cursor,
                 "input_cursor": self.input_cursor,
                 "catalog_digest": self.input_catalog_digest,
             },
-            "selectors": {
-                name: [row.index, row.value, row.status]
-                for name, row in self.selector_hints.items()
-                if row.status in ("read", "read_refused", "not_resolved")
+            # Preserve the three-field checkpoint rows for older readers.
+            "selectors": selectors,
+            "selector_observed_at": {
+                name: stamp.isoformat()
+                for name, stamp in self.selector_observation_times.items()
+                if name in selectors
             },
             "selector_cursor": self.selector_cursor,
             "selector_total": self.selector_total,
@@ -1867,6 +2204,9 @@ class RelayDiscovery:
             base = selector_layout(profile, settings_contracts, catalog)
             layout = dict(base)
             cached = stored.get("selectors")
+            stamps = stored.get("selector_observed_at")
+            if not isinstance(stamps, dict):
+                stamps = {}
             if isinstance(cached, dict):
                 # Restore typed roots first, then the exact reference and
                 # registry fields permitted by those historical roots. They
@@ -1879,6 +2219,14 @@ class RelayDiscovery:
                         if not isinstance(row, list) or len(row) != 3:
                             continue
                         index, value, status = row
+                        stamp = None
+                        if (raw_stamp := stamps.get(name)) is not None:
+                            try:
+                                stamp = datetime.fromisoformat(raw_stamp)
+                                if stamp.tzinfo is None or stamp > datetime.now(UTC):
+                                    continue
+                            except (TypeError, ValueError):
+                                continue
                         if status == "read":
                             if (
                                 type(index) is not int
@@ -1903,6 +2251,8 @@ class RelayDiscovery:
                         snapshot.selector_hints[name] = ParameterObservation(
                             index, value, status
                         )
+                        if stamp is not None:
+                            snapshot.selector_observation_times[name] = stamp
                     expanded = dict(
                         reference_selector_layout(
                             base, catalog, snapshot.selector_hints, profile=profile
@@ -1965,6 +2315,20 @@ class RelayDiscovery:
                 if profile.native_output_registry
                 else {}
             )
+            module_history = {}
+            modules = hardware.get("modules")
+            if isinstance(modules, dict):
+                for slot, flags in profile.module_registry.items():
+                    rows = restore_roles(
+                        modules.get(slot),
+                        {name: (index, 0, 1) for name, index in flags},
+                    )
+                    stamps = {stamp for _, stamp in rows.values()}
+                    if len(stamps) == 1:
+                        module_history[slot] = (
+                            {name: row for name, (row, _) in rows.items()},
+                            next(iter(stamps)),
+                        )
             output_roles = restore_roles(
                 hardware.get("outputs"),
                 {slot: (row[1], 0, 0xFFFF) for slot, row in outputs.items()},
@@ -1994,6 +2358,7 @@ class RelayDiscovery:
                 )
             snapshot = replace(
                 snapshot,
+                retained_module_flags=module_history,
                 output_roles=output_roles,
                 output_cursor=cursor("output_cursor", len(outputs)),
                 input_layout=input_layout,
@@ -2115,6 +2480,11 @@ class RelayDiscovery:
             for name, row in restored.selector_hints.items()
             if name not in self.selector_hints
         }
+        modules = {
+            slot: row
+            for slot, row in restored.retained_module_flags.items()
+            if slot not in self.module_flags and slot not in self.retained_module_flags
+        }
         outputs = {
             name: row
             for name, row in restored.output_roles.items()
@@ -2129,11 +2499,36 @@ class RelayDiscovery:
             for name, row in restored.input_roles.items()
             if compatible_inputs and name not in self.input_roles
         }
-        if not relays and not settings and not selectors and not outputs and not inputs:
-            return self
         use_restored_layout = compatible_inputs and not self.input_layout
+        # A late catalogue can recover interrupted structural progress even
+        # when there are no new property rows. Never replace a live rotation.
+        resume_rotation = (
+            self.input_catalog_digest is None
+            and restored.input_catalog_digest is not None
+            and self.inventory_cursor is None
+            and self.inventory_pending is None
+            and self.inventory_reconciled_at is None
+            and (
+                restored.inventory_cursor is not None
+                or restored.inventory_pending is not None
+            )
+        )
+        if not any(
+            (
+                relays,
+                settings,
+                selectors,
+                modules,
+                outputs,
+                inputs,
+                resume_rotation,
+                use_restored_layout and restored.input_layout,
+            )
+        ):
+            return self
         return replace(
             self,
+            retained_module_flags={**self.retained_module_flags, **modules},
             output_roles={**self.output_roles, **outputs},
             output_cursor=(
                 self.output_cursor if self.output_roles else restored.output_cursor
@@ -2159,7 +2554,28 @@ class RelayDiscovery:
                 [("output", name) for name in outputs],
                 [("input", name) for name in inputs],
             ),
+            inventory_cursor=(
+                restored.inventory_cursor if resume_rotation else self.inventory_cursor
+            ),
+            inventory_pending=(
+                restored.inventory_pending
+                if resume_rotation
+                else self.inventory_pending
+            ),
+            inventory_reconciled_at=(
+                restored.inventory_reconciled_at
+                if resume_rotation
+                else self.inventory_reconciled_at
+            ),
             selector_hints={**self.selector_hints, **selectors},
+            selector_observation_times={
+                **self.selector_observation_times,
+                **{
+                    name: stamp
+                    for name, stamp in restored.selector_observation_times.items()
+                    if name in selectors
+                },
+            },
             cached_selectors=self.cached_selectors.union(selectors),
             selector_total=max(self.selector_total, restored.selector_total),
             selector_cursor=(
@@ -2334,6 +2750,7 @@ class RelayDiscovery:
         }
         capabilities = self.capabilities
         selector_hints = self.selector_hints
+        selector_times = self.selector_observation_times
         cached_selectors = self.cached_selectors
         inactive = set()
         if isinstance(capability, ConfigurationCapability):
@@ -2346,6 +2763,7 @@ class RelayDiscovery:
                         capability.setting.index, capability.raw, "read"
                     ),
                 }
+                selector_times = {**selector_times, name: datetime.now(UTC)}
                 cached_selectors = cached_selectors - {name}
         else:
             capabilities = {**capabilities, uid: capability}
@@ -2355,6 +2773,7 @@ class RelayDiscovery:
             capabilities=capabilities,
             configuration=configuration,
             selector_hints=selector_hints,
+            selector_observation_times=selector_times,
             cached_selectors=cached_selectors,
             retry_counts={
                 name: count
@@ -2483,6 +2902,18 @@ class RelayDiscovery:
                 times[verified_uid] = datetime.now(UTC)
         return replace(
             self,
+            retained_module_flags={
+                slot: row
+                for slot, row in {
+                    **{
+                        slot: row
+                        for slot, row in self.retained_module_flags.items()
+                        if slot not in previous.module_flags
+                    },
+                    **previous.module_observations(),
+                }.items()
+                if slot not in self.module_flags
+            },
             retained_relays=retain(
                 previous.capabilities, previous.retained_relays, self.capabilities
             ),
@@ -2565,6 +2996,12 @@ def read_hardware_registry(
                 result["input_cursor"] = 0
             result["input_catalog_status"] = "catalog_verified"
             result["input_catalog_digest"] = catalog.digest
+    if result["input_catalog_status"] != "catalog_verified":
+        # Without the exact catalogue these are historical values, not
+        # current input role evidence. Keep their timestamps for recovery.
+        result["cached_hardware"] = result["cached_hardware"].union(
+            ("input", name) for name in result["input_roles"]
+        )
     inputs = (
         {
             name: row[1]
@@ -2849,6 +3286,13 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
                 if function["status"] == "configured"
             }
         )
+        native_types.update(
+            {
+                slot: function.get("type_value")
+                for slot, function in additional.items()
+                if function["status"] == "configured"
+            }
+        )
 
     def include_exact(expected):
         for name, index in expected.items():
@@ -2883,15 +3327,20 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
         ).items():
             result.setdefault(name, definition.index)
             if (
-                kind == "sensor_reference"
+                kind in ("sensor_reference", "output_reference", "actor_reference")
                 and profile
                 and profile.native_reference_conditions
             ):
                 conditions = profile.native_reference_conditions(
-                    root, native_types.get(root), name
+                    root, native_types.get(root), name, catalog=catalog
                 )
                 if conditions is not None:
-                    include_exact({dep.name: dep.index for dep in conditions})
+                    for dep in conditions:
+                        include_exact(
+                            dep.expected
+                            if isinstance(dep, AnyDependencies)
+                            else {dep.name: dep.index}
+                        )
             number = selector_observed_value(hints, definition)
             if kind == "actor_reference" and ActorReferences.actor_layout(number):
                 reference = ActorReferences(name, definition.index, ())
@@ -2899,6 +3348,53 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
             elif kind == "weekly_reference" and name in owners and number:
                 include_exact(owners[name].expected)
     return list(result.items())
+
+
+def pending_selector_batch(selectors, catalog, hints, cached, profile):
+    """Recover installed role evidence within the existing selector budget."""
+    missing = {name: index for name, index in selectors if name not in hints}
+    retained = {name: index for name, index in selectors if name in cached}
+    eligible = {**missing, **retained}
+    limit = INITIAL_SELECTORS_PER_REFRESH if missing else SELECTORS_PER_REFRESH
+    preferred = {}
+    if retained and isinstance(catalog, Catalog):
+        identities = []
+        for fields in catalog.function_inventory_fields.values():
+            selector = fields.get("type")
+            kind = (
+                ordinal_options(selector).get(selector_observed_value(hints, selector))
+                if selector is not None
+                else None
+            )
+            if kind in (None, "Frei"):
+                continue
+            identities.extend(
+                definition.name
+                for role in ("type", "number", "activity")
+                if (definition := fields.get(role)) is not None
+            )
+        references = reference_selector_layout((), catalog, hints, profile=profile)
+        preferred.update(
+            (name, eligible[name])
+            for name in (*identities, *(name for name, _ in references))
+            if name in eligible
+        )
+    if missing:
+        # A partial checkpoint may have hundreds of unattempted selectors.
+        # Recover positively identified functions without starving first-pass
+        # discovery. Refused/unknown historical rows get the ordinary turn.
+        recover = [
+            (name, index)
+            for name, index in preferred.items()
+            if name in retained
+            and selector_observed_value(hints, catalog.by_name.get(name)) is not None
+        ]
+        warm_count = min(len(recover), max(limit // 2, limit - len(missing)))
+        first = {name: index for name, index in preferred.items() if name in missing}
+        first.update(missing)
+        return dict([*recover[:warm_count], *list(first.items())[: limit - warm_count]])
+    preferred.update(retained)
+    return dict(list(preferred.items())[:limit])
 
 
 def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile=None):
@@ -4054,6 +4550,14 @@ def _read_weekly_settings(
     return result
 
 
+def _negative_module_registration(rows):
+    """Only a normalized exact read of zero withdraws module registration."""
+    return any(
+        row.status == "read" and type(row.value) is int and row.value == 0
+        for row in rows.values()
+    )
+
+
 def _module_flag_evidence(expected, observed):
     """Validate native registration words independently of a physical route."""
     flags = {}
@@ -4063,7 +4567,11 @@ def _module_flag_evidence(expected, observed):
         if result.index is not None and result.index != expected_index:
             result = replace(result, value=None, status="layout_mismatch")
         elif result.status == "read":
-            if result.index == expected_index and result.value in (0, 1):
+            if (
+                result.index == expected_index
+                and type(result.value) is int
+                and result.value in (0, 1)
+            ):
                 flags[name] = result.value
             else:
                 result = replace(result, value=None, status="invalid_value")
@@ -5281,6 +5789,9 @@ class RelayParameters:
                 registry or {},
                 (flag for group, _ in observed_groups for flag in group.flags),
             )
+            for key, rows in module_flags.items():
+                if key in status and _negative_module_registration(rows):
+                    status[key] = "not_registered_or_present"
             confirmed = []
             expected = {}
             for group, device in observed_groups:
@@ -5310,6 +5821,7 @@ class RelayParameters:
 
         def read_selectors(session, changeset, contracts):
             selector_hints = {}
+            selector_times = {}
             fresh_selectors = {}
             batch = {}
             cursor = 0
@@ -5350,6 +5862,11 @@ class RelayParameters:
                             or row.status == "layout_mismatch"
                         )
                     )
+                    selector_times = {
+                        name: stamp
+                        for name, stamp in previous.selector_observation_times.items()
+                        if name in selector_hints
+                    }
                     cached_selectors = previous.cached_selectors.intersection(
                         selector_hints
                     )
@@ -5374,21 +5891,14 @@ class RelayParameters:
                     base_selectors, exact_catalog, selector_hints, profile=profile
                 )
                 if selectors:
-                    missing = [
-                        (name, index)
-                        for name, index in selectors
-                        if name not in selector_hints
-                    ]
-                    if missing:
-                        batch = dict(missing[:INITIAL_SELECTORS_PER_REFRESH])
-                    elif cached_selectors:
-                        # Revalidate historical selectors once before renewing live rows.
-                        batch = dict(
-                            [row for row in selectors if row[0] in cached_selectors][
-                                :SELECTORS_PER_REFRESH
-                            ]
-                        )
-                    else:
+                    batch = pending_selector_batch(
+                        selectors,
+                        exact_catalog,
+                        selector_hints,
+                        cached_selectors,
+                        profile,
+                    )
+                    if not batch:
                         cursor %= len(selectors)
                         count = min(SELECTORS_PER_REFRESH, len(selectors))
                         batch = dict(
@@ -5410,6 +5920,9 @@ class RelayParameters:
                         profile=profile,
                     )
                     selector_hints.update(fresh_selectors)
+                    selector_times.update(
+                        dict.fromkeys(fresh_selectors, datetime.now(UTC))
+                    )
                     # A newly read type may expand the exact stored reference
                     # scope; a free/unknown slot withdraws its reference plan.
                     selectors = reference_selector_layout(
@@ -5433,6 +5946,11 @@ class RelayParameters:
                 cursor,
                 len(selectors),
                 cached_selectors.difference(fresh_selectors),
+                {
+                    name: stamp
+                    for name, stamp in selector_times.items()
+                    if name in selector_hints
+                },
             )
 
         def verify_scoped_layout(session):
@@ -5456,6 +5974,7 @@ class RelayParameters:
                 capabilities = {}
                 status = {}
                 module_flags = {}
+                missing_registry = {}
                 for group in profile.groups:
                     numbers = sorted(
                         {
@@ -5469,6 +5988,13 @@ class RelayParameters:
                     device = find_device(inventory, group.address)
                     if device is None or device.serial != controller.serial:
                         status[group.key] = "not_observed_or_ambiguous"
+                        if (
+                            changeset == profile.configuration_changeset
+                            and group.key in profile.module_registry
+                        ):
+                            missing_registry[group.key] = profile.module_registry[
+                                group.key
+                            ]
                         continue
                     status[group.key], relays = _read_group(
                         session,
@@ -5481,6 +6007,14 @@ class RelayParameters:
                         module_flags,
                     )
                     capabilities.update(relays)
+                if missing_registry and session is not None:
+                    _, observed = read_registration(
+                        session, changeset, missing_registry
+                    )
+                    module_flags.update(observed)
+                    for key, rows in observed.items():
+                        if _negative_module_registration(rows):
+                            status[key] = "not_registered_or_present"
                 stamp = datetime.now(UTC)
                 times = dict.fromkeys(capabilities, stamp)
                 flag_times = dict.fromkeys(module_flags, stamp)
@@ -5588,8 +6122,32 @@ class RelayParameters:
                     session, changeset, registry=registry
                 )
                 relay_stamp = datetime.now(UTC)
-                # A local controller action can invalidate pump properties just
-                # like an HA action. Revalidate only its known dependencies.
+            elif registry:
+                # A split P3 inventory turn must discover native registration
+                # even if no corresponding physical module or due relay exists.
+                _, observed_flags = read_registration(session, changeset, registry)
+                # Independent negative registration is the same evidence as
+                # in a relay turn. It can withdraw, but never restore, a mode.
+                withdrawn_groups = {
+                    cap.group.key
+                    for cap in previous.known_relays.values()
+                    if _negative_module_registration(
+                        observed_flags.get(cap.group.key, {})
+                    )
+                }
+                if withdrawn_groups:
+                    capabilities = {
+                        uid: cap
+                        for uid, cap in capabilities.items()
+                        if cap.group.key not in withdrawn_groups
+                    }
+                    status = {
+                        **status,
+                        **dict.fromkeys(withdrawn_groups, "not_registered_or_present"),
+                    }
+            if scope.relays or capabilities != previous.capabilities:
+                # A local controller action or withdrawn registration can
+                # invalidate pump properties. Revalidate known dependencies.
                 old_relays = (
                     previous.known_relays
                     if scope.control_recovery
@@ -5606,10 +6164,6 @@ class RelayParameters:
                     )
                     names.update(dependents)
                     owner_names.update(affected_owners)
-            elif registry:
-                # A split P3 inventory turn must discover native registration
-                # even if no corresponding physical module or due relay exists.
-                _, observed_flags = read_registration(session, changeset, registry)
             if observed_flags:
                 module_flags = {**module_flags, **observed_flags}
                 flag_times = {
@@ -5619,6 +6173,7 @@ class RelayParameters:
             contracts = profile.settings_for(changeset, catalog)
             hints = {**(configuration_hints or {}), **previous.selector_hints}
             selector_hints = dict(previous.selector_hints)
+            selector_times = dict(previous.selector_observation_times)
             cached_selectors = previous.cached_selectors
             selector_cursor = previous.selector_cursor
             selector_total = previous.selector_total
@@ -5636,6 +6191,7 @@ class RelayParameters:
                     selector_cursor,
                     selector_total,
                     cached_selectors,
+                    selector_times,
                 ) = read_selectors(session, changeset, contracts)
                 live_names = {
                     cap.setting.name for cap in previous.configuration.values()
@@ -5694,14 +6250,14 @@ class RelayParameters:
                 if name not in observed
             }
             if remaining_owners:
-                observed.update(
-                    session.read_parameter_observations(
-                        profile.address,
-                        remaining_owners,
-                        changeset,
-                        expected=remaining_owners,
-                    )
+                renewed = session.read_parameter_observations(
+                    profile.address,
+                    remaining_owners,
+                    changeset,
+                    expected=remaining_owners,
                 )
+                observed.update(renewed)
+                selector_times.update(dict.fromkeys(renewed, datetime.now(UTC)))
             hints.update(observed)
             for name, index in owners.items():
                 slot = weekly_reference(observed, name, index)
@@ -5828,6 +6384,11 @@ class RelayParameters:
                 configuration=configuration,
                 observation_times=times,
                 selector_hints=selector_hints,
+                selector_observation_times={
+                    name: stamp
+                    for name, stamp in selector_times.items()
+                    if name in selector_hints
+                },
                 cached_selectors=cached_selectors,
                 selector_cursor=selector_cursor,
                 selector_total=selector_total,
@@ -5914,6 +6475,7 @@ class RelayParameters:
                 cursor,
                 total,
                 cached_selectors,
+                selector_times,
             ) = read_selectors(session, changeset, contracts)
             effective_hints = {
                 **(configuration_hints or {}),
@@ -6022,6 +6584,7 @@ class RelayParameters:
                 total,
                 property_reasons=reasons,
                 cached_selectors=cached_selectors,
+                selector_observation_times=selector_times,
                 protocol_capability=protocol_capability,
                 module_flag_times=dict.fromkeys(module_flags, flag_stamp),
                 inventory_cursor=(

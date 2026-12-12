@@ -434,6 +434,7 @@ test("function detail follows a positively observed shared program without dupli
   row.program=3;row.day="Mo";
   asset.capabilities=asset.capabilities.filter(item=>item!==row);
   asset.capabilities[0].linked_program=3;
+  asset.relations=[{kind:"weekly_reference",number:3,resolution:"linked",source_object:"program-owner"}];
   asset.physical_owner="controller";
   p.current().objects.push({id:"program-owner",physical_owner:"controller",capabilities:[row]});
   p.object=asset.id;
@@ -441,7 +442,18 @@ test("function detail follows a positively observed shared program without dupli
   assert.equal(p.weekPrograms()[0].number,3);
   assert.ok(!p.weekView(false).includes("data-edit"));
   assert.ok(p.weekView(true).includes("data-edit"));
-  asset.capabilities[0].linked_program=null;
+  // A stale property reference cannot revive the withdrawn native link.
+  asset.relations[0].resolution="last_known";
+  assert.equal(p.weekPrograms().length,0);
+  for(const resolution of ["unassigned","unresolved","ambiguous","stored_reference","native_reference_only"]){
+    asset.relations[0].resolution=resolution;
+    assert.equal(p.weekPrograms().length,0);
+  }
+  asset.relations[0].resolution="linked";
+  asset.relations[0].function_applicable=false;
+  assert.equal(p.weekPrograms().length,0);
+  delete asset.relations[0].function_applicable;
+  asset.relations[0].source_object="denied";
   assert.equal(p.weekPrograms().length,0);
 });
 
@@ -685,7 +697,7 @@ test("network click-through opens exact native object and clears unrelated page 
 });
 
 test("linked native schedule is reachable inline without installation Settings",()=>{
-  const p=model(true,true);p.render=()=>{};const asset=p.current().objects[0],row=p.row("text.week");row.program=3;row.day="Mo";asset.capabilities=[{entity_id:"sensor.temperature",depth:"status",section:"overview",linked_program:3}];asset.physical_owner="controller";p.current().objects.push({id:"program-owner",physical_owner:"controller",capabilities:[row]});
+  const p=model(true,true);p.render=()=>{};const asset=p.current().objects[0],row=p.row("text.week");row.program=3;row.day="Mo";asset.capabilities=[{entity_id:"sensor.temperature",depth:"status",section:"overview"}];asset.relations=[{kind:"weekly_reference",number:3,resolution:"linked",source_object:"program-owner"}];asset.physical_owner="controller";p.current().objects.push({id:"program-owner",physical_owner:"controller",capabilities:[row]});
   p.tab="devices";p.object=asset.id;
   assert.equal(p.weekPrograms().length,1);
   assert.ok(p.objectDetail(asset).includes('data-edit="text.week"'));
@@ -1284,6 +1296,14 @@ test("network cards expose native identity and owner, hide only confirmed inacti
   p.showInactive=true;p.showUnresolved=false;
   assert.ok(p.overviewView().includes('data-network-object="off"')&&!p.overviewView().includes('data-network-object="unknown"'));
   assert.deepEqual([...p.relatedObjects("on")].sort(),["device","module","on"]);
+  const relation=p.current().objects.find(asset=>asset.id==="on").relations[0];
+  relation.function_applicable=false;
+  assert.deepEqual([...p.relatedObjects("on")].sort(),["device","on"]);
+  assert.ok(!p.relatedObjects("module").has("on"));
+  delete relation.function_applicable;
+  relation.function_technical_only=true;
+  assert.deepEqual([...p.relatedObjects("on")].sort(),["device","on"]);
+  delete relation.function_technical_only;
   assert.equal(p.ownerAccent(controller),p.ownerAccent(p.current().objects[2]));
   controller.name="Renamed controller";
   assert.ok(p.identity(p.current().objects[2]).includes("Renamed controller"));
@@ -1315,12 +1335,23 @@ test("native device rename is scoped and only updates through HA registry",async
   logical.relations[0].resolution="last_known";
   assert.ok(p.objectDetail(physical,logical).includes('data-input="select.shared"'));
   assert.ok(!p.objectDetail(logical).includes('data-input="select.shared"'));
+  logical.relations[0].resolution="linked";
+  for(const flag of ["function_technical_only","function_applicable"]){
+    logical.relations[0][flag]=flag==="function_technical_only";
+    assert.ok(p.objectDetail(physical,logical).includes('data-input="select.shared"'));
+    assert.ok(!p.objectDetail(logical).includes('data-input="select.shared"'));
+    delete logical.relations[0][flag];
+  }
+  logical.relations[0].function_group="function_reference_logic";
+  assert.ok(p.objectDetail(physical,logical).includes('data-input="select.shared"'));
+  assert.ok(!p.objectDetail(logical).includes('data-input="select.shared"'));
 });
 
  test("weekly program references stay controller-local and expose one editor across expanded objects",()=>{
   const p=model(true,true),logical=p.current().objects[0],row=p.row("text.week");
   row.program=3;row.day="Mo";logical.category="logical";logical.physical_owner="controller-a";
   logical.capabilities=logical.capabilities.filter(item=>item!==row);logical.capabilities[0].linked_program=3;
+  logical.relations=[{kind:"weekly_reference",number:3,resolution:"linked",source_object:"weekly-a"}];
   const own={id:"weekly-a",category:"logical",physical_owner:"controller-a",object_kind:"weekly_program",capabilities:[row]};
   const otherRow={...row,entity_id:"text.other_week"};
   p._hass.states[otherRow.entity_id]={state:"11:00-12:00",attributes:{}};
@@ -1584,10 +1615,80 @@ test("native function groups co-locate each sensor role and its settings without
   assert.ok(html.includes("<h4>Thermostat 1</h4>"));
   assert.ok(html.includes("<h4>Differential temperature</h4>"));
   assert.equal(html.split("51.8 °C").length-1,2);
+  assert.ok(html.includes("Sensor 1 · EM1 S1"));
+  assert.ok(html.includes("Sensor 4 · EM1 S1"));
   assert.equal(html.split('data-input="number.thermostat"').length-1,1);
   assert.ok(!html.includes(p.t("unconfirmed")));
 });
 
+
+test("room thermostat instances group exact inputs and existing controls separately",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const asset={id:"hc7",name:"Heating circuit 7",category:"logical",physical_owner:"device",network_status:"active",capabilities:[],relations:[]};
+  const source={id:"em1",name:"EM1",category:"physical",capabilities:[{entity_id:"sensor.room",name:"Room temperature",kind:"sensor",depth:"status",section:"overview"}]};
+  p.current().objects.push(asset,source);p.object=asset.id;
+  p._hass.states["sensor.room"]={state:"21.8",attributes:{unit_of_measurement:"°C"}};
+  for(const n of [3,5]){
+    const id="number.room"+n;
+    asset.capabilities.push({entity_id:id,name:"Room "+n+" setpoint",kind:"number",depth:"settings",section:"overview",control:true,function_group:"function_thermostat_"+n});
+    p._hass.states[id]={state:"22",attributes:{unit_of_measurement:"°C",min:10,max:30,step:1}};
+    asset.relations.push({kind:"sensor_reference",number:22,source_object:source.id,source_entity:"sensor.room",resolution:"linked",function_group:"function_thermostat_"+n,function_role:"function_sensor_1",function_applicable:true});
+  }
+  asset.relations.push({kind:"sensor_reference",number:23,resolution:"unresolved",function_group:"function_thermostat_4",function_role:"function_thermostat_switch",function_applicable:false});
+  const html=p.objectDetail(asset),operational=html.split("Native assignments")[0];
+  const third=operational.split("<h4>Thermostat 3</h4>")[1]?.split("</section>")[0]||"";
+  const fifth=operational.split("<h4>Thermostat 5</h4>")[1]?.split("</section>")[0]||"";
+  for(const [section,n] of [[third,3],[fifth,5]]){
+    assert.ok(section.includes("21.8 °C"));
+    assert.ok(section.includes('data-input="number.room'+n+'"'));
+    assert.equal(html.split('data-input="number.room'+n+'"').length-1,1);
+  }
+  assert.ok(!operational.includes("<h4>Thermostat 4</h4>"));
+  assert.ok(html.includes("Thermostat switch"));
+});
+
+test("operational RPT view keeps inactive and raw candidates in technical assignments",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const asset={id:"wf1",name:"Solid fuel",category:"logical",capabilities:[],relations:[
+    {kind:"sensor_reference",function_group:"function_differential",function_role:"function_heat_source",resolution:"unresolved",function_applicable:true},
+    {kind:"sensor_reference",function_group:"function_target",function_role:"function_target_sensor",resolution:"unresolved",function_applicable:false},
+    {kind:"actor_reference",resolution:"unresolved"},
+    {kind:"sensor_reference",function_group:"function_conditions",function_role:"function_sensor_4",resolution:"unresolved",function_technical_only:true},
+    {kind:"sensor_reference",number:63,resolution:"stored_reference"},
+    {kind:"output_reference",function_group:"function_reference_logic",function_applicable:true,resolution:"unresolved"}
+  ]};
+  p.current().objects.push(asset);p.object=asset.id;
+  const html=p.objectDetail(asset),operational=html.split('Native assignments')[0];
+  assert.ok(operational.includes("Heat source"));
+  assert.ok(!operational.includes("Target sensor"));
+  assert.ok(!operational.includes("Native actor ID"));
+  assert.ok(!operational.includes("Sensor 4"));
+  assert.ok(!operational.includes("63"));
+  assert.ok(operational.includes("Reference relay logic"));
+  assert.ok(html.includes("63"));
+  assert.ok(html.includes("Target sensor"));
+  assert.ok(html.includes("Native actor ID"));
+  assert.ok(html.includes("Sensor 4"));
+  // A stored or otherwise admitted assignment must not override a positive
+  // profile decision that the role is inactive or purely technical.
+  const source={id:"em1",name:"EM1",category:"physical",capabilities:[{entity_id:"sensor.inactive_input",name:"Inactive source",kind:"sensor",depth:"status",section:"overview"}]};
+  p.current().objects.push(source);
+  p._hass.states["sensor.inactive_input"]={state:"51.8",attributes:{unit_of_measurement:"°C"}};
+  const link={resolution:"linked",source_object:source.id,source_entity:"sensor.inactive_input",number:22};
+  Object.assign(asset.relations[1],link);
+  Object.assign(asset.relations[3],link);
+  const linkedHtml=p.objectDetail(asset),linkedOperational=linkedHtml.split('Native assignments')[0];
+  assert.ok(!linkedOperational.includes("Target sensor"));
+  assert.ok(!linkedOperational.includes("Sensor 4"));
+  assert.ok(!linkedOperational.includes("51.8"));
+  assert.ok(linkedHtml.includes("Target sensor"));
+  assert.ok(linkedHtml.includes("Sensor 4"));
+  asset.relations[0].resolution="ambiguous";
+  asset.relations[1].resolution="ambiguous";
+  const conflictHtml=p.objectDetail(asset).split('Native assignments')[0];
+  assert.ok(conflictHtml.includes("Heat source"));
+  assert.ok(!conflictHtml.includes("Target sensor"));
+});
 
 test("linked actuator shows exact readback even without a relay mode entity",()=>{
   const p=model(true,true);p._hass.language="en";p.tab="devices";

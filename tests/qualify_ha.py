@@ -70,10 +70,10 @@ CONFIG_SELECTORS = {
     "Anlage_Wf2_Sensor3_Nr": (6835, 3),
     "Anlage_Wf2_Sensor2_Nr": (6831, 2),
     "Anlage_Wf2_Sensor1_Nr": (6827, 1),
-    "Anlage_Wf5_Sensor4_Nr": (7592, 4),
-    "Anlage_Wf5_Sensor3_Nr": (7588, 3),
+    "Anlage_Wf5_Sensor4_Nr": (7592, 22),
+    "Anlage_Wf5_Sensor3_Nr": (7588, 1),
     "Anlage_Wf5_Sensor2_Nr": (7584, 2),
-    "Anlage_Wf5_Sensor1_Nr": (7580, 1),
+    "Anlage_Wf5_Sensor1_Nr": (7580, 22),
     "Anlage_Wf7_Type": (8065, 8),
     "Anlage_Wf7_Aktiviert_Modus": (8072, 1),
     "Anlage_Wf7_Relais1_Nr": (8098, 2),
@@ -550,6 +550,7 @@ class Peer:
     """Network-side test state; never connect to site devices."""
 
     temperature = (42.0, "°C")
+    relationship_temperatures: ClassVar[dict[int, float]] = {}
     secondary_unknown = False
     secondary_product = "KM2"
     secondary_filtered_reads = 0
@@ -1738,6 +1739,17 @@ class HttpHandler(BaseHTTPRequestHandler):
             if Peer.temperature_missing:
                 result["headers"][0]["fields"].pop(0)
                 result["headersets"][0]["packets"][0]["field_values"].pop(0)
+            for number, value in Peer.relationship_temperatures.items():
+                result["headers"][0]["fields"].append(
+                    {
+                        "id": f"{2 * (number - 1):03d}_2_0",
+                        "name": f"Temperature S{number}",
+                        "unit": "°C",
+                    }
+                )
+                result["headersets"][0]["packets"][0]["field_values"].append(
+                    {"raw_value": value}
+                )
             hqm = dict(Peer.hqm_fields)
             if not Peer.hqm_power_missing:
                 hqm["004_4_0"] = ("Power", Peer.thermal_power[1], Peer.thermal_power[0])
@@ -2137,6 +2149,7 @@ async def qualify_native_browser(
     exercise_relay=False,
     module_relay=False,
     generic=False,
+    function_readings=None,
 ):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
     from aiohttp import ClientSession
@@ -2360,6 +2373,53 @@ async def qualify_native_browser(
                     + json.dumps(user.is_admin)
                     + ";"
                 )
+                if function_readings is not None:
+                    # Reuse the installed browser, native authentication and
+                    # public object navigation for the warm role journey.
+                    for slot, readings in function_readings.items():
+                        await panel(
+                            "p.shadowRoot.querySelector('[data-tab=overview]').click();"
+                            "return true;"
+                        )
+                        assert await panel(
+                            "const assets=p.current().objects.filter(a=>"
+                            f"a.native_slot==={json.dumps(slot)});"
+                            "if(assets.length!==1)return false;"
+                            "const asset=assets[0];"
+                            "const filter=asset.network_status==='inactive'"
+                            "?'#show-inactive':asset.network_status==='unresolved'"
+                            "?'#show-unresolved':null;"
+                            "const input=filter&&p.shadowRoot.querySelector(filter);"
+                            "if(input&&!input.checked)input.click();"
+                            "const button=[...p.shadowRoot.querySelectorAll("
+                            "'[data-open-object]')].find(b=>"
+                            "b.dataset.openObject===asset.id);"
+                            "if(!button)return false;button.click();"
+                            "return p.tab==='devices'&&p.object===asset.id;"
+                        ), slot
+                        await ready(
+                            "const card=[...p.shadowRoot.querySelectorAll("
+                            "'[data-device-card]')].find(c=>c.dataset.deviceCard===p.object);"
+                            "if(!card?.open)return false;"
+                            f"const expected={json.dumps(readings)};"
+                            "const roles=[...card.querySelectorAll('.function-role-reading')];"
+                            "return expected.every(([id,role,value,unit,name])=>{"
+                            "const matches=roles.filter(r=>{"
+                            "const b=r.querySelector('[data-inspect]');"
+                            "return b?.dataset.inspect===id&&"
+                            "b.getAttribute('aria-label').includes(p.t(role));});"
+                            "if(matches.length!==1)return false;"
+                            "const row=matches[0];"
+                            "const reading=row.querySelector('[data-live-value]');"
+                            "return reading?.dataset.liveValue===id&&"
+                            "reading.textContent===p.formatNumber(value)+' '+unit&&"
+                            "(!name||row.textContent.includes(name))&&"
+                            "!row.querySelector('[data-input]');})&&"
+                            "expected.every(([id])=>roles.filter(r=>"
+                            "r.querySelector('[data-inspect]')?.dataset.inspect===id).length"
+                            "===expected.filter(e=>e[0]===id).length);"
+                        )
+                    return
                 for width in (390, 768, 1280):
                     await cdp(
                         "Emulation.setDeviceMetricsOverride",
@@ -2851,10 +2911,7 @@ async def qualify_native_browser(
                                 assert Peer.post_write_renewal["renewed"] == 0
                                 Peer.module_packet_timestamp = None
                                 Peer.post_write_renewal["hold"] = False
-                                await telemetry.async_refresh()
-                                await telemetry.async_refresh()
-                                await relay.async_refresh()
-                                assert relay.post_write_status["status"] == "renewed"
+                                await await_post_write_renewal(relay, packet_before)
                                 assert Peer.writes == mutations[0] + 2
                                 print(
                                     "NATIVE_CONTRACT browser stale-cache "
@@ -3258,6 +3315,40 @@ def verify_healthy_http_policy(telemetry, native, minimum):
         assert attributes["last_verified_at"] == profile["finished_at"], evidence
         verify_http_profile(profile, minimum)
     return evidence
+
+
+async def await_post_write_renewal(relay, packet_before):
+    """Observe actual independent peer and native renewal, not a poll count."""
+    telemetry = relay.telemetry
+    try:
+        async with asyncio.timeout(10):
+            while True:
+                await telemetry.async_refresh()
+                if (
+                    Peer.post_write_renewal["renewed"] > 0
+                    and Peer.packet_timestamp > packet_before
+                    and relay.post_write_status["status"] == "renewed"
+                ):
+                    break
+                await asyncio.sleep(0.1)
+    except TimeoutError as error:
+        raise AssertionError(
+            "Independent HTTP renewal not established",
+            {
+                "post_write_status": relay.post_write_status,
+                "peer_renewal": Peer.post_write_renewal,
+                "peer_packet_before": packet_before,
+                "peer_packet_after": Peer.packet_timestamp,
+                "peer_snapshot": Peer.snapshot_timestamp,
+                "peer_bus_owned": Peer.owner.locked(),
+                "http_poll": telemetry.http_poll_evidence,
+                "http_renewal": telemetry.http_statistics["renewal_evidence"],
+                "stale_field_count": len(telemetry.stale_http_keys),
+                "unobserved_module_field_count": len(telemetry.unobserved_module_keys),
+            },
+        ) from error
+    await relay.async_refresh()
+    assert relay.post_write_status["status"] == "renewed"
 
 
 async def await_http_profile(telemetry, previous=None):
@@ -8267,7 +8358,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # application consume the same verified controller relationships.
             # The exact published predecessor has no live relationship view.
             if hasattr(relay.data, "native_function_relationships"):
-                from homeassistant.auth.const import GROUP_ID_ADMIN
+                from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_READ_ONLY
+                from homeassistant.auth.permissions.const import POLICY_READ
 
                 from custom_components.deltasol import dashboard
 
@@ -8297,6 +8389,41 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 assert reference["source_port"] == "input/S1", reference
                 assert reference["resolution"] == "native_reference_only", reference
                 assert reference["source_object"] is None, reference
+                # Independently observed installed roles must also survive
+                # the archive/restoration path, not just the solar collector.
+                for slot, sensors in (
+                    ("Anlage_Wf2", (1, 2)),
+                    ("Anlage_Wf5", (22, 2, 1, 22)),
+                    ("Wmz1", (1, 2, 3)),
+                    ("Heizung_Wf1", (1,)),
+                ):
+                    for number, reference_number in enumerate(sensors, 1):
+                        name = f"{slot}_Sensor{number}_Nr"
+                        matches = [
+                            row
+                            for row in native["relationships"][slot]
+                            if row["parameter"] == name
+                        ]
+                        assert len(matches) == 1, (slot, name, matches)
+                        row = matches[0]
+                        assert row["number"] == reference_number, row
+                        assert row["reference_quality"] == "read", row
+                        expected_slot = (
+                            "M1/S1"
+                            if reference_number == 22
+                            else f"controller/S{reference_number}"
+                        )
+                        assert row["source_slot"] == expected_slot, row
+                        assert row["resolution"] == "native_reference_only", row
+                parallel = [
+                    row
+                    for row in native["relationships"]["Anlage_Wf9"]
+                    if row["parameter"] == "Anlage_Wf9_Bezugsrelais1_Nr"
+                ]
+                assert len(parallel) == 1, parallel
+                assert parallel[0]["number"] == 257, parallel
+                assert parallel[0]["source_slot"] == "controller/R1", parallel
+                assert parallel[0]["resolution"] == "native_reference_only", parallel
                 # Native diagnostics identify the exact port without leaking
                 # registry targets. Only the permission-filtered app links it.
                 if dashboard.enabled(entry) and entry.options.get("show_engineering"):
@@ -8333,12 +8460,186 @@ async def representative_refresh(hass, entry, registry, directory, button):
                         relation["source_object"]
                         == registry.async_get(sensor).device_id
                     )
+                    # The parallel function reads the actual existing R1
+                    # through the same canonical output relation.
+                    (parallel_asset,) = [
+                        obj
+                        for obj in view["objects"]
+                        if obj.get("native_slot") == "Anlage_Wf9"
+                    ]
+                    (parallel_relation,) = [
+                        row
+                        for row in parallel_asset["relations"]
+                        if row["parameter"] == "Anlage_Wf9_Bezugsrelais1_Nr"
+                    ]
+                    assert parallel_relation["resolution"] == "linked", (
+                        parallel_relation
+                    )
+                    assert parallel_relation["source_slot"] == "controller/R1"
+                    assert parallel_relation["source_output_number"] == 1
+                    assert (
+                        parallel_relation["source_object"]
+                        == registry.async_get(sensor).device_id
+                    )
+                    # Real HA read-only authorization must not expose raw
+                    # native evidence or turn a relation into a control.
+                    reader = await hass.auth.async_create_user(
+                        "Native relationship reader", group_ids=[GROUP_ID_READ_ONLY]
+                    )
+                    try:
+                        reader_view = next(
+                            item
+                            for item in dashboard.dashboard_objects(hass, reader)
+                            if item["id"] == entry.entry_id
+                        )
+                        assert not reader_view["engineering"]
+                        admin_objects = {obj["id"]: obj for obj in view["objects"]}
+                        reader_objects = {
+                            obj["id"]: obj for obj in reader_view["objects"]
+                        }
+                        for asset in reader_objects.values():
+                            assert all(
+                                not row.get("control") for row in asset["capabilities"]
+                            )
+                            for row in asset.get("relations", ()):
+                                assert "parameter" not in row
+                                assert "reference_quality" not in row
+                                if row.get("source_entity"):
+                                    assert reader.permissions.check_entity(
+                                        row["source_entity"], POLICY_READ
+                                    )
+                                if row["resolution"] == "linked":
+                                    targets = set(row.get("source_objects", ()))
+                                    if row.get("source_object"):
+                                        targets.add(row["source_object"])
+                                    assert targets and targets <= reader_objects.keys()
+                                    assert any(
+                                        candidate["kind"] == row["kind"]
+                                        and candidate["number"] == row["number"]
+                                        and candidate["source_object"]
+                                        == row["source_object"]
+                                        and set(row.get("source_objects", ()))
+                                        <= set(candidate.get("source_objects", ()))
+                                        for candidate in admin_objects[asset["id"]][
+                                            "relations"
+                                        ]
+                                    ), row
+                    finally:
+                        await hass.auth.async_remove_user(reader)
                     assert (
                         Peer.sessions,
                         Peer.writes,
                         Peer.saves,
                         Peer.bulk_saves,
                     ) == traffic
+                    # Supply independent real packet fields to the existing HA
+                    # HTTP peer; do not inject relationship or dashboard state.
+                    with (
+                        patch.dict(Peer.relationship_temperatures, {2: 51.5}),
+                        patch.dict(
+                            Peer.module_temperature_packets, {"7E61": (62.5, "°C")}
+                        ),
+                    ):
+                        await entry.runtime_data.coordinator.async_refresh()
+                        await hass.async_block_till_done()
+                        view = next(
+                            item
+                            for item in dashboard.dashboard_objects(hass, user)
+                            if item["id"] == entry.entry_id
+                        )
+                        browser_readings = {}
+                        for slot, numbers in (
+                            ("Anlage_Wf2", (1, 2)),
+                            ("Anlage_Wf5", (22, 2, 1, 22)),
+                            ("Wmz1", (1, 2)),
+                        ):
+                            (asset,) = [
+                                obj
+                                for obj in view["objects"]
+                                if obj.get("native_slot") == slot
+                            ]
+                            for number, reference_number in enumerate(numbers, 1):
+                                name = f"{slot}_Sensor{number}_Nr"
+                                (relation,) = [
+                                    row
+                                    for row in asset["relations"]
+                                    if row["parameter"] == name
+                                ]
+                                if reference_number == 22:
+                                    uid = "00_0010_7E61_0100__000_2_0"
+                                    expected = 62.5
+                                else:
+                                    field = 2 * (reference_number - 1)
+                                    uid = f"00_0010_7112_0100__{field:03d}_2_0"
+                                    expected = (
+                                        Peer.temperature[0]
+                                        if reference_number == 1
+                                        else Peer.relationship_temperatures[
+                                            reference_number
+                                        ]
+                                    )
+                                source = registry.async_get_entity_id(
+                                    "sensor", "deltasol", f"isolated-gateway_{uid}"
+                                )
+                                assert source, (slot, name)
+                                assert relation["resolution"] == "linked", relation
+                                assert relation["source_entity"] == source, relation
+                                assert float(hass.states.get(source).state) == expected
+                                assert (
+                                    hass.states.get(source).attributes[
+                                        "unit_of_measurement"
+                                    ]
+                                    == "°C"
+                                )
+                                assert relation.get("function_role"), relation
+                                if slot in ("Anlage_Wf2", "Anlage_Wf5"):
+                                    role = (
+                                        ("function_heat_source", "function_heat_sink")[
+                                            number - 1
+                                        ]
+                                        if slot == "Anlage_Wf2"
+                                        else f"function_sensor_{number}"
+                                    )
+                                    assert relation["function_role"] == role, relation
+                                    browser_readings.setdefault(slot, []).append(
+                                        [
+                                            source,
+                                            role,
+                                            expected,
+                                            "°C",
+                                            "Owner shared temperature"
+                                            if reference_number == 22
+                                            else None,
+                                        ]
+                                    )
+                        shared = registry.async_get_entity_id(
+                            "sensor",
+                            "deltasol",
+                            "isolated-gateway_00_0010_7E61_0100__000_2_0",
+                        )
+                        original_name = registry.async_get(shared).name
+                        try:
+                            registry.async_update_entity(
+                                shared, name="Owner shared temperature"
+                            )
+                            await hass.async_block_till_done()
+                            await qualify_native_browser(
+                                hass,
+                                user,
+                                entry.entry_id,
+                                function_readings=browser_readings,
+                            )
+                        finally:
+                            registry.async_update_entity(shared, name=original_name)
+                            await hass.auth.async_remove_user(user)
+                            await hass.async_block_till_done()
+                        print(
+                            "NATIVE_CONTRACT warm function role browser PASS",
+                            flush=True,
+                        )
+                    await entry.runtime_data.coordinator.async_refresh()
+                    await hass.async_block_till_done()
+                    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == traffic[1:]
                 print(
                     "NATIVE_CONTRACT RES-02/03 native relationship parity PASS",
                     flush=True,
@@ -11302,13 +11603,8 @@ async def native_failed_action_recovery(
             # Only the external peer renews the HTTP source; a successful
             # VBus write may not synthesize a fresh HTTP packet.
             Peer.module_packet_timestamp = None
-            Peer.packet_timestamp = Peer.snapshot_timestamp + 1
-            Peer.snapshot_timestamp = Peer.packet_timestamp
             Peer.post_write_renewal["hold"] = False
-            await telemetry.async_refresh()
-            await telemetry.async_refresh()
-            await relay.async_refresh()
-            assert relay.post_write_status["status"] == "renewed"
+            await await_post_write_renewal(relay, packet_before)
             assert Peer.writes == before[0] + 4
             evidence = relay.last_relay_action
             assert evidence["relay"] == logical_key
@@ -12305,24 +12601,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert Peer.writes == mutations[0] + 1
                 Peer.module_packet_timestamp = None
                 Peer.post_write_renewal["hold"] = False
-                await telemetry.async_refresh()
-                await telemetry.async_refresh()
-                await relay.async_refresh()
-                assert relay.post_write_status["status"] == "renewed", {
-                    "uid": uid,
-                    "post_write_status": relay.post_write_status,
-                    "peer_renewal": Peer.post_write_renewal,
-                    "peer_packet_before": packet_before,
-                    "peer_packet_after": Peer.packet_timestamp,
-                    "peer_snapshot": Peer.snapshot_timestamp,
-                    "peer_bus_owned": Peer.owner.locked(),
-                    "http_poll": telemetry.http_poll_evidence,
-                    "http_renewal": telemetry.http_statistics["renewal_evidence"],
-                    "stale_field_count": len(telemetry.stale_http_keys),
-                    "unobserved_module_field_count": len(
-                        telemetry.unobserved_module_keys
-                    ),
-                }
+                await await_post_write_renewal(relay, packet_before)
                 assert Peer.post_write_renewal["renewed"] > 0
                 assert Peer.packet_timestamp > packet_before
                 assert Peer.writes == mutations[0] + 1
@@ -14056,6 +14335,7 @@ def qualification_peer_state():
     assert not Peer.release_other_first and not Peer.release_offer_after_write
     assert Peer.fail_bulk_subindex is None and Peer.refuse_after_save is None
     assert not Peer.temperature_missing and not Peer.temperature_refused
+    assert not Peer.relationship_temperatures
     assert not Peer.keep_connected
     assert not Peer.all_packet_timestamps and not Peer.unused_module_commands
     assert not Peer.observed_module_commands

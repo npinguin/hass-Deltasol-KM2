@@ -1788,6 +1788,94 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(unchanged["compared_packets"], 1)
         self.assertEqual(unchanged["renewed_packets"], 0)
 
+    def test_inflight_http_fetch_preserves_completed_mutation_baseline(self):
+        tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
+        methods = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in ("_async_fetch_snapshot", "post_write_packet_baseline")
+        ]
+        _, reconcile = load_sensor_properties()
+        namespace = {
+            **reconcile.__globals__,
+            "asyncio": asyncio,
+            "datetime": datetime,
+            "UTC": UTC,
+            "DEFAULT_TIMEOUT": 2,
+            "IntegrationError": ValueError,
+            "UpdateFailed": RuntimeError,
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=methods, type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        fetch = namespace["_async_fetch_snapshot"]
+        baseline = namespace["post_write_packet_baseline"]
+        key = "00_0010_7112_10_0100__000_2_0"
+        endpoint = SimpleNamespace(
+            product_details={"serial": "gateway"},
+            bus_src="Controller",
+            packet_at=None,
+            snapshot_at=None,
+        )
+        identity = namespace["http_field_identity"](key, endpoint)[0]
+        capability = SimpleNamespace(controller=identity, device=identity)
+
+        async def scenario(cancel):
+            entered = asyncio.Event()
+            release = asyncio.Event()
+
+            async def pending(_):
+                entered.set()
+                await release.wait()
+                raise ValueError("offline")
+
+            owner = SimpleNamespace(
+                http_revision=0,
+                data={key: endpoint},
+                http_packet_times={key: (INITIAL_TIME, INITIAL_TIME)},
+                http_poll_evidence={"started_at": INITIAL_TIME.isoformat()},
+                unobserved_module_keys=set(),
+                stale_http_keys=set(),
+                fallback_keys=set(),
+                packet_clock_candidates={},
+                _update_http_cadence=Mock(),
+                hass=SimpleNamespace(async_add_executor_job=pending),
+                api=SimpleNamespace(
+                    fetch_data=Mock(), parameter_transport_health=Mock(return_value={})
+                ),
+            )
+            task = asyncio.create_task(fetch(owner))
+            try:
+                await entered.wait()
+                self.assertEqual(
+                    baseline(owner, capability),
+                    {identity: {key: (INITIAL_TIME, INITIAL_TIME)}},
+                )
+                self.assertEqual(
+                    owner.http_poll_evidence,
+                    {"started_at": INITIAL_TIME.isoformat()},
+                )
+            finally:
+                if cancel:
+                    task.cancel()
+                else:
+                    release.set()
+                with self.assertRaises(
+                    asyncio.CancelledError if cancel else RuntimeError
+                ):
+                    await task
+            self.assertEqual(owner.http_packet_times, {})
+            self.assertIsNone(owner.http_poll_evidence)
+            self.assertEqual(baseline(owner, capability), {})
+
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                asyncio.run(scenario(cancel))
+
     def test_post_write_renewal_requires_new_relevant_packets_after_release(self):
         _, reconcile = load_sensor_properties()
         namespace = reconcile.__globals__
@@ -1848,6 +1936,27 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertTrue(
             renewed(owner, capability, baseline, released, controller_only=True)
         )
+        # Untimed controller evidence must not masquerade as renewal when
+        # only a module had a timed baseline or no timed packets were known.
+        for missing_controller in (
+            {},
+            {capability.device: baseline[capability.device]},
+            {capability.controller: {}},
+        ):
+            self.assertFalse(
+                renewed(
+                    owner,
+                    capability,
+                    missing_controller,
+                    released,
+                    controller_only=True,
+                )
+            )
+        owner.http_packet_times[controller] = (INITIAL_TIME, now)
+        self.assertFalse(
+            renewed(owner, capability, baseline, released, controller_only=True)
+        )
+        owner.http_packet_times[controller] = (now, now)
         owner.http_packet_times[module] = (now, now)
         self.assertTrue(renewed(owner, capability, baseline, released))
         owner.has_action_identity.return_value = False
