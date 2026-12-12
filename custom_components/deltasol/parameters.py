@@ -1165,6 +1165,23 @@ class RelayDiscovery:
                         "type": retained_type,
                         "number": retained_number,
                     }
+        # Arrangement instance numbers are scoped by the native function
+        # type, not the registration slot. Two current equal identities
+        # cannot establish distinct native relationships. Keep slot evidence
+        # for Engineering and leave the underlying native entities intact.
+        identities = {}
+        for function in functions.values():
+            if (
+                function["family"] == "arrangement"
+                and function["status"] == "configured"
+                and function["number"] is not None
+            ):
+                key = (function["type"], function["number"])
+                identities.setdefault(key, []).append(function)
+        for matches in identities.values():
+            if len(matches) > 1:
+                for function in matches:
+                    function["identity_conflict"] = True
         if self.profile and self.profile.native_function_alias:
             aliases = {}
             for function in functions.values():
@@ -3976,16 +3993,20 @@ def _observed_values(observed, expected):
     }
 
 
-def _checked_parameters(session, profile, changeset, expected, *, schema=None):
-    """Resolve dynamically and verify the reference layout."""
+def _checked_parameters(
+    session, profile, changeset, expected, *, schema=None, catalog=None
+):
+    """Verify strict live values; reuse only proven stored relay layout."""
     if schema is not None:
         expected = {"Schema": schema, **expected}
-    found = session.read_parameter_observations(
-        profile.address,
-        expected,
+    found = _read_operational_observations(
+        session,
+        profile,
         changeset,
+        expected,
+        catalog,
+        exclude=tuple(name for name in expected if not name.endswith("_ODrehzahl")),
         strict=True,
-        expected=expected,
         **({"schema": schema} if schema is not None else {}),
     )
     if any(
@@ -4119,7 +4140,14 @@ def _read_actor_dependencies(
         if not numbers:
             continue
         _, relays = _read_group(
-            session, profile, changeset, group, controller, device, numbers
+            session,
+            profile,
+            changeset,
+            group,
+            controller,
+            device,
+            numbers,
+            catalog=catalog,
         )
         if any(
             cap.group == group
@@ -4213,6 +4241,9 @@ def _read_settings(
                     controller,
                     device,
                     numbers,
+                    catalog=(
+                        catalog if reasons is not None and requested is None else None
+                    ),
                 )
             relays = relay_reads[key]
             relay = next(
@@ -4767,6 +4798,7 @@ def _read_group(
     module_flags=None,
     *,
     verify_schema=False,
+    catalog=None,
 ):
     """Read presence and registration before any module relay parameters."""
     flags = dict(group.flags)
@@ -4800,6 +4832,7 @@ def _read_group(
         changeset,
         _relay_parameters(group, numbers),
         schema=schema if not flags else None,
+        catalog=None if verify_schema else catalog,
     )
     return _group_capabilities(
         group, controller, device, numbers, changeset, values, source
@@ -5924,7 +5957,18 @@ class RelayParameters:
             # All groups share this same read-only grant and controller layout.
             # Group registration and every exact mode/role still read live.
             values = (
-                _checked_parameters(session, profile, changeset, expected)
+                _checked_parameters(
+                    session,
+                    profile,
+                    changeset,
+                    expected,
+                    catalog=(
+                        catalog
+                        if not session.post_write_recovery
+                        and not (scope and scope.control_recovery)
+                        else None
+                    ),
+                )
                 if expected
                 else {}
             )

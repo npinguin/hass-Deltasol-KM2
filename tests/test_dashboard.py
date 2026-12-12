@@ -628,10 +628,28 @@ class DashboardTests(unittest.TestCase):
             ("Ruecklaufanhebung", "Ruecklaufanhebung_TSommerAus", "function_target"),
             ("RLBeimischung", "RLBeimischung_Mischerstellzeit", "function_mixer"),
             ("Funktionsblock", "SensorVolumenstrom1_Nr", "function_flow"),
+            ("Mischer", "Relais1_Nr", "function_mixer"),
+            ("Mischer", "Relais2_Nr", "function_mixer"),
+            ("RLBeimischung", "Relais1_Nr", "function_mixer"),
+            ("RLBeimischung", "Relais2_Nr", "function_mixer"),
+            ("Feststoffkessel", "Relais2_Nr", "function_mixer"),
+            ("Feststoffkessel", "Relais3_Nr", "function_mixer"),
         ):
             fn = {"type": kind, "family": "arrangement", "status": "configured"}
             self.assertEqual(
                 group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+            )
+
+        for kind, role in (
+            ("Boilerladung", "function_pump"),
+            ("Waermeaustausch", "function_pump"),
+            ("Ruecklaufanhebung", "function_assigned_output"),
+            ("Mischer", "function_assigned_output"),
+            ("RLBeimischung", "function_assigned_output"),
+        ):
+            fn = {"type": kind, "family": "arrangement", "status": "configured"}
+            self.assertEqual(
+                group(slot, fn, slot + "_Relais1_Nr")["function_role"], role
             )
 
     def test_native_heating_circuit_reuses_existing_function_blocks(self):

@@ -1110,10 +1110,17 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
     offset = (int(match[1]) - 1) * 251
     if suffix == "Aktiviert_SensorSchalter_Nr":
         return (Dependency(slot + "_Aktiviert_Modus", 6566 + offset, (2,)),)
-    if type_value in (1, 6, 9) and suffix == "Relais1_Nr":
-        # The installed native function has a primary actor role even
-        # while the actor record and physical output are being verified.
+    if type_value in (1, 2, 3, 5, 6, 8, 9, 11) and suffix == "Relais1_Nr":
+        # These installed native functions require a primary actor in the
+        # existing activity/setting contracts, independently of editable
+        # properties and whether physical output proof has arrived.
         return ()
+    if type_value in (2, 11) and suffix == "Relais2_Nr":
+        return ()
+    if type_value == 6 and suffix in ("Relais2_Nr", "Relais3_Nr"):
+        # The reviewed registration callback owns these optional mixer
+        # assignments. A retained actor is not evidence the option is on.
+        return (Dependency(slot + "_Feststoffkessel_OMischer", 6685 + offset, (1,)),)
     if type_value == 1 and suffix == "Bezugsrelais1_Nr":
         return ()
     if type_value == 9:
@@ -1249,14 +1256,18 @@ def bx_plus_function_presentation(slot, function, name):
                 if suffix == "Bezugsrelais1_Nr":
                     role = "function_reference_relay"
         elif kind == "Mischer":
-            if suffix == "Sensor1_Nr":
+            if suffix in ("Relais1_Nr", "Relais2_Nr"):
+                group, role = "function_mixer", "function_assigned_output"
+            elif suffix == "Sensor1_Nr":
                 group, role = "function_target", "function_target_sensor"
             elif suffix.startswith(prefix) and property_name == "TZiel":
                 group = "function_target"
             elif suffix.startswith(prefix):
                 group = "function_mixer"
         elif kind == "Boilerladung":
-            if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
+            if suffix == "Relais1_Nr":
+                role = "function_pump"
+            elif suffix in ("Sensor1_Nr", "Sensor2_Nr"):
                 group = "function_thermostat_1"
                 role = f"function_sensor_{suffix[6]}"
             elif suffix.startswith(prefix) and property_name in (
@@ -1265,7 +1276,11 @@ def bx_plus_function_presentation(slot, function, name):
             ):
                 group = "function_thermostat_1"
         elif kind in ("Ruecklaufanhebung", "RLBeimischung"):
-            if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
+            if kind == "RLBeimischung" and suffix in ("Relais1_Nr", "Relais2_Nr"):
+                group, role = "function_mixer", "function_assigned_output"
+            elif kind == "Ruecklaufanhebung" and suffix == "Relais1_Nr":
+                role = "function_assigned_output"
+            elif suffix in ("Sensor1_Nr", "Sensor2_Nr"):
                 group, role = "function_differential", f"function_sensor_{suffix[6]}"
             elif suffix == "Sensor3_Nr":
                 group, role = "function_target", "function_sensor_3"
@@ -1301,7 +1316,9 @@ def bx_plus_function_presentation(slot, function, name):
             ):
                 group = "function_differential"
             elif kind == "Feststoffkessel":
-                if suffix == "Sensor3_Nr":
+                if suffix in ("Relais2_Nr", "Relais3_Nr"):
+                    group, role = "function_mixer", "function_assigned_output"
+                elif suffix == "Sensor3_Nr":
                     group, role = "function_target", "function_target_sensor"
                 elif suffix == "Sensor4_Nr":
                     return {"function_technical_only": True}
