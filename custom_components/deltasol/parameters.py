@@ -4038,9 +4038,7 @@ def _read_actor_dependencies(
             expected,
             catalog,
             exclude={
-                name
-                for flags in profile.module_registry.values()
-                for name, _ in flags
+                name for flags in profile.module_registry.values() for name, _ in flags
             },
             schema=schema,
         )
