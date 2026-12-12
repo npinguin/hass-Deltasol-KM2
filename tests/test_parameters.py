@@ -14148,6 +14148,52 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertIn(alias + "_Sensor1_Nr", invalidated)
         self.assertNotIn(other, invalidated)
 
+        generic = catalog.Definition(
+            root + "_Aktiviert_Modus",
+            4775,
+            "unspecified",
+            "ActivityMode",
+            {"type_chain": ["ActivityMode"], "rpt_storage": "preferences"},
+        )
+        with_generic = catalog.Catalog(source.digest, (*definitions, generic), source)
+        live = replace(
+            snapshot,
+            selector_hints={
+                **hints,
+                generic.name: parameters.ParameterObservation(4775, 1, "read"),
+            },
+        )
+        self.assertEqual(
+            live.native_functions(with_generic)[root]["activity_mode"],
+            "switch_controlled",
+        )
+        for unresolved in (
+            replace(live, cached_selectors=frozenset({root + "_Nr"})),
+            replace(live, cached_selectors=frozenset({alias + "_Aktiviert_Modus"})),
+            replace(
+                live,
+                selector_hints={
+                    **live.selector_hints,
+                    root + "_Nr": parameters.ParameterObservation(4770, 4, "read"),
+                },
+            ),
+        ):
+            self.assertIsNone(
+                unresolved.native_functions(with_generic)[root]["activity_mode"]
+            )
+        no_alias_activity = catalog.Catalog(
+            source.digest,
+            tuple(
+                d
+                for d in (*definitions, generic)
+                if d.name != alias + "_Aktiviert_Modus"
+            ),
+            source,
+        )
+        self.assertIsNone(
+            live.native_functions(no_alias_activity)[root]["activity_mode"]
+        )
+
     def test_dedicated_solar_aliases_cover_exact_instance_limits(self):
         for kind, limit in (
             ("Roehrenkollektor", 3),
@@ -14724,6 +14770,24 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         cases = (
             ("Wmz7", None, 1, "Sensor3_Nr", 18165, "OVolumenstromSensor", 18068),
+            (
+                "Wmz1",
+                None,
+                1,
+                "Aktiviert_SensorSchalter_Nr",
+                17265,
+                "Aktiviert_Modus",
+                17263,
+            ),
+            (
+                "Wmz7",
+                None,
+                2,
+                "Aktiviert_SensorSchalter_Nr",
+                18063,
+                "Aktiviert_Modus",
+                18061,
+            ),
             (
                 "Solar_Wf8",
                 "Solar_Wf5_ExtWT",

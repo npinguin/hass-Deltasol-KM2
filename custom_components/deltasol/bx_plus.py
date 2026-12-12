@@ -836,6 +836,8 @@ def bx_plus_reference_conditions(slot, type_value, name):
     meter = re.fullmatch(r"Wmz([1-7])", slot)
     if meter:
         offset = (int(meter[1]) - 1) * 133
+        if type_value in (1, 2) and suffix == "Aktiviert_SensorSchalter_Nr":
+            return (Dependency(slot + "_Aktiviert_Modus", 17263 + offset, (2,)),)
         if type_value == 1:
             if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
                 return ()

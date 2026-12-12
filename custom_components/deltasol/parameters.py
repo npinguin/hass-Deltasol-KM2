@@ -1151,6 +1151,12 @@ class RelayDiscovery:
             for function in functions.values():
                 if function["status"] != "configured":
                     continue
+                # Dedicated functions do not use the generic slot's
+                # activity word, even if their native instance is unresolved.
+                if self.profile.native_function_alias(
+                    function["family"], function["type"], 1
+                ) is not None:
+                    function["activity_mode"] = None
                 alias = self.profile.native_function_alias(
                     function["family"], function["type"], function["number"]
                 )
@@ -1418,9 +1424,7 @@ class RelayDiscovery:
             and definition.index == index
             and field in catalog.exact_index_names
             and index not in catalog.sensitive_indices
-            and (
-                live := selector_observed_value(self.selector_hints, definition)
-            )
+            and (live := selector_observed_value(self.selector_hints, definition))
             is not None
         }
 
