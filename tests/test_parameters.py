@@ -14586,6 +14586,16 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     snapshot.native_sensor_role_applicability(vendor, slot, fn, name),
                     True,
                 )
+                sensor_role = suffix in (
+                    "SensorBetriebsartenschalter1_Nr",
+                    "SensorSchalter1_Nr",
+                )
+                stored = {slot: {("sensor_reference", name, 1)}}
+                if sensor_role:
+                    self.assertEqual(
+                        snapshot.native_verified_references(vendor, {slot: fn}, stored),
+                        stored,
+                    )
                 for flag, (position, raw) in values.items():
                     cached = replace(snapshot, cached_selectors=frozenset({flag}))
                     self.assertIsNone(
@@ -14606,6 +14616,14 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         ),
                         False,
                     )
+                    if sensor_role:
+                        for inactive in (cached, changed):
+                            self.assertEqual(
+                                inactive.native_verified_references(
+                                    vendor, {slot: fn}, stored
+                                ),
+                                {},
+                            )
 
     def test_native_meter_and_solar_alias_roles(self):
         from dataclasses import replace

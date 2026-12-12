@@ -590,6 +590,31 @@ class DashboardTests(unittest.TestCase):
                     group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
                 )
                 self.assertEqual(group(slot, fn, f"Heizung_Wf1_{suffix}"), {})
+        fn = {
+            "type": "ThBwErwaermung",
+            "family": "heating_optional",
+            "status": "configured",
+        }
+        for reference, flag, role in (
+            (
+                "SensorBetriebsartenschalter1_Nr",
+                "OBetriebsartenschalterAus",
+                "function_operating_switch",
+            ),
+            (
+                "SensorSchalter1_Nr",
+                "ThBwErwaermung_OManuelleAufheizung",
+                "function_manual_heat_input",
+            ),
+        ):
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{reference}"),
+                {"function_group": "function_conditions", "function_role": role},
+            )
+            self.assertEqual(
+                group(slot, fn, f"{slot}_{flag}"),
+                {"function_group": "function_conditions"},
+            )
 
     def test_encoded_output_reference_has_one_relation_and_preserves_conflicts(self):
         project = configuration.project_assignments
