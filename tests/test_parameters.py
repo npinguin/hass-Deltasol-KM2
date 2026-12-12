@@ -2026,7 +2026,10 @@ class ParameterTests(unittest.TestCase):
         snapshot = self.api.discover(telemetry())
         self.assertEqual(set(snapshot.module_flags), {"M1", "M2", "M3", "M4", "M5"})
         self.assertEqual(set(snapshot.capabilities), {UID})
-        self.assertEqual(snapshot.group_status["M1"], "not_observed_or_ambiguous")
+        # The exact negative controller registration settles the relay group
+        # even without a physical route; registry-only slots stay independent.
+        self.assertEqual(snapshot.group_status["M1"], "not_registered_or_present")
+        self.assertIsNone(snapshot.command_binding(M1_UID))
         self.assertNotIn("M3", snapshot.group_status)
         flags = snapshot.module_flags
         self.assertEqual(flags["M1"]["Modul1_Vorhanden"].value, 0)
