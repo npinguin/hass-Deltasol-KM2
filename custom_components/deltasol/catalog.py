@@ -373,6 +373,7 @@ class ProfileBinding:
     profile: object
     bound: tuple
     rejected: dict
+    catalog: object = field(repr=False, compare=False)
     _reference_predicates: dict = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
@@ -387,6 +388,25 @@ class ProfileBinding:
             index.setdefault(setting.name, []).append(setting)
         return MappingProxyType(
             {name: tuple(settings) for name, settings in index.items()}
+        )
+
+    @cached_property
+    def native_input_layout(self):
+        return MappingProxyType(
+            self.profile.native_input_registry(self.catalog)
+            if self.profile.native_input_registry
+            else {}
+        )
+
+    @cached_property
+    def hardware_preferences(self):
+        return MappingProxyType(
+            {
+                group: MappingProxyType(fields)
+                for group, fields in self.profile._hardware_preference_layout(
+                    self.catalog
+                ).items()
+            }
         )
 
     def reference_predicate(self, catalog, root, type_value, name):
@@ -429,7 +449,7 @@ class Catalog:
             # Retain the profile identity to avoid object-ID reuse. Concurrent
             # first readers may compile twice but publish one complete result.
             cached = self._profile_bindings.setdefault(
-                key, ProfileBinding(profile, bound, rejected)
+                key, ProfileBinding(profile, bound, rejected, self)
             )
         return cached
 

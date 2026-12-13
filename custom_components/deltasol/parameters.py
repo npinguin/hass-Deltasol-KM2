@@ -259,6 +259,13 @@ class ControllerProfile:
             ).installation_predicate(catalog, definition)
         return self.native_installation_preference_conditions(catalog, definition)
 
+    def input_layout_for(self, catalog):
+        """Reuse the exact static input registry; never live observations."""
+        return catalog.bound_profile(self, self._bind_catalog).native_input_layout
+
+    def _hardware_preference_layout(self, catalog):
+        return _native_hardware_preference_layout(self, catalog)
+
     def _bind_catalog(self, catalog):
         """Compile only the static, already provenance-checked metadata."""
         try:
@@ -3455,7 +3462,7 @@ class RelayDiscovery:
                 and catalog.matches(profile.address, changeset)
                 and hardware.get("catalog_digest") == catalog.digest
             ):
-                input_layout = profile.native_input_registry(catalog)
+                input_layout = dict(profile.input_layout_for(catalog))
                 input_digest = catalog.digest
                 input_roles = restore_roles(
                     hardware.get("inputs"),
@@ -4099,7 +4106,7 @@ def read_hardware_registry(
                 result["input_catalog_status"] != "catalog_verified"
                 or result["input_catalog_digest"] != catalog.digest
             ):
-                layout = profile.native_input_registry(catalog)
+                layout = dict(profile.input_layout_for(catalog))
                 result["input_roles"] = {
                     name: evidence
                     for name, evidence in result["input_roles"].items()
@@ -4462,9 +4469,17 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
         or not catalog.matches(profile.address, profile.configuration_changeset)
     ):
         return {}
-    groups = {group.key for group in profile.groups} if groups is None else set(groups)
+    layout = catalog.bound_profile(profile, profile._bind_catalog).hardware_preferences
+    if groups is None:
+        return layout
+    return {group: fields for group, fields in layout.items() if group in groups}
+
+
+def _native_hardware_preference_layout(profile, catalog):
+    """Compile the physical preference layout once for the exact profile."""
+    groups = {group.key for group in profile.groups}
     inputs = (
-        profile.native_input_registry(catalog)
+        profile.input_layout_for(catalog)
         if profile.native_input_registry and catalog.input_preference_fields
         else {}
     )
@@ -8928,7 +8943,7 @@ class RelayParameters:
                     # Reuse the already reviewed, bounded hardware role plans.
                     # Declaration-only measurements have no active-read grant.
                     if profile.native_input_registry:
-                        inputs = profile.native_input_registry(catalog)
+                        inputs = profile.input_layout_for(catalog)
                         runtime_names.update(
                             name for name, row in inputs.items() if row[4] is not None
                         )

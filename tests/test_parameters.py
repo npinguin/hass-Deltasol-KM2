@@ -15354,12 +15354,15 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             (*general_catalog.definitions, input_type, input_offset),
             source,
         )
-        hardware_profile = replace(
-            profile,
-            native_input_registry=lambda catalog: {
+        input_registry_calls = []
+
+        def input_registry(bound_catalog):
+            input_registry_calls.append(bound_catalog)
+            return {
                 input_type.name: ("M1/S1", 41000, ("M1", "input/S1"), "Number", {})
-            },
-        )
+            }
+
+        hardware_profile = replace(profile, native_input_registry=input_registry)
         self.assertEqual(
             parameters.native_hardware_preference_layout(
                 hardware_profile, hardware_catalog, {"controller"}
@@ -15371,6 +15374,28 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )["M1"]
         self.assertTrue(hardware_fields[input_type.name][2])
         self.assertFalse(hardware_fields[input_offset.name][2])
+        self.assertIs(
+            parameters.native_hardware_preference_layout(
+                hardware_profile, hardware_catalog, {"M1"}
+            )["M1"],
+            hardware_fields,
+        )
+        self.assertEqual(len(input_registry_calls), 1)
+        self.assertIs(input_registry_calls[0], hardware_catalog)
+        replacement = replace(hardware_catalog)
+        self.assertIsNot(
+            parameters.native_hardware_preference_layout(
+                hardware_profile, replacement, {"M1"}
+            )["M1"],
+            hardware_fields,
+        )
+        self.assertIsNot(
+            parameters.native_hardware_preference_layout(
+                replace(hardware_profile), hardware_catalog, {"M1"}
+            )["M1"],
+            hardware_fields,
+        )
+        self.assertEqual(len(input_registry_calls), 3)
         # Exact identity of the input layout matters even for read-only
         # configuration. A foreign catalogue must not supply a cached value.
         role_layout = hardware_profile.native_input_registry(hardware_catalog)
