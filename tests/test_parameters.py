@@ -15231,6 +15231,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         mapped = replace(
             current,
             input_catalog_status="catalog_verified",
+            input_catalog_digest=vendor.digest,
             input_layout={
                 "Sensor_Modul1_S1_Wert_C": (
                     "M1/S1",
@@ -16753,6 +16754,14 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             replace(snapshot, input_roles={}),
         ):
             self.assertEqual(mapped(uncertain)[switch], {"source_slot": "M1/S3"})
+        for foreign in (
+            replace(snapshot, input_catalog_digest=None),
+            replace(snapshot, input_catalog_digest="foreign"),
+        ):
+            self.assertEqual(
+                mapped(foreign),
+                {switch: {"source_slot": "M1/S3"}, temperature: {"source_slot": "M1/S3"}},
+            )
 
     def test_read_only_pressure_proxy_uses_selected_stored_child_not_parent(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")

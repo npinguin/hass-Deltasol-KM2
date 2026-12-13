@@ -3746,10 +3746,11 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
     # Native switch types describe the physical terminal even when no
     # authoritative live switch-state entity has yet been established.
     # Never use a temperature or resistance observation as its state.
-    if (
+    input_layout_verified = (
         snapshot.input_catalog_status == "catalog_verified"
         and snapshot.input_catalog_digest == catalog.digest
-    ):
+    )
+    if input_layout_verified:
         for name, (slot, index, physical, _, _) in snapshot.input_layout.items():
             definition = catalog.by_name.get(name)
             if (
@@ -3824,7 +3825,7 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
                 # source on that terminal; retain the stored reference only.
                 physical = set()
             if (
-                snapshot.input_catalog_status == "catalog_verified"
+                input_layout_verified
                 and len(physical) == 1
                 # The exact BX Plus CSV repeats native S19 for the S12
                 # pressure route. Do not select either native pressure
