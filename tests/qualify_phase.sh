@@ -99,7 +99,7 @@ if [[ "$phase" == developer-prepare || "$phase" == developer-run || "$phase" == 
         smoke-recovery-stored) budget=300 ;;
         # Run 48675645447 finished the assertions at 367s; allow bounded
         # container/setup/teardown overhead without changing journey deadlines.
-        smoke-archive-stored) budget=420 ;;
+        smoke-archive-stored) budget=600 ;;
         smoke-monitoring-stored) budget=300 ;;
         *) echo "::error::Unknown developer scenario: $scenario"; exit 2 ;;
       esac

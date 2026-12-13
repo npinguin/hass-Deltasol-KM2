@@ -2134,6 +2134,8 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             static_deadline=MagicMock(return_value=60),
         )
         interval = namespace["_next_refresh_interval"]
+        self.assertEqual(interval(owner, result), timedelta(seconds=30))
+        owner.structural_refresh_interval = timedelta(seconds=60)
         for seconds in (1, 5, 60, 120):
             owner.telemetry.update_interval = timedelta(seconds=seconds)
             self.assertEqual(interval(owner, result), timedelta(seconds=10))

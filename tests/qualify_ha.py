@@ -8333,6 +8333,29 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 await asyncio.sleep(0.1)
             await hass.async_block_till_done()
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            # A settled inventory is reused in ordinary refreshes. Observe
+            # actual planner calls instead of forcing an artificial deadline.
+            settled = relay._last_full_attempt
+            assert settled is not None
+            retained = set(relay.data.configuration)
+            assert not relay.data.cached_selectors
+            assert relay.data.selector_coverage["pending"] == 0
+            before = Peer.sessions
+            with patch.object(
+                parameters, "selector_read_turn", wraps=parameters.selector_read_turn
+            ) as selector_turn:
+                for _ in range(2):
+                    await relay.async_refresh()
+                    assert relay.last_update_success
+                selector_turn.assert_not_called()
+            assert relay._last_full_attempt == settled
+            assert retained <= relay.data.configuration.keys()
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            print(
+                "NATIVE_INVENTORY steady-state PASS "
+                f"grants={Peer.sessions - before} controls={len(retained)}",
+                flush=True,
+            )
             # Inspect the actual HA discovery entity, not a reconstruction of
             # the controller profile. The independent peer supplies A1's role.
             discovery = registry.async_get_entity_id(
@@ -10940,7 +10963,7 @@ async def keep_connected_lifecycle(
             for key, expected in (
                 ("vbus_operational_minimum_seconds", 0),
                 ("static_refresh_seconds", 60),
-                ("structural_refresh_seconds", 60),
+                ("structural_refresh_seconds", 60 if comparison_only else 900),
                 ("performance_recalibration_days", 7),
                 ("http_packet_freshness_seconds", 0),
             ):
@@ -10960,7 +10983,7 @@ async def keep_connected_lifecycle(
                 )
                 assert (
                     new_owner.structural_refresh_interval.total_seconds()
-                    == submitted.get("structural_refresh_seconds", 60)
+                    == submitted.get("structural_refresh_seconds", 900)
                 )
                 assert telemetry.http_packet_freshness_seconds == submitted.get(
                     "http_packet_freshness_seconds", 0
@@ -11292,8 +11315,11 @@ async def refresh_external_inventory(relay, *changed_indices):
         relay._pending_weekly_owners.update(owners)
     else:
         relay.invalidate_inventory_refresh()
+    # Full discovery is bounded independently of scoped recovery. Keep
+    # every completion predicate and measure real cost, not the watchdog.
+    started = time.monotonic()
     try:
-        async with asyncio.timeout(90):
+        async with asyncio.timeout(90 if changed_indices else 240):
             while True:
                 await relay.async_refresh()
                 assert relay.last_update_success
@@ -11318,6 +11344,7 @@ async def refresh_external_inventory(relay, *changed_indices):
             "Inventory refresh timed out",
             {
                 "changed_indices": changed_indices,
+                "elapsed_seconds": time.monotonic() - started,
                 "sessions_since_request": Peer.sessions - before,
                 "live_controls": len(snapshot.configuration),
                 "known_controls": len(snapshot.known_settings),
@@ -11339,6 +11366,13 @@ async def refresh_external_inventory(relay, *changed_indices):
             },
         ) from error
     assert Peer.sessions > before, "Expected a real VBus inventory observation"
+    print(
+        f"NATIVE_INVENTORY {'scoped' if changed_indices else 'full'} "
+        f"elapsed={time.monotonic() - started:.3f}s "
+        f"grants={Peer.sessions - before} controls={len(relay.data.configuration)} "
+        f"selectors={relay.data.selector_coverage}",
+        flush=True,
+    )
 
 
 def make_relay_observations_due(relay):

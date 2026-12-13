@@ -152,7 +152,7 @@ UNRESOLVED_MEASUREMENT_RETRY_SECONDS = 30
 # targets, not permission to bypass the serialized transport or load cap.
 OPERATIONAL_REFRESH_INTERVAL = timedelta(seconds=MIN_SCAN_INTERVAL)
 OPERATIONAL_REFRESH_LEAD = timedelta(seconds=3.5)
-INVENTORY_REFRESH_INTERVAL = timedelta(seconds=60)
+INVENTORY_REFRESH_INTERVAL = timedelta(seconds=900)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -5198,12 +5198,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         names=frozenset(restored_names - disabled),
                         monitoring_disabled=disabled,
                     )
-                elif (
-                    self._last_full_attempt is not None
-                    or previous.failed_objects
-                    or timed
-                    or self._capture_waiting
-                ):
+                else:
+                    # Even when full inventory was explicitly invalidated or
+                    # has never completed, a verified current owner continues
+                    # bounded turns, not another unscoped bootstrap.
                     # Keep due control work and bounded inventory rotation on
                     # the same owner. Reserve only the optional rotation while
                     # a genuinely eligible timed workload needs its turn.
