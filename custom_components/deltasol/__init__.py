@@ -3638,9 +3638,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=MIN_SCAN_INTERVAL),
         )
 
-    def has_priority_control_work(
-        self, *, allow_measurements=False, attempted=None
-    ):
+    def has_priority_control_work(self, *, allow_measurements=False, attempted=None):
         """Keep new control demand ahead of lower-priority reads.
 
         Only the same local recovery turn may admit one P2 read after the
@@ -3808,8 +3806,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             for uid in ids
             if (stamp := result.observation_times.get(uid)) is not None
             and (
-                (prior := previous.observation_times.get(uid)) is None
-                or stamp > prior
+                (prior := previous.observation_times.get(uid)) is None or stamp > prior
             )
         }
         selected = {
@@ -4458,9 +4455,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or telemetry.last_update_success == http_failed
             or not self.data
             or self.data.controller != identity
-            or (
-                not http_failed and control_pending()
-            )
+            or (not http_failed and control_pending())
         ):
             return
         revision = telemetry.http_revision
@@ -4523,9 +4518,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     or self.data.controller != identity
                     or self.data.changeset != changeset
                     or (http_failed and telemetry.http_revision != revision)
-                    or (
-                        not http_failed and control_pending()
-                    )
+                    or (not http_failed and control_pending())
                 ):
                     return
                 if not http_failed:
@@ -5358,6 +5351,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self.async_update_listeners()
 
         try:
+
             def inventory_admission(health=None):
                 nonlocal optional_preempted
                 if health is None:

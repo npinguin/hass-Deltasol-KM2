@@ -338,7 +338,8 @@ def controller_discovery_summary(runtime, target):
     input_registry = {}
     switch_observations = (
         snapshot.native_switch_observations(relay._configuration_catalog(), inventory)
-        if exact_layout else {}
+        if exact_layout
+        else {}
     )
     input_catalog_status = (
         snapshot.input_catalog_status if exact_layout else "not_confirmed"
@@ -389,11 +390,13 @@ def controller_discovery_summary(runtime, target):
             switch = switch_observations.get(name, {})
             switch_status = (
                 switch.get("status", "historical" if historical else "not_confirmed")
-                if state_word else status
+                if state_word
+                else status
             )
             decoded = (
                 options.get(raw)
-                if options is not None and not historical
+                if options is not None
+                and not historical
                 and (switch_status if state_word else status) == "read"
                 else None
             )
@@ -419,11 +422,14 @@ def controller_discovery_summary(runtime, target):
                 **(
                     {
                         "switch_state_status": switch_status,
-                        "switch_state": decoded if switch.get("enum_verified") else None,
+                        "switch_state": decoded
+                        if switch.get("enum_verified")
+                        else None,
                         "switch_state_value": switch.get("value"),
                         "switch_state_raw": switch.get("raw"),
                     }
-                    if state_word else {}
+                    if state_word
+                    else {}
                 ),
                 "observed_at": stamp.isoformat() if stamp else None,
                 "evidence": (
@@ -597,23 +603,32 @@ def controller_discovery_summary(runtime, target):
     verified_input = exact_layout and input_catalog_status == "catalog_verified"
     input_layout = snapshot.input_layout if verified_input else {}
     extra_names = {
-        name for name in input_layout
+        name
+        for name in input_layout
         if (
-            name.startswith("SensorSchalter_") and name.endswith("_Wert")
-            or name.startswith((
-                "SensorVolumenstrom_", "SensorDruck_", "SensorEinstrahlung_",
-                "SensorGrundfosDigital_",
-            )) and name.endswith("_Moeglich")
+            name.startswith("SensorSchalter_")
+            and name.endswith("_Wert")
+            or name.startswith(
+                (
+                    "SensorVolumenstrom_",
+                    "SensorDruck_",
+                    "SensorEinstrahlung_",
+                    "SensorGrundfosDigital_",
+                )
+            )
+            and name.endswith("_Moeglich")
         )
     }
     extra_reads = sum(input_layout[name][4] is not None for name in extra_names)
     expected_reads = (
         profile.native_input_read_count + extra_reads
-        if profile.native_input_read_count is not None else None
+        if profile.native_input_read_count is not None
+        else None
     )
     expected_definitions = (
         profile.native_input_definition_count + len(extra_names)
-        if profile.native_input_definition_count is not None else None
+        if profile.native_input_definition_count is not None
+        else None
     )
     input_coverage = coverage(
         expected_reads,
@@ -682,10 +697,14 @@ def controller_discovery_summary(runtime, target):
     catalog = relay._configuration_catalog() if current else None
     functions = snapshot.native_functions(catalog) if current else {}
     relationships = (
-        snapshot.native_function_relationship_report(catalog, functions) if functions else {}
+        snapshot.native_function_relationship_report(catalog, functions)
+        if functions
+        else {}
     )
     readable = (
-        snapshot.native_readable_function_settings(catalog, functions) if functions else {}
+        snapshot.native_readable_function_settings(catalog, functions)
+        if functions
+        else {}
     )
 
     return {
@@ -748,7 +767,8 @@ def controller_discovery_summary(runtime, target):
         ),
         "read_only_hardware_settings": (
             snapshot.native_readable_hardware_settings(catalog, inventory)
-            if current else {}
+            if current
+            else {}
         ),
         "native_function_inventory": {
             "value_semantics": "latest_live_selector_observations",

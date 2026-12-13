@@ -118,8 +118,17 @@ def sensor_identity(registry, entry_id, serial, field):
 
 
 def sensor_registration_plan(
-    registry, entry_id, known, current, groups, unobserved, profile, controller,
-    *, registered=None, owned_ids=None,
+    registry,
+    entry_id,
+    known,
+    current,
+    groups,
+    unobserved,
+    profile,
+    controller,
+    *,
+    registered=None,
+    owned_ids=None,
 ):
     """Use one registration decision for native setup and reset expectations."""
     registered = registered or {}
@@ -169,7 +178,8 @@ def communication_diagnostic_kinds(runtime):
     """The existing entry diagnostic cohort, shared with rebuild readback."""
     return (
         ("http_communication", "vbus_communication", "vbus_performance")
-        if runtime.vbus_coordinator else ("http_communication",)
+        if runtime.vbus_coordinator
+        else ("http_communication",)
     )
 
 
@@ -225,7 +235,9 @@ def command_registry_candidates(
         else:
             action, reason = "hide", "transport_only"
         can_disable = (
-            observed_consumers is not None and not consumers and action in ("hide", "restore")
+            observed_consumers is not None
+            and not consumers
+            and action in ("hide", "restore")
         )
         candidates.append(
             {
@@ -283,8 +295,10 @@ def registry_reset_metadata(row):
     user_options = dict(row.options)
     native_options = dict(user_options.pop(DOMAIN, {}))
     for name in (
-        "canonical_alias_of", "canonical_hidden",
-        "command_cleanup_hidden", "command_cleanup_disabled",
+        "canonical_alias_of",
+        "canonical_hidden",
+        "command_cleanup_hidden",
+        "command_cleanup_disabled",
     ):
         native_options.pop(name, None)
     if native_options:
@@ -312,13 +326,26 @@ def registry_reset_metadata(row):
 
 
 def registry_reset_plan(
-    rows, entry_id, current, profile, controller, groups, references, *,
-    obsolete=(), devices=(), obsolete_identifiers=(), device_rows=None,
-    device_references=None, child_owners=(), expected_native=(),
+    rows,
+    entry_id,
+    current,
+    profile,
+    controller,
+    groups,
+    references,
+    *,
+    obsolete=(),
+    devices=(),
+    obsolete_identifiers=(),
+    device_rows=None,
+    device_references=None,
+    child_owners=(),
+    expected_native=(),
 ):
     """Remove only proven redundant registrations; keep all uncertain identities."""
     rows = tuple(
-        row for row in rows
+        row
+        for row in rows
         if row.config_entry_id == entry_id and row.platform == DOMAIN
     )
     devices = tuple(devices)
@@ -345,7 +372,8 @@ def registry_reset_plan(
                 or item["reason"] == "existing_choice"
                 and by_id[item["entity_id"]].disabled_by
                 == er.RegistryEntryDisabler.INTEGRATION
-            ) and not item["references"],
+            )
+            and not item["references"],
             item["references"],
         )
     for members in canonical_sensor_groups(rows, entry_id, current, groups):
@@ -376,7 +404,9 @@ def registry_reset_plan(
         if (kind, row.unique_id) in obsolete and row.entity_id not in candidates:
             consumers = entity_consumers[row.entity_id]
             candidates[row.entity_id] = (
-                "unused_native_function", not consumers, consumers
+                "unused_native_function",
+                not consumers,
+                consumers,
             )
     remove, protected = [], []
     for entity_id, (reason, eligible, consumers) in sorted(candidates.items()):
@@ -397,15 +427,20 @@ def registry_reset_plan(
             and row.hidden_by in (None, er.RegistryEntryHider.INTEGRATION)
         )
         target = remove if eligible else protected
-        target.append({
-            **metadata, "reason": reason,
-            "references": entity_consumers[entity_id],
-        })
+        target.append(
+            {
+                **metadata,
+                "reason": reason,
+                "references": entity_consumers[entity_id],
+            }
+        )
     remove_devices, protected_devices = [], []
     removing = {item["entity_id"] for item in remove}
     if device_rows is not None:
         for device in sorted(devices, key=lambda item: item.id):
-            if not device.identifiers or not device.identifiers <= set(obsolete_identifiers):
+            if not device.identifiers or not device.identifiers <= set(
+                obsolete_identifiers
+            ):
                 continue
             metadata = registry_reset_device_metadata(device)
             consumers = device_consumers[device.id]
@@ -421,11 +456,13 @@ def registry_reset_plan(
                 and all(row.entity_id in removing for row in device_rows(device.id))
             )
             target = remove_devices if eligible else protected_devices
-            target.append({
-                **metadata,
-                "references": sorted(set(consumers or ())),
-                "reference_check_complete": consumers is not None,
-            })
+            target.append(
+                {
+                    **metadata,
+                    "references": sorted(set(consumers or ())),
+                    "reference_check_complete": consumers is not None,
+                }
+            )
     removed_device_ids = {item["device_id"] for item in remove_devices}
     plan = {
         "entry_id": entry_id,
@@ -452,9 +489,17 @@ def registry_reset_plan(
                 **{
                     key: value
                     for key, value in registry_reset_metadata(row).items()
-                    if key in (
-                        "entity_id", "unique_id", "name", "icon", "area_id",
-                        "labels", "device_class", "aliases", "user_options_digest",
+                    if key
+                    in (
+                        "entity_id",
+                        "unique_id",
+                        "name",
+                        "icon",
+                        "area_id",
+                        "labels",
+                        "device_class",
+                        "aliases",
+                        "user_options_digest",
                     )
                     or (
                         key in ("disabled_by", "hidden_by")
@@ -471,14 +516,21 @@ def registry_reset_plan(
                 **{
                     key: value
                     for key, value in registry_reset_device_metadata(device).items()
-                    if key in (
-                        "device_id", "identifiers", "name_by_user", "area_id",
-                        "labels", "disabled_by", "connections",
+                    if key
+                    in (
+                        "device_id",
+                        "identifiers",
+                        "name_by_user",
+                        "area_id",
+                        "labels",
+                        "disabled_by",
+                        "connections",
                     )
                 },
                 "references": (
                     sorted(set(device_consumers[device.id]))
-                    if device_consumers[device.id] is not None else None
+                    if device_consumers[device.id] is not None
+                    else None
                 ),
             }
             for device in sorted(devices, key=lambda device: device.id)
@@ -496,7 +548,9 @@ def registry_reset_device_metadata(device):
     return {
         "device_id": device.id,
         "identifiers": [list(item) for item in sorted(device.identifiers)],
-        "connections": [list(item) for item in sorted(getattr(device, "connections", ()))],
+        "connections": [
+            list(item) for item in sorted(getattr(device, "connections", ()))
+        ],
         "name": device.name,
         "name_by_user": getattr(device, "name_by_user", None),
         "area_id": getattr(device, "area_id", None),
@@ -545,17 +599,13 @@ def expected_native_registrations(
     # The existing native planner owns admission, even for an as-yet
     # unregistered function device. Do not infer identity from the menu.
     registry = dr.async_get(hass)
-    local = {
-        device.id for device in exclusive_entry_devices(registry, entry.entry_id)
-    }
+    local = {device.id for device in exclusive_entry_devices(registry, entry.entry_id)}
     functions = snapshot.native_functions(catalog)
     plan = native_function_device_plan(
         registry, local, controller, profile, inventory, functions
     )
     prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
-    expected.update(
-        ("sensor", f"{prefix}_function_{slot}_inventory") for slot in plan
-    )
+    expected.update(("sensor", f"{prefix}_function_{slot}_inventory") for slot in plan)
     if unresolved is not None:
         unresolved.update(
             ("sensor", f"{prefix}_function_{slot}_inventory")
@@ -576,15 +626,19 @@ def expected_native_registrations(
             and physical.channel == controller.channel
             and native_read_only_owner(registry, local, physical) is not None
         ):
-            expected.add((
-                "sensor",
-                f"{physical.serial}_{physical.channel:02X}_{physical.address:04X}_rpt_settings",
-            ))
+            expected.add(
+                (
+                    "sensor",
+                    f"{physical.serial}_{physical.channel:02X}_{physical.address:04X}_rpt_settings",
+                )
+            )
         elif unresolved is not None:
-            unresolved.add((
-                "sensor",
-                f"{controller.serial}_{controller.channel:02X}_{group.address:04X}_rpt_settings",
-            ))
+            unresolved.add(
+                (
+                    "sensor",
+                    f"{controller.serial}_{controller.channel:02X}_{group.address:04X}_rpt_settings",
+                )
+            )
     switches, blocked = native_switch_registration_plan(
         hass, entry.entry_id, controller, inventory, snapshot, catalog
     )
@@ -655,9 +709,14 @@ def native_registry_rebuild_cohort(hass, entry, controller_key):
     registry = er.async_get(hass)
     known = {**telemetry.historical_data, **current}
     planned, blocked = sensor_registration_plan(
-        registry, entry.entry_id, known, current,
+        registry,
+        entry.entry_id,
+        known,
+        current,
         telemetry.equivalent_sensor_identity_groups,
-        telemetry.unobserved_module_keys, profile, controller,
+        telemetry.unobserved_module_keys,
+        profile,
+        controller,
     )
     unresolved = unresolved_native_sensor_owners(
         hass, entry.entry_id, current, inventory, profile, controller, planned
@@ -693,12 +752,9 @@ def native_registry_rebuild_cohort(hass, entry, controller_key):
         or not catalog.matches(controller.address, snapshot.changeset)
     ):
         return expected, "catalogue_unverified", unresolved
-    if (
-        profile.native_input_registry is not None
-        and (
-            snapshot.input_catalog_status != "catalog_verified"
-            or snapshot.input_catalog_digest != catalog.digest
-        )
+    if profile.native_input_registry is not None and (
+        snapshot.input_catalog_status != "catalog_verified"
+        or snapshot.input_catalog_digest != catalog.digest
     ):
         return expected, "discovery_pending", unresolved
     if (
@@ -717,7 +773,9 @@ def native_registry_rebuild_cohort(hass, entry, controller_key):
     return expected, "current", unresolved
 
 
-def native_registry_reset_plan(hass, entry, current, profile, controller, references, device_references):
+def native_registry_reset_plan(
+    hass, entry, current, profile, controller, references, device_references
+):
     """Use one current native inventory for registry cleanup and rebuild."""
     registry = er.async_get(hass)
     devices = dr.async_get(hass)
@@ -732,10 +790,13 @@ def native_registry_reset_plan(hass, entry, current, profile, controller, refere
         if not source_only_device(native, inventory, owners):
             continue
         identifiers.add((DOMAIN, f"vbus:{native.native_key}"))
-        if sum(
-            other.serial == native.serial and other.source == native.source
-            for other in inventory
-        ) == 1:
+        if (
+            sum(
+                other.serial == native.serial and other.source == native.source
+                for other in inventory
+            )
+            == 1
+        ):
             identifiers.add((DOMAIN, f"{native.serial}_{native.source}"))
     expected, _, _ = native_registry_rebuild_cohort(hass, entry, controller.native_key)
     return registry_reset_plan(
@@ -755,15 +816,23 @@ def native_registry_reset_plan(hass, entry, current, profile, controller, refere
         device_references=device_references,
         expected_native=expected,
         child_owners={
-            device.via_device_id for device in devices.devices.values()
+            device.via_device_id
+            for device in devices.devices.values()
             if device.via_device_id
         },
     )
 
 
 def apply_registry_reset(
-    registry, plan, entry_id, review, *, device_registry=None, device_rows=None,
-    references=None, device_references=None,
+    registry,
+    plan,
+    entry_id,
+    review,
+    *,
+    device_registry=None,
+    device_rows=None,
+    references=None,
+    device_references=None,
 ):
     """Recheck the complete reviewed set before any destructive registry edit."""
     if not review or plan["review"] != review or plan["entry_id"] != entry_id:
@@ -771,10 +840,13 @@ def apply_registry_reset(
     for item in plan["remove"]:
         row = registry.async_get(item["entity_id"])
         observed = (
-            references(item["entity_id"]) if references is not None else item["references"]
+            references(item["entity_id"])
+            if references is not None
+            else item["references"]
         )
         if (
-            observed is None or bool(observed)
+            observed is None
+            or bool(observed)
             or row is None
             or row.config_entry_id != entry_id
             or row.platform != DOMAIN
@@ -797,10 +869,12 @@ def apply_registry_reset(
             device = local.get(item["device_id"])
             observed = (
                 device_references(item["device_id"])
-                if device_references is not None else item["references"]
+                if device_references is not None
+                else item["references"]
             )
             if (
-                observed is None or bool(observed)
+                observed is None
+                or bool(observed)
                 or device is None
                 or any(
                     item[key] != value
@@ -847,8 +921,15 @@ def apply_registry_reset(
 
 
 def registry_reset_readback(
-    registry, device_registry, plan, result, *, references=None,
-    device_references=None, current_expected=(), inventory_status="current",
+    registry,
+    device_registry,
+    plan,
+    result,
+    *,
+    references=None,
+    device_references=None,
+    current_expected=(),
+    inventory_status="current",
     unresolved_owners=(),
 ):
     """Observe retained identities, user choices and known direct references.
@@ -868,6 +949,7 @@ def registry_reset_readback(
             unverified_references.append(identity)
         elif sorted(set(observed)) != expected:
             changed_references.append(identity)
+
     for item in plan["retained_entities"]:
         row = registry.async_get(item["entity_id"])
         actual = registry_reset_metadata(row) if row is not None else {}
@@ -877,7 +959,8 @@ def registry_reset_readback(
             or row.platform != DOMAIN
             or any(
                 actual.get(key) != value
-                for key, value in item.items() if key != "references"
+                for key, value in item.items()
+                if key != "references"
             )
         ):
             missing_entities.append(item["entity_id"])
@@ -889,8 +972,7 @@ def registry_reset_readback(
         for item in plan["retained_entities"]
     }
     expected = {
-        (item["kind"], item["unique_id"])
-        for item in plan.get("expected_native", ())
+        (item["kind"], item["unique_id"]) for item in plan.get("expected_native", ())
     } | (set(current_expected) - retained)
     for kind, uid in sorted(expected):
         item = {"kind": kind, "unique_id": uid}
@@ -918,9 +1000,11 @@ def registry_reset_readback(
 
     missing_devices = []
     reappeared_devices = []
-    local_devices = {
-        device.id for device in exclusive_entry_devices(device_registry, entry_id)
-    } if plan["retained_devices"] else set()
+    local_devices = (
+        {device.id for device in exclusive_entry_devices(device_registry, entry_id)}
+        if plan["retained_devices"]
+        else set()
+    )
     for item in plan["retained_devices"]:
         device = device_registry.async_get(item["device_id"])
         if device is None:
@@ -942,13 +1026,10 @@ def registry_reset_readback(
     for item in plan["remove_devices"]:
         if item["device_id"] not in removed_devices:
             continue
-        if (
-            device_registry.async_get(item["device_id"]) is not None
-            or any(
-                device_registry.async_get_device(identifiers={tuple(identifier)})
-                is not None
-                for identifier in item["identifiers"]
-            )
+        if device_registry.async_get(item["device_id"]) is not None or any(
+            device_registry.async_get_device(identifiers={tuple(identifier)})
+            is not None
+            for identifier in item["identifiers"]
         ):
             reappeared_devices.append(item["device_id"])
     return {
@@ -993,9 +1074,14 @@ def current_registry_reset_readback(
         hass, entry, plan["controller"]
     )
     return registry_reset_readback(
-        er.async_get(hass), dr.async_get(hass), plan, result,
-        references=references, device_references=device_references,
-        current_expected=expected, inventory_status=status,
+        er.async_get(hass),
+        dr.async_get(hass),
+        plan,
+        result,
+        references=references,
+        device_references=device_references,
+        current_expected=expected,
+        inventory_status=status,
         unresolved_owners=unresolved,
     )
 
@@ -1011,7 +1097,10 @@ async def async_reset_registry(
     try:
         registry = er.async_get(hass)
         result = apply_registry_reset(
-            registry, plan, entry.entry_id, review,
+            registry,
+            plan,
+            entry.entry_id,
+            review,
             device_registry=dr.async_get(hass),
             device_rows=lambda device_id: er.async_entries_for_device(
                 registry, device_id, include_disabled_entities=True
@@ -1029,8 +1118,12 @@ async def async_reset_registry(
             result["reload_succeeded"] = False
             result["failure"] = str(error)
         result["registry_readback"] = current_registry_reset_readback(
-            hass, entry, plan, result,
-            references=references, device_references=device_references,
+            hass,
+            entry,
+            plan,
+            result,
+            references=references,
+            device_references=device_references,
         )
         # Reload may replace RuntimeData. Keep the reviewed operation only
         # on the currently loaded entry, not a second registry or disk store.
@@ -1479,10 +1572,16 @@ async def async_setup_entry(
             )
         new = []
         planned, _ = sensor_registration_plan(
-            registry, config.entry_id, known, current,
+            registry,
+            config.entry_id,
+            known,
+            current,
             coordinator.equivalent_sensor_identity_groups,
-            coordinator.unobserved_module_keys, profile, controller,
-            registered=registered, owned_ids=owned_ids,
+            coordinator.unobserved_module_keys,
+            profile,
+            controller,
+            registered=registered,
+            owned_ids=owned_ids,
         )
         entry_devices = {
             device.id: device
@@ -1505,18 +1604,16 @@ async def async_setup_entry(
             # never attach this entry to another entry's physical device.
             if uid not in owned_ids.get(key, ()):
                 effective_identifier = identifier or (
-                    DOMAIN, endpoint.product_details["serial"] + "_" + endpoint.bus_src
+                    DOMAIN,
+                    endpoint.product_details["serial"] + "_" + endpoint.bus_src,
                 )
                 owner = owners.get(key)
-                if (
-                    not physical_registry_claim_available(
-                        devices, config.entry_id, effective_identifier
-                    )
-                    or (
-                        owner is not None
-                        and not physical_registry_claim_available(
-                            devices, config.entry_id, (DOMAIN, f"vbus:{owner.native_key}")
-                        )
+                if not physical_registry_claim_available(
+                    devices, config.entry_id, effective_identifier
+                ) or (
+                    owner is not None
+                    and not physical_registry_claim_available(
+                        devices, config.entry_id, (DOMAIN, f"vbus:{owner.native_key}")
                     )
                 ):
                     continue
@@ -1622,11 +1719,13 @@ def register_native_function_entities(entry, async_add_entities):
         )
         readable = (
             snapshot.native_readable_function_settings(catalog, functions)
-            if functions else {}
+            if functions
+            else {}
         )
         relationships = (
             snapshot.native_function_relationship_report(catalog, functions)
-            if functions else {}
+            if functions
+            else {}
         )
         active = {}
         new = []
@@ -1683,7 +1782,9 @@ def register_native_function_entities(entry, async_add_entities):
                     if row.device_id != owner.id:
                         registry.async_update_entity(row.entity_id, device_id=owner.id)
                 active[uid] = (
-                    functions[slot], readable.get(slot, {}), relationships.get(slot, [])
+                    functions[slot],
+                    readable.get(slot, {}),
+                    relationships.get(slot, []),
                 )
                 if uid in registered:
                     registered[uid]._attr_device_info = DeviceInfo(
@@ -1804,16 +1905,20 @@ class NativeFunctionSensor(SensorEntity):
             unresolved = conflict or unconfirmed
             configured = function["status"] == "configured" and not unresolved
             value = (
-                "unknown" if unresolved
+                "unknown"
+                if unresolved
                 else function.get("activity_mode") or "configured"
-                if configured else function["status"]
+                if configured
+                else function["status"]
             )
             attributes.update(
                 native_function_type=function["type"] if not unresolved else None,
                 native_function_status="unknown" if unresolved else function["status"],
                 native_function_family=function["family"],
                 native_function_number=function["number"] if configured else None,
-                configured_activity=function.get("activity_mode") if configured else None,
+                configured_activity=function.get("activity_mode")
+                if configured
+                else None,
             )
             if conflict:
                 attributes["identity_conflict"] = True

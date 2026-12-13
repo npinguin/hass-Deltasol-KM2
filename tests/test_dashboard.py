@@ -128,9 +128,13 @@ class DashboardTests(unittest.TestCase):
         mapper_tree.body = [
             node
             for node in mapper_tree.body
-            if isinstance(node, ast.FunctionDef) and node.name in (
-                "native_function_device_plan", "native_physical_matches",
-                "native_read_only_owner", "native_function_publishable",
+            if isinstance(node, ast.FunctionDef)
+            and node.name
+            in (
+                "native_function_device_plan",
+                "native_physical_matches",
+                "native_read_only_owner",
+                "native_function_publishable",
                 "logical_function_device_info",
             )
         ]
@@ -431,14 +435,19 @@ class DashboardTests(unittest.TestCase):
         objects = {
             "controller": {"id": "controller", "category": "physical"},
             "legacy": {
-                "id": "legacy", "category": "logical",
-                "physical_owner": "controller", "native_slot": "Anlage_Wf1",
+                "id": "legacy",
+                "category": "logical",
+                "physical_owner": "controller",
+                "native_slot": "Anlage_Wf1",
                 "capabilities": [control],
             },
         }
         function = {
-            "type": "Funktionsblock", "family": "arrangement",
-            "slot": 1, "number": 1, "status": "configured",
+            "type": "Funktionsblock",
+            "family": "arrangement",
+            "slot": 1,
+            "number": 1,
+            "status": "configured",
             "activity_mode": "enabled",
         }
         functions = {"Anlage_Wf1": function}
@@ -1644,7 +1653,9 @@ class DashboardTests(unittest.TestCase):
         snapshot.profile = replace(profile, native_sensor_sources=None)
         unsupported = project(observations, snapshot, catalog, sources)
         self.assertEqual(unsupported[observations[0]], {"source_slot": "M1/S1"})
-        self.assertEqual(unsupported[observations[1]], {"source_slot": "controller/S13"})
+        self.assertEqual(
+            unsupported[observations[1]], {"source_slot": "controller/S13"}
+        )
         self.assertEqual(unsupported[observations[4]]["source_entity"], "sensor.pwm")
 
     def test_shared_function_mask_links_all_unique_controller_local_targets(self):
@@ -1680,28 +1691,43 @@ class DashboardTests(unittest.TestCase):
         controller = SimpleNamespace(serial="gateway", channel=0, address=0x7112)
         uid = "gateway_00_7112_rpt_settings"
         row = SimpleNamespace(
-            platform="deltasol", config_entry_id="entry", unique_id=uid,
-            device_id="controller", disabled_by=None, hidden_by=None,
+            platform="deltasol",
+            config_entry_id="entry",
+            unique_id=uid,
+            device_id="controller",
+            disabled_by=None,
+            hidden_by=None,
         )
-        state = SimpleNamespace(state="2", attributes={"native_relationships": [{"kind": "sensor_reference"}]})
+        state = SimpleNamespace(
+            state="2",
+            attributes={"native_relationships": [{"kind": "sensor_reference"}]},
+        )
         registry = SimpleNamespace(
             async_get_entity_id=MagicMock(return_value="sensor.controller_settings"),
             async_get=MagicMock(return_value=row),
         )
-        hass = SimpleNamespace(states=SimpleNamespace(get=MagicMock(return_value=state)))
+        hass = SimpleNamespace(
+            states=SimpleNamespace(get=MagicMock(return_value=state))
+        )
         user = SimpleNamespace(
-            is_admin=True, permissions=SimpleNamespace(check_entity=MagicMock(return_value=True))
+            is_admin=True,
+            permissions=SimpleNamespace(check_entity=MagicMock(return_value=True)),
         )
         self.assertTrue(check(hass, registry, "entry", controller, "controller", user))
         registry.async_get_entity_id.assert_called_once_with("sensor", "deltasol", uid)
         for field, value in (
-            ("platform", "foreign"), ("config_entry_id", "foreign"),
-            ("unique_id", "other"), ("device_id", "other"),
-            ("disabled_by", "user"), ("hidden_by", "user"),
+            ("platform", "foreign"),
+            ("config_entry_id", "foreign"),
+            ("unique_id", "other"),
+            ("device_id", "other"),
+            ("disabled_by", "user"),
+            ("hidden_by", "user"),
         ):
             previous = getattr(row, field)
             setattr(row, field, value)
-            self.assertFalse(check(hass, registry, "entry", controller, "controller", user))
+            self.assertFalse(
+                check(hass, registry, "entry", controller, "controller", user)
+            )
             setattr(row, field, previous)
         user.permissions.check_entity.return_value = False
         self.assertFalse(check(hass, registry, "entry", controller, "controller", user))
@@ -1717,16 +1743,26 @@ class DashboardTests(unittest.TestCase):
 
     def test_physical_controller_mask_links_only_same_controller_stores(self):
         project = self.ns["function_reference_sources"]
-        relation = ("function_reference", "Solar_Funktionskontrolle_SpeicherMaximal_SpeicherMaske", 3)
+        relation = (
+            "function_reference",
+            "Solar_Funktionskontrolle_SpeicherMaximal_SpeicherMaske",
+            3,
+        )
         asset = {"id": "controller", "category": "physical", "physical_owner": None}
         targets = [
-            {"id": f"store{n}", "native_slot": f"Solar_Sp{n}",
-             "physical_owner": "controller", "native_function": {"status": "configured"}}
+            {
+                "id": f"store{n}",
+                "native_slot": f"Solar_Sp{n}",
+                "physical_owner": "controller",
+                "native_function": {"status": "configured"},
+            }
             for n in (1, 2)
         ]
         evidence = {relation: {"source_slots": ["Solar_Sp1", "Solar_Sp2"]}}
-        self.assertEqual(project(asset, targets, (relation,), evidence)[relation]["source_objects"],
-                         ["store1", "store2"])
+        self.assertEqual(
+            project(asset, targets, (relation,), evidence)[relation]["source_objects"],
+            ["store1", "store2"],
+        )
         for invalid in (
             targets[:1],
             [targets[0], {**targets[1], "physical_owner": "foreign"}],
@@ -1813,8 +1849,12 @@ class DashboardTests(unittest.TestCase):
         )
         slot = setting.native_slot[0]
         function = {
-            "family": "heat_meter", "type": "HQM", "status": "configured",
-            "slot": 1, "number": 1, "type_index": setting.installed_by.index,
+            "family": "heat_meter",
+            "type": "HQM",
+            "status": "configured",
+            "slot": 1,
+            "number": 1,
+            "type_index": setting.installed_by.index,
             "type_value": setting.installed_by.allowed[0],
         }
         devices = [physical, logical]
@@ -1846,8 +1886,11 @@ class DashboardTests(unittest.TestCase):
         root = "Anlage_Wf1"
         logical.identifiers.add(("deltasol", "gateway_00_7112_function_" + root))
         functions[root] = {
-            "family": "arrangement", "type": "Funktionsblock",
-            "status": "configured", "slot": 1, "number": 1,
+            "family": "arrangement",
+            "type": "Funktionsblock",
+            "status": "configured",
+            "slot": 1,
+            "number": 1,
         }
         self.assertFalse(owners())
         functions.pop(root)

@@ -66,9 +66,7 @@ def obsolete_native_registrations(coordinator):
         if function["status"] == "unused" and not function.get("identity_conflict")
     }
     prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
-    entities = {
-        ("sensor", f"{prefix}_function_{slot}_inventory") for slot in unused
-    }
+    entities = {("sensor", f"{prefix}_function_{slot}_inventory") for slot in unused}
     identifiers = set()
     for slot, function in unused.items():
         if function["family"] == "weekly":
@@ -120,8 +118,7 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
             # A retained checkpoint can restore an existing identity, but
             # cannot resurrect a deleted registration before live discovery.
             if row is None and (
-                uid not in coordinator.data.configuration
-                or (kind, uid) in obsolete
+                uid not in coordinator.data.configuration or (kind, uid) in obsolete
             ):
                 continue
             new.append(entity_type(coordinator, capability))
@@ -171,7 +168,9 @@ def native_read_only_owner(registry, local, physical):
     return device, native if native in device.identifiers else legacy
 
 
-def native_switch_registration_plan(hass, entry_id, controller, inventory, snapshot, catalog):
+def native_switch_registration_plan(
+    hass, entry_id, controller, inventory, snapshot, catalog
+):
     """Reuse exact native switch evidence and existing physical HA owners."""
     registry = er.async_get(hass)
     devices = dr.async_get(hass)
@@ -290,9 +289,9 @@ def logical_function_device_info(registry, local, controller, slot, function):
         for identifier in identifiers
         if (device := registry.async_get_device(identifiers={identifier}))
     }
-    claims = {
-        ("identifier", identifier) for identifier in identifiers
-    } | {("device", key) for key in matches}
+    claims = {("identifier", identifier) for identifier in identifiers} | {
+        ("device", key) for key in matches
+    }
     if len(matches) > 1 or any(key not in local for key in matches):
         return None, None, claims
     target = next(iter(matches.values()), None)
@@ -347,9 +346,9 @@ def native_function_device_plan(
             if len(meters) != 1:
                 continue
             identifiers, matches = native_physical_matches(registry, meters[0])
-            identities = {
-                ("identifier", identifier) for identifier in identifiers
-            } | {("device", key) for key in matches}
+            identities = {("identifier", identifier) for identifier in identifiers} | {
+                ("device", key) for key in matches
+            }
             target = next(iter(matches.values()), None) if len(matches) == 1 else None
             info = None
             if target is not None and target.id in local:
@@ -372,9 +371,7 @@ def native_function_device_plan(
     # A legacy registry device may carry identifiers for two otherwise
     # distinct current native functions. Neither may claim it until that
     # ambiguity is resolved. Preserve the device and its existing entities.
-    ambiguous = {
-        slot for slots in claims.values() if len(slots) > 1 for slot in slots
-    }
+    ambiguous = {slot for slots in claims.values() if len(slots) > 1 for slot in slots}
     return {
         slot: candidate
         for slot, candidate in candidates.items()
@@ -464,9 +461,7 @@ def native_function_devices(
     device. A conflicting identity never creates or claims a device.
     """
     registry = dr.async_get(hass)
-    local = {
-        device.id for device in exclusive_entry_devices(registry, entry_id)
-    }
+    local = {device.id for device in exclusive_entry_devices(registry, entry_id)}
     parent_owner = native_read_only_owner(registry, local, controller)
     if parent_owner is None:
         return {}
@@ -513,9 +508,7 @@ def native_function_devices(
         row = entities.async_get(entity_id) if entity_id else None
         if (
             row is None
-            or not configuration_owner_admitted(
-                row, entry_id, uid, parent.id, owner.id
-            )
+            or not configuration_owner_admitted(row, entry_id, uid, parent.id, owner.id)
             or row.device_id == owner.id
         ):
             continue
@@ -533,9 +526,7 @@ def configuration_device_info(coordinator, capability):
     hass = coordinator.hass
     setting = capability.setting
     registry = er.async_get(hass)
-    entity_id = registry.async_get_entity_id(
-        setting.kind, DOMAIN, capability.unique_id
-    )
+    entity_id = registry.async_get_entity_id(setting.kind, DOMAIN, capability.unique_id)
     row = registry.async_get(entity_id) if entity_id else None
     if (
         row is not None
@@ -546,18 +537,14 @@ def configuration_device_info(coordinator, capability):
     ):
         device = dr.async_get(hass).async_get(row.device_id)
         if device is not None:
-            identifiers = {
-                item for item in device.identifiers if item[0] == DOMAIN
-            }
+            identifiers = {item for item in device.identifiers if item[0] == DOMAIN}
             if identifiers:
                 # The existing entity owns this historical association.
                 # Preserve it even if current logical ownership is ambiguous.
                 return DeviceInfo(identifiers={min(identifiers)})
     controller = capability.controller
     physical = (
-        controller
-        if native_setting_root(setting) is not None
-        else capability.device
+        controller if native_setting_root(setting) is not None else capability.device
     )
     return DeviceInfo(
         identifiers={

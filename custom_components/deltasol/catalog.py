@@ -503,7 +503,8 @@ class Catalog:
                 )
                 or name not in self.exact_index_names
                 or definition.index in self.sensitive_indices
-                or definition.metadata.get("rpt_storage") not in ("preferences", "persistent")
+                or definition.metadata.get("rpt_storage")
+                not in ("preferences", "persistent")
             ):
                 continue
             kinds = {
@@ -533,7 +534,9 @@ class Catalog:
         if kind not in options:
             return fields
         other_menus = {
-            slot if option == "Wmz" and "WmzX_Type" in selector[2].metadata.get("type_chain", ())
+            slot
+            if option == "Wmz"
+            and "WmzX_Type" in selector[2].metadata.get("type_chain", ())
             else f"{slot}_{option}"
             for option in options - {kind}
         }
@@ -682,21 +685,27 @@ class Catalog:
         """Exact typed references in controller-wide menus, not scalar settings."""
         result = {}
         menus = {
-            "Solar_Experte", "Solar_Urlaubsfunktion", "Solar_Funktionskontrolle",
-            "Heizung_Estrichtrocknung", "Anlage_WTUmwaelzpumpe",
+            "Solar_Experte",
+            "Solar_Urlaubsfunktion",
+            "Solar_Funktionskontrolle",
+            "Heizung_Estrichtrocknung",
+            "Anlage_WTUmwaelzpumpe",
         }
         for name, definition in self.by_name.items():
             metadata = definition.metadata
             root = metadata.get("struct_ref")
             if (
                 not isinstance(root, str)
-                or not root.startswith(("Solar_", "Heizung_Estrichtrocknung",
-                                        "Anlage_WTUmwaelzpumpe"))
+                or not root.startswith(
+                    ("Solar_", "Heizung_Estrichtrocknung", "Anlage_WTUmwaelzpumpe")
+                )
                 or not name.startswith(root + "_")
                 or name not in self.exact_index_names
                 or definition.index in self.sensitive_indices
                 or metadata.get("rpt_storage") not in ("preferences", "persistent")
-                or not any(ref.get("menu") in menus for ref in metadata.get("menu_refs", ()))
+                or not any(
+                    ref.get("menu") in menus for ref in metadata.get("menu_refs", ())
+                )
             ):
                 continue
             chain = metadata.get("type_chain", ())
@@ -727,8 +736,13 @@ class Catalog:
             **{
                 f"Solar_Funktionskontrolle_{kind}_Basis": ("Solar_Funktionskontrolle",)
                 for kind in (
-                    "dTZuHoch", "Nachtzirkulation", "VlRlVertauscht",
-                    "SpeicherMaximal", "Neustarts", "Datenspeicher", "Echtzeituhr",
+                    "dTZuHoch",
+                    "Nachtzirkulation",
+                    "VlRlVertauscht",
+                    "SpeicherMaximal",
+                    "Neustarts",
+                    "Datenspeicher",
+                    "Echtzeituhr",
                 )
             },
         }
@@ -741,12 +755,8 @@ class Catalog:
                 if not root
                 else global_menus.get(root, ())
             )
-            if (
-                (not root or name.startswith(root + "_"))
-                and any(
-                    ref.get("menu") in menus
-                    for ref in definition.metadata["menu_refs"]
-                )
+            if (not root or name.startswith(root + "_")) and any(
+                ref.get("menu") in menus for ref in definition.metadata["menu_refs"]
             ):
                 result[name] = definition
         return result
@@ -761,7 +771,8 @@ class Catalog:
             name: definition
             for name, definition in self.controller_preference_fields.items()
             if not (definition.metadata.get("struct_ref") or "").startswith("Solar")
-            or type(solar_system) is int and solar_system != 0
+            or type(solar_system) is int
+            and solar_system != 0
         }
 
     def preference_variant(self, definition, selected=None):
@@ -789,8 +800,10 @@ class Catalog:
         chain = metadata.get("type_chain", ())
         if selector.name == "TemperatureHysteresisSelector":
             suffixes = (
-                ("C", "F") if "TemperatureProxy" in chain
-                else ("K", "R") if "HysteresisProxy" in chain
+                ("C", "F")
+                if "TemperatureProxy" in chain
+                else ("K", "R")
+                if "HysteresisProxy" in chain
                 else ()
             )
         elif (
@@ -858,7 +871,8 @@ class Catalog:
                 ref.get("menu") in other_menus
                 or (
                     other_meter_history
-                    and ref.get("menu") in ("Datenlogger_CSV_MX", "Datenlogger_CSV_BX_Plus")
+                    and ref.get("menu")
+                    in ("Datenlogger_CSV_MX", "Datenlogger_CSV_BX_Plus")
                     and ref.get("mask") == f"{slot}_Wmz_Vorhanden"
                 )
                 for ref in definition.metadata["menu_refs"]
@@ -1469,7 +1483,9 @@ def _known_display_scaling(chain, factor, display):
 
 def _time_bound(text):
     """RPT Time metadata uses native base-60 integer bounds."""
-    if isinstance(text, str) and (match := re.fullmatch(r"([0-9]+):([0-5][0-9])", text)):
+    if isinstance(text, str) and (
+        match := re.fullmatch(r"([0-9]+):([0-5][0-9])", text)
+    ):
         return int(match[1]) * 60 + int(match[2])
     number = _number(text)
     if number is not None and number == number.to_integral_value() and number >= 0:
@@ -1545,7 +1561,11 @@ def decoded_value(definition, raw):
     if "Handbetrieb" in chain:
         return {0: "Off", 1: "Min", 2: "Auto", 3: "Max", 4: "On"}.get(raw)
     if _hqm_display_factor(definition):
-        return float(Decimal(raw) * Decimal("0.0000001")) if 1 <= raw <= 1000000000 else None
+        return (
+            float(Decimal(raw) * Decimal("0.0000001"))
+            if 1 <= raw <= 1000000000
+            else None
+        )
     if "Number" not in chain:
         explicit = explicit_options(definition)
         return (explicit or ordinal_options(definition)).get(raw)

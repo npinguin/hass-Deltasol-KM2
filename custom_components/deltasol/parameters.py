@@ -145,7 +145,9 @@ class ControllerProfile:
     native_reference_conditions: Callable | None = None
     native_consumed_output_reference: Callable | None = None
     native_installation_preference_conditions: Callable | None = None
-    native_read_selections: tuple[tuple[str, SolarSelection | FunctionSelection], ...] = ()
+    native_read_selections: tuple[
+        tuple[str, SolarSelection | FunctionSelection], ...
+    ] = ()
 
     @property
     def module_registry(self):
@@ -176,7 +178,11 @@ class ControllerProfile:
             for selection in setting.reference_dependencies():
                 if isinstance(selection, SolarSelection):
                     # Read relations do not depend on editor target-unit variants.
-                    row = (setting.native_slot[0], None, replace(selection, target_unit=None))
+                    row = (
+                        setting.native_slot[0],
+                        None,
+                        replace(selection, target_unit=None),
+                    )
                 elif isinstance(selection, FunctionSelection):
                     row = (setting.native_slot[0], setting, selection)
                 else:
@@ -1417,8 +1423,10 @@ class RelayDiscovery:
             if conditions is not None:
                 applicable = self.native_conditions_applicable(catalog, conditions)
                 return (
-                    "applicable" if applicable is True
-                    else "inactive" if applicable is False
+                    "applicable"
+                    if applicable is True
+                    else "inactive"
+                    if applicable is False
                     else "not_confirmed"
                 )
         # Static reviewed predicates can still be established when a setting
@@ -1443,9 +1451,8 @@ class RelayDiscovery:
             if setting.inactive(values):
                 results.append(False)
             elif (
-                (setting.installed_by is None or setting.installed_by.matches(values))
-                and all(dep.matches(values) for dep in setting.dependencies)
-            ):
+                setting.installed_by is None or setting.installed_by.matches(values)
+            ) and all(dep.matches(values) for dep in setting.dependencies):
                 results.append(True)
             else:
                 results.append(None)
@@ -1483,7 +1490,9 @@ class RelayDiscovery:
             )
         }
 
-    def native_readable_preferences(self, catalog, fields, contracts, *, input_fields=()):
+    def native_readable_preferences(
+        self, catalog, fields, contracts, *, input_fields=()
+    ):
         """One property projection for controller, hardware and functional values."""
         writable = self.native_observed_setting_names(catalog)
         rows = {}
@@ -1491,7 +1500,8 @@ class RelayDiscovery:
             if name in writable:
                 continue
             variants = tuple(
-                setting for setting in contracts.get(name, ())
+                setting
+                for setting in contracts.get(name, ())
                 if setting.index == definition.index
             )
             observation = self.selector_hints.get(name)
@@ -1510,7 +1520,8 @@ class RelayDiscovery:
                 )
                 observation, stamp = (
                     self.input_roles.get(name, (None, None))
-                    if exact_layout else (None, None)
+                    if exact_layout
+                    else (None, None)
                 )
                 raw = selector_observed_value({name: observation}, definition)
                 historical = ("input", name) in self.cached_hardware
@@ -1518,7 +1529,9 @@ class RelayDiscovery:
             value = raw
             source = name
             conflict = False
-            child_only = definition.metadata.get("compound_child_read_candidate") is True
+            child_only = (
+                definition.metadata.get("compound_child_read_candidate") is True
+            )
             proxy = (
                 definition.metadata.get("compound_parent_read_candidate") is True
                 or child_only
@@ -1574,7 +1587,8 @@ class RelayDiscovery:
                     target = setting.value_definition
                     if setting.kind == "number":
                         if target is None or (target.name, target.index) != (
-                            codec.name, codec.index
+                            codec.name,
+                            codec.index,
                         ):
                             continue
                     elif codec.name != setting.name or setting.kind == "text":
@@ -1628,8 +1642,9 @@ class RelayDiscovery:
         return self.native_readable_preferences(
             catalog,
             catalog.controller_preference_candidates(
-                self.native_condition_values(catalog, {"Solar_SystemId": 3416})
-                .get("Solar_SystemId")
+                self.native_condition_values(catalog, {"Solar_SystemId": 3416}).get(
+                    "Solar_SystemId"
+                )
             ),
             self.native_preference_contracts(catalog),
         )
@@ -1773,7 +1788,8 @@ class RelayDiscovery:
                 {name: definition for name, (definition, _, _) in fields.items()},
                 contracts,
                 input_fields={
-                    name for name, (_, _, registry_read) in fields.items()
+                    name
+                    for name, (_, _, registry_read) in fields.items()
                     if registry_read
                 },
             )
@@ -1802,12 +1818,12 @@ class RelayDiscovery:
                     function.get("native_alias"), None
                 ),
             }
-            references = self.native_function_reference_fields(
-                catalog, slot, function
-            )
+            references = self.native_function_reference_fields(catalog, slot, function)
             identity = {
                 definition.name
-                for definition in catalog.function_inventory_fields.get(slot, {}).values()
+                for definition in catalog.function_inventory_fields.get(
+                    slot, {}
+                ).values()
             }
             if (alias := function.get("native_alias")) and (
                 activity := catalog.function_activity_field(alias)
@@ -1816,7 +1832,8 @@ class RelayDiscovery:
             rows = self.native_readable_preferences(
                 catalog,
                 {
-                    name: definition for name, definition in fields.items()
+                    name: definition
+                    for name, definition in fields.items()
                     if name not in references and name not in identity
                 },
                 contracts,
@@ -1831,11 +1848,16 @@ class RelayDiscovery:
                 )
                 # The profile's reviewed read-only option conditions own
                 # applicability, not the editor's activation/write guards.
-                if self.native_role_conditions(catalog, slot, function, name) is not None:
+                if (
+                    self.native_role_conditions(catalog, slot, function, name)
+                    is not None
+                ):
                     applicable = row.get("function_applicable")
                     row["applicability"] = (
-                        "applicable" if applicable is True
-                        else "inactive" if applicable is False
+                        "applicable"
+                        if applicable is True
+                        else "inactive"
+                        if applicable is False
                         else "not_confirmed"
                     )
             if rows:
@@ -1849,7 +1871,15 @@ class RelayDiscovery:
         slot = function["slot"]
         days = native_weekly_read_layout(catalog, slot)
         writable = self.native_observed_setting_names(catalog)
-        labels = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+        labels = (
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        )
         result = {}
         for (name, index), label in zip(
             WeeklyProgram.layout(slot)[1].items(), labels, strict=True
@@ -1865,11 +1895,14 @@ class RelayDiscovery:
             words = observation.packed_words if exact else ()
             value = format_weekly_day(words) if words else None
             quality = (
-                "cached" if exact and name in self.cached_selectors
-                else "read" if value is not None
-                else "raw_only" if exact
-                else observation.status if observation is not None
-                and observation.status != "read"
+                "cached"
+                if exact and name in self.cached_selectors
+                else "read"
+                if value is not None
+                else "raw_only"
+                if exact
+                else observation.status
+                if observation is not None and observation.status != "read"
                 else "not_confirmed"
             )
             stamp = self.selector_observation_times.get(name)
@@ -1921,7 +1954,8 @@ class RelayDiscovery:
                 if (
                     type(number) is not int
                     or number <= 0
-                    or self.native_conditions_applicable(catalog, conditions) is not True
+                    or self.native_conditions_applicable(catalog, conditions)
+                    is not True
                 ):
                     continue
                 if kind == "sensor_reference":
@@ -1945,7 +1979,9 @@ class RelayDiscovery:
 
     def native_controller_reference_presentation(self, catalog, name):
         """Apply the same reviewed role conditions to the controller relation view."""
-        for root, fields in controller_reference_contracts(self.profile, catalog).items():
+        for root, fields in controller_reference_contracts(
+            self.profile, catalog
+        ).items():
             if name not in fields:
                 continue
             result = (
@@ -2067,9 +2103,7 @@ class RelayDiscovery:
                         function["primary_reference"],
                     )
                 )
-            fields = self.native_function_reference_fields(
-                catalog, slot, function
-            )
+            fields = self.native_function_reference_fields(catalog, slot, function)
             values = self.native_condition_values(
                 catalog,
                 {name: definition.index for name, (_, definition) in fields.items()},
@@ -2171,7 +2205,8 @@ class RelayDiscovery:
                     _, definition, conditions = global_reference
                     if (
                         definition.index != selection.index
-                        or self.native_conditions_applicable(catalog, conditions) is not True
+                        or self.native_conditions_applicable(catalog, conditions)
+                        is not True
                     ):
                         continue
                 else:
@@ -2188,7 +2223,8 @@ class RelayDiscovery:
                     if (
                         self.native_sensor_role_applicability(
                             catalog, slot, function, name
-                        ) is not True
+                        )
+                        is not True
                     ):
                         continue
                 values = self.native_condition_values(
@@ -2215,9 +2251,12 @@ class RelayDiscovery:
                 function = functions.get(slot, {})
                 conditions = self.native_role_conditions(catalog, slot, function, name)
                 if conditions is not None:
-                    if self.native_sensor_role_applicability(
-                        catalog, slot, function, name
-                    ) is True:
+                    if (
+                        self.native_sensor_role_applicability(
+                            catalog, slot, function, name
+                        )
+                        is True
+                    ):
                         values = self.native_condition_values(
                             catalog,
                             selection.selection_layout(require_assignments=False),
@@ -2234,7 +2273,9 @@ class RelayDiscovery:
             )
             if (
                 values.get(name) == mask
-                and (setting.installed_by is None or setting.installed_by.matches(values))
+                and (
+                    setting.installed_by is None or setting.installed_by.matches(values)
+                )
                 and all(dep.matches(values) for dep in setting.dependencies)
                 and selection in setting.reference_dependencies(values)
                 and (targets := selection.selected_slots(values))
@@ -2427,11 +2468,14 @@ class RelayDiscovery:
                         continue
                     owner = owners[name]
                     values = self._weekly_selector_values(catalog, owner.expected)
-                    conditions = self.native_role_conditions(catalog, slot, function, name)
+                    conditions = self.native_role_conditions(
+                        catalog, slot, function, name
+                    )
                     applicable = (
                         self.native_sensor_role_applicability(
                             catalog, slot, function, name
-                        ) is True
+                        )
+                        is True
                         if conditions is not None
                         else owner.active(values)
                     )
@@ -2622,9 +2666,10 @@ class RelayDiscovery:
                 row is not None
                 and row[0] == "output_reference"
                 and row[1] == definition
-                and self.native_condition_values(
-                    catalog, {name: definition.index}
-                ).get(name) == number
+                and self.native_condition_values(catalog, {name: definition.index}).get(
+                    name
+                )
+                == number
                 and self.native_output_role_values(output)
             )
         contracts = {
@@ -2970,10 +3015,7 @@ class RelayDiscovery:
             cap.setting.name
             for uid, cap in self.configuration.items()
             if (stamp := self.last_observation(uid)[1]) is not None
-            and (
-                (prior := previous.last_observation(uid)[1]) is None
-                or stamp > prior
-            )
+            and ((prior := previous.last_observation(uid)[1]) is None or stamp > prior)
         }
         known = {cap.setting.name for cap in previous.known_settings.values()}
         # An explicit refusal of a never-observed optional property settles
@@ -4121,13 +4163,22 @@ def read_hardware_registry(
     for name in selected_inputs:
         if not name.startswith("Sensor_") or not name.endswith("_Type"):
             continue
-        state = name.replace("Sensor_", "SensorSchalter_", 1).removesuffix("_Type") + "_Wert"
-        if state not in inputs or state in selected_inputs or state not in result["input_roles"]:
+        state = (
+            name.replace("Sensor_", "SensorSchalter_", 1).removesuffix("_Type")
+            + "_Wert"
+        )
+        if (
+            state not in inputs
+            or state in selected_inputs
+            or state not in result["input_roles"]
+        ):
             continue
         old, _ = previous_input_roles.get(name, (None, None))
         current, _ = result["input_roles"][name]
         if old != current or ("input", name) in previously_cached:
-            result["cached_hardware"] = result["cached_hardware"].union({("input", state)})
+            result["cached_hardware"] = result["cached_hardware"].union(
+                {("input", state)}
+            )
     return result
 
 
@@ -4351,11 +4402,7 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
         if group not in groups or port is None or not name.endswith("_AktorFunktion"):
             continue
         role = catalog.by_name.get(name)
-        if (
-            role is None
-            or role.index != index
-            or name not in catalog.exact_index_names
-        ):
+        if role is None or role.index != index or name not in catalog.exact_index_names:
             continue
         root = name.removesuffix("_AktorFunktion")
         roots.setdefault(root, set()).add((group, port, name))
@@ -4377,14 +4424,12 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
         ).items():
             if name == role_name or name in relay_fields:
                 continue
-            if (
-                name not in catalog.menu_preference_fields
-                and (
-                    not profile.native_installation_preference_conditions
-                    or profile.native_installation_preference_conditions(
-                        catalog, definition
-                    ) is None
+            if name not in catalog.menu_preference_fields and (
+                not profile.native_installation_preference_conditions
+                or profile.native_installation_preference_conditions(
+                    catalog, definition
                 )
+                is None
             ):
                 continue
             result.setdefault(group, {})[name] = (definition, port, False)
@@ -4494,7 +4539,8 @@ def reference_selector_layout(
     solar = catalog.by_name.get("Solar_SystemId")
     solar_system = (
         selector_observed_value(hints, solar)
-        if solar is not None and solar.index == 3416
+        if solar is not None
+        and solar.index == 3416
         and solar.name in catalog.exact_index_names
         else None
     )
@@ -4502,7 +4548,8 @@ def reference_selector_layout(
         root: fields
         for root, fields in controller_reference_contracts(profile, catalog).items()
         if not root.startswith("Solar_")
-        or type(solar_system) is int and solar_system != 0
+        or type(solar_system) is int
+        and solar_system != 0
     }
     owners = {owner.name: owner for owner in profile.weekly_owners} if profile else {}
     if profile:
@@ -4520,7 +4567,9 @@ def reference_selector_layout(
                 )
                 if setting is None or isinstance(selection, SolarSelection):
                     if conditions is not None:
-                        include_exact(selection.selection_layout(require_assignments=False))
+                        include_exact(
+                            selection.selection_layout(require_assignments=False)
+                        )
                         for dep in conditions:
                             include_exact(
                                 dep.expected
@@ -4556,8 +4605,11 @@ def reference_selector_layout(
         for name, (kind, definition) in fields.items():
             result.setdefault(name, definition.index)
             if (
-                kind in (
-                    "sensor_reference", "output_reference", "actor_reference",
+                kind
+                in (
+                    "sensor_reference",
+                    "output_reference",
+                    "actor_reference",
                     "weekly_reference",
                 )
                 and profile
@@ -4638,7 +4690,9 @@ def reference_selector_layout(
         for name, definition in candidates.items():
             if name in owned_preferences:
                 continue
-            child_only = definition.metadata.get("compound_child_read_candidate") is True
+            child_only = (
+                definition.metadata.get("compound_child_read_candidate") is True
+            )
             if not child_only:
                 result.setdefault(name, definition.index)
             selector, _ = catalog.preference_variant(definition)
@@ -4655,10 +4709,13 @@ def reference_selector_layout(
                         if isinstance(dep, (AnyDependencies, PeerComparison))
                         else {dep.name: dep.index}
                     )
-                    include_exact({
-                        field: index for field, index in expected.items()
-                        if field not in owned_preferences
-                    })
+                    include_exact(
+                        {
+                            field: index
+                            for field, index in expected.items()
+                            if field not in owned_preferences
+                        }
+                    )
             elif profile:
                 for setting in profile.dependent_settings(
                     profile.configuration_changeset, name
@@ -4761,8 +4818,7 @@ def selector_read_turn(
         cursor %= len(structural)
         count = min(SELECTORS_PER_REFRESH, len(structural))
         batch = dict(
-            structural[(cursor + index) % len(structural)]
-            for index in range(count)
+            structural[(cursor + index) % len(structural)] for index in range(count)
         )
         cursor = (cursor + count) % len(structural)
     else:
@@ -4774,12 +4830,8 @@ def selector_read_turn(
     # The structural graph is already separated above. Its preferred
     # identity/reference cohort cannot occur in this preference-only list.
     # Preserve missing-before-retained order without expanding it again.
-    pending = {
-        name: index for name, index in preferences if name not in hints
-    }
-    pending.update(
-        (name, index) for name, index in preferences if name in cached
-    )
+    pending = {name: index for name, index in preferences if name not in hints}
+    pending.update((name, index) for name, index in preferences if name in cached)
     if pending:
         # Never exceed the existing first-pass budget in the same grant.
         remaining = max(0, INITIAL_SELECTORS_PER_REFRESH - len(batch))
@@ -4918,7 +4970,11 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
     # even when its native raw word happens to be numerically identical.
     changed_units = {
         name
-        for name in ("TemperatureHysteresisSelector", "FlowSelector", "PressureSelector")
+        for name in (
+            "TemperatureHysteresisSelector",
+            "FlowSelector",
+            "PressureSelector",
+        )
         if name in fresh and hints.get(name) != fresh[name]
     }
     if changed_units:
@@ -7430,7 +7486,7 @@ class RelayParameters:
                     selector_hints,
                     profile=profile,
                     observed_settings=observed_settings,
-                        hardware_groups=hardware_groups,
+                    hardware_groups=hardware_groups,
                 )
                 if selectors:
                     structural = reference_selector_layout(
@@ -7457,7 +7513,11 @@ class RelayParameters:
                         batch, exact_catalog
                     )
                     fresh_selectors = _read_operational_observations(
-                        session, profile, changeset, batch, catalog,
+                        session,
+                        profile,
+                        changeset,
+                        batch,
+                        catalog,
                         **({"packed": packed, "stable": stable} if packed else {}),
                     )
                     cached_selectors = invalidate_native_function_context(

@@ -57,7 +57,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
             native_switch_registration_plan(
                 hass, entry.entry_id, controller, inventory, snapshot, catalog
             )[0]
-            if current else {}
+            if current
+            else {}
         )
         registry = er.async_get(hass)
         new = []

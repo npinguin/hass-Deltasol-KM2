@@ -2502,7 +2502,10 @@ class DiscoveryTests(unittest.TestCase):
 
         def preference(name, index, root, menu):
             return catalog.Definition(
-                name, index, "unspecified", "Number",
+                name,
+                index,
+                "unspecified",
+                "Number",
                 {
                     "type_chain": ["Number"],
                     "rpt_storage": "preferences",
@@ -2512,31 +2515,41 @@ class DiscoveryTests(unittest.TestCase):
             )
 
         exercise = preference(
-            "Blockierschutz_dtLaufzeit", 18397,
-            "Blockierschutz", "Grundeinstellungen_Blockierschutz",
+            "Blockierschutz_dtLaufzeit",
+            18397,
+            "Blockierschutz",
+            "Grundeinstellungen_Blockierschutz",
         )
         solar = preference(
-            "Solar_Pendelpause", 3418, "Solar",
+            "Solar_Pendelpause",
+            3418,
+            "Solar",
             "Solar_Grundeinstellungen_Ladelogik",
         )
         holiday = preference(
-            "Solar_Urlaubsfunktion_Kuehlung", 6329,
-            "Solar_Urlaubsfunktion", "Solar_Urlaubsfunktion",
+            "Solar_Urlaubsfunktion_Kuehlung",
+            6329,
+            "Solar_Urlaubsfunktion",
+            "Solar_Urlaubsfunktion",
         )
-        expert = preference(
-            "Solar_Losreissimpuls", 3438, "Solar", "Solar_Experte"
-        )
+        expert = preference("Solar_Losreissimpuls", 3438, "Solar", "Solar_Experte")
         diagnosis = preference(
-            "Solar_Funktionskontrolle_dTZuHoch_Basis_Aktiviert", 6405,
-            "Solar_Funktionskontrolle_dTZuHoch_Basis", "Solar_Funktionskontrolle",
+            "Solar_Funktionskontrolle_dTZuHoch_Basis_Aktiviert",
+            6405,
+            "Solar_Funktionskontrolle_dTZuHoch_Basis",
+            "Solar_Funktionskontrolle",
         )
         hidden = preference(
-            "Solar_Funktionskontrolle_Unterbrechung_Basis_Aktiviert", 6383,
-            "Solar_Funktionskontrolle_Unterbrechung_Basis", "Solar_Funktionskontrolle",
+            "Solar_Funktionskontrolle_Unterbrechung_Basis_Aktiviert",
+            6383,
+            "Solar_Funktionskontrolle_Unterbrechung_Basis",
+            "Solar_Funktionskontrolle",
         )
         store_mask = preference(
-            "Solar_Funktionskontrolle_SpeicherMaximal_SpeicherMaske", 6471,
-            "Solar_Funktionskontrolle_SpeicherMaximal", "Solar_Funktionskontrolle",
+            "Solar_Funktionskontrolle_SpeicherMaximal_SpeicherMaske",
+            6471,
+            "Solar_Funktionskontrolle_SpeicherMaximal",
+            "Solar_Funktionskontrolle",
         )
         wrong = preference("Solar_Fake", 40000, "Solar", "OtherMenu")
         assignment = preference(
@@ -2544,7 +2557,17 @@ class DiscoveryTests(unittest.TestCase):
         )
         vendor = catalog.Catalog(
             source.digest,
-            (exercise, solar, holiday, expert, diagnosis, hidden, store_mask, wrong, assignment),
+            (
+                exercise,
+                solar,
+                holiday,
+                expert,
+                diagnosis,
+                hidden,
+                store_mask,
+                wrong,
+                assignment,
+            ),
             source,
         )
         self.assertEqual(
@@ -2560,12 +2583,17 @@ class DiscoveryTests(unittest.TestCase):
             vendor.controller_preference_fields,
         )
 
-    def test_native_persistent_preferences_are_read_candidates_not_write_contracts(self):
+    def test_native_persistent_preferences_are_read_candidates_not_write_contracts(
+        self,
+    ):
         source = catalog.CATALOG_SOURCES[0]
 
         def preference(name, index, storage):
             return catalog.Definition(
-                name, index, storage, "Boolean",
+                name,
+                index,
+                storage,
+                "Boolean",
                 {
                     "type_chain": ["Boolean"],
                     "rpt_storage": storage,
@@ -4093,7 +4121,9 @@ class DiscoveryTests(unittest.TestCase):
             ):
                 self.assertIsNone(
                     catalog.decoded_value(
-                        replace(definition, metadata={**definition.metadata, **invalid}),
+                        replace(
+                            definition, metadata={**definition.metadata, **invalid}
+                        ),
                         raw,
                     )
                 )
@@ -4366,7 +4396,8 @@ class DiscoveryTests(unittest.TestCase):
             if name in sensors:
                 kinds.add("sensor_reference")
             if len(kinds) == 1 and node.get("storage", "preferences") in (
-                "preferences", "persistent"
+                "preferences",
+                "persistent",
             ):
                 native_references[name] = (values[name], kinds.pop())
         self.assertEqual(
@@ -5646,7 +5677,8 @@ class DiscoveryTests(unittest.TestCase):
         self.assertGreater(len(definitions), 7000)
         self.assertEqual(definitions["Schema"].index, 86)
         pressure = {
-            name: row for name, row in parsed.menu_preference_fields.items()
+            name: row
+            for name, row in parsed.menu_preference_fields.items()
             if row.metadata.get("compound_child_read_candidate")
             and row.metadata.get("selector_ref") == "PressureSelector"
         }
@@ -5656,7 +5688,9 @@ class DiscoveryTests(unittest.TestCase):
             self.assertFalse(parent.metadata.get("compound_parent_read_candidate"))
             for ordinal, suffix in enumerate(("Bar", "Psi")):
                 selector, child = parsed.preference_variant(parent, ordinal)
-                self.assertEqual((selector.name, selector.index), ("PressureSelector", 62))
+                self.assertEqual(
+                    (selector.name, selector.index), ("PressureSelector", 62)
+                )
                 self.assertEqual(child.name, name + "_" + suffix)
                 self.assertEqual(child.index, parent.index + 1 + ordinal)
                 self.assertEqual(child.metadata["rpt_storage"], "preferences")
@@ -5707,10 +5741,16 @@ class DiscoveryTests(unittest.TestCase):
         for slot in range(1, 17):
             root = f"Anlage_Wf{slot}"
             for ordinal, kind in (
-                (1, "Parallelrelais"), (2, "Mischer"), (3, "Boilerladung"),
-                (4, "Fehlerrelais"), (5, "Waermeaustausch"), (6, "Feststoffkessel"),
-                (8, "Ruecklaufanhebung"), (9, "Funktionsblock"),
-                (10, "Strahlungsschalter"), (11, "RLBeimischung"),
+                (1, "Parallelrelais"),
+                (2, "Mischer"),
+                (3, "Boilerladung"),
+                (4, "Fehlerrelais"),
+                (5, "Waermeaustausch"),
+                (6, "Feststoffkessel"),
+                (8, "Ruecklaufanhebung"),
+                (9, "Funktionsblock"),
+                (10, "Strahlungsschalter"),
+                (11, "RLBeimischung"),
                 (12, "Volumenstromueberwachung"),
             ):
                 for name, (_, row) in parsed.function_reference_fields[root].items():
@@ -5749,8 +5789,17 @@ class DiscoveryTests(unittest.TestCase):
             # The original CSV menus have 18 persistent heat/volume fields
             # per HQM. The independent impulse status menu has five counters.
             # Exercise both selected-type inventories and their read predicates.
-            periods = ("", "Heute", "Gestern", "Woche", "Vorwoche",
-                       "Monat", "Vormonat", "Jahr", "Vorjahr")
+            periods = (
+                "",
+                "Heute",
+                "Gestern",
+                "Woche",
+                "Vorwoche",
+                "Monat",
+                "Vormonat",
+                "Jahr",
+                "Vorjahr",
+            )
             heat_history = {
                 f"{slot}_{quantity}{period}_{unit}"
                 for period in periods
@@ -5761,7 +5810,8 @@ class DiscoveryTests(unittest.TestCase):
                 for period in ("", "Heute", "Woche", "Monat", "Jahr")
             }
             csv_history = {
-                name for name, row in parsed.function_preference_fields[slot].items()
+                name
+                for name, row in parsed.function_preference_fields[slot].items()
                 if any(
                     ref.get("menu") == "Datenlogger_CSV_BX_Plus"
                     and ref.get("mask") == slot + "_Wmz_Vorhanden"
@@ -5778,12 +5828,15 @@ class DiscoveryTests(unittest.TestCase):
                     self.assertEqual(
                         bx_plus.bx_plus_reference_conditions(
                             slot, selected, name, catalog=parsed
-                        ), (), name,
+                        ),
+                        (),
+                        name,
                     )
                     self.assertIsNone(
                         bx_plus.bx_plus_reference_conditions(
                             slot, 3 - selected, name, catalog=parsed
-                        ), name,
+                        ),
+                        name,
                     )
             parent = fields[slot + "_Durchfluss"]
             self.assertTrue(parent.metadata["compound_child_read_candidate"])
@@ -5797,19 +5850,38 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(catalog.decoded_value(factor, 5000000), 0.5)
             self.assertIsNone(catalog.decoded_value(factor, 0))
             self.assertIsNone(catalog.decoded_value(factor, 1000000001))
-            self.assertEqual(catalog.decoded_value(fields[slot + "_FrostschutzArt"], 1), "Propylenglykol")
+            self.assertEqual(
+                catalog.decoded_value(fields[slot + "_FrostschutzArt"], 1),
+                "Propylenglykol",
+            )
             for suffix in (
-                "OVolumenstromSensor", "OBezugsrelais1", "Durchfluss",
-                "FrostschutzArt", "FrostschutzGehalt", "OAlternativAnzeige",
-                "AlternativAnzeigeEinheit", "AlternativAnzeigeFaktor",
+                "OVolumenstromSensor",
+                "OBezugsrelais1",
+                "Durchfluss",
+                "FrostschutzArt",
+                "FrostschutzGehalt",
+                "OAlternativAnzeige",
+                "AlternativAnzeigeEinheit",
+                "AlternativAnzeigeFaktor",
             ):
                 name = slot + "_" + suffix
                 self.assertNotIn(name, impulse)
-                self.assertIsNotNone(bx_plus.bx_plus_reference_conditions(slot, 1, name, catalog=parsed))
-        self.assertEqual(catalog.native_time_unit(parsed.by_name["SDKarte_Logging_Intervall"]), "s")
-        self.assertEqual(catalog.native_time_unit(parsed.by_name["Blockierschutz_tStartzeit"]), "min")
+                self.assertIsNotNone(
+                    bx_plus.bx_plus_reference_conditions(slot, 1, name, catalog=parsed)
+                )
+        self.assertEqual(
+            catalog.native_time_unit(parsed.by_name["SDKarte_Logging_Intervall"]), "s"
+        )
+        self.assertEqual(
+            catalog.native_time_unit(parsed.by_name["Blockierschutz_tStartzeit"]), "min"
+        )
         for slot in range(1, 17):
-            self.assertEqual(catalog.native_time_unit(parsed.by_name[f"Heizung_Wf{slot}_Zirkulation_dtLaufzeit"]), "s")
+            self.assertEqual(
+                catalog.native_time_unit(
+                    parsed.by_name[f"Heizung_Wf{slot}_Zirkulation_dtLaufzeit"]
+                ),
+                "s",
+            )
         for owner, count in (("Regler", 15), *((f"Modul{n}", 6) for n in range(1, 6))):
             for port in range(1, count + 1):
                 prefix = f"{owner}_S{port}"
@@ -5819,11 +5891,16 @@ class DiscoveryTests(unittest.TestCase):
                     (f"SensorSchalter_{prefix}_Invertiert", (6,)),
                 ):
                     definition = parsed.menu_preference_fields[name]
-                    conditions = bx_plus.bx_plus_installation_preference_conditions(parsed, definition)
+                    conditions = bx_plus.bx_plus_installation_preference_conditions(
+                        parsed, definition
+                    )
                     self.assertIsNotNone(conditions, name)
                     if allowed:
                         self.assertEqual(conditions[0].allowed, allowed)
-                        self.assertEqual(conditions[0].index, parsed.by_name[f"Sensor_{prefix}_Type"].index)
+                        self.assertEqual(
+                            conditions[0].index,
+                            parsed.by_name[f"Sensor_{prefix}_Type"].index,
+                        )
                     else:
                         self.assertEqual(conditions, ())
         for port in (13, 14, 15):
@@ -6444,16 +6521,28 @@ class DiscoveryTests(unittest.TestCase):
                 record(definition.name, "structural_identity")
 
         for name, definition in parsed.controller_preference_fields.items():
-            if bx_plus.bx_plus_installation_preference_conditions(parsed, definition) is not None:
+            if (
+                bx_plus.bx_plus_installation_preference_conditions(parsed, definition)
+                is not None
+            ):
                 record(name, "controller_read_predicate")
-        for fields in parameters.controller_reference_contracts(profile, parsed).values():
+        for fields in parameters.controller_reference_contracts(
+            profile, parsed
+        ).values():
             for name in fields:
                 record(name, "controller_reference_predicate")
-        for fields in parameters.native_hardware_preference_layout(profile, parsed).values():
+        for fields in parameters.native_hardware_preference_layout(
+            profile, parsed
+        ).values():
             for name, (definition, _, registry_read) in fields.items():
                 if registry_read:
                     record(name, "native_input_registry")
-                if bx_plus.bx_plus_installation_preference_conditions(parsed, definition) is not None:
+                if (
+                    bx_plus.bx_plus_installation_preference_conditions(
+                        parsed, definition
+                    )
+                    is not None
+                ):
                     record(name, "hardware_read_predicate")
         for group in profile.groups:
             for name, index in parameters._relay_parameters(
@@ -6479,20 +6568,22 @@ class DiscoveryTests(unittest.TestCase):
                             record(activity.name, "structural_identity")
         roots.update((f"Solar_Kol{n}", None, None) for n in range(1, 4))
         roots.update((f"Solar_Sp{n}", None, None) for n in range(1, 5))
-        for family, kind in (
-            ("Anforderung", 1), ("Pumpe", 2), ("Ventil", 3)
-        ):
-            roots.update((f"Heizung_Relais{family}{n}", kind, None) for n in range(1, 3))
+        for family, kind in (("Anforderung", 1), ("Pumpe", 2), ("Ventil", 3)):
+            roots.update(
+                (f"Heizung_Relais{family}{n}", kind, None) for n in range(1, 3)
+            )
 
         unresolved_variants = set()
         for root, ordinal, kind in sorted(roots, key=str):
             candidates = dict(parsed.function_preference_candidates(root, kind))
-            candidates.update({
-                name: definition
-                for name, (_, definition) in parsed.applicable_function_references(
-                    root, kind
-                ).items()
-            })
+            candidates.update(
+                {
+                    name: definition
+                    for name, (_, definition) in parsed.applicable_function_references(
+                        root, kind
+                    ).items()
+                }
+            )
             for name, variants in profile.function_selection_contracts.items():
                 if name in read_fields and any(
                     owner == root and selection.index == read_fields[name].index
@@ -6519,10 +6610,18 @@ class DiscoveryTests(unittest.TestCase):
         read_missing = sorted(name for name, owners in paths.items() if not owners)
         print("Exact read surface:", len(read_fields), sorted(read_summary.items()))
         print("No reviewed read owner, exact IDs:", read_missing)
-        print("No reviewed read owner, families:", sorted(Counter(
-            re.sub(r"(?<=\\D)\\d+", "X", name) for name in read_missing
-        ).items()))
-        print("Variants without independent read predicate:", sorted(unresolved_variants, key=str))
+        print(
+            "No reviewed read owner, families:",
+            sorted(
+                Counter(
+                    re.sub(r"(?<=\\D)\\d+", "X", name) for name in read_missing
+                ).items()
+            ),
+        )
+        print(
+            "Variants without independent read predicate:",
+            sorted(unresolved_variants, key=str),
+        )
 
         # All newly reviewed Solar suppression fields must be covered by the
         # actual pinned archive and independent read rules, not a typed editor.
@@ -6532,9 +6631,9 @@ class DiscoveryTests(unittest.TestCase):
         ):
             for number in range(1, count + 1):
                 root = family + str(number)
-                for offset, suffix in enumerate((
-                    "OSolarAus", "SolarAus_SpeicherMaske", "SolarAus_OTSoll"
-                )):
+                for offset, suffix in enumerate(
+                    ("OSolarAus", "SolarAus_SpeicherMaske", "SolarAus_OTSoll")
+                ):
                     name = root + "_" + prefix + suffix
                     with self.subTest(read_contract=name):
                         self.assertEqual(
@@ -6545,7 +6644,9 @@ class DiscoveryTests(unittest.TestCase):
                             root, ordinal, name, catalog=parsed
                         )
                         self.assertIsNotNone(conditions)
-                        self.assertTrue(any(dep.name == "Solar_SystemId" for dep in conditions))
+                        self.assertTrue(
+                            any(dep.name == "Solar_SystemId" for dep in conditions)
+                        )
                         self.assertIn("function_read_predicate", paths[name])
         holiday = parsed.by_name["Urlaubsfunktion_Tage"]
         self.assertEqual(

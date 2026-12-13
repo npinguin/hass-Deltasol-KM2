@@ -690,7 +690,9 @@ class SolarSelection:
         selected = []
         for bit, group in enumerate(self.assignments):
             if mask & (1 << bit):
-                if require_assignments and not all(dep.matches(values) for dep in group):
+                if require_assignments and not all(
+                    dep.matches(values) for dep in group
+                ):
                     return ()
                 selected.append(f"{prefix}{bit + 1}")
         return tuple(selected)

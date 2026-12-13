@@ -1895,7 +1895,9 @@ def qualification_origin(hass):
     return f"http://127.0.0.1:{api.port}"
 
 
-async def native_dashboard_request(hass, user, command, *, response_timeout=15, **payload):
+async def native_dashboard_request(
+    hass, user, command, *, response_timeout=15, **payload
+):
     from aiohttp import ClientSession
 
     token = await hass.auth.async_create_refresh_token(
@@ -7173,10 +7175,9 @@ async def native_dashboard_hqm_owner(hass, registry, entry):
     from custom_components.deltasol import configuration_entity, dashboard
 
     # Exact predecessor qualification uses the original published contract.
-    native_owner = (
-        hasattr(configuration_entity, "native_function_device_plan")
-        or hasattr(configuration_entity, "native_meter_device")
-    )
+    native_owner = hasattr(
+        configuration_entity, "native_function_device_plan"
+    ) or hasattr(configuration_entity, "native_meter_device")
     if not native_owner and (
         not hasattr(dashboard, "dashboard_meter_device") or not dashboard.enabled(entry)
     ):
@@ -9500,8 +9501,12 @@ async def native_registry_rebuild_lifecycle(hass, entry, registry):
 
     async def request(action, user=admin, **kwargs):
         return await native_dashboard_request(
-            hass, user, "deltasol/dashboard/registry_cleanup",
-            entry_id=entry.entry_id, action=action, **kwargs,
+            hass,
+            user,
+            "deltasol/dashboard/registry_cleanup",
+            entry_id=entry.entry_id,
+            action=action,
+            **kwargs,
         )
 
     sensor_uid = f"isolated-gateway_{SENSOR_UID}"
@@ -9518,7 +9523,8 @@ async def native_registry_rebuild_lifecycle(hass, entry, registry):
         # Only isolated fixture registrations are removed. A retained sensor
         # and a customized obsolete command retain their native identities.
         registry.async_update_entity(
-            retained_id, name="Registry rebuild retained measurement",
+            retained_id,
+            name="Registry rebuild retained measurement",
             icon="mdi:thermometer",
         )
         for key, name in (
@@ -9527,7 +9533,10 @@ async def native_registry_rebuild_lifecycle(hass, entry, registry):
         ):
             assert registry.async_get_entity_id("sensor", "deltasol", key) is None
             row = registry.async_get_or_create(
-                "sensor", "deltasol", key, config_entry=entry,
+                "sensor",
+                "deltasol",
+                key,
+                config_entry=entry,
                 device_id=original.device_id,
                 suggested_object_id="rebuild_" + key,
             )
@@ -9538,8 +9547,9 @@ async def native_registry_rebuild_lifecycle(hass, entry, registry):
         Peer.observed_module_commands = True
         await entry.runtime_data.coordinator.async_refresh()
         await hass.async_block_till_done()
-        assert all(row.unique_id in entry.runtime_data.coordinator.data
-                   for row in command_rows)
+        assert all(
+            row.unique_id in entry.runtime_data.coordinator.data for row in command_rows
+        )
         await get_instance(hass).async_block_till_done()
         end = datetime.now(UTC)
         interval = {
@@ -9570,24 +9580,28 @@ async def native_registry_rebuild_lifecycle(hass, entry, registry):
         # not only deletion and a successful config-entry reload.
         registry.async_remove(diagnostic_id)
         await hass.async_block_till_done()
-        assert registry.async_get_entity_id("sensor", "deltasol", diagnostic_uid) is None
+        assert (
+            registry.async_get_entity_id("sensor", "deltasol", diagnostic_uid) is None
+        )
         response = await request("reset_preview")
         assert response["success"], response
         plan = response["result"]["reset"]
         assert obsolete.entity_id in {row["entity_id"] for row in plan["remove"]}
         assert protected.entity_id in {row["entity_id"] for row in plan["protected"]}
-        assert {"kind": "sensor", "unique_id": diagnostic_uid} in plan["expected_native"]
+        assert {"kind": "sensor", "unique_id": diagnostic_uid} in plan[
+            "expected_native"
+        ]
         assert not (await request("reset_preview", user=resident))["success"]
-        assert not (await request(
-            "reset", user=resident, confirmed=True, review=plan["review"]
-        ))["success"]
+        assert not (
+            await request("reset", user=resident, confirmed=True, review=plan["review"])
+        )["success"]
         assert not (await request("reset", review=plan["review"]))["success"]
 
         # A change made after preview invalidates the entire reviewed operation.
         registry.async_update_entity(obsolete.entity_id, name="Changed after preview")
-        assert not (await request(
-            "reset", confirmed=True, review=plan["review"]
-        ))["success"]
+        assert not (await request("reset", confirmed=True, review=plan["review"]))[
+            "success"
+        ]
         assert registry.async_get(obsolete.entity_id) is not None
         registry.async_update_entity(obsolete.entity_id, name=None)
         response = await request("reset_preview")
@@ -9596,7 +9610,10 @@ async def native_registry_rebuild_lifecycle(hass, entry, registry):
         assert obsolete.entity_id in {row["entity_id"] for row in plan["remove"]}
         old_runtime = entry.runtime_data
         response = await request(
-            "reset", confirmed=True, review=plan["review"], response_timeout=75,
+            "reset",
+            confirmed=True,
+            review=plan["review"],
+            response_timeout=75,
         )
         assert response["success"], response
         result = response["result"]["result"]
@@ -9607,7 +9624,10 @@ async def native_registry_rebuild_lifecycle(hass, entry, registry):
         await await_parameter_start(entry)
         await hass.async_block_till_done()
         assert registry.async_get(obsolete.entity_id) is None
-        assert registry.async_get_entity_id("sensor", "deltasol", obsolete.unique_id) is None
+        assert (
+            registry.async_get_entity_id("sensor", "deltasol", obsolete.unique_id)
+            is None
+        )
         retained = registry.async_get(retained_id)
         assert retained.id == original.id and retained.unique_id == sensor_uid
         assert retained.device_id == original.device_id
@@ -9630,9 +9650,13 @@ async def native_registry_rebuild_lifecycle(hass, entry, registry):
         assert protected.entity_id not in readback["retained_entities_changed"]
         assert obsolete.entity_id not in readback["removed_entities_reappeared"]
         assert {
-            "kind": "sensor", "unique_id": diagnostic_uid, "entity_id": rebuilt_id,
+            "kind": "sensor",
+            "unique_id": diagnostic_uid,
+            "entity_id": rebuilt_id,
         } in readback["rebuilt_native"]
-        assert {"kind": "sensor", "unique_id": diagnostic_uid} not in readback["pending_native_rebuild"]
+        assert {"kind": "sensor", "unique_id": diagnostic_uid} not in readback[
+            "pending_native_rebuild"
+        ]
         assert entry.runtime_data is runtime
         assert not (await request("reset_status", user=resident))["success"]
         await get_instance(hass).async_block_till_done()
@@ -9643,7 +9667,9 @@ async def native_registry_rebuild_lifecycle(hass, entry, registry):
         Peer.observed_module_commands = observed_commands
         if registry.async_get(retained_id) is not None:
             registry.async_update_entity(
-                retained_id, name=original.name, icon=original.icon,
+                retained_id,
+                name=original.name,
+                icon=original.icon,
             )
         for row in command_rows:
             if registry.async_get(row.entity_id) is not None:

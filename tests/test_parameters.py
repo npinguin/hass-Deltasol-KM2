@@ -1343,9 +1343,7 @@ class ParameterTests(unittest.TestCase):
             {},
             controller="same",
             changeset=1,
-            selector_hints={
-                "weekly": parameters.ParameterObservation(99, 1, "read")
-            },
+            selector_hints={"weekly": parameters.ParameterObservation(99, 1, "read")},
             selector_observation_times={"weekly": now},
         )
         for status, index, value, age, cached, expected in (
@@ -1365,10 +1363,10 @@ class ParameterTests(unittest.TestCase):
                     before,
                     selector_hints={
                         "weekly": parameters.ParameterObservation(index, value, status)
-                    } if status else {},
-                    selector_observation_times={
-                        "weekly": now + timedelta(seconds=age)
-                    },
+                    }
+                    if status
+                    else {},
+                    selector_observation_times={"weekly": now + timedelta(seconds=age)},
                     cached_selectors=frozenset({"weekly"}) if cached else frozenset(),
                     incomplete=True,
                     failed_objects=(("device", 0x7132),),
@@ -1925,26 +1923,52 @@ class ParameterTests(unittest.TestCase):
             )
             vendor = catalogue.Catalog(
                 source.digest,
-                tuple(catalogue.Definition(
-                    name, index, storage, kind,
-                    {"rpt_storage": storage, "struct_ref": root,
-                     "type_chain": [kind], "menu_refs": [{"menu": root}]},
-                ) for name, index, kind, storage in fields),
+                tuple(
+                    catalogue.Definition(
+                        name,
+                        index,
+                        storage,
+                        kind,
+                        {
+                            "rpt_storage": storage,
+                            "struct_ref": root,
+                            "type_chain": [kind],
+                            "menu_refs": [{"menu": root}],
+                        },
+                    )
+                    for name, index, kind, storage in fields
+                ),
                 source,
             )
+
             def snapshot(value, root=root, speed=speed):
                 return parameters.RelayDiscovery(
-                    profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
-                    selector_hints={} if value is None else {
-                        root + "_ODrehzahl": parameters.ParameterObservation(speed, value, "read"),
+                    profile,
+                    {},
+                    {},
+                    controller=controller,
+                    changeset=profile.configuration_changeset,
+                    selector_hints={}
+                    if value is None
+                    else {
+                        root + "_ODrehzahl": parameters.ParameterObservation(
+                            speed, value, "read"
+                        ),
                     },
                 )
+
             for field in ("MinDrehzahl", "MaxDrehzahl"):
                 definition = vendor.by_name[root + "_" + field]
-                for value, expected in ((1, "applicable"), (0, "inactive"),
-                                        (None, "not_confirmed"), (3, "not_confirmed")):
+                for value, expected in (
+                    (1, "applicable"),
+                    (0, "inactive"),
+                    (None, "not_confirmed"),
+                    (3, "not_confirmed"),
+                ):
                     self.assertEqual(
-                        snapshot(value).native_preference_applicability(vendor, definition, ()),
+                        snapshot(value).native_preference_applicability(
+                            vendor, definition, ()
+                        ),
                         expected,
                     )
 
@@ -1954,24 +1978,58 @@ class ParameterTests(unittest.TestCase):
         profile = parameters.PROFILES[0]
         root = "Sensor_Modul1_S3"
         switch = "SensorSchalter_Modul1_S3"
-        type_name, state, invert = root + "_Type", switch + "_Wert", switch + "_Invertiert"
+        type_name, state, invert = (
+            root + "_Type",
+            switch + "_Wert",
+            switch + "_Invertiert",
+        )
         menu = "EingaengeAusgaenge_Eingaenge_Modul1_S3"
+
         def definition(name, index, kind, owner, storage="preferences", **metadata):
             return catalogue.Definition(
-                name, index, storage, kind,
-                {"rpt_storage": storage, "struct_ref": owner,
-                 "type_chain": [kind], **metadata},
+                name,
+                index,
+                storage,
+                kind,
+                {
+                    "rpt_storage": storage,
+                    "struct_ref": owner,
+                    "type_chain": [kind],
+                    **metadata,
+                },
             )
+
         definitions = (
-            definition(type_name, 956, "Sensor_Vt{0}_Type", root,
-                       value_text=[{"id": label} for label in (
-                           "kein", "KTY", "Pt500", "Pt1000", "BAS",
-                           "RTA", "Schalter", "Impuls", "FW7",
-                       )]),
-            definition(root + "_Wert_C", 954, "TemperatureCelsiusSensor", root,
-                       "volatile", compound_ref=root + "_Wert", storeFactor="0.1"),
-            definition(invert, 1436, "Boolean", switch,
-                       menu_refs=[{"menu": menu}]),
+            definition(
+                type_name,
+                956,
+                "Sensor_Vt{0}_Type",
+                root,
+                value_text=[
+                    {"id": label}
+                    for label in (
+                        "kein",
+                        "KTY",
+                        "Pt500",
+                        "Pt1000",
+                        "BAS",
+                        "RTA",
+                        "Schalter",
+                        "Impuls",
+                        "FW7",
+                    )
+                ],
+            ),
+            definition(
+                root + "_Wert_C",
+                954,
+                "TemperatureCelsiusSensor",
+                root,
+                "volatile",
+                compound_ref=root + "_Wert",
+                storeFactor="0.1",
+            ),
+            definition(invert, 1436, "Boolean", switch, menu_refs=[{"menu": menu}]),
             definition(state, 1435, "State", switch, "volatile"),
         )
         vendor = catalogue.Catalog(source.digest, definitions, source)
@@ -1980,8 +2038,10 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(layout[state][4], {})
         for wrong in (
             replace(definitions[-1], index=1434),
-            replace(definitions[-1], metadata={**definitions[-1].metadata,
-                                                "type_chain": ["Number"]}),
+            replace(
+                definitions[-1],
+                metadata={**definitions[-1].metadata, "type_chain": ["Number"]},
+            ),
             replace(definitions[2], index=1440),
         ):
             malformed = catalogue.Catalog(
@@ -1993,22 +2053,37 @@ class ParameterTests(unittest.TestCase):
         self.session.read.return_value = profile.configuration_changeset
         self.values.update({type_name: (956, 6), state: (1435, 1)})
         hardware = parameters.read_hardware_registry(
-            self.session, profile, profile.configuration_changeset, vendor,
+            self.session,
+            profile,
+            profile.configuration_changeset,
+            vendor,
         )
         self.assertEqual(hardware["input_roles"][state][0].value, 1)
         controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
         snapshot = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
             **hardware,
         )
         # Exercise a mode-only turn: the previously read state must be
         # retained as historical, not reinterpreted for the new mode.
-        snapshot = replace(snapshot, input_roles={
-            state: snapshot.input_roles[state],
-        }, input_cursor=0)
+        snapshot = replace(
+            snapshot,
+            input_roles={
+                state: snapshot.input_roles[state],
+            },
+            input_cursor=0,
+        )
         self.values[type_name] = (956, 3)
         changed = parameters.read_hardware_registry(
-            self.session, profile, profile.configuration_changeset, vendor, snapshot,
+            self.session,
+            profile,
+            profile.configuration_changeset,
+            vendor,
+            snapshot,
         )
         self.assertIn(("input", state), changed["cached_hardware"])
         self.assertEqual(changed["input_roles"][state][0].value, 1)
@@ -2018,7 +2093,9 @@ class ParameterTests(unittest.TestCase):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.CATALOG_SOURCES[0]
         profile = parameters.PROFILES[0]
-        controller = parameters.DeviceIdentity(0, profile.address, "Controller", "gateway")
+        controller = parameters.DeviceIdentity(
+            0, profile.address, "Controller", "gateway"
+        )
         group = next(group for group in profile.groups if group.key == "M1")
         module = parameters.DeviceIdentity(0, group.address, "Module", "gateway")
         root = "Sensor_Modul1_S3"
@@ -2026,31 +2103,66 @@ class ParameterTests(unittest.TestCase):
         selector, state = root + "_Type", switch + "_Wert"
         definitions = (
             catalogue.Definition(
-                selector, 956, "preferences", "SensorType",
-                {"type_chain": ["Sensor_Vt{0}_Type"], "rpt_storage": "preferences",
-                 "struct_ref": root, "value_text": [
-                     {"id": label} for label in (
-                         "kein", "KTY", "Pt500", "Pt1000", "BAS",
-                         "RTA", "Schalter", "Impuls", "FW7",
-                     )
-                 ]},
+                selector,
+                956,
+                "preferences",
+                "SensorType",
+                {
+                    "type_chain": ["Sensor_Vt{0}_Type"],
+                    "rpt_storage": "preferences",
+                    "struct_ref": root,
+                    "value_text": [
+                        {"id": label}
+                        for label in (
+                            "kein",
+                            "KTY",
+                            "Pt500",
+                            "Pt1000",
+                            "BAS",
+                            "RTA",
+                            "Schalter",
+                            "Impuls",
+                            "FW7",
+                        )
+                    ],
+                },
             ),
             catalogue.Definition(
-                root + "_Wert_C", 954, "volatile", "TemperatureCelsiusSensor",
-                {"type_chain": ["TemperatureCelsiusSensor"], "rpt_storage": "volatile",
-                 "struct_ref": root, "compound_ref": root + "_Wert", "storeFactor": "0.1"},
+                root + "_Wert_C",
+                954,
+                "volatile",
+                "TemperatureCelsiusSensor",
+                {
+                    "type_chain": ["TemperatureCelsiusSensor"],
+                    "rpt_storage": "volatile",
+                    "struct_ref": root,
+                    "compound_ref": root + "_Wert",
+                    "storeFactor": "0.1",
+                },
             ),
             catalogue.Definition(
-                switch + "_Invertiert", 1436, "preferences", "Boolean",
-                {"type_chain": ["Boolean"], "rpt_storage": "preferences",
-                 "struct_ref": switch,
-                 "menu_refs": [{"menu": "EingaengeAusgaenge_Eingaenge_Modul1_S3"}]},
+                switch + "_Invertiert",
+                1436,
+                "preferences",
+                "Boolean",
+                {
+                    "type_chain": ["Boolean"],
+                    "rpt_storage": "preferences",
+                    "struct_ref": switch,
+                    "menu_refs": [{"menu": "EingaengeAusgaenge_Eingaenge_Modul1_S3"}],
+                },
             ),
             catalogue.Definition(
-                state, 1435, "volatile", "State",
-                {"type_chain": ["SensorSchalterWert", "State"],
-                 "rpt_storage": "volatile", "struct_ref": switch,
-                 "value_text": [{"label": "Aus"}, {"label": "Ein"}]},
+                state,
+                1435,
+                "volatile",
+                "State",
+                {
+                    "type_chain": ["SensorSchalterWert", "State"],
+                    "rpt_storage": "volatile",
+                    "struct_ref": switch,
+                    "value_text": [{"label": "Aus"}, {"label": "Ein"}],
+                },
             ),
         )
         vendor = catalogue.Catalog(source.digest, definitions, source)
@@ -2058,8 +2170,13 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(layout[state][4], {0: "Aus", 1: "Ein"})
         stamp = datetime.now(UTC)
         snapshot = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
-            input_catalog_status="catalog_verified", input_catalog_digest=vendor.digest,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            input_catalog_status="catalog_verified",
+            input_catalog_digest=vendor.digest,
             input_layout=layout,
             input_roles={
                 selector: (parameters.ParameterObservation(956, 6, "read"), stamp),
@@ -2074,48 +2191,78 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(value()["port"], "input/S3")
         self.assertTrue(value()["source_observed"])
         for raw, expected, status in (
-            (0, False, "read"), (1, True, "read"), (2, None, "invalid_value"),
+            (0, False, "read"),
+            (1, True, "read"),
+            (2, None, "invalid_value"),
         ):
-            current = replace(snapshot, input_roles={
-                **snapshot.input_roles,
-                state: (parameters.ParameterObservation(1435, raw, "read"), stamp),
-            })
+            current = replace(
+                snapshot,
+                input_roles={
+                    **snapshot.input_roles,
+                    state: (parameters.ParameterObservation(1435, raw, "read"), stamp),
+                },
+            )
             self.assertIs(value(current)["value"], expected)
             self.assertEqual(value(current)["status"], status)
         for mode, status in ((3, "inactive"), (9, "not_confirmed")):
-            current = replace(snapshot, input_roles={
-                **snapshot.input_roles,
-                selector: (parameters.ParameterObservation(956, mode, "read"), stamp),
-            })
+            current = replace(
+                snapshot,
+                input_roles={
+                    **snapshot.input_roles,
+                    selector: (
+                        parameters.ParameterObservation(956, mode, "read"),
+                        stamp,
+                    ),
+                },
+            )
             self.assertIsNone(value(current)["value"])
             self.assertEqual(value(current)["status"], status)
         for current in (
             replace(snapshot, cached_hardware=frozenset({("input", state)})),
             replace(snapshot, cached_hardware=frozenset({("input", selector)})),
-            replace(snapshot, input_roles={
-                **snapshot.input_roles,
-                state: (parameters.ParameterObservation(1434, 1, "read"), stamp),
-            }),
-            replace(snapshot, input_roles={
-                **snapshot.input_roles,
-                state: (parameters.ParameterObservation(1435, None, "refused"), stamp),
-            }),
+            replace(
+                snapshot,
+                input_roles={
+                    **snapshot.input_roles,
+                    state: (parameters.ParameterObservation(1434, 1, "read"), stamp),
+                },
+            ),
+            replace(
+                snapshot,
+                input_roles={
+                    **snapshot.input_roles,
+                    state: (
+                        parameters.ParameterObservation(1435, None, "refused"),
+                        stamp,
+                    ),
+                },
+            ),
         ):
             self.assertIsNone(value(current)["value"])
         self.assertIsNone(value(inventory=(controller,))["value"])
-        self.assertFalse(replace(
-            snapshot, input_catalog_digest="foreign"
-        ).native_switch_observations(vendor, (controller, module)))
-        wrong_enum = replace(vendor, definitions=(
-            *definitions[:-1],
-            replace(definitions[-1], metadata={
-                **definitions[-1].metadata,
-                "value_text": [{"label": "Ein"}, {"label": "Aus"}],
-            }),
-        ))
-        self.assertIsNone(snapshot.native_switch_observations(
-            wrong_enum, (controller, module)
-        )[state]["value"])
+        self.assertFalse(
+            replace(
+                snapshot, input_catalog_digest="foreign"
+            ).native_switch_observations(vendor, (controller, module))
+        )
+        wrong_enum = replace(
+            vendor,
+            definitions=(
+                *definitions[:-1],
+                replace(
+                    definitions[-1],
+                    metadata={
+                        **definitions[-1].metadata,
+                        "value_text": [{"label": "Ein"}, {"label": "Aus"}],
+                    },
+                ),
+            ),
+        )
+        self.assertIsNone(
+            snapshot.native_switch_observations(wrong_enum, (controller, module))[
+                state
+            ]["value"]
+        )
 
     def test_native_input_registry_uses_catalogue_and_shared_read_budget(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
@@ -10034,8 +10181,12 @@ class ParameterTests(unittest.TestCase):
         )
         self.session.read.return_value = profile.configuration_changeset
         self.values.update(
-            {"Native_Type": (90, 1), "Native_A": (100, 0),
-             "Timer1": (91, 0), "Timer2": (92, 0)}
+            {
+                "Native_Type": (90, 1),
+                "Native_A": (100, 0),
+                "Timer1": (91, 0),
+                "Timer2": (92, 0),
+            }
         )
         with patch.object(parameters, "PROFILES", (profile,)):
             snapshot = self.api.discover(telemetry())
@@ -10049,9 +10200,7 @@ class ParameterTests(unittest.TestCase):
                         previous=prior,
                         scope=parameters.RefreshScope(owners=frozenset({name})),
                     )
-                    self.assertEqual(
-                        snapshot.selector_coverage["attempted"], count
-                    )
+                    self.assertEqual(snapshot.selector_coverage["attempted"], count)
                     self.assertEqual(snapshot.selector_coverage["total"], count + 1)
                     self.assertEqual(snapshot.selector_coverage["pending"], 1)
                     self.assertFalse(snapshot.unresolved_weekly_owners(prior, {name}))
@@ -12387,18 +12536,14 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         uid = target.unique_id
         stamp = datetime.now(UTC) - timedelta(seconds=1)
         initial = parameters.RelayDiscovery(
-            SimpleNamespace(
-                weekly_owners=(SimpleNamespace(name="weekly", index=99),)
-            ),
+            SimpleNamespace(weekly_owners=(SimpleNamespace(name="weekly", index=99),)),
             {},
             {},
             controller=identity,
             changeset=123,
             configuration={uid: target, sibling.unique_id: sibling},
             observed_at=stamp,
-            selector_hints={
-                "weekly": parameters.ParameterObservation(99, 1, "read")
-            },
+            selector_hints={"weekly": parameters.ParameterObservation(99, 1, "read")},
             selector_observation_times={"weekly": stamp},
         )
         previous = initial.invalidate_configuration({"Target"})
@@ -13075,9 +13220,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         return_value={"unresolved"} if dependencies else set()
                     )
                     result.unresolved_weekly_owners = Mock(return_value=set())
-                    read = AsyncMock(
-                        side_effect=[result] * (3 if dependencies else 2)
-                    )
+                    read = AsyncMock(side_effect=[result] * (3 if dependencies else 2))
                     namespace["refresh_relay_modes"] = read
                     self.assertIs(await refresh(owner), result)
                     first, *middle, second = read.await_args_list
@@ -13518,9 +13661,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             _pending_weekly_owners={"weekly"},
             _pending_relay_recovery={"relay"},
             _observations_restored=True,
-            data=SimpleNamespace(
-                restoration_read_names=Mock(return_value={"target"})
-            ),
+            data=SimpleNamespace(restoration_read_names=Mock(return_value={"target"})),
             telemetry=SimpleNamespace(observed_inventory=()),
             _configuration_catalog=Mock(return_value=None),
         )
@@ -14883,15 +15024,20 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 child.name: parameters.ParameterObservation(40011, 650, "read"),
             },
         )
-        plan = dict(parameters.reference_selector_layout(
-            (), readable_catalog, readonly.selector_hints, profile=profile
-        ))
+        plan = dict(
+            parameters.reference_selector_layout(
+                (), readable_catalog, readonly.selector_hints, profile=profile
+            )
+        )
         self.assertEqual(plan[name], 40001)
         self.assertEqual(plan[proxy_name], 40010)
         self.assertEqual(plan[unit.name], 60)
         self.assertEqual(plan[child.name], 40011)
         general = catalog.Definition(
-            "GeneralDuration", 40020, "unspecified", "Time",
+            "GeneralDuration",
+            40020,
+            "unspecified",
+            "Time",
             {
                 "type_chain": ["Time"],
                 "rpt_storage": "preferences",
@@ -14903,9 +15049,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertIn(
             general.name,
-            dict(parameters.reference_selector_layout(
-                (), general_catalog, readonly.selector_hints, profile=profile
-            )),
+            dict(
+                parameters.reference_selector_layout(
+                    (), general_catalog, readonly.selector_hints, profile=profile
+                )
+            ),
         )
         general_snapshot = replace(
             readonly,
@@ -14915,8 +15063,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            general_snapshot.native_readable_controller_settings(general_catalog)
-            [general.name]["raw"],
+            general_snapshot.native_readable_controller_settings(general_catalog)[
+                general.name
+            ]["raw"],
             60,
         )
         self.assertEqual(
@@ -14930,7 +15079,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
         input_type = catalog.Definition(
-            "Sensor_Modul1_S1_Type", 41000, "unspecified", "Number",
+            "Sensor_Modul1_S1_Type",
+            41000,
+            "unspecified",
+            "Number",
             {
                 "type_chain": ["Number"],
                 "rpt_storage": "preferences",
@@ -14938,11 +15090,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 "menu_refs": [{"menu": "EingaengeAusgaenge_Eingaenge_Modul1_S1"}],
             },
         )
-        input_offset = replace(
-            input_type, name="Sensor_Modul1_S1_Offset", index=41001
-        )
+        input_offset = replace(input_type, name="Sensor_Modul1_S1_Offset", index=41001)
         hardware_catalog = catalog.Catalog(
-            source.digest, (*general_catalog.definitions, input_type, input_offset), source
+            source.digest,
+            (*general_catalog.definitions, input_type, input_offset),
+            source,
         )
         hardware_profile = replace(
             profile,
@@ -14972,7 +15124,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             input_catalog_digest=hardware_catalog.digest,
             input_roles={
                 input_type.name: (
-                    parameters.ParameterObservation(41000, 2, "read"), None
+                    parameters.ParameterObservation(41000, 2, "read"),
+                    None,
                 )
             },
         )
@@ -15000,9 +15153,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             replace(
                 input_snapshot,
                 input_layout={
-                    input_type.name: (
-                        "M1/S1", 41001, ("M1", "input/S1"), "Number", {}
-                    )
+                    input_type.name: ("M1/S1", 41001, ("M1", "input/S1"), "Number", {})
                 },
             ),
         ):
@@ -15010,10 +15161,15 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(row["quality"], "not_confirmed")
             self.assertIsNone(row["value"])
             self.assertIsNone(row["raw"])
-        hardware_plan = dict(parameters.reference_selector_layout(
-            (), hardware_catalog, readonly.selector_hints,
-            profile=hardware_profile, hardware_groups={"M1"},
-        ))
+        hardware_plan = dict(
+            parameters.reference_selector_layout(
+                (),
+                hardware_catalog,
+                readonly.selector_hints,
+                profile=hardware_profile,
+                hardware_groups={"M1"},
+            )
+        )
         self.assertIn(input_offset.name, hardware_plan)
         self.assertNotIn(input_type.name, hardware_plan)
         settings = readonly.native_readable_function_settings(
@@ -15047,9 +15203,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            conflicted.native_readable_function_settings(
-                readable_catalog, functions
-            )["Solar_Kol1"][proxy_name]["quality"],
+            conflicted.native_readable_function_settings(readable_catalog, functions)[
+                "Solar_Kol1"
+            ][proxy_name]["quality"],
             "value_conflict",
         )
         cached_variant = replace(readonly, cached_selectors=frozenset({unit.name}))
@@ -15069,16 +15225,20 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 profile=profile,
             ),
         )
-        row = readonly.native_readable_function_settings(
-            readable_catalog, functions
-        )["Solar_Kol1"][name]
+        row = readonly.native_readable_function_settings(readable_catalog, functions)[
+            "Solar_Kol1"
+        ][name]
         self.assertEqual(row["value"], 12.5)
         self.assertEqual(row["quality"], "read")
         self.assertEqual(row["write_access"], "not_confirmed")
         self.assertEqual(row["applicability"], "not_confirmed")
         condition = config.Dependency("Solar_Kol1_Sensor1_Nr", 3536, (1,))
         contract = config.Setting(
-            name, 40001, "Test preference", "number", True,
+            name,
+            40001,
+            "Test preference",
+            "number",
+            True,
             limits=("0", "100", "0.1", "0.1"),
             installed_by=condition,
         )
@@ -15102,27 +15262,42 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "applicable",
         )
         self.assertEqual(
-            replace(enabled, cached_selectors=frozenset({condition.name}))
-            .native_preference_applicability(readable_catalog, preference, (contract,)),
+            replace(
+                enabled, cached_selectors=frozenset({condition.name})
+            ).native_preference_applicability(
+                readable_catalog, preference, (contract,)
+            ),
             "not_confirmed",
         )
         cached = replace(readonly, cached_selectors=frozenset({name}))
         self.assertEqual(
-            cached.native_readable_function_settings(
-                readable_catalog, functions
-            )["Solar_Kol1"][name]["quality"],
+            cached.native_readable_function_settings(readable_catalog, functions)[
+                "Solar_Kol1"
+            ][name]["quality"],
             "cached",
         )
         structural = [("structure", 1)]
         preference = [(f"preference{index}", 100 + index) for index in range(20)]
         batch, cursor = parameters.selector_read_turn(
-            structural, [*structural, *preference], None, {}, frozenset(), {}, profile, 0
+            structural,
+            [*structural, *preference],
+            None,
+            {},
+            frozenset(),
+            {},
+            profile,
+            0,
         )
         self.assertEqual(batch, {"structure": 1})
         batch, cursor = parameters.selector_read_turn(
-            structural, [*structural, *preference], None,
+            structural,
+            [*structural, *preference],
+            None,
             {"structure": parameters.ParameterObservation(1, 1, "read")},
-            frozenset(), {}, profile, cursor,
+            frozenset(),
+            {},
+            profile,
+            cursor,
         )
         self.assertIn("structure", batch)
         self.assertEqual(len(batch), parameters.INITIAL_SELECTORS_PER_REFRESH)
@@ -15136,15 +15311,24 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         day_name, day_index = next(iter(days.items()))
         weekly_definitions = tuple(
             catalog.Definition(
-                field, index, "unspecified", "Boolean",
+                field,
+                index,
+                "unspecified",
+                "Boolean",
                 {"type_chain": ["Boolean"], "rpt_storage": "preferences"},
             )
             for field, index in flags.items()
         ) + (
             catalog.Definition(
-                day_name, day_index, "unspecified", "Blob",
-                {"type_chain": ["Blob"], "size_bytes": 12,
-                 "rpt_storage": "preferences"},
+                day_name,
+                day_index,
+                "unspecified",
+                "Blob",
+                {
+                    "type_chain": ["Blob"],
+                    "size_bytes": 12,
+                    "rpt_storage": "preferences",
+                },
             ),
         )
         weekly_catalog = catalog.Catalog(
@@ -15163,8 +15347,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             snapshot,
             selector_hints={
                 **hints,
-                **{field: parameters.ParameterObservation(index, 1, "read")
-                   for field, index in flags.items()},
+                **{
+                    field: parameters.ParameterObservation(index, 1, "read")
+                    for field, index in flags.items()
+                },
                 day_name: parameters.ParameterObservation(
                     day_index, words[0], "read", words
                 ),
@@ -15174,18 +15360,22 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertTrue(week["initialized"])
         self.assertIn(
             day_name,
-            dict(parameters.reference_selector_layout(
-                (), weekly_catalog, weekly_snapshot.selector_hints, profile=profile
-            )),
+            dict(
+                parameters.reference_selector_layout(
+                    (), weekly_catalog, weekly_snapshot.selector_hints, profile=profile
+                )
+            ),
         )
         self.assertEqual(
-            weekly_snapshot.native_readable_weekly_days(weekly_catalog, week)
-            [day_name]["value"],
+            weekly_snapshot.native_readable_weekly_days(weekly_catalog, week)[day_name][
+                "value"
+            ],
             "08:00-10:00",
         )
         self.assertEqual(
-            replace(weekly_snapshot, cached_selectors=frozenset({day_name}))
-            .native_readable_weekly_days(weekly_catalog, week)[day_name]["quality"],
+            replace(
+                weekly_snapshot, cached_selectors=frozenset({day_name})
+            ).native_readable_weekly_days(weekly_catalog, week)[day_name]["quality"],
             "cached",
         )
         self.assertEqual(
@@ -15211,7 +15401,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             weekly_snapshot, configuration={stale_cap.unique_id: stale_cap}
         )
         self.assertEqual(
-            stale_week.native_readable_weekly_days(weekly_catalog, week)[day_name]["value"],
+            stale_week.native_readable_weekly_days(weekly_catalog, week)[day_name][
+                "value"
+            ],
             "08:00-10:00",
         )
         self.assertEqual(functions["Wsu2"]["status"], "unused")
@@ -16012,29 +16204,65 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
         for kind, ordinal, field, index, option, option_index in (
-            ("Parallelrelais", 1, "Parallelrelais_dtNachlauf", 6622,
-             "Parallelrelais_ONachlauf", 6621),
-            ("Feststoffkessel", 6, "Feststoffkessel_Mischer_dtIntervall", 6692,
-             "Feststoffkessel_OMischer", 6685),
-            ("Funktionsblock", 9, "Funktionsblock_dtMindestausschaltzeit", 6744,
-             "Funktionsblock_OMindestausschaltzeit", 6743),
-            ("RLBeimischung", 11, "RLBeimischung_Mischerlaufzeit", 6771,
-             "RLBeimischung_OHeizkreisIntern", 6782),
+            (
+                "Parallelrelais",
+                1,
+                "Parallelrelais_dtNachlauf",
+                6622,
+                "Parallelrelais_ONachlauf",
+                6621,
+            ),
+            (
+                "Feststoffkessel",
+                6,
+                "Feststoffkessel_Mischer_dtIntervall",
+                6692,
+                "Feststoffkessel_OMischer",
+                6685,
+            ),
+            (
+                "Funktionsblock",
+                9,
+                "Funktionsblock_dtMindestausschaltzeit",
+                6744,
+                "Funktionsblock_OMindestausschaltzeit",
+                6743,
+            ),
+            (
+                "RLBeimischung",
+                11,
+                "RLBeimischung_Mischerlaufzeit",
+                6771,
+                "RLBeimischung_OHeizkreisIntern",
+                6782,
+            ),
         ):
             name, flag = f"{root}_{field}", f"{root}_{option}"
             definition = catalog.Definition(
-                name, index + offset, "preferences", "Number",
-                {"type_chain": ["Number"], "rpt_storage": "preferences",
-                 "menu_refs": [{"menu": f"{root}_{kind}", "mask": "Indented1"}]},
+                name,
+                index + offset,
+                "preferences",
+                "Number",
+                {
+                    "type_chain": ["Number"],
+                    "rpt_storage": "preferences",
+                    "menu_refs": [{"menu": f"{root}_{kind}", "mask": "Indented1"}],
+                },
             )
             condition = catalog.Definition(
-                flag, option_index + offset, "preferences", "Boolean",
+                flag,
+                option_index + offset,
+                "preferences",
+                "Boolean",
                 {"type_chain": ["Boolean"], "rpt_storage": "preferences"},
             )
             vendor = catalog.Catalog(source.digest, (definition, condition), source)
             function = {
-                "status": "configured", "type": kind, "type_value": ordinal,
-                "family": "arrangement", "activity_mode": "disabled",
+                "status": "configured",
+                "type": kind,
+                "type_value": ordinal,
+                "family": "arrangement",
+                "activity_mode": "disabled",
             }
             enabled_value = 0 if ordinal == 11 else 1
             hints = {
@@ -16044,7 +16272,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 ),
             }
             snapshot = parameters.RelayDiscovery(
-                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=0x2734DABC,
                 selector_hints=hints,
             )
 
@@ -16056,28 +16288,45 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(row(snapshot)["applicability"], "applicable")
             self.assertEqual(row(snapshot)["value"], 5)
             self.assertEqual(row(snapshot)["write_access"], "not_confirmed")
-            disabled = replace(snapshot, selector_hints={
-                **hints,
-                flag: parameters.ParameterObservation(
-                    condition.index, 1 - enabled_value, "read"
-                ),
-            })
+            disabled = replace(
+                snapshot,
+                selector_hints={
+                    **hints,
+                    flag: parameters.ParameterObservation(
+                        condition.index, 1 - enabled_value, "read"
+                    ),
+                },
+            )
             self.assertEqual(row(disabled)["applicability"], "inactive")
             self.assertEqual(row(disabled)["value"], 5)
             for unknown in (
                 replace(snapshot, cached_selectors=frozenset({flag})),
                 replace(snapshot, selector_hints={name: hints[name]}),
-                replace(snapshot, selector_hints={
-                    **hints,
-                    flag: parameters.ParameterObservation(condition.index + 1, 1, "read"),
-                }),
+                replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        flag: parameters.ParameterObservation(
+                            condition.index + 1, 1, "read"
+                        ),
+                    },
+                ),
             ):
                 self.assertEqual(row(unknown)["applicability"], "not_confirmed")
-            self.assertIsNone(bx_plus.bx_plus_reference_conditions(
-                root, ordinal, name, catalog=replace(
-                    vendor, definitions=(replace(definition, index=definition.index + 1), condition)
-                ),
-            ))
+            self.assertIsNone(
+                bx_plus.bx_plus_reference_conditions(
+                    root,
+                    ordinal,
+                    name,
+                    catalog=replace(
+                        vendor,
+                        definitions=(
+                            replace(definition, index=definition.index + 1),
+                            condition,
+                        ),
+                    ),
+                )
+            )
 
     def test_native_function_block_roles_do_not_require_registered_setting(self):
         from dataclasses import replace
@@ -16544,7 +16793,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         option = root + "_RLBeimischung_OHeizkreisIntern"
         selection = config.FunctionSelection(name, 6783, heating=True)
         setting = config.Setting(
-            option, 6782, "Internal circuit", "switch", True,
+            option,
+            6782,
+            "Internal circuit",
+            "switch",
+            True,
             installed_by=config.Dependency(root + "_Type", 6559, (11,)),
             dependencies=(config.Dependency(root + "_Aktiviert_Modus", 6566, (1, 2)),),
             requested_conditions=(config.RequestedCondition(1, (selection,)),),
@@ -16554,7 +16807,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         layout.update({root + "_SchaltuhrNr": 6620, root + "_OSchaltuhr": 6574})
         definitions = tuple(
             catalog.Definition(
-                field, index, "preferences", "Number",
+                field,
+                index,
+                "preferences",
+                "Number",
                 {
                     "type_chain": ["HeizkreisMaske", "InstanzMaske"]
                     if field == name
@@ -16566,10 +16822,18 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                             "value_text": [
                                 {"id": kind}
                                 for kind in (
-                                    "Frei", "Parallelrelais", "Mischer", "Boilerladung",
-                                    "Fehlerrelais", "Waermeaustausch", "Feststoffkessel",
-                                    "ZirkulationDeprecated", "Ruecklaufanhebung",
-                                    "Funktionsblock", "Strahlungsschalter", "RLBeimischung",
+                                    "Frei",
+                                    "Parallelrelais",
+                                    "Mischer",
+                                    "Boilerladung",
+                                    "Fehlerrelais",
+                                    "Waermeaustausch",
+                                    "Feststoffkessel",
+                                    "ZirkulationDeprecated",
+                                    "Ruecklaufanhebung",
+                                    "Funktionsblock",
+                                    "Strahlungsschalter",
+                                    "RLBeimischung",
                                     "Volumenstromueberwachung",
                                 )
                             ],
@@ -16583,25 +16847,41 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         vendor = catalog.Catalog(source.digest, definitions, source)
         raw = {field: 0 for field in layout}
-        raw.update({
-            name: 1, option: 1, root + "_Type": 11,
-            "Heizung_Heizkreis1_Type": 1, "Heizung_Heizkreis1_Nr": 1,
-            "Heizung_Heizkreis1_System": 0,
-            root + "_SchaltuhrNr": 1, root + "_OSchaltuhr": 1,
-        })
+        raw.update(
+            {
+                name: 1,
+                option: 1,
+                root + "_Type": 11,
+                "Heizung_Heizkreis1_Type": 1,
+                "Heizung_Heizkreis1_Nr": 1,
+                "Heizung_Heizkreis1_System": 0,
+                root + "_SchaltuhrNr": 1,
+                root + "_OSchaltuhr": 1,
+            }
+        )
+
         def snapshot(values):
             return parameters.RelayDiscovery(
-                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=0x2734DABC,
                 selector_hints={
                     field: parameters.ParameterObservation(index, values[field], "read")
                     for field, index in layout.items()
                 },
             )
 
-        fn = {root: {
-            "family": "arrangement", "status": "configured", "type": "RLBeimischung",
-            "type_value": 11, "activity_mode": "disabled",
-        }}
+        fn = {
+            root: {
+                "family": "arrangement",
+                "status": "configured",
+                "type": "RLBeimischung",
+                "type_value": 11,
+                "activity_mode": "disabled",
+            }
+        }
         current = snapshot(raw)
         self.assertEqual(current.native_functions(vendor)[root]["type_value"], 11)
         self.assertEqual(selection.selected_slots(raw), ())
@@ -16619,8 +16899,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             current.native_function_targets(vendor, name, 1, functions=fn),
             ("Heizung_Heizkreis1",),
         )
-        for field, value in ((option, 0), ("Heizung_Heizkreis1_Nr", 2),
-                             ("Heizung_Heizkreis1_System", 1)):
+        for field, value in (
+            (option, 0),
+            ("Heizung_Heizkreis1_Nr", 2),
+            ("Heizung_Heizkreis1_System", 1),
+        ):
             self.assertEqual(
                 snapshot({**raw, field: value}).native_function_targets(
                     vendor, name, 1, functions=fn
@@ -16628,12 +16911,17 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 (),
             )
         self.assertEqual(
-            replace(current, cached_selectors=frozenset({option}))
-            .native_function_targets(vendor, name, 1, functions=fn),
+            replace(
+                current, cached_selectors=frozenset({option})
+            ).native_function_targets(vendor, name, 1, functions=fn),
             (),
         )
         timer = ("weekly_reference", root + "_SchaltuhrNr", 1)
-        for ordinal, kind in ((3, "Boilerladung"), (5, "Waermeaustausch"), (9, "Funktionsblock")):
+        for ordinal, kind in (
+            (3, "Boilerladung"),
+            (5, "Waermeaustausch"),
+            (9, "Funktionsblock"),
+        ):
             functions = {
                 root: {**fn[root], "type_value": ordinal, "type": kind},
                 "Wsu1": {"status": "configured", "initialized": True},
@@ -16647,10 +16935,14 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             )
             for invalid in (
                 snapshot({**raw, root + "_Type": ordinal, root + "_OSchaltuhr": 0}),
-                replace(timer_snapshot, cached_selectors=frozenset({root + "_OSchaltuhr"})),
+                replace(
+                    timer_snapshot, cached_selectors=frozenset({root + "_OSchaltuhr"})
+                ),
             ):
                 self.assertEqual(
-                    invalid.native_verified_references(vendor, functions, {root: {timer}}),
+                    invalid.native_verified_references(
+                        vendor, functions, {root: {timer}}
+                    ),
                     {},
                 )
 
@@ -16668,38 +16960,64 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             menu = slot + "_Volumenstromueberwachung"
             definitions = (
                 catalog.Definition(
-                    slot + "_Type", 6559 + offset, "preferences", "Anlage_WfX_Type",
+                    slot + "_Type",
+                    6559 + offset,
+                    "preferences",
+                    "Anlage_WfX_Type",
                     {
                         "type_chain": ["Anlage_WfX_Type"],
                         "rpt_storage": "preferences",
                         "value_text": [
                             {"id": kind}
                             for kind in (
-                                "Frei", "Parallelrelais", "Mischer", "Boilerladung",
-                                "Fehlerrelais", "Waermeaustausch", "Feststoffkessel",
-                                "ZirkulationDeprecated", "Ruecklaufanhebung",
-                                "Funktionsblock", "Strahlungsschalter", "RLBeimischung",
+                                "Frei",
+                                "Parallelrelais",
+                                "Mischer",
+                                "Boilerladung",
+                                "Fehlerrelais",
+                                "Waermeaustausch",
+                                "Feststoffkessel",
+                                "ZirkulationDeprecated",
+                                "Ruecklaufanhebung",
+                                "Funktionsblock",
+                                "Strahlungsschalter",
+                                "RLBeimischung",
                                 "Volumenstromueberwachung",
                             )
                         ],
                     },
                 ),
                 catalog.Definition(
-                    ref_name, 6616 + offset, "preferences", "RelaisOderAusgangAlleNr",
-                    {"type_chain": ["RelaisOderAusgangAlleNr"],
-                     "rpt_storage": "preferences", "menu_refs": [{"menu": menu}]},
+                    ref_name,
+                    6616 + offset,
+                    "preferences",
+                    "RelaisOderAusgangAlleNr",
+                    {
+                        "type_chain": ["RelaisOderAusgangAlleNr"],
+                        "rpt_storage": "preferences",
+                        "menu_refs": [{"menu": menu}],
+                    },
                 ),
                 catalog.Definition(
-                    sensor_name, 6793 + offset, "preferences", "SensorVolumenstromNr",
-                    {"type_chain": ["SensorVolumenstromNr"],
-                     "rpt_storage": "preferences", "menu_refs": [{"menu": menu}]},
+                    sensor_name,
+                    6793 + offset,
+                    "preferences",
+                    "SensorVolumenstromNr",
+                    {
+                        "type_chain": ["SensorVolumenstromNr"],
+                        "rpt_storage": "preferences",
+                        "menu_refs": [{"menu": menu}],
+                    },
                 ),
             )
             vendor = catalog.Catalog(source.digest, definitions, source)
             function = {
-                "family": "arrangement", "status": "configured",
-                "type": "Volumenstromueberwachung", "type_value": 12,
+                "family": "arrangement",
+                "status": "configured",
+                "type": "Volumenstromueberwachung",
+                "type_value": 12,
             }
+
             def observation(index, value):
                 return parameters.ParameterObservation(index, value, "read")
 
@@ -16709,7 +17027,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 sensor_name: observation(6793 + offset, 13),
             }
             snapshot = parameters.RelayDiscovery(
-                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=0x2734DABC,
                 selector_hints=hints,
                 output_roles={"analog/A1": (observation(2602, 2), None)},
             )
@@ -16718,7 +17040,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             stored = {slot: {reference, sensor}}
             live = snapshot.native_functions(vendor)
             self.assertEqual(live[slot]["type_value"], 12)
-            self.assertEqual(snapshot.native_reference_observations(vendor, live), stored)
+            self.assertEqual(
+                snapshot.native_reference_observations(vendor, live), stored
+            )
             self.assertEqual(
                 snapshot.native_verified_references(vendor, live, stored),
                 stored,
@@ -16727,17 +17051,25 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 replace(snapshot, output_roles={}),
                 replace(snapshot, cached_hardware=frozenset({("output", "analog/A1")})),
                 replace(snapshot, cached_selectors=frozenset({ref_name})),
-                replace(snapshot, selector_hints={
-                    **hints, ref_name: observation(6617 + offset, 513),
-                }),
+                replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        ref_name: observation(6617 + offset, 513),
+                    },
+                ),
             ):
                 self.assertEqual(
-                    invalid.native_verified_references(vendor, {slot: function}, stored),
+                    invalid.native_verified_references(
+                        vendor, {slot: function}, stored
+                    ),
                     {slot: {sensor}},
                 )
-            self.assertFalse(snapshot.native_output_reference_verified(
-                vendor, slot, {**function, "type_value": 1}, ref_name, 513
-            ))
+            self.assertFalse(
+                snapshot.native_output_reference_verified(
+                    vendor, slot, {**function, "type_value": 1}, ref_name, 513
+                )
+            )
 
     def test_independent_hqm_reference_requires_current_native_relay_role(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
@@ -16783,7 +17115,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         },
                     ),
                     catalog.Definition(
-                        flow, base + 10, "preferences", "Boolean",
+                        flow,
+                        base + 10,
+                        "preferences",
+                        "Boolean",
                         {"type_chain": ["Boolean"], "rpt_storage": "preferences"},
                     ),
                     catalog.Definition(
@@ -16833,13 +17168,23 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             )
             # A fixed-flow HQM requires the reference relay regardless of
             # the measured-flow optional relay flag.
-            fixed = replace(snapshot, selector_hints={
-                **hints, flow: observation(base + 10, 0), flag: observation(base + 111, 0),
-            })
-            self.assertEqual(fixed.native_verified_references(vendor, {slot: function}, stored), stored)
+            fixed = replace(
+                snapshot,
+                selector_hints={
+                    **hints,
+                    flow: observation(base + 10, 0),
+                    flag: observation(base + 111, 0),
+                },
+            )
             self.assertEqual(
-                replace(snapshot, cached_selectors=frozenset({flow, flag}))
-                .native_verified_references(vendor, {slot: function}, stored), {},
+                fixed.native_verified_references(vendor, {slot: function}, stored),
+                stored,
+            )
+            self.assertEqual(
+                replace(
+                    snapshot, cached_selectors=frozenset({flow, flag})
+                ).native_verified_references(vendor, {slot: function}, stored),
+                {},
             )
             for raw in (0, 46, 257, 271, 513):
                 invalid = replace(
@@ -17607,18 +17952,23 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         source = catalog.source_for(0x7112, 0x2734DABC)
         control = config.Dependency("NativeOption", 41000, (1,))
         setting = config.Setting(
-            "NativeProperty", 41001, "Property", "number", True,
+            "NativeProperty",
+            41001,
+            "Property",
+            "number",
+            True,
             limits=("0", "10", "1", "1"),
             dependencies=(control,),
         )
-        profile = replace(
-            parameters.PROFILES[0], settings=(setting,), weekly_owners=()
-        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,), weekly_owners=())
         vendor = catalog.Catalog(
             source.digest,
             (
                 catalog.Definition(
-                    control.name, control.index, "persistent", "Boolean",
+                    control.name,
+                    control.index,
+                    "persistent",
+                    "Boolean",
                     {
                         "type_chain": ["Boolean"],
                         "rpt_storage": "persistent",
@@ -17626,7 +17976,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     },
                 ),
                 catalog.Definition(
-                    setting.name, setting.index, "persistent", "Number",
+                    setting.name,
+                    setting.index,
+                    "persistent",
+                    "Number",
                     {
                         "type_chain": ["Number"],
                         "rpt_storage": "persistent",
@@ -17636,17 +17989,18 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ),
             source,
         )
+
         def plan(structural=(), observed=()):
-            return dict(parameters.reference_selector_layout(
-                structural, vendor, {}, profile=profile, observed_settings=observed
-            ))
+            return dict(
+                parameters.reference_selector_layout(
+                    structural, vendor, {}, profile=profile, observed_settings=observed
+                )
+            )
 
         self.assertEqual(
             plan(), {control.name: control.index, setting.name: setting.index}
         )
-        self.assertEqual(
-            plan(observed={control.name}), {setting.name: setting.index}
-        )
+        self.assertEqual(plan(observed={control.name}), {setting.name: setting.index})
         # Structural reads retain their own convergence contract.
         self.assertEqual(
             plan(((control.name, control.index),), {control.name}),
@@ -17678,9 +18032,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             changeset=0x2734DABC,
             configuration={capability.unique_id: capability},
             selector_hints={
-                setting.name: parameters.ParameterObservation(
-                    setting.index, 1, "read"
-                )
+                setting.name: parameters.ParameterObservation(setting.index, 1, "read")
             },
         )
 
@@ -17699,7 +18051,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         ):
             self.assertEqual(unresolved.native_observed_setting_names(vendor), set())
             self.assertEqual(rows(unresolved)[setting.name]["value"], True)
-            self.assertEqual(rows(unresolved)[setting.name]["write_access"], "not_confirmed")
+            self.assertEqual(
+                rows(unresolved)[setting.name]["write_access"], "not_confirmed"
+            )
 
     def test_native_protection_reads_follow_exact_installed_menu_and_options(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
@@ -17719,8 +18073,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         field("Solar_SystemId", 3416, "Number", "Solar", "Solar", 10201)
         for number in range(1, 4):
             root = f"Solar_Wf{number}_Frostschutz"
-            name = field(root + "_Vorrang2", 4007 + 30 * (number - 1),
-                         "Number", root, root)
+            name = field(
+                root + "_Vorrang2", 4007 + 30 * (number - 1), "Number", root, root
+            )
             cases.append((root, 5, name, "Solar_SystemId", 10101))
         for number in range(1, 17):
             root = f"Heizung_Wf{number}"
@@ -17735,15 +18090,27 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             solar = f"Solar_Wf{number}"
             menu = solar + "_Druckueberwachung"
             off = 120 * (number - 1)
-            low = field(menu + "_Minderdruck_Aktiviert", 4512 + off, "Boolean",
-                        solar, menu, 1)
-            high = field(menu + "_Ueberdruck_Aktiviert", 4500 + off, "Boolean",
-                         solar, menu, 0)
-            name = field(menu + "_Minderdruck_pEin", 4513 + off, "Number",
-                         menu + "_Minderdruck", menu)
+            low = field(
+                menu + "_Minderdruck_Aktiviert", 4512 + off, "Boolean", solar, menu, 1
+            )
+            high = field(
+                menu + "_Ueberdruck_Aktiviert", 4500 + off, "Boolean", solar, menu, 0
+            )
+            name = field(
+                menu + "_Minderdruck_pEin",
+                4513 + off,
+                "Number",
+                menu + "_Minderdruck",
+                menu,
+            )
             cases.append((solar, 14, name, low, 0))
-            high_name = field(menu + "_Ueberdruck_pEin", 4501 + off, "Number",
-                              menu + "_Ueberdruck", menu)
+            high_name = field(
+                menu + "_Ueberdruck_pEin",
+                4501 + off,
+                "Number",
+                menu + "_Ueberdruck",
+                menu,
+            )
             # Enable high independently for its positive scenario.
             current[high] = 1
             cases.append((solar, 14, high_name, high, 0))
@@ -17752,17 +18119,31 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             off = 495 * (number - 1)
             field(root + "_System", 13697 + off, "Number", root, root, 2)
             field(root + "_OFrostschutz", 13722 + off, "Boolean", root, root, 1)
-            selector = field(root + "_Frostschutz_Sensor", 13723 + off, "Number",
-                             root, root, 1)
-            name = field(root + "_TFrostschutzAussen", 13753 + off, "Number",
-                         root, root)
+            selector = field(
+                root + "_Frostschutz_Sensor", 13723 + off, "Number", root, root, 1
+            )
+            name = field(
+                root + "_TFrostschutzAussen", 13753 + off, "Number", root, root
+            )
             cases.append((root, 1, name, selector, 0))
-            mode = field(root + "_Kuehlung_Taupunkt_Modus", 14101 + off, "Number",
-                         root, root, 2)
-            flag = field(root + "_Kuehlung_Taupunkt_ONotAus", 14127 + off, "Boolean",
-                         root, root, 1)
-            name = field(root + "_Kuehlung_Taupunkt_NotAus_Relais1_Nr", 14131 + off,
-                         "AktorNr", root, root)
+            mode = field(
+                root + "_Kuehlung_Taupunkt_Modus", 14101 + off, "Number", root, root, 2
+            )
+            flag = field(
+                root + "_Kuehlung_Taupunkt_ONotAus",
+                14127 + off,
+                "Boolean",
+                root,
+                root,
+                1,
+            )
+            name = field(
+                root + "_Kuehlung_Taupunkt_NotAus_Relais1_Nr",
+                14131 + off,
+                "AktorNr",
+                root,
+                root,
+            )
             cases.extend(((root, 1, name, mode, 1), (root, 1, name, flag, 0)))
             for room in range(1, 6):
                 prefix = root + f"_Raumthermostat{room}"
@@ -17775,25 +18156,60 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             root = f"Heizung_RelaisAnforderung{number}"
             off = 221 * (number - 1)
             field(root + "_ORelais1", 10734 + off, "Boolean", root, root, 1)
-            low = field(root + "_OKesselschutzMin", 10783 + off, "Boolean",
-                        root, root + "_Relais1", 1)
-            field(root + "_OKesselschutzMax", 10787 + off, "Boolean",
-                  root, root + "_Relais1", 0)
-            name = field(root + "_Kesselschutz_Sensor1_Nr", 10795 + off,
-                         "SensorNr", root, root + "_Relais1")
+            low = field(
+                root + "_OKesselschutzMin",
+                10783 + off,
+                "Boolean",
+                root,
+                root + "_Relais1",
+                1,
+            )
+            field(
+                root + "_OKesselschutzMax",
+                10787 + off,
+                "Boolean",
+                root,
+                root + "_Relais1",
+                0,
+            )
+            name = field(
+                root + "_Kesselschutz_Sensor1_Nr",
+                10795 + off,
+                "SensorNr",
+                root,
+                root + "_Relais1",
+            )
             cases.append((root, 1, name, low, 0))
             field(root + "_OAusgang1", 10744 + off, "Boolean", root, root, 1)
-            flag = field(root + "_Ausgang_ODauerSpannung", 10762 + off, "Boolean",
-                         root, root + "_Ausgang1", 1)
-            name = field(root + "_Ausgang_DauerSpannung", 10763 + off, "Number",
-                         root, root + "_Ausgang1")
+            flag = field(
+                root + "_Ausgang_ODauerSpannung",
+                10762 + off,
+                "Boolean",
+                root,
+                root + "_Ausgang1",
+                1,
+            )
+            name = field(
+                root + "_Ausgang_DauerSpannung",
+                10763 + off,
+                "Number",
+                root,
+                root + "_Ausgang1",
+            )
             cases.append((root, 1, name, flag, 0))
 
         definitions = tuple(
             catalogue.Definition(
-                name, index, "preferences", kind,
-                {"rpt_storage": "preferences", "struct_ref": owner,
-                 "type_chain": [kind], "menu_refs": [{"menu": menu}]},
+                name,
+                index,
+                "preferences",
+                kind,
+                {
+                    "rpt_storage": "preferences",
+                    "struct_ref": owner,
+                    "type_chain": [kind],
+                    "menu_refs": [{"menu": menu}],
+                },
             )
             for name, index, kind, owner, menu in specs
         )
@@ -17801,9 +18217,15 @@ class NativeFunctionInventoryTests(unittest.TestCase):
 
         def status(root, kind, name, values, catalog=vendor):
             snapshot = parameters.RelayDiscovery(
-                profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=profile.configuration_changeset,
                 selector_hints={
-                    field: parameters.ParameterObservation(vendor.by_name[field].index, raw, "read")
+                    field: parameters.ParameterObservation(
+                        vendor.by_name[field].index, raw, "read"
+                    )
                     for field, raw in values.items()
                 },
             )
@@ -17814,15 +18236,26 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         for root, kind, name, flag, inactive in cases:
             with self.subTest(name=name, flag=flag):
                 self.assertIs(status(root, kind, name, current), True)
-                self.assertIs(status(root, kind, name, {**current, flag: inactive}), False)
-                self.assertIsNone(status(root, kind, name, {
-                    field: raw for field, raw in current.items() if field != flag
-                }))
+                self.assertIs(
+                    status(root, kind, name, {**current, flag: inactive}), False
+                )
+                self.assertIsNone(
+                    status(
+                        root,
+                        kind,
+                        name,
+                        {field: raw for field, raw in current.items() if field != flag},
+                    )
+                )
                 for wrong in (
                     replace(vendor.by_name[name], index=65000),
-                    replace(vendor.by_name[name], metadata={
-                        **vendor.by_name[name].metadata, "menu_refs": [{"menu": "foreign"}],
-                    }),
+                    replace(
+                        vendor.by_name[name],
+                        metadata={
+                            **vendor.by_name[name].metadata,
+                            "menu_refs": [{"menu": "foreign"}],
+                        },
+                    ),
                 ):
                     wrong_catalog = catalogue.Catalog(
                         source.digest,
@@ -17849,23 +18282,50 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         mask = frost + "_KollektorMaske"
         overheat = root + "_Ueberwaerme_KollektorMaske"
         definitions = (
-            catalogue.Definition("Solar_SystemId", 3416, "preferences", "Number",
-                                 {"type_chain": ["Number"], "rpt_storage": "preferences"}),
-            catalogue.Definition(mask, 4005, "preferences", "KollektorMaske",
-                                 {"type_chain": ["KollektorMaske", "InstanzMaske"],
-                                  "rpt_storage": "preferences", "struct_ref": frost,
-                                  "menu_refs": [{"menu": frost}]}),
-            catalogue.Definition(overheat, 4478, "preferences", "KollektorMaske",
-                                 {"type_chain": ["KollektorMaske", "InstanzMaske"],
-                                  "rpt_storage": "preferences", "struct_ref": root,
-                                  "menu_refs": [{"menu": root + "_Ueberwaerme"}]}),
+            catalogue.Definition(
+                "Solar_SystemId",
+                3416,
+                "preferences",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            ),
+            catalogue.Definition(
+                mask,
+                4005,
+                "preferences",
+                "KollektorMaske",
+                {
+                    "type_chain": ["KollektorMaske", "InstanzMaske"],
+                    "rpt_storage": "preferences",
+                    "struct_ref": frost,
+                    "menu_refs": [{"menu": frost}],
+                },
+            ),
+            catalogue.Definition(
+                overheat,
+                4478,
+                "preferences",
+                "KollektorMaske",
+                {
+                    "type_chain": ["KollektorMaske", "InstanzMaske"],
+                    "rpt_storage": "preferences",
+                    "struct_ref": root,
+                    "menu_refs": [{"menu": root + "_Ueberwaerme"}],
+                },
+            ),
         )
         vendor = catalogue.Catalog(source.digest, definitions, source)
         raw = {"Solar_SystemId": 20101, mask: 3, overheat: 3}
         snapshot = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
             selector_hints={
-                name: parameters.ParameterObservation(vendor.by_name[name].index, value, "read")
+                name: parameters.ParameterObservation(
+                    vendor.by_name[name].index, value, "read"
+                )
                 for name, value in raw.items()
             },
         )
@@ -17874,26 +18334,61 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "Solar_Kol2": {"status": "configured"},
         }
         for name, owner in (
-            (mask, {"status": "configured", "type": "Frostschutz", "type_value": 5,
-                    "native_alias": frost, "activity_mode": "disabled"}),
-            (overheat, {"status": "configured", "type": "Ueberwaerme", "type_value": 12,
-                        "activity_mode": "disabled"}),
+            (
+                mask,
+                {
+                    "status": "configured",
+                    "type": "Frostschutz",
+                    "type_value": 5,
+                    "native_alias": frost,
+                    "activity_mode": "disabled",
+                },
+            ),
+            (
+                overheat,
+                {
+                    "status": "configured",
+                    "type": "Ueberwaerme",
+                    "type_value": 12,
+                    "activity_mode": "disabled",
+                },
+            ),
         ):
             with self.subTest(name=name):
                 functions = {root: owner, **collectors}
-                self.assertIn(name, snapshot.native_function_reference_fields(vendor, root, owner))
-                self.assertEqual(snapshot.native_function_targets(vendor, name, 3, functions=functions),
-                                 ("Solar_Kol1", "Solar_Kol2"))
+                self.assertIn(
+                    name, snapshot.native_function_reference_fields(vendor, root, owner)
+                )
+                self.assertEqual(
+                    snapshot.native_function_targets(
+                        vendor, name, 3, functions=functions
+                    ),
+                    ("Solar_Kol1", "Solar_Kol2"),
+                )
                 for wrong in (
                     {**functions, root: {**owner, "identity_conflict": True}},
                     {root: owner, "Solar_Kol1": collectors["Solar_Kol1"]},
-                    {**functions, "Solar_Wf2": dict(owner)} if name == mask
+                    {**functions, "Solar_Wf2": dict(owner)}
+                    if name == mask
                     else {**functions, root: {**owner, "type_value": 11}},
                 ):
-                    self.assertEqual(snapshot.native_function_targets(vendor, name, 3, functions=wrong), ())
+                    self.assertEqual(
+                        snapshot.native_function_targets(
+                            vendor, name, 3, functions=wrong
+                        ),
+                        (),
+                    )
                 stale = replace(snapshot, cached_selectors=frozenset({name}))
-                self.assertEqual(stale.native_function_targets(vendor, name, 3, functions=functions), ())
-                self.assertEqual(snapshot.native_function_targets(vendor, name, 7, functions=functions), ())
+                self.assertEqual(
+                    stale.native_function_targets(vendor, name, 3, functions=functions),
+                    (),
+                )
+                self.assertEqual(
+                    snapshot.native_function_targets(
+                        vendor, name, 7, functions=functions
+                    ),
+                    (),
+                )
 
     def test_native_standby_drainback_and_interlock_read_ownership(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
@@ -17919,21 +18414,58 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             (drain + "_ODrainImpuls", 4393, "Boolean", drain, drain),
             (drain + "_DrainImpuls_Dauer", 4395, "Number", drain, drain),
             (drain + "_Relais1_Nr", 4397, "RelaisNr", drain, drain),
-            (twin + "_Zwillingspumpe_Laufzeit", 4465 + so, "Number", twin, twin + "_Zwillingspumpe"),
-            (dhw + "_OFeststoffkesselAus", 11285 + ho, "Boolean", dhw, dhw + "_ThBwErwaermung"),
-            (dhw + "_FeststoffkesselMaske", 11286 + ho, "Number", dhw, dhw + "_ThBwErwaermung"),
+            (
+                twin + "_Zwillingspumpe_Laufzeit",
+                4465 + so,
+                "Number",
+                twin,
+                twin + "_Zwillingspumpe",
+            ),
+            (
+                dhw + "_OFeststoffkesselAus",
+                11285 + ho,
+                "Boolean",
+                dhw,
+                dhw + "_ThBwErwaermung",
+            ),
+            (
+                dhw + "_FeststoffkesselMaske",
+                11286 + ho,
+                "Number",
+                dhw,
+                dhw + "_ThBwErwaermung",
+            ),
             (circuit + "_System", 13697 + co, "Number", circuit, circuit),
             (circuit + "_ONachheizung", 13705 + co, "Boolean", circuit, circuit),
             (circuit + "_OBwVorrang", 13725 + co, "Boolean", circuit, circuit),
-            (circuit + "_Nachheizung_OFeststoffkesselAus", 14037 + co, "Boolean", circuit, circuit),
-            (circuit + "_Nachheizung_FeststoffkesselMaske", 14038 + co, "Number", circuit, circuit),
+            (
+                circuit + "_Nachheizung_OFeststoffkesselAus",
+                14037 + co,
+                "Boolean",
+                circuit,
+                circuit,
+            ),
+            (
+                circuit + "_Nachheizung_FeststoffkesselMaske",
+                14038 + co,
+                "Number",
+                circuit,
+                circuit,
+            ),
             (valve + "_Relais1_Nr", 11255, "RelaisNr", valve, valve),
         )
         definitions = tuple(
             catalogue.Definition(
-                name, index, "preferences", kind,
-                {"rpt_storage": "preferences", "struct_ref": root,
-                 "type_chain": [kind], "menu_refs": [{"menu": menu}]},
+                name,
+                index,
+                "preferences",
+                kind,
+                {
+                    "rpt_storage": "preferences",
+                    "struct_ref": root,
+                    "type_chain": [kind],
+                    "menu_refs": [{"menu": menu}],
+                },
             )
             for name, index, kind, root, menu in specs
         )
@@ -17952,9 +18484,15 @@ class NativeFunctionInventoryTests(unittest.TestCase):
 
         def status(root, kind, name, values=raw, catalog=vendor):
             snapshot = parameters.RelayDiscovery(
-                profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=profile.configuration_changeset,
                 selector_hints={
-                    field: parameters.ParameterObservation(vendor.by_name[field].index, value, "read")
+                    field: parameters.ParameterObservation(
+                        vendor.by_name[field].index, value, "read"
+                    )
                     for field, value in values.items()
                 },
             )
@@ -17971,16 +18509,32 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             (drain, 10, drain + "_Relais1_Nr", drain + "_OBooster", 0),
             (dhw, 2, dhw + "_FeststoffkesselMaske", dhw + "_OFeststoffkesselAus", 0),
             (circuit, 1, circuit + "_OBwVorrang", circuit + "_System", 1),
-            (circuit, 1, circuit + "_Nachheizung_FeststoffkesselMaske",
-             circuit + "_ONachheizung", 0),
+            (
+                circuit,
+                1,
+                circuit + "_Nachheizung_FeststoffkesselMaske",
+                circuit + "_ONachheizung",
+                0,
+            ),
         )
         for root, kind, name, selector, inactive in cases:
             with self.subTest(name=name):
                 self.assertIs(status(root, kind, name), True)
-                self.assertIs(status(root, kind, name, {**raw, selector: inactive}), False)
-                self.assertIsNone(status(root, kind, name, {
-                    field: value for field, value in raw.items() if field != selector
-                }))
+                self.assertIs(
+                    status(root, kind, name, {**raw, selector: inactive}), False
+                )
+                self.assertIsNone(
+                    status(
+                        root,
+                        kind,
+                        name,
+                        {
+                            field: value
+                            for field, value in raw.items()
+                            if field != selector
+                        },
+                    )
+                )
                 wrong = replace(vendor.by_name[name], index=40000)
                 wrong_catalog = catalogue.Catalog(
                     source.digest,
@@ -17996,7 +18550,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
     def test_native_heating_properties_and_timer_roles_follow_selected_options(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalog.source_for(0x7112, 0x2734DABC)
-        controller = parameters_configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        controller = parameters_configuration.DeviceIdentity(
+            0, 0x7112, "Controller", "gateway"
+        )
         root = "Heizung_Wf16"
         off = 151 * 15
         circuit = "Heizung_Heizkreis7"
@@ -18004,15 +18560,57 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         room = circuit + "_Raumthermostat5"
         rb = 13819 + co + 32 * 4
         specs = (
-            (root + "_ThBwErwaermung_OLadepumpe", 11375 + off, "Boolean", root, root + "_ThBwErwaermung"),
-            (root + "_ThBwErwaermung_ONachlaufzeit", 11376 + off, "Boolean", root, root + "_ThBwErwaermung"),
-            (root + "_ThBwErwaermung_Nachlaufzeit", 11377 + off, "Number", root, root + "_ThBwErwaermung"),
-            (root + "_Zirkulation_Variante", 11405 + off, "Number", root, root + "_Zirkulation"),
-            (root + "_Zirkulation_dtLaufzeit", 11406 + off, "Number", root, root + "_Zirkulation"),
-            (root + "_SchaltuhrNr", 11346 + off, "WochenschaltuhrNr", root, root + "_Zirkulation"),
+            (
+                root + "_ThBwErwaermung_OLadepumpe",
+                11375 + off,
+                "Boolean",
+                root,
+                root + "_ThBwErwaermung",
+            ),
+            (
+                root + "_ThBwErwaermung_ONachlaufzeit",
+                11376 + off,
+                "Boolean",
+                root,
+                root + "_ThBwErwaermung",
+            ),
+            (
+                root + "_ThBwErwaermung_Nachlaufzeit",
+                11377 + off,
+                "Number",
+                root,
+                root + "_ThBwErwaermung",
+            ),
+            (
+                root + "_Zirkulation_Variante",
+                11405 + off,
+                "Number",
+                root,
+                root + "_Zirkulation",
+            ),
+            (
+                root + "_Zirkulation_dtLaufzeit",
+                11406 + off,
+                "Number",
+                root,
+                root + "_Zirkulation",
+            ),
+            (
+                root + "_SchaltuhrNr",
+                11346 + off,
+                "WochenschaltuhrNr",
+                root,
+                root + "_Zirkulation",
+            ),
             (circuit + "_System", 13697 + co, "Number", circuit, circuit),
             (circuit + "_Kuehlung_Modus", 14066 + co, "Number", circuit, circuit),
-            (circuit + "_Kuehlung_Aussen_TAussen", 14072 + co, "Number", circuit, circuit),
+            (
+                circuit + "_Kuehlung_Aussen_TAussen",
+                14072 + co,
+                "Number",
+                circuit,
+                circuit,
+            ),
             (room + "_Option", rb, "Boolean", circuit, room),
             (room + "_Aktiviert", rb + 1, "Number", circuit, room),
             (room + "_OSchaltuhr", rb + 2, "Boolean", circuit, room),
@@ -18021,16 +18619,27 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             (room + "_Sensor1_Nr", rb + 15, "SensorNr", circuit, room),
             (room + "_SchaltuhrNr", rb + 30, "WochenschaltuhrNr", circuit, room),
             (circuit + "_Kopplung", 14039 + co, "Boolean", circuit, circuit),
-            (circuit + "_Betriebsart", 14014 + co, "Number", circuit, "Status_" + circuit),
+            (
+                circuit + "_Betriebsart",
+                14014 + co,
+                "Number",
+                circuit,
+                "Status_" + circuit,
+            ),
         )
         vendor = catalog.Catalog(
             source.digest,
             tuple(
                 catalog.Definition(
-                    name, index, "preferences", kind,
+                    name,
+                    index,
+                    "preferences",
+                    kind,
                     {
-                        "type_chain": [kind], "rpt_storage": "preferences",
-                        "struct_ref": owner, "menu_refs": [{"menu": menu}],
+                        "type_chain": [kind],
+                        "rpt_storage": "preferences",
+                        "struct_ref": owner,
+                        "menu_refs": [{"menu": menu}],
                     },
                 )
                 for name, index, kind, owner, menu in specs
@@ -18053,9 +18662,15 @@ class NativeFunctionInventoryTests(unittest.TestCase):
 
         def status(slot, kind, name, values=current):
             snapshot = parameters.RelayDiscovery(
-                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=0x2734DABC,
                 selector_hints={
-                    field: parameters.ParameterObservation(vendor.by_name[field].index, raw, "read")
+                    field: parameters.ParameterObservation(
+                        vendor.by_name[field].index, raw, "read"
+                    )
                     for field, raw in values.items()
                 },
             )
@@ -18064,8 +18679,20 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             )
 
         cases = (
-            (root, 2, root + "_ThBwErwaermung_Nachlaufzeit", root + "_ThBwErwaermung_OLadepumpe", 0),
-            (root, 4, root + "_Zirkulation_dtLaufzeit", root + "_Zirkulation_Variante", 0),
+            (
+                root,
+                2,
+                root + "_ThBwErwaermung_Nachlaufzeit",
+                root + "_ThBwErwaermung_OLadepumpe",
+                0,
+            ),
+            (
+                root,
+                4,
+                root + "_Zirkulation_dtLaufzeit",
+                root + "_Zirkulation_Variante",
+                0,
+            ),
             (root, 4, root + "_SchaltuhrNr", root + "_Zirkulation_Variante", 3),
             (circuit, 1, circuit + "_Kuehlung_Aussen_TAussen", circuit + "_System", 0),
             (circuit, 1, room + "_TRaum", room + "_Typ", 1),
@@ -18076,18 +18703,40 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         for slot, kind, name, condition, inactive in cases:
             with self.subTest(name=name):
                 self.assertIs(status(slot, kind, name), True)
-                self.assertIs(status(slot, kind, name, {**current, condition: inactive}), False)
-                self.assertIsNone(status(slot, kind, name, {
-                    field: value for field, value in current.items() if field != condition
-                }))
+                self.assertIs(
+                    status(slot, kind, name, {**current, condition: inactive}), False
+                )
+                self.assertIsNone(
+                    status(
+                        slot,
+                        kind,
+                        name,
+                        {
+                            field: value
+                            for field, value in current.items()
+                            if field != condition
+                        },
+                    )
+                )
         self.assertIsNone(status(root, 3, root + "_ThBwErwaermung_Nachlaufzeit"))
-        self.assertIsNone(status(root, 4, root + "_Zirkulation_dtLaufzeit", {
-            **current, root + "_Zirkulation_Variante": 99,
-        }))
+        self.assertIsNone(
+            status(
+                root,
+                4,
+                root + "_Zirkulation_dtLaufzeit",
+                {
+                    **current,
+                    root + "_Zirkulation_Variante": 99,
+                },
+            )
+        )
         wrong = replace(vendor.by_name[room + "_Sensor1_Nr"], index=40000)
         wrong_catalog = catalog.Catalog(
             source.digest,
-            tuple(wrong if item.name == wrong.name else item for item in vendor.definitions),
+            tuple(
+                wrong if item.name == wrong.name else item
+                for item in vendor.definitions
+            ),
             source,
         )
         self.assertIsNone(
@@ -18115,7 +18764,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         for invalid in (0, 4, 7, -1):
             self.assertEqual(
-                selection.selected_slots({**values, mask: invalid}, require_assignments=False),
+                selection.selected_slots(
+                    {**values, mask: invalid}, require_assignments=False
+                ),
                 (),
             )
         specs = (
@@ -18127,13 +18778,17 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             source.digest,
             tuple(
                 catalog.Definition(
-                    name, index, "preferences", kind,
+                    name,
+                    index,
+                    "preferences",
+                    kind,
                     {
                         "type_chain": [kind],
                         "rpt_storage": "preferences",
                         "struct_ref": owner,
                         "menu_refs": [{"menu": root + "_ThBwErwaermung"}]
-                        if owner == root else [],
+                        if owner == root
+                        else [],
                     },
                 )
                 for name, index, kind, owner in specs
@@ -18141,13 +18796,21 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             source,
         )
         setting = config.Setting(
-            option, 11282, "Solar off", "switch", True,
+            option,
+            11282,
+            "Solar off",
+            "switch",
+            True,
             installed_by=config.Dependency(root + "_Type", 11266, (2,)),
             dependencies=(selection,),
         )
         profile = replace(parameters.PROFILES[0], settings=(setting,))
         functions = {
-            root: {"status": "configured", "type_value": 2, "activity_mode": "disabled"},
+            root: {
+                "status": "configured",
+                "type_value": 2,
+                "activity_mode": "disabled",
+            },
             "Solar_Sp1": {"status": "configured", "activity_mode": "disabled"},
             "Solar_Sp2": {"status": "configured", "activity_mode": "disabled"},
         }
@@ -18155,7 +18818,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
 
         def snapshot(raw):
             return parameters.RelayDiscovery(
-                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=0x2734DABC,
                 selector_hints={
                     name: parameters.ParameterObservation(indices[name], value, "read")
                     for name, value in raw.items()
@@ -18172,9 +18839,13 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertNotIn(
             mask,
             current.native_function_reference_fields(
-                vendor, root, {
-                    **functions[root], "type": "BwVorerwaermung", "type_value": 3,
-                }
+                vendor,
+                root,
+                {
+                    **functions[root],
+                    "type": "BwVorerwaermung",
+                    "type_value": 3,
+                },
             ),
         )
         self.assertEqual(
@@ -18187,21 +18858,32 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             snapshot({**values, option: 1, "Solar_SystemId": 10101}),
             replace(current, cached_selectors=frozenset({mask})),
             replace(current, cached_selectors=frozenset({option})),
-            replace(current, selector_hints={
-                **current.selector_hints,
-                mask: parameters.ParameterObservation(999, 3, "read"),
-            }),
+            replace(
+                current,
+                selector_hints={
+                    **current.selector_hints,
+                    mask: parameters.ParameterObservation(999, 3, "read"),
+                },
+            ),
         ):
             self.assertEqual(
                 wrong.native_function_targets(vendor, mask, 3, functions=functions), ()
             )
         for incomplete in (
             {**functions, root: {"status": "configured", "type_value": 3}},
-            {**functions, root: {"status": "configured", "type_value": 2, "identity_conflict": True}},
+            {
+                **functions,
+                root: {
+                    "status": "configured",
+                    "type_value": 2,
+                    "identity_conflict": True,
+                },
+            },
             {k: v for k, v in functions.items() if k != "Solar_Sp2"},
         ):
             self.assertEqual(
-                current.native_function_targets(vendor, mask, 3, functions=incomplete), ()
+                current.native_function_targets(vendor, mask, 3, functions=incomplete),
+                (),
             )
 
     def test_all_heating_solar_interlocks_require_supported_topology(self):
@@ -18224,19 +18906,30 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 specs = [
                     ("Solar_SystemId", 3416, "Number", "Solar", None),
                     (option, base + offset, "Boolean", root, root + menu_suffix),
-                    (mask, base + offset + 1, "SpeicherMaske", root, root + menu_suffix),
+                    (
+                        mask,
+                        base + offset + 1,
+                        "SpeicherMaske",
+                        root,
+                        root + menu_suffix,
+                    ),
                     (target, base + offset + 2, "Boolean", root, root + menu_suffix),
                 ]
                 if kind == 1:
-                    specs.extend([
-                        (system, 13697 + offset, "Number", root, None),
-                        (heating, 13705 + offset, "Boolean", root, None),
-                    ])
+                    specs.extend(
+                        [
+                            (system, 13697 + offset, "Number", root, None),
+                            (heating, 13705 + offset, "Boolean", root, None),
+                        ]
+                    )
                 vendor = catalogue.Catalog(
                     source.digest,
                     tuple(
                         catalogue.Definition(
-                            name, index, "preferences", native_type,
+                            name,
+                            index,
+                            "preferences",
+                            native_type,
                             {
                                 "type_chain": [native_type],
                                 "rpt_storage": "preferences",
@@ -18254,7 +18947,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
 
                 def status(name, raw, vendor=vendor, root=root, kind=kind):
                     state = parameters.RelayDiscovery(
-                        profile, {}, {}, controller=controller,
+                        profile,
+                        {},
+                        {},
+                        controller=controller,
                         changeset=profile.configuration_changeset,
                         selector_hints={
                             field: parameters.ParameterObservation(
@@ -18270,14 +18966,28 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 for name in (option, mask, target):
                     with self.subTest(root=root, name=name):
                         self.assertIs(status(name, current), True)
-                        self.assertIs(status(name, {**current, "Solar_SystemId": 0}), False)
-                        self.assertIs(status(name, {**current, "Solar_SystemId": 1}), False)
-                        self.assertIsNone(status(name, {**current, "Solar_SystemId": 99999}))
-                        self.assertIsNone(status(name, {
-                            field: value for field, value in current.items()
-                            if field != "Solar_SystemId"
-                        }))
-                        self.assertIs(status(name, {**current, option: 0}), name == option)
+                        self.assertIs(
+                            status(name, {**current, "Solar_SystemId": 0}), False
+                        )
+                        self.assertIs(
+                            status(name, {**current, "Solar_SystemId": 1}), False
+                        )
+                        self.assertIsNone(
+                            status(name, {**current, "Solar_SystemId": 99999})
+                        )
+                        self.assertIsNone(
+                            status(
+                                name,
+                                {
+                                    field: value
+                                    for field, value in current.items()
+                                    if field != "Solar_SystemId"
+                                },
+                            )
+                        )
+                        self.assertIs(
+                            status(name, {**current, option: 0}), name == option
+                        )
                         if kind == 1:
                             self.assertIs(status(name, {**current, system: 1}), False)
                             self.assertIs(status(name, {**current, heating: 0}), False)
@@ -18285,7 +18995,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
     def test_solar_native_menu_properties_ignore_active_hydraulic_assignments(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalog.source_for(0x7112, 0x2734DABC)
-        controller = parameters_configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        controller = parameters_configuration.DeviceIdentity(
+            0, 0x7112, "Controller", "gateway"
+        )
         specs = (
             ("Solar_SystemId", 3416, "Number", "Solar"),
             ("Solar_Sp2_Tmax", 3627, "Number", "Solar_Sp2"),
@@ -18293,8 +19005,12 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ("Solar_Kol1_Omin", 3533, "Boolean", "Solar_Kol1"),
             ("Solar_Kol1_Tmin", 3539, "Number", "Solar_Kol1"),
             *(
-                (f"Solar_Wf{slot}_ExtWT_{field}", index + 49 * (slot - 1), kind,
-                 f"Solar_Wf{slot}_ExtWT")
+                (
+                    f"Solar_Wf{slot}_ExtWT_{field}",
+                    index + 49 * (slot - 1),
+                    kind,
+                    f"Solar_Wf{slot}_ExtWT",
+                )
                 for slot in range(1, 6)
                 for field, index, kind in (
                     ("OZieltemperatur", 4091, "Boolean"),
@@ -18305,12 +19021,23 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         definitions = tuple(
             catalog.Definition(
-                name, index, "preferences", kind,
+                name,
+                index,
+                "preferences",
+                kind,
                 {
-                    "type_chain": [kind], "rpt_storage": "preferences",
-                    "struct_ref": root, "menu_refs": [{"menu": (
-                        "Solar_Grundeinstellungen_Kol1" if root == "Solar_Kol1" else root
-                    )}],
+                    "type_chain": [kind],
+                    "rpt_storage": "preferences",
+                    "struct_ref": root,
+                    "menu_refs": [
+                        {
+                            "menu": (
+                                "Solar_Grundeinstellungen_Kol1"
+                                if root == "Solar_Kol1"
+                                else root
+                            )
+                        }
+                    ],
                 },
             )
             for name, index, kind, root in specs
@@ -18325,9 +19052,15 @@ class NativeFunctionInventoryTests(unittest.TestCase):
 
         def status(root, name, values=current):
             snapshot = parameters.RelayDiscovery(
-                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=0x2734DABC,
                 selector_hints={
-                    field: parameters.ParameterObservation(vendor.by_name[field].index, raw, "read")
+                    field: parameters.ParameterObservation(
+                        vendor.by_name[field].index, raw, "read"
+                    )
                     for field, raw in values.items()
                 },
             )
@@ -18337,10 +19070,18 @@ class NativeFunctionInventoryTests(unittest.TestCase):
 
         self.assertIs(status("Solar_Sp2", "Solar_Sp2_Tmax"), True)
         self.assertIs(status("Solar_Sp2", "Solar_Sp2_Vorrang"), True)
-        self.assertIs(status("Solar_Sp2", "Solar_Sp2_Tmax", {**current, "Solar_SystemId": 10101}), False)
-        self.assertIsNone(status("Solar_Sp2", "Solar_Sp2_Tmax", {**current, "Solar_SystemId": 99999}))
+        self.assertIs(
+            status("Solar_Sp2", "Solar_Sp2_Tmax", {**current, "Solar_SystemId": 10101}),
+            False,
+        )
+        self.assertIsNone(
+            status("Solar_Sp2", "Solar_Sp2_Tmax", {**current, "Solar_SystemId": 99999})
+        )
         self.assertIs(status("Solar_Kol1", "Solar_Kol1_Tmin"), True)
-        self.assertIs(status("Solar_Kol1", "Solar_Kol1_Tmin", {**current, "Solar_Kol1_Omin": 0}), False)
+        self.assertIs(
+            status("Solar_Kol1", "Solar_Kol1_Tmin", {**current, "Solar_Kol1_Omin": 0}),
+            False,
+        )
         for slot in range(1, 6):
             root = f"Solar_Wf{slot}_ExtWT"
             flag = root + "_OZieltemperatur"
@@ -18360,25 +19101,41 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             0, 0x7112, "Controller", "gateway"
         )
         definitions = [
-            catalog.Definition("Solar_SystemId", 3416, "preferences", "Number", {
-                "type_chain": ["Number"], "rpt_storage": "preferences",
-            })
+            catalog.Definition(
+                "Solar_SystemId",
+                3416,
+                "preferences",
+                "Number",
+                {
+                    "type_chain": ["Number"],
+                    "rpt_storage": "preferences",
+                },
+            )
         ]
         for number in range(1, 4):
             root = f"Solar_Kol{number}"
             for suffix, index, kind in (
-                ("Omin", 3533, "Boolean"), ("Onot", 3534, "Boolean"),
-                ("Tmin", 3539, "Number"), ("Tnot", 3542, "Number"),
+                ("Omin", 3533, "Boolean"),
+                ("Onot", 3534, "Boolean"),
+                ("Tmin", 3539, "Number"),
+                ("Tnot", 3542, "Number"),
             ):
-                definitions.append(catalog.Definition(
-                    root + "_" + suffix, index + 14 * (number - 1),
-                    "preferences", kind, {
-                        "type_chain": [kind], "rpt_storage": "preferences",
-                        "struct_ref": root, "menu_refs": [
-                            {"menu": f"Solar_Grundeinstellungen_Kol{number}"}
-                        ],
-                    },
-                ))
+                definitions.append(
+                    catalog.Definition(
+                        root + "_" + suffix,
+                        index + 14 * (number - 1),
+                        "preferences",
+                        kind,
+                        {
+                            "type_chain": [kind],
+                            "rpt_storage": "preferences",
+                            "struct_ref": root,
+                            "menu_refs": [
+                                {"menu": f"Solar_Grundeinstellungen_Kol{number}"}
+                            ],
+                        },
+                    )
+                )
         vendor = catalog.Catalog(source.digest, tuple(definitions), source)
         for number in range(1, 4):
             root = f"Solar_Kol{number}"
@@ -18389,37 +19146,56 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     for enabled in (0, 1, 9, None):
                         values = {"Solar_SystemId": topology, flag: enabled}
                         snapshot = parameters.RelayDiscovery(
-                            profile, {}, {}, controller=controller,
-                            changeset=0x2734DABC, selector_hints={
+                            profile,
+                            {},
+                            {},
+                            controller=controller,
+                            changeset=0x2734DABC,
+                            selector_hints={
                                 name: parameters.ParameterObservation(
                                     vendor.by_name[name].index, raw, "read"
                                 )
-                                for name, raw in values.items() if raw is not None
+                                for name, raw in values.items()
+                                if raw is not None
                             },
                         )
+
                         def applicable(name, snapshot=snapshot, root=root):
                             return snapshot.native_sensor_role_applicability(
                                 vendor, root, {"status": "configured"}, name
                             )
+
                         self.assertIs(applicable(flag), installed)
                         # A known absent collector is inactive independently
                         # of its enable word; unknown options cannot prove
                         # applicable protection settings.
                         expected = (
-                            False if not installed or enabled == 0
-                            else True if enabled == 1 else None
+                            False
+                            if not installed or enabled == 0
+                            else True
+                            if enabled == 1
+                            else None
                         )
                         self.assertIs(applicable(threshold), expected)
-                wrong = replace(vendor.by_name[threshold], metadata={
-                    **vendor.by_name[threshold].metadata,
-                    "menu_refs": [{"menu": "wrong"}],
-                })
-                altered = catalog.Catalog(source.digest, tuple(
-                    wrong if row.name == threshold else row for row in definitions
-                ), source)
-                self.assertIsNone(profile.native_reference_conditions(
-                    root, 1, threshold, catalog=altered
-                ))
+                wrong = replace(
+                    vendor.by_name[threshold],
+                    metadata={
+                        **vendor.by_name[threshold].metadata,
+                        "menu_refs": [{"menu": "wrong"}],
+                    },
+                )
+                altered = catalog.Catalog(
+                    source.digest,
+                    tuple(
+                        wrong if row.name == threshold else row for row in definitions
+                    ),
+                    source,
+                )
+                self.assertIsNone(
+                    profile.native_reference_conditions(
+                        root, 1, threshold, catalog=altered
+                    )
+                )
 
     def test_native_controller_solar_relationships_use_exact_current_evidence(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
@@ -18437,15 +19213,36 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         maximum = diagnostic + "_SpeicherMaximal_Basis_Aktiviert"
         specs = (
             (flow, 3430, "SensorNr", flow.removesuffix("_Nr"), "Solar_Experte", 1),
-            (returned, 3435, "SensorNr", returned.removesuffix("_Nr"), "Solar_Experte", 2),
+            (
+                returned,
+                3435,
+                "SensorNr",
+                returned.removesuffix("_Nr"),
+                "Solar_Experte",
+                2,
+            ),
             (actor, 6362, "AktorNr", actor.removesuffix("_Nr"), holiday, 1),
             (sensor, 6370, "SensorNr", sensor.removesuffix("_Nr"), holiday, 3),
-            (mask, 6471, "SpeicherMaske", mask.removesuffix("_SpeicherMaske"), diagnostic, 3),
+            (
+                mask,
+                6471,
+                "SpeicherMaske",
+                mask.removesuffix("_SpeicherMaske"),
+                diagnostic,
+                3,
+            ),
             ("Solar_SystemId", 3416, "Number", "Solar", None, 10201),
             ("Solar_OVorlaufSensor", 3428, "Boolean", "Solar", "Solar_Experte", 1),
             ("Solar_ORuecklaufSensor", 3433, "Boolean", "Solar", "Solar_Experte", 1),
             (excess, 6360, "Boolean", holiday, holiday, 1),
-            (maximum, 6465, "Boolean", maximum.removesuffix("_Aktiviert"), diagnostic, 1),
+            (
+                maximum,
+                6465,
+                "Boolean",
+                maximum.removesuffix("_Aktiviert"),
+                diagnostic,
+                1,
+            ),
             ("Solar_Sp1_Sensor1_Nr", 3576, "SensorNr", "Solar_Sp1_Sensor1", None, 4),
             ("Solar_Sp2_Sensor1_Nr", 3612, "SensorNr", "Solar_Sp2_Sensor1", None, 5),
             (actor.removesuffix("_Nr") + "_Funktion", 6363, "Number", None, None, 2),
@@ -18455,7 +19252,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         definitions = tuple(
             catalogue.Definition(
-                name, index, "preferences", kind,
+                name,
+                index,
+                "preferences",
+                kind,
                 {
                     "type_chain": [kind],
                     "rpt_storage": "preferences",
@@ -18471,38 +19271,74 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             for name, index, _, _, _, raw in specs
         }
         snapshot = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
             selector_hints=hints,
-            output_roles={"controller/R1": (parameters.ParameterObservation(1971, 2, "read"), None)},
+            output_roles={
+                "controller/R1": (
+                    parameters.ParameterObservation(1971, 2, "read"),
+                    None,
+                )
+            },
         )
         fields = {flow, returned, actor, sensor, mask}
         self.assertEqual(
-            {name for rows in vendor.controller_reference_fields.values() for name in rows},
+            {
+                name
+                for rows in vendor.controller_reference_fields.values()
+                for name in rows
+            },
             fields,
         )
         self.assertFalse(fields & vendor.controller_preference_fields.keys())
         admitted, stored = snapshot.native_controller_relationships(vendor)
         self.assertEqual({name for _, name, _ in stored}, fields)
-        self.assertEqual(admitted, {
-            ("sensor_reference", flow, 1), ("sensor_reference", returned, 2),
-            ("sensor_reference", sensor, 3), ("relay_assignment", actor, 1),
-            ("function_reference", mask, 3),
-        })
-        self.assertEqual(snapshot.native_function_targets(vendor, mask, 3), ("Solar_Sp1", "Solar_Sp2"))
         self.assertEqual(
-            {row["parameter"] for row in snapshot.native_controller_relationship_report(vendor)},
+            admitted,
+            {
+                ("sensor_reference", flow, 1),
+                ("sensor_reference", returned, 2),
+                ("sensor_reference", sensor, 3),
+                ("relay_assignment", actor, 1),
+                ("function_reference", mask, 3),
+            },
+        )
+        self.assertEqual(
+            snapshot.native_function_targets(vendor, mask, 3),
+            ("Solar_Sp1", "Solar_Sp2"),
+        )
+        self.assertEqual(
+            {
+                row["parameter"]
+                for row in snapshot.native_controller_relationship_report(vendor)
+            },
             fields,
         )
-        planned = dict(parameters.reference_selector_layout(
-            [], vendor, hints, profile=profile, include_preferences=False
-        ))
+        planned = dict(
+            parameters.reference_selector_layout(
+                [], vendor, hints, profile=profile, include_preferences=False
+            )
+        )
         self.assertTrue(fields <= planned.keys())
         self.assertTrue({"Aktor1_Funktion", maximum, excess} <= planned.keys())
-        self.assertFalse(fields & dict(parameters.reference_selector_layout(
-            [], vendor, {}, profile=profile, include_preferences=False
-        )).keys())
-        for option, name in (("Solar_OVorlaufSensor", flow), ("Solar_ORuecklaufSensor", returned),
-                             (excess, actor), (excess, sensor), (maximum, mask)):
+        self.assertFalse(
+            fields
+            & dict(
+                parameters.reference_selector_layout(
+                    [], vendor, {}, profile=profile, include_preferences=False
+                )
+            ).keys()
+        )
+        for option, name in (
+            ("Solar_OVorlaufSensor", flow),
+            ("Solar_ORuecklaufSensor", returned),
+            (excess, actor),
+            (excess, sensor),
+            (maximum, mask),
+        ):
             for mode in ("inactive", "missing", "cached", "wrong_index"):
                 with self.subTest(option=option, name=name, mode=mode):
                     observed = dict(hints)
@@ -18515,12 +19351,21 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         cached = frozenset({option})
                     else:
                         observed[option] = replace(observed[option], index=999)
-                    current = replace(snapshot, selector_hints=observed, cached_selectors=cached)
-                    current_admitted, current_stored = current.native_controller_relationships(vendor)
+                    current = replace(
+                        snapshot, selector_hints=observed, cached_selectors=cached
+                    )
+                    current_admitted, current_stored = (
+                        current.native_controller_relationships(vendor)
+                    )
                     self.assertNotIn(name, {field for _, field, _ in current_admitted})
                     self.assertIn(name, {field for _, field, _ in current_stored})
-        unavailable = replace(snapshot, cached_hardware=frozenset({("output", "controller/R1")}))
-        self.assertNotIn(("relay_assignment", actor, 1), unavailable.native_controller_relationships(vendor)[0])
+        unavailable = replace(
+            snapshot, cached_hardware=frozenset({("output", "controller/R1")})
+        )
+        self.assertNotIn(
+            ("relay_assignment", actor, 1),
+            unavailable.native_controller_relationships(vendor)[0],
+        )
         self.assertEqual(snapshot.native_function_targets(vendor, mask, 7), ())
         wrong = replace(snapshot, controller=replace(controller, address=0x7132))
         self.assertEqual(wrong.native_controller_relationships(vendor), (set(), set()))
@@ -18548,19 +19393,36 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         for number in range(1, 8):
             root = f"Heizung_Heizkreis{number}"
             base = 13684 + 495 * (number - 1)
-            specs.extend((
-                (root + "_Type", base, "Heizung_HeizkreisX_Type", root, None, int(number == 1)),
-                (root + "_Nr", base + 1, "Number", root, None, number),
-                (root + "_System", base + 13, "Number", root, None, 0),
-            ))
+            specs.extend(
+                (
+                    (
+                        root + "_Type",
+                        base,
+                        "Heizung_HeizkreisX_Type",
+                        root,
+                        None,
+                        int(number == 1),
+                    ),
+                    (root + "_Nr", base + 1, "Number", root, None, number),
+                    (root + "_System", base + 13, "Number", root, None, 0),
+                )
+            )
         definitions = tuple(
             catalogue.Definition(
-                name, index, "preferences", kind,
+                name,
+                index,
+                "preferences",
+                kind,
                 {
-                    "type_chain": [kind], "rpt_storage": "preferences",
-                    "struct_ref": root, "menu_refs": [{"menu": menu}] if menu else [],
-                    **({"value_text": [{"id": "Frei"}, {"id": "Intern"}]}
-                       if kind == "Heizung_HeizkreisX_Type" else {}),
+                    "type_chain": [kind],
+                    "rpt_storage": "preferences",
+                    "struct_ref": root,
+                    "menu_refs": [{"menu": menu}] if menu else [],
+                    **(
+                        {"value_text": [{"id": "Frei"}, {"id": "Intern"}]}
+                        if kind == "Heizung_HeizkreisX_Type"
+                        else {}
+                    ),
                 },
             )
             for name, index, kind, root, menu, _ in specs
@@ -18571,16 +19433,29 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             for name, index, _, _, _, raw in specs
         }
         snapshot = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller,
-            changeset=profile.configuration_changeset, selector_hints=hints,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
         )
         self.assertEqual(
-            {name for fields in vendor.controller_reference_fields.values() for name in fields},
+            {
+                name
+                for fields in vendor.controller_reference_fields.values()
+                for name in fields
+            },
             {mask, actor},
         )
-        self.assertTrue({mask, actor} <= dict(parameters.reference_selector_layout(
-            (), vendor, hints, profile=profile, include_preferences=False
-        )).keys())
+        self.assertTrue(
+            {mask, actor}
+            <= dict(
+                parameters.reference_selector_layout(
+                    (), vendor, hints, profile=profile, include_preferences=False
+                )
+            ).keys()
+        )
         self.assertEqual(
             snapshot.native_function_targets(vendor, mask, 1),
             ("Heizung_Heizkreis1",),
@@ -18590,29 +19465,45 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ("Heizung_Heizkreis1_Nr", 2),
             ("Heizung_Heizkreis1_Type", 0),
         ):
-            changed = replace(snapshot, selector_hints={
-                **hints, field: replace(hints[field], value=raw),
-            })
+            changed = replace(
+                snapshot,
+                selector_hints={
+                    **hints,
+                    field: replace(hints[field], value=raw),
+                },
+            )
             self.assertEqual(changed.native_function_targets(vendor, mask, 1), ())
         self.assertEqual(
-            replace(snapshot, cached_selectors=frozenset({mask}))
-            .native_function_targets(vendor, mask, 1), ()
+            replace(
+                snapshot, cached_selectors=frozenset({mask})
+            ).native_function_targets(vendor, mask, 1),
+            (),
         )
         rows = snapshot.native_readable_controller_settings(vendor)
-        self.assertEqual(rows[drying + "_dtAnstiegszeit"]["applicability"], "applicable")
+        self.assertEqual(
+            rows[drying + "_dtAnstiegszeit"]["applicability"], "applicable"
+        )
         self.assertEqual(rows[pump + "_Nachlaufzeit"]["applicability"], "inactive")
-        self.assertEqual(rows["SDKarte_Logging_Intervall"]["applicability"], "applicable")
+        self.assertEqual(
+            rows["SDKarte_Logging_Intervall"]["applicability"], "applicable"
+        )
         self.assertFalse({actor, mask} & rows.keys())
         for field, raw in (
             ("SDKarte_Status_KarteVorhanden", 0),
             ("SDKarte_Status_KarteVoll", 1),
         ):
-            changed = replace(snapshot, selector_hints={
-                **hints, field: replace(hints[field], value=raw),
-            })
+            changed = replace(
+                snapshot,
+                selector_hints={
+                    **hints,
+                    field: replace(hints[field], value=raw),
+                },
+            )
             self.assertEqual(
-                changed.native_readable_controller_settings(vendor)
-                ["SDKarte_Logging_Intervall"]["applicability"], "inactive"
+                changed.native_readable_controller_settings(vendor)[
+                    "SDKarte_Logging_Intervall"
+                ]["applicability"],
+                "inactive",
             )
 
     def test_preference_only_rotation_reuses_structural_split(self):
@@ -18620,17 +19511,27 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         structural = [("structure", 1)]
         preferences = [(f"preference{n}", n + 100) for n in range(20)]
         hints = {"structure": parameters.ParameterObservation(1, 1, "read")}
-        hints.update({
-            name: parameters.ParameterObservation(index, 1, "read")
-            for name, index in preferences[:4]
-        })
+        hints.update(
+            {
+                name: parameters.ParameterObservation(index, 1, "read")
+                for name, index in preferences[:4]
+            }
+        )
         cached = frozenset(name for name, _ in preferences[:4])
         with patch.object(
-            parameters, "pending_selector_batch", wraps=parameters.pending_selector_batch
+            parameters,
+            "pending_selector_batch",
+            wraps=parameters.pending_selector_batch,
         ) as pending:
             batch, cursor = parameters.selector_read_turn(
-                structural, [*structural, *preferences], None, hints,
-                cached, {}, profile, 0,
+                structural,
+                [*structural, *preferences],
+                None,
+                hints,
+                cached,
+                {},
+                profile,
+                0,
             )
         self.assertEqual(pending.call_count, 1)
         self.assertEqual(list(batch.items()), [*structural, *preferences[4:19]])
@@ -18666,22 +19567,29 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             (holiday + "_Vorrang2", 6334, "Number", holiday),
             (holiday + "_Speicherkuehlung_Aktiviert", 6338, "Boolean", holiday),
             (holiday + "_Speicherkuehlung_dTEin", 6339, "Number", holiday),
-            *((holiday + f"_TSp{slot}Max", 6345 + 3 * (slot - 1), "Number", holiday)
-              for slot in range(1, 5)),
+            *(
+                (holiday + f"_TSp{slot}Max", 6345 + 3 * (slot - 1), "Number", holiday)
+                for slot in range(1, 5)
+            ),
             (holiday + "_Ueberwaermeabfuhr_Aktiviert", 6360, "Boolean", holiday),
             (holiday + "_Ueberwaermeabfuhr_TEin", 6373, "Number", holiday),
             (holiday + "_Ueberwaermeabfuhr_TAus", 6376, "Number", holiday),
         )
         definitions = tuple(
             catalog.Definition(
-                name, index, "preferences", kind,
+                name,
+                index,
+                "preferences",
+                kind,
                 {
                     "type_chain": [kind],
                     "rpt_storage": "preferences",
                     "struct_ref": (
                         name.removesuffix("_Aktiviert")
                         if menu == diagnostic
-                        else holiday if menu == holiday else "Solar"
+                        else holiday
+                        if menu == holiday
+                        else "Solar"
                     ),
                     "menu_refs": [{"menu": menu}] if menu else [],
                 },
@@ -18702,9 +19610,14 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             holiday + "_Speicherkuehlung_Aktiviert": 1,
             holiday + "_Ueberwaermeabfuhr_Aktiviert": 1,
         }
+
         def snapshot(values):
             return parameters.RelayDiscovery(
-                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=0x2734DABC,
                 selector_hints={
                     name: parameters.ParameterObservation(indices[name], value, "read")
                     for name, value in values.items()
@@ -18712,11 +19625,16 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             )
 
         def applicability(state, name):
-            return state.native_preference_applicability(vendor, vendor.by_name[name], ())
+            return state.native_preference_applicability(
+                vendor, vendor.by_name[name], ()
+            )
 
         state = snapshot(current)
-        reviewed = [name for name, _, _, menu in specs
-                    if menu and name not in (holiday + "_TSp3Max", holiday + "_TSp4Max")]
+        reviewed = [
+            name
+            for name, _, _, menu in specs
+            if menu and name not in (holiday + "_TSp3Max", holiday + "_TSp4Max")
+        ]
         for name in reviewed:
             with self.subTest(name=name):
                 self.assertEqual(applicability(state, name), "applicable")
@@ -18727,16 +19645,37 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ("Solar_ParallelbeladungMoeglich", 0, "Solar_OSpreizladung"),
             ("Solar_OSpreizladung", 0, "Solar_Spreizladung_dTDifferenz"),
             (holiday + "_Kuehlung", 1, holiday + "_Kollektorkuehlung_TKolMax"),
-            (holiday + "_Speicherkuehlung_Aktiviert", 0, holiday + "_Speicherkuehlung_dTEin"),
-            (holiday + "_Ueberwaermeabfuhr_Aktiviert", 0, holiday + "_Ueberwaermeabfuhr_TEin"),
-            (holiday + "_Ueberwaermeabfuhr_Aktiviert", 0, holiday + "_Ueberwaermeabfuhr_TAus"),
+            (
+                holiday + "_Speicherkuehlung_Aktiviert",
+                0,
+                holiday + "_Speicherkuehlung_dTEin",
+            ),
+            (
+                holiday + "_Ueberwaermeabfuhr_Aktiviert",
+                0,
+                holiday + "_Ueberwaermeabfuhr_TEin",
+            ),
+            (
+                holiday + "_Ueberwaermeabfuhr_Aktiviert",
+                0,
+                holiday + "_Ueberwaermeabfuhr_TAus",
+            ),
             ("Solar_SystemId", 1, "Solar_Losreissimpuls"),
             ("Solar_SystemId", 10101, holiday + "_Vorrang2"),
             ("Solar_SystemId", 10101, holiday + "_TSp2Max"),
         ):
             with self.subTest(selector=selector, target=target):
-                self.assertEqual(applicability(snapshot({**current, selector: value}), target), "inactive")
-                self.assertEqual(applicability(snapshot({k: v for k, v in current.items() if k != selector}), target), "not_confirmed")
+                self.assertEqual(
+                    applicability(snapshot({**current, selector: value}), target),
+                    "inactive",
+                )
+                self.assertEqual(
+                    applicability(
+                        snapshot({k: v for k, v in current.items() if k != selector}),
+                        target,
+                    ),
+                    "not_confirmed",
+                )
         for slot in range(1, 5):
             target = holiday + f"_TSp{slot}Max"
             flag = holiday + "_Speicherkuehlung_Aktiviert"
@@ -18748,27 +19687,42 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     else:
                         values[flag] = raw
                     expected = (
-                        "inactive" if slot > (system // 100) % 100 or raw == 0
-                        else "applicable" if raw == 1 else "not_confirmed"
+                        "inactive"
+                        if slot > (system // 100) % 100 or raw == 0
+                        else "applicable"
+                        if raw == 1
+                        else "not_confirmed"
                     )
                     with self.subTest(slot=slot, system=system, raw=raw):
-                        self.assertEqual(applicability(snapshot(values), target), expected)
+                        self.assertEqual(
+                            applicability(snapshot(values), target), expected
+                        )
         for selector, invalid, target in (
             ("Solar_SystemId", 99999, "Solar_Pendelpause"),
             ("Solar_Beladungstyp", 9, "Solar_Pendelpause"),
             ("Solar_OPausendrehzahl", 9, "Solar_Pausendrehzahl"),
         ):
-            self.assertEqual(applicability(snapshot({**current, selector: invalid}), target), "not_confirmed")
+            self.assertEqual(
+                applicability(snapshot({**current, selector: invalid}), target),
+                "not_confirmed",
+            )
         cached = replace(state, cached_selectors=frozenset({"Solar_OPausendrehzahl"}))
         self.assertEqual(applicability(cached, "Solar_Pausendrehzahl"), "not_confirmed")
-        wrong = replace(state, selector_hints={
-            **state.selector_hints,
-            "Solar_OPausendrehzahl": parameters.ParameterObservation(999, 1, "read"),
-        })
+        wrong = replace(
+            state,
+            selector_hints={
+                **state.selector_hints,
+                "Solar_OPausendrehzahl": parameters.ParameterObservation(
+                    999, 1, "read"
+                ),
+            },
+        )
         self.assertEqual(applicability(wrong, "Solar_Pausendrehzahl"), "not_confirmed")
         self.assertEqual(
-            applicability(snapshot({**current, "Solar_SystemId": 1}),
-                          diagnostic + "_Echtzeituhr_Basis_Aktiviert"),
+            applicability(
+                snapshot({**current, "Solar_SystemId": 1}),
+                diagnostic + "_Echtzeituhr_Basis_Aktiviert",
+            ),
             "applicable",
         )
         self.assertNotIn("Solar_Kol1_Sensor1_Nr", state.selector_hints)
@@ -18787,34 +19741,54 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             kind = root.split("_", 1)[0]
             analog = kind == "Ausgang"
             offsets = (
-                {"Signal": 2, "Profil": 3, "ODrehzahl": 4,
-                 "MinDrehzahl": 5, "MaxDrehzahl": 6, "OAdapter": 8,
-                 "OInvertiert": 9, "OBlockierschutz": 11}
-                if analog else
-                {"ODrehzahl": 2, "MinDrehzahl": 3, "MaxDrehzahl": 4,
-                 "OAdapter": 8, "OInvertiert": 9, "OBlockierschutz": 10}
+                {
+                    "Signal": 2,
+                    "Profil": 3,
+                    "ODrehzahl": 4,
+                    "MinDrehzahl": 5,
+                    "MaxDrehzahl": 6,
+                    "OAdapter": 8,
+                    "OInvertiert": 9,
+                    "OBlockierschutz": 11,
+                }
+                if analog
+                else {
+                    "ODrehzahl": 2,
+                    "MinDrehzahl": 3,
+                    "MaxDrehzahl": 4,
+                    "OAdapter": 8,
+                    "OInvertiert": 9,
+                    "OBlockierschutz": 10,
+                }
             )
             for suffix, offset in {"AktorFunktion": 0, **offsets}.items():
                 name = root + "_" + suffix
                 storage = "volatile" if offset == 0 else "preferences"
                 definition = catalog.Definition(
-                    name, index + offset, storage, "Vt" + name,
-                    {"struct_ref": root, "rpt_storage": storage,
-                     "force_use": "true",
-                     "type_chain": [f"{kind}_Vt{{0}}_{suffix}"]},
+                    name,
+                    index + offset,
+                    storage,
+                    "Vt" + name,
+                    {
+                        "struct_ref": root,
+                        "rpt_storage": storage,
+                        "force_use": "true",
+                        "type_chain": [f"{kind}_Vt{{0}}_{suffix}"],
+                    },
                 )
                 definitions.append(definition)
                 if offset and (analog or suffix != "ODrehzahl"):
-                    expected.setdefault(group, {})[name] = (
-                        definition, port, False
-                    )
+                    expected.setdefault(group, {})[name] = (definition, port, False)
         vendor = catalog.Catalog(source.digest, tuple(definitions), source)
         self.assertEqual(len(expected), 3)
         self.assertEqual(sum(map(len, expected.values())), 91)
-        self.assertEqual(parameters.native_hardware_preference_layout(profile, vendor),
-                         expected)
         self.assertEqual(
-            parameters.native_hardware_preference_layout(profile, vendor, {"controller"}),
+            parameters.native_hardware_preference_layout(profile, vendor), expected
+        )
+        self.assertEqual(
+            parameters.native_hardware_preference_layout(
+                profile, vendor, {"controller"}
+            ),
             {"controller": expected["controller"]},
         )
         self.assertFalse(vendor.menu_preference_fields)
@@ -18825,7 +19799,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 )
                 self.assertIsNotNone(predicate, name)
                 if name.endswith(("_MinDrehzahl", "_MaxDrehzahl", "_OAdapter")):
-                    self.assertEqual(predicate[0].name, name.rsplit("_", 1)[0] + "_ODrehzahl")
+                    self.assertEqual(
+                        predicate[0].name, name.rsplit("_", 1)[0] + "_ODrehzahl"
+                    )
                 else:
                     self.assertEqual(predicate, ())
         target = vendor.by_name["Relais_Regler_R1_MinDrehzahl"]
@@ -18836,12 +19812,16 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         ):
             altered = catalog.Catalog(
                 source.digest,
-                tuple(invalid if row.name == target.name else row for row in definitions),
+                tuple(
+                    invalid if row.name == target.name else row for row in definitions
+                ),
                 source,
             )
             self.assertNotIn(
                 target.name,
-                parameters.native_hardware_preference_layout(profile, altered)["controller"],
+                parameters.native_hardware_preference_layout(profile, altered)[
+                    "controller"
+                ],
             )
 
     def test_native_input_preferences_use_current_hardware_type_owner(self):
@@ -18853,45 +19833,84 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         inverted = "SensorSchalter_Regler_S1_Invertiert"
         menu = "EingaengeAusgaenge_Eingaenge_Regler_S1"
         defs = (
-            catalog.Definition(field, 227, "preferences", "SensorType", {
-                "type_chain": ["Sensor_Vt{0}_Type"],
-                "rpt_storage": "preferences", "struct_ref": "Sensor_Regler_S1",
-                "menu_refs": [{"menu": menu}],
-                "value_text": [
-                    {"id": label, "value": None}
-                    for label in ("kein", "KTY", "Pt500", "Pt1000", "BAS", "RTA",
-                                  "Schalter", "Impuls", "FW7")
-                ],
-            }),
-            catalog.Definition(inverted, 763, "preferences", "Boolean", {
-                "type_chain": ["Boolean"], "rpt_storage": "preferences",
-                "menu_refs": [{"menu": menu}], "struct_ref": "SensorSchalter_Regler_S1",
-            }),
+            catalog.Definition(
+                field,
+                227,
+                "preferences",
+                "SensorType",
+                {
+                    "type_chain": ["Sensor_Vt{0}_Type"],
+                    "rpt_storage": "preferences",
+                    "struct_ref": "Sensor_Regler_S1",
+                    "menu_refs": [{"menu": menu}],
+                    "value_text": [
+                        {"id": label, "value": None}
+                        for label in (
+                            "kein",
+                            "KTY",
+                            "Pt500",
+                            "Pt1000",
+                            "BAS",
+                            "RTA",
+                            "Schalter",
+                            "Impuls",
+                            "FW7",
+                        )
+                    ],
+                },
+            ),
+            catalog.Definition(
+                inverted,
+                763,
+                "preferences",
+                "Boolean",
+                {
+                    "type_chain": ["Boolean"],
+                    "rpt_storage": "preferences",
+                    "menu_refs": [{"menu": menu}],
+                    "struct_ref": "SensorSchalter_Regler_S1",
+                },
+            ),
         )
         vendor = catalog.Catalog(source.digest, defs, source)
-        layout = {field: ("controller/S1", 227, ("controller", "input/S1"), "SensorType", {})}
+        layout = {
+            field: ("controller/S1", 227, ("controller", "input/S1"), "SensorType", {})
+        }
         profile = replace(
-            parameters.PROFILES[0], settings=(),
+            parameters.PROFILES[0],
+            settings=(),
             native_input_registry=lambda _: layout,
         )
         state = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller, changeset=0x2734DABC,
-            input_catalog_status="catalog_verified", input_catalog_digest=vendor.digest,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            input_catalog_status="catalog_verified",
+            input_catalog_digest=vendor.digest,
             input_layout=layout,
-            input_roles={field: (parameters.ParameterObservation(227, 6, "read"), None)},
+            input_roles={
+                field: (parameters.ParameterObservation(227, 6, "read"), None)
+            },
             selector_hints={inverted: parameters.ParameterObservation(763, 1, "read")},
         )
+
         def row(snapshot):
             return snapshot.native_readable_preferences(
                 vendor, {inverted: defs[1]}, {}
             )[inverted]
+
         self.assertEqual(row(state)["applicability"], "applicable")
         self.assertEqual(row(state)["value"], True)
         self.assertEqual(row(state)["write_access"], "not_confirmed")
         for raw, expected in ((3, "inactive"), (7, "inactive"), (99, "not_confirmed")):
-            snapshot = replace(state, input_roles={
-                field: (parameters.ParameterObservation(227, raw, "read"), None),
-            })
+            snapshot = replace(
+                state,
+                input_roles={
+                    field: (parameters.ParameterObservation(227, raw, "read"), None),
+                },
+            )
             self.assertEqual(row(snapshot)["applicability"], expected)
         for snapshot in (
             replace(state, cached_hardware=frozenset({("input", field)})),
@@ -18899,9 +19918,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             replace(state, input_roles={}),
         ):
             self.assertEqual(row(snapshot)["applicability"], "not_confirmed")
-        plan = dict(parameters.reference_selector_layout(
-            (), vendor, {}, profile=profile, hardware_groups={"controller"}
-        ))
+        plan = dict(
+            parameters.reference_selector_layout(
+                (), vendor, {}, profile=profile, hardware_groups={"controller"}
+            )
+        )
         self.assertIn(inverted, plan)
         self.assertNotIn(field, plan)
 
@@ -18912,18 +19933,28 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         name, index = "Sensor_Regler_S1_Type", 41000
         definition = catalog.Definition(
-            name, index, "persistent", "Number",
+            name,
+            index,
+            "persistent",
+            "Number",
             {"type_chain": ["Number"], "rpt_storage": "persistent"},
         )
         vendor = catalog.Catalog(source.digest, (definition,), source)
         stamp = datetime.now(UTC)
         snapshot = parameters.RelayDiscovery(
-            parameters.PROFILES[0], {}, {}, controller=controller,
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=controller,
             changeset=0x2734DABC,
             input_catalog_status="catalog_verified",
             input_catalog_digest=vendor.digest,
-            input_layout={name: ("controller/S1", index, ("controller", "input/S1"), "Number", {})},
-            input_roles={name: (parameters.ParameterObservation(index, 1, "read"), stamp)},
+            input_layout={
+                name: ("controller/S1", index, ("controller", "input/S1"), "Number", {})
+            },
+            input_roles={
+                name: (parameters.ParameterObservation(index, 1, "read"), stamp)
+            },
         )
         expected = {name: index}
         self.assertEqual(snapshot.native_condition_values(vendor, expected), {name: 1})
@@ -18941,9 +19972,12 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             replace(snapshot, cached_hardware=frozenset({("input", name)})),
             replace(snapshot, input_catalog_digest="different"),
             replace(snapshot, input_catalog_status="unknown"),
-            replace(snapshot, input_roles={name: (
-                parameters.ParameterObservation(index + 1, 1, "read"), stamp
-            )}),
+            replace(
+                snapshot,
+                input_roles={
+                    name: (parameters.ParameterObservation(index + 1, 1, "read"), stamp)
+                },
+            ),
         ):
             self.assertEqual(unavailable.native_condition_values(vendor, expected), {})
         conflict = replace(
@@ -18957,7 +19991,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertEqual(newer.native_condition_values(vendor, expected), {name: 0})
 
-    def test_native_switch_reference_maps_verified_terminal_without_inventing_state(self):
+    def test_native_switch_reference_maps_verified_terminal_without_inventing_state(
+        self,
+    ):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration
         source = catalog.source_for(0x7112, 0x2734DABC)
@@ -18966,14 +20002,26 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         module = next(group for group in profile.groups if group.key == "M1")
         field = "Sensor_Modul1_S3_Type"
         definition = catalog.Definition(
-            field, 956, "unspecified", "SensorType",
+            field,
+            956,
+            "unspecified",
+            "SensorType",
             {
                 "type_chain": ["Sensor_Vt{0}_Type"],
                 "rpt_storage": "preferences",
                 "value_text": [
                     {"value": None, "id": label}
-                    for label in ("kein", "KTY", "Pt500", "Pt1000", "BAS",
-                                  "RTA", "Schalter", "Impuls", "FW7")
+                    for label in (
+                        "kein",
+                        "KTY",
+                        "Pt500",
+                        "Pt1000",
+                        "BAS",
+                        "RTA",
+                        "Schalter",
+                        "Impuls",
+                        "FW7",
+                    )
                 ],
             },
         )
@@ -18981,23 +20029,43 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         switch = ("sensor_reference", "Anlage_Wf1_Aktiviert_SensorSchalter_Nr", 24)
         temp_name = "Anlage_Wf1_Sensor1_Nr"
         temp_definition = catalog.Definition(
-            temp_name, 41001, "unspecified", "SensorNr",
+            temp_name,
+            41001,
+            "unspecified",
+            "SensorNr",
             {"type_chain": ["SensorNr"], "rpt_storage": "preferences"},
         )
         vendor = replace(vendor, definitions=(definition, temp_definition))
         temperature = ("sensor_reference", temp_name, 24)
         snapshot = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller, changeset=0x2734DABC,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
             input_catalog_status="catalog_verified",
             input_catalog_digest=vendor.digest,
             input_layout={
-                field: ("M1/S3", 956, ("M1", "input/S3"), "SensorType", {6: "Schalter"}),
+                field: (
+                    "M1/S3",
+                    956,
+                    ("M1", "input/S3"),
+                    "SensorType",
+                    {6: "Schalter"},
+                ),
                 "Sensor_Modul1_S3_Wert_C": (
-                    "M1/S3", 954, ("M1", "input/S3"), "TemperatureCelsiusSensor", None
+                    "M1/S3",
+                    954,
+                    ("M1", "input/S3"),
+                    "TemperatureCelsiusSensor",
+                    None,
                 ),
             },
             input_roles={
-                field: (parameters.ParameterObservation(956, 6, "read"), datetime.now(UTC))
+                field: (
+                    parameters.ParameterObservation(956, 6, "read"),
+                    datetime.now(UTC),
+                )
             },
         )
         key = controller.key_for_address(module.address)
@@ -19053,88 +20121,171 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         field = "Sensor_Regler_S13_Type"
         ref_specs = (
             ("Wmz1_Impulszaehler_Sensor1_Nr", 17379, "SensorVolumenstromImpulsNr", 7),
-            ("Heizung_Heizkreis1_Fernzugriff_SensorBAS_Nr", 14047, "SensorBetriebsartenschalterNr", 4),
-            ("Heizung_Heizkreis1_Fernzugriff_SensorFV_Nr", 14051, "SensorFernverstellerNr", 5),
+            (
+                "Heizung_Heizkreis1_Fernzugriff_SensorBAS_Nr",
+                14047,
+                "SensorBetriebsartenschalterNr",
+                4,
+            ),
+            (
+                "Heizung_Heizkreis1_Fernzugriff_SensorFV_Nr",
+                14051,
+                "SensorFernverstellerNr",
+                5,
+            ),
             ("Anlage_Wf1_Aktiviert_SensorSchalter_Nr", 6568, "SensorSchalterNr", 6),
         )
-        labels = ("kein", "KTY", "Pt500", "Pt1000", "BAS", "RTA", "Schalter", "Impuls", "FW7")
-        definition = catalog.Definition(field, 431, "preferences", "SensorType", {
-            "type_chain": ["Sensor_Vt{0}_Type"],
-            "rpt_storage": "preferences",
-            "value_text": [{"value": None, "id": label} for label in labels],
-        })
-        definitions = (definition, *(
-            catalog.Definition(name, index, "preferences", kind, {
-                "type_chain": [kind], "rpt_storage": "preferences",
-            })
-            for name, index, kind, _ in ref_specs
-        ))
+        labels = (
+            "kein",
+            "KTY",
+            "Pt500",
+            "Pt1000",
+            "BAS",
+            "RTA",
+            "Schalter",
+            "Impuls",
+            "FW7",
+        )
+        definition = catalog.Definition(
+            field,
+            431,
+            "preferences",
+            "SensorType",
+            {
+                "type_chain": ["Sensor_Vt{0}_Type"],
+                "rpt_storage": "preferences",
+                "value_text": [{"value": None, "id": label} for label in labels],
+            },
+        )
+        definitions = (
+            definition,
+            *(
+                catalog.Definition(
+                    name,
+                    index,
+                    "preferences",
+                    kind,
+                    {
+                        "type_chain": [kind],
+                        "rpt_storage": "preferences",
+                    },
+                )
+                for name, index, kind, _ in ref_specs
+            ),
+        )
         vendor = catalog.Catalog(source.digest, definitions, source)
         stamp = datetime.now(UTC)
         current = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller, changeset=0x2734DABC,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
             input_catalog_status="catalog_verified",
             input_catalog_digest=vendor.digest,
             input_layout={
-                field: ("controller/S13", 431, ("controller", "input/S9"), "SensorType",
-                        dict(enumerate(labels))),
+                field: (
+                    "controller/S13",
+                    431,
+                    ("controller", "input/S9"),
+                    "SensorType",
+                    dict(enumerate(labels)),
+                ),
                 "Sensor_Regler_S13_Wert_C": (
-                    "controller/S13", 429, ("controller", "input/S9"),
-                    "TemperatureCelsiusSensor", None,
+                    "controller/S13",
+                    429,
+                    ("controller", "input/S9"),
+                    "TemperatureCelsiusSensor",
+                    None,
                 ),
                 "SensorVolumenstrom_Regler_S13_Wert_LpH": (
-                    "controller/S13", 582, ("controller", "input/S9"),
-                    "FlowSensorLiterPerHour", None,
+                    "controller/S13",
+                    582,
+                    ("controller", "input/S9"),
+                    "FlowSensorLiterPerHour",
+                    None,
                 ),
             },
         )
-        references = tuple(("sensor_reference", name, 13) for name, _, _, _ in ref_specs)
+        references = tuple(
+            ("sensor_reference", name, 13) for name, _, _, _ in ref_specs
+        )
         key = controller.key_for_address(controller.address)
         entities = {
-            f"{key}/input/S9/{measurement}": {("controller", f"sensor.native_{measurement}")}
+            f"{key}/input/S9/{measurement}": {
+                ("controller", f"sensor.native_{measurement}")
+            }
             for measurement in ("temperature", "flow", "resistance", "switch_state")
         }
+
         def mapped(snapshot):
             return parameters.native_reference_sources(
-                references, snapshot, vendor, entities,
+                references,
+                snapshot,
+                vendor,
+                entities,
             )
 
         for raw in (*range(9), 99, None):
-            state = replace(current, input_roles={
-                field: (parameters.ParameterObservation(431, raw, "read"), stamp)
-            } if raw is not None else {})
+            state = replace(
+                current,
+                input_roles={
+                    field: (parameters.ParameterObservation(431, raw, "read"), stamp)
+                }
+                if raw is not None
+                else {},
+            )
             for reference, (_, _, _, mode) in zip(references, ref_specs):
                 expected = {"source_slot": "controller/S13"}
                 if raw == mode:
                     expected["source_port"] = "input/S9"
                     if mode == 6:
-                        expected.update({
-                            "source_object": "controller",
-                            "source_entity": "sensor.native_switch_state",
-                        })
+                        expected.update(
+                            {
+                                "source_object": "controller",
+                                "source_entity": "sensor.native_switch_state",
+                            }
+                        )
                 self.assertEqual(mapped(state)[reference], expected)
-        pulse = replace(current, input_roles={
-            field: (parameters.ParameterObservation(431, 7, "read"), stamp)
-        })
+        pulse = replace(
+            current,
+            input_roles={
+                field: (parameters.ParameterObservation(431, 7, "read"), stamp)
+            },
+        )
         for uncertain in (
             replace(pulse, cached_hardware=frozenset({("input", field)})),
             replace(pulse, input_catalog_digest="foreign"),
-            replace(pulse, input_roles={
-                field: (parameters.ParameterObservation(432, 7, "read"), stamp),
-            }),
+            replace(
+                pulse,
+                input_roles={
+                    field: (parameters.ParameterObservation(432, 7, "read"), stamp),
+                },
+            ),
         ):
-            self.assertEqual(mapped(uncertain)[references[0]], {"source_slot": "controller/S13"})
+            self.assertEqual(
+                mapped(uncertain)[references[0]], {"source_slot": "controller/S13"}
+            )
         # The common mode enum cannot create a pulse-capable terminal on S1.
         unsupported_field = "Sensor_Regler_S1_Type"
         unsupported = replace(definition, name=unsupported_field, index=227)
-        unsupported_catalog = replace(vendor, definitions=(unsupported, *definitions[1:]))
+        unsupported_catalog = replace(
+            vendor, definitions=(unsupported, *definitions[1:])
+        )
         self.assertEqual(
             profile.native_sensor_sources(
-                ((references[0][1], 1),), unsupported_catalog,
-                {unsupported_field: (
-                    "controller/S1", 227, ("controller", "input/S1"),
-                    "SensorType", dict(enumerate(labels)),
-                )}, lambda expected: {unsupported_field: 7},
+                ((references[0][1], 1),),
+                unsupported_catalog,
+                {
+                    unsupported_field: (
+                        "controller/S1",
+                        227,
+                        ("controller", "input/S1"),
+                        "SensorType",
+                        dict(enumerate(labels)),
+                    )
+                },
+                lambda expected: {unsupported_field: 7},
             )[(references[0][1], 1)],
             ("controller/S1", None, None),
         )
@@ -19147,7 +20298,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         root = "Solar_Wf1"
         name = root + "_Druckueberwachung_Ueberdruck_pEin"
         parent = catalog.Definition(
-            name, 4501, "abstract", "PressureProxy",
+            name,
+            4501,
+            "abstract",
+            "PressureProxy",
             {
                 "type_chain": ["PressureProxy"],
                 "rpt_storage": "abstract",
@@ -19159,7 +20313,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "non_value_definition",
         )
         unit = catalog.Definition(
-            "PressureSelector", 62, "unspecified", "VtPressureSelector",
+            "PressureSelector",
+            62,
+            "unspecified",
+            "VtPressureSelector",
             {
                 "type_chain": ["VtPressureSelector"],
                 "rpt_storage": "preferences",
@@ -19172,7 +20329,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
 
         def child(suffix, index, factor, display):
             return catalog.Definition(
-                name + "_" + suffix, index, "unspecified", "Number",
+                name + "_" + suffix,
+                index,
+                "unspecified",
+                "Number",
                 {
                     "type_chain": ["Pressure" + suffix, "Number"],
                     "rpt_storage": "preferences",
@@ -19200,12 +20360,16 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             psi.name: parameters.ParameterObservation(4503, 234, "read"),
         }
         snapshot = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller, changeset=0x2734DABC,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
             selector_hints=hints,
         )
-        plan = dict(parameters.reference_selector_layout(
-            (), vendor, hints, profile=profile
-        ))
+        plan = dict(
+            parameters.reference_selector_layout((), vendor, hints, profile=profile)
+        )
         self.assertEqual(plan[unit.name], 62)
         self.assertEqual(plan[bar.name], 4502)
         self.assertNotIn(psi.name, plan)
@@ -19240,7 +20404,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         refused = replace(
             snapshot,
             selector_hints={
-                **hints, bar.name: parameters.ParameterObservation(4502, None, "read_refused")
+                **hints,
+                bar.name: parameters.ParameterObservation(4502, None, "read_refused"),
             },
         )
         self.assertEqual(
@@ -19255,15 +20420,20 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         option = config.Dependency("NativeOption", 41000, (1,))
         setting = config.Setting(
-            "NativeProperty", 41001, "Property", "number", True,
+            "NativeProperty",
+            41001,
+            "Property",
+            "number",
+            True,
             limits=("0", "10", "1", "1"),
             dependencies=(option,),
         )
-        profile = replace(
-            parameters.PROFILES[0], settings=(setting,), weekly_owners=()
-        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,), weekly_owners=())
         definition = catalog.Definition(
-            setting.name, setting.index, "persistent", "UnsupportedEditor",
+            setting.name,
+            setting.index,
+            "persistent",
+            "UnsupportedEditor",
             {
                 "type_chain": ["UnsupportedEditor", "Number"],
                 "rpt_storage": "persistent",
@@ -19271,12 +20441,19 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             },
         )
         condition = catalog.Definition(
-            option.name, option.index, "persistent", "Boolean",
+            option.name,
+            option.index,
+            "persistent",
+            "Boolean",
             {"type_chain": ["Boolean"], "rpt_storage": "persistent"},
         )
         vendor = catalog.Catalog(source.digest, (definition, condition), source)
         snapshot = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller, changeset=0x2734DABC,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
             selector_hints={
                 option.name: parameters.ParameterObservation(option.index, 1, "read"),
                 setting.name: parameters.ParameterObservation(setting.index, 4, "read"),
@@ -19302,8 +20479,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "inactive",
         )
         self.assertEqual(
-            replace(snapshot, cached_selectors=frozenset({option.name}))
-            .native_preference_applicability(vendor, definition, ()),
+            replace(
+                snapshot, cached_selectors=frozenset({option.name})
+            ).native_preference_applicability(vendor, definition, ()),
             "not_confirmed",
         )
 
@@ -19338,7 +20516,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             source.digest,
             tuple(
                 catalog.Definition(
-                    name, index, "unspecified", "Number",
+                    name,
+                    index,
+                    "unspecified",
+                    "Number",
                     {
                         "type_chain": ["Number"],
                         "rpt_storage": "preferences",
@@ -19366,7 +20547,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             if name not in ("Mirror", "Mirror_C", setting.name)
         }
         snapshot = parameters.RelayDiscovery(
-            profile, {}, {}, controller=controller, changeset=0x2734DABC,
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
             selector_hints=hints,
         )
         self.assertFalse(setting.accepts(values | {"Mirror_C": 1}))
@@ -19383,8 +20568,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertNotIn("Mirror", planned)
         self.assertNotIn("Mirror_C", planned)
         self.assertEqual(
-            replace(snapshot, cached_selectors=frozenset({"Anlage_Wf4_Nr"}))
-            .native_function_targets(vendor, selection.name, 1),
+            replace(
+                snapshot, cached_selectors=frozenset({"Anlage_Wf4_Nr"})
+            ).native_function_targets(vendor, selection.name, 1),
             (),
         )
 

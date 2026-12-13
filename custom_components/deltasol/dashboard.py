@@ -359,7 +359,9 @@ def weekly_reference_sources(asset, objects, observations):
     return result
 
 
-def controller_reference_owner_readable(hass, registry, entry_id, controller, device_id, user):
+def controller_reference_owner_readable(
+    hass, registry, entry_id, controller, device_id, user
+):
     """Require the actual same-entry native controller relationship entity."""
     if not user.is_admin:
         return False
@@ -676,7 +678,8 @@ def project_native_inventory(
                 if key in objects and objects[key]["category"] == "logical"
             )
         candidates = {
-            key for key in candidates
+            key
+            for key in candidates
             if objects[key].get("physical_owner") in (None, physical.id)
         }
         if function["status"] == "configured":
@@ -703,9 +706,7 @@ def project_native_inventory(
     # A current admitted owner takes precedence over a historical/free slot.
     # Multiple current owners for one device must never be projected.
     for key, slots in claims.items():
-        current = {
-            slot for slot in slots if functions[slot]["status"] == "configured"
-        }
+        current = {slot for slot in slots if functions[slot]["status"] == "configured"}
         selected = current or slots
         if len(selected) != 1:
             conflicts.update(selected)
@@ -896,8 +897,12 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         )
         native_switches = (
             native_switch_registration_plan(
-                hass, entry.entry_id, controller, telemetry.observed_inventory,
-                snapshot, catalog,
+                hass,
+                entry.entry_id,
+                controller,
+                telemetry.observed_inventory,
+                snapshot,
+                catalog,
             )[0]
             if parameter_current and target_entity is None and controller is not None
             else {}
@@ -1582,7 +1587,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         conflicting_slots.update(
             project_native_inventory(
                 objects, native_functions, controller, visible_targets, native_owners
-            ) or ()
+            )
+            or ()
         )
         stored_assignments = {}
         physical = (
@@ -1605,10 +1611,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     catalog, native_functions
                 )
                 for slot, function in native_functions.items():
-                    if (
-                        function["status"] != "configured"
-                        or slot in conflicting_slots
-                    ):
+                    if function["status"] != "configured" or slot in conflicting_slots:
                         continue
                     matches = [
                         asset
@@ -1712,7 +1715,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if asset["id"] == controller_reference_asset:
 
                 def presentation(name, snapshot=snapshot, catalog=catalog):
-                    return snapshot.native_controller_reference_presentation(catalog, name)
+                    return snapshot.native_controller_reference_presentation(
+                        catalog, name
+                    )
 
             current_assignments = assignments.get(asset["id"], ())
             asset["relations"] = project_assignments(
@@ -1944,8 +1949,14 @@ async def ws_engineering(hass, connection, msg):
         vol.Required("entry_id"): str,
         vol.Required("action"): vol.In(
             (
-                "preview", "hide", "restore", "disable", "enable",
-                "reset_preview", "reset", "reset_status",
+                "preview",
+                "hide",
+                "restore",
+                "disable",
+                "enable",
+                "reset_preview",
+                "reset",
+                "reset_status",
             )
         ),
         vol.Optional("selection", default={}): {str: str},
@@ -2003,6 +2014,7 @@ async def ws_registry_cleanup(hass, connection, msg):
         connection.send_error(msg["id"], "busy", "Registry reset in progress")
         return
     if msg["action"] in ("reset_preview", "reset", "reset_status"):
+
         def device_references(device_id):
             consumers = []
             for component, module, method in (
@@ -2037,8 +2049,12 @@ async def ws_registry_cleanup(hass, connection, msg):
             result = {
                 **result,
                 "registry_readback": current_registry_reset_readback(
-                    hass, entry, reviewed, result,
-                    references=references, device_references=device_references,
+                    hass,
+                    entry,
+                    reviewed,
+                    result,
+                    references=references,
+                    device_references=device_references,
                 ),
             }
             entry.runtime_data.registry_reset_result = (reviewed, result)
@@ -2052,12 +2068,18 @@ async def ws_registry_cleanup(hass, connection, msg):
             connection.send_result(msg["id"], {"reset": plan})
             return
         if not msg.get("confirmed") or msg.get("selection"):
-            connection.send_error(msg["id"], "review_required", "Confirm the reset review")
+            connection.send_error(
+                msg["id"], "review_required", "Confirm the reset review"
+            )
             return
         try:
             result = await async_reset_registry(
-                hass, entry, plan, msg.get("review"),
-                references=references, device_references=device_references,
+                hass,
+                entry,
+                plan,
+                msg.get("review"),
+                references=references,
+                device_references=device_references,
             )
         except ValueError as error:
             connection.send_error(msg["id"], "review_required", str(error))
