@@ -6010,6 +6010,121 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("controller_read_predicate", paths[holiday.name])
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_native_only_input_preferences_have_read_owner(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        inputs = profile.native_input_registry(parsed)
+        layout = parameters.native_hardware_preference_layout(
+            profile, parsed, {"controller"}
+        )["controller"]
+        offsets = {
+            **{
+                f"Sensor_Regler_S{number}_Offset": 228 + 17 * (number - 1)
+                for number in (9, 10, 11, 12, 14, 15)
+            },
+            **{
+                f"Sensor_Modul{module}_S{number}_Offset": 923
+                + 102 * (module - 1)
+                + 17 * (number - 1)
+                for module in (3, 4, 5)
+                for number in range(1, 7)
+            },
+        }
+        pulses = {
+            f"SensorVolumenstromImpuls_Regler_S{number}_VolumenProImpuls": 731
+            + 2 * (number - 13)
+            for number in (14, 15)
+        }
+        self.assertEqual(len(offsets), 24)
+        self.assertEqual(len(pulses), 2)
+        unit = parsed.by_name["TemperatureHysteresisSelector"]
+        hints = {unit.name: vbus.ParameterObservation(unit.index, 0, "read")}
+        plan = dict(
+            parameters.reference_selector_layout(
+                (), parsed, hints, profile=profile, hardware_groups={"controller"}
+            )
+        )
+        for name, index in {**offsets, **pulses}.items():
+            with self.subTest(name=name):
+                definition = parsed.by_name[name]
+                self.assertEqual(definition.index, index)
+                self.assertEqual(layout[name], (definition, None, False))
+                condition = profile.native_installation_preference_conditions(
+                    parsed, definition
+                )
+                self.assertEqual(len(condition), 1)
+                type_name = condition[0].name
+                self.assertIsNone(inputs[type_name][2])
+                self.assertNotIn(type_name, plan)
+                self.assertEqual(plan[name], index)
+                if name in offsets:
+                    for selected in (0, 1):
+                        selector, child = parsed.preference_variant(definition, selected)
+                        self.assertEqual(selector, unit)
+                        self.assertIsNotNone(child)
+                        self.assertEqual(child.index, index + 1 + selected)
+                        if selected == 0:
+                            self.assertEqual(plan[child.name], child.index)
+        # A known physical but unobserved module must not become a
+        # controller-owned native-only slot.
+        self.assertNotIn("Sensor_Modul1_S1_Offset", layout)
+        self.assertNotIn("Sensor_Modul2_S1_Offset", layout)
+        self.assertEqual(layout["Sensor_Regler_S13_Offset"][1], "input/S9")
+
+        offset = parsed.by_name["Sensor_Regler_S9_Offset"]
+        _, child = parsed.preference_variant(offset, 0)
+        pulse = parsed.by_name["SensorVolumenstromImpuls_Regler_S14_VolumenProImpuls"]
+        observations = {}
+        for definition, raw in ((offset, 3), (pulse, 7)):
+            condition = profile.native_installation_preference_conditions(
+                parsed, definition
+            )[0]
+            observations[condition.name] = (
+                vbus.ParameterObservation(condition.index, raw, "read"),
+                None,
+            )
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            input_catalog_status="catalog_verified",
+            input_catalog_digest=parsed.digest,
+            input_layout=inputs,
+            input_roles=observations,
+            selector_hints={
+                **hints,
+                child.name: vbus.ParameterObservation(child.index, 10, "read"),
+                pulse.name: vbus.ParameterObservation(pulse.index, 10, "read"),
+            },
+        )
+        rows = state.native_readable_hardware_settings(parsed, (controller,))[
+            "controller"
+        ]
+        for definition, codec in ((offset, child), (pulse, pulse)):
+            with self.subTest(projection=definition.name):
+                row = rows[definition.name]
+                self.assertEqual(row["native_applicability"], "applicable")
+                self.assertEqual(row["applicability"], "not_confirmed")
+                self.assertIsNone(row["native_port"])
+                self.assertEqual(row["write_access"], "not_confirmed")
+                self.assertIsNotNone(catalog.decoded_value(codec, 10))
+                self.assertEqual(row["value"], catalog.decoded_value(codec, 10))
+                self.assertEqual(row["quality"], "read")
+        stale = replace(
+            state,
+            cached_hardware=frozenset(("input", name) for name in observations),
+        )
+        rows = stale.native_readable_hardware_settings(parsed, (controller,))[
+            "controller"
+        ]
+        self.assertEqual(rows[offset.name]["native_applicability"], "not_confirmed")
+        self.assertEqual(rows[pulse.name]["native_applicability"], "not_confirmed")
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_vendor_archive(self):
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
         self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
