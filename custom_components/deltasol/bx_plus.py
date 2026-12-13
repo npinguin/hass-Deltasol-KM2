@@ -464,6 +464,36 @@ def bx_plus_installation_preference_conditions(catalog, definition):
                 return conditions
         return None
 
+    # Read stored speed preferences on the same physical output owner.
+    # Manual/automatic mode and peer ordering are command guards, not menu
+    # applicability. Do not extend the physical registry to virtual slots.
+    output = re.fullmatch(
+        r"(Relais_(?:Regler|Modul[12])_R[1-5]|Ausgang_Regler_A[12])_"
+        r"(ODrehzahl|MinDrehzahl|MaxDrehzahl)", name
+    )
+    if output:
+        root, suffix = output.groups()
+        roles = [
+            (role, index) for role, index, group, port in bx_plus_output_registry().values()
+            if role == root + "_AktorFunktion" and group is not None and port is not None
+        ]
+        if len(roles) != 1 or definition.metadata.get("struct_ref") != root:
+            return None
+        role_name, role_index = roles[0]
+        role = catalog.by_name.get(role_name)
+        speed_index = role_index + (4 if root.startswith("Ausgang_") else 2)
+        index = speed_index + {"ODrehzahl": 0, "MinDrehzahl": 1, "MaxDrehzahl": 2}[suffix]
+        if (
+            role is None or role.index != role_index
+            or role_name not in catalog.exact_index_names
+            or role_index in catalog.sensitive_indices
+            or definition.index != index
+        ):
+            return None
+        return () if suffix == "ODrehzahl" else (
+            Dependency(root + "_ODrehzahl", speed_index, (1,), (0, 1)),
+        )
+
     normal = re.fullmatch(
         r"Sensor_(Regler|Modul[1-5])_S([1-9][0-9]*)_(Type|Offset)", name
     )

@@ -1854,6 +1854,44 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(unresolved.module_flags["M1"]["Modul1_Vorhanden"].value, 1)
         self.session.write_verified.assert_not_called()
 
+    def test_native_output_speed_read_applicability_does_not_require_editor(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.CATALOG_SOURCES[0]
+        profile = replace(parameters.PROFILES[0], settings=())
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        for root, base in (("Relais_Regler_R1", 1971), ("Ausgang_Regler_A1", 2602)):
+            speed = base + (4 if root.startswith("Ausgang_") else 2)
+            fields = (
+                (root + "_AktorFunktion", base, "Number", "volatile"),
+                (root + "_ODrehzahl", speed, "Boolean", "preferences"),
+                (root + "_MinDrehzahl", speed + 1, "Number", "preferences"),
+                (root + "_MaxDrehzahl", speed + 2, "Number", "preferences"),
+            )
+            vendor = catalogue.Catalog(
+                source.digest,
+                tuple(catalogue.Definition(
+                    name, index, storage, kind,
+                    {"rpt_storage": storage, "struct_ref": root,
+                     "type_chain": [kind], "menu_refs": [{"menu": root}]},
+                ) for name, index, kind, storage in fields),
+                source,
+            )
+            def snapshot(value):
+                return parameters.RelayDiscovery(
+                    profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+                    selector_hints={} if value is None else {
+                        root + "_ODrehzahl": parameters.ParameterObservation(speed, value, "read"),
+                    },
+                )
+            for field in ("MinDrehzahl", "MaxDrehzahl"):
+                definition = vendor.by_name[root + "_" + field]
+                for value, expected in ((1, "applicable"), (0, "inactive"),
+                                        (None, "not_confirmed"), (3, "not_confirmed")):
+                    self.assertEqual(
+                        snapshot(value).native_preference_applicability(vendor, definition, ()),
+                        expected,
+                    )
+
     def test_switch_state_uses_exact_registry_and_renews_after_mode_change(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.CATALOG_SOURCES[0]

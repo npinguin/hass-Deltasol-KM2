@@ -379,8 +379,15 @@ def controller_discovery_summary(runtime, target):
                 historical = historical or evidence is not None
                 if historical:
                     status = "historical"
+            # Acquisition quality and configured applicability are separate:
+            # a successful read of an inactive switch is still a completed
+            # registry attempt and must not keep discovery pending.
+            switch_status = status
             if state_word and not historical:
-                selector = name.replace("SensorSchalter_", "Sensor_", 1).removesuffix("_Wert") + "_Type"
+                selector = (
+                    name.replace("SensorSchalter_", "Sensor_", 1)
+                    .removesuffix("_Wert") + "_Type"
+                )
                 selector_layout = snapshot.input_layout.get(selector)
                 type_row, _ = snapshot.input_roles.get(selector, (None, None))
                 mode_status, mode = read_evidence(
@@ -395,11 +402,13 @@ def controller_discovery_summary(runtime, target):
                     or ("input", selector) in snapshot.cached_hardware
                     or mode_status != "read"
                 ):
-                    status = "not_confirmed"
+                    switch_status = "not_confirmed"
                 elif mode != 6:
-                    status = "inactive"
+                    switch_status = "inactive"
             decoded = (
-                options.get(raw) if options is not None and not historical and status == "read"
+                options.get(raw)
+                if options is not None and not historical
+                and (switch_status if state_word else status) == "read"
                 else None
             )
             entry["definitions"][name] = {
@@ -422,7 +431,11 @@ def controller_discovery_summary(runtime, target):
                     decoded if name.endswith("_Moeglich") else None
                 ),
                 **(
-                    {"switch_state_status": status, "switch_state": decoded}
+                    {
+                        "switch_state_status": switch_status,
+                        "switch_state": decoded,
+                        "switch_state_raw": raw if switch_status == "read" else None,
+                    }
                     if state_word else {}
                 ),
                 "observed_at": stamp.isoformat() if stamp else None,
