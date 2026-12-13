@@ -13572,7 +13572,18 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "faulted": False,
             "deferred": False,
         }
-        for kind in ("missing", "older", "deferred", "faulted", "changed", "complete"):
+        for kind in (
+            "missing",
+            "older",
+            "deferred",
+            "faulted",
+            "changed",
+            "controller",
+            "layout",
+            "unselected",
+            "setting_only",
+            "complete",
+        ):
             with self.subTest(kind=kind):
                 owner._reset_operating_timing()
                 result = SimpleNamespace(**vars(previous))
@@ -13580,6 +13591,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     ("relay", "control"), now + timedelta(seconds=1)
                 )
                 measured = dict(metrics)
+                active_scope = scope
                 if kind == "missing":
                     result.observation_times["relay"] = now
                 elif kind == "older":
@@ -13588,7 +13600,26 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     measured[kind] = True
                 elif kind == "changed":
                     result.capabilities = {}
-                owner._observe_operating_timing(previous, result, scope, measured)
+                elif kind == "controller":
+                    result.controller = "replacement"
+                elif kind == "layout":
+                    result.changeset = 2
+                elif kind == "unselected":
+                    active_scope = parameters.RefreshScope(routine=True)
+                elif kind == "setting_only":
+                    active_scope = replace(scope, relays=False)
+                owner._observe_operating_timing(
+                    previous, result, active_scope, measured
+                )
+                if kind in ("unselected", "setting_only"):
+                    self.assertEqual(
+                        owner._operating_timing_pending,
+                        {"relay", "control"} if kind == "unselected" else {"relay"},
+                    )
+                    self.assertEqual(
+                        owner._operating_timing_elapsed,
+                        0 if kind == "unselected" else 5,
+                    )
                 self.assertEqual(
                     owner._operating_timing_cycles,
                     [(6, 5)] if kind == "complete" else [],
