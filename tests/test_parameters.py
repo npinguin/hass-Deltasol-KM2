@@ -18445,6 +18445,76 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertNotIn("Solar_Kol1_Sensor1_Nr", state.selector_hints)
         self.assertNotIn("Solar_Relais1_Nr", state.selector_hints)
 
+    def test_direct_output_preferences_without_actor_proxy_menu(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = parameters.PROFILES[0]
+        definitions = []
+        expected = {}
+        for role, index, group, port in profile.native_output_registry().values():
+            if group is None or port is None or not role.endswith("_AktorFunktion"):
+                continue
+            root = role.removesuffix("_AktorFunktion")
+            kind = root.split("_", 1)[0]
+            analog = kind == "Ausgang"
+            offsets = (
+                {"Signal": 2, "Profil": 3, "ODrehzahl": 4,
+                 "MinDrehzahl": 5, "MaxDrehzahl": 6, "OAdapter": 8,
+                 "OInvertiert": 9, "OBlockierschutz": 11}
+                if analog else
+                {"ODrehzahl": 2, "MinDrehzahl": 3, "MaxDrehzahl": 4,
+                 "OAdapter": 8, "OInvertiert": 9, "OBlockierschutz": 10}
+            )
+            for suffix, offset in {"AktorFunktion": 0, **offsets}.items():
+                name = root + "_" + suffix
+                storage = "volatile" if offset == 0 else "preferences"
+                definition = catalog.Definition(
+                    name, index + offset, storage, "Vt" + name,
+                    {"struct_ref": root, "rpt_storage": storage,
+                     "force_use": "true",
+                     "type_chain": [f"{kind}_Vt{{0}}_{suffix}"]},
+                )
+                definitions.append(definition)
+                if offset and (analog or suffix != "ODrehzahl"):
+                    expected.setdefault(group, {})[name] = (
+                        definition, port, False
+                    )
+        vendor = catalog.Catalog(source.digest, tuple(definitions), source)
+        self.assertEqual(len(expected), 3)
+        self.assertEqual(sum(map(len, expected.values())), 91)
+        self.assertEqual(parameters.native_hardware_preference_layout(profile, vendor),
+                         expected)
+        self.assertEqual(
+            parameters.native_hardware_preference_layout(profile, vendor, {"controller"}),
+            {"controller": expected["controller"]},
+        )
+        self.assertFalse(vendor.menu_preference_fields)
+        for group in expected.values():
+            for name, (definition, _, _) in group.items():
+                predicate = profile.native_installation_preference_conditions(
+                    vendor, definition
+                )
+                self.assertIsNotNone(predicate, name)
+                if name.endswith(("_MinDrehzahl", "_MaxDrehzahl", "_OAdapter")):
+                    self.assertEqual(predicate[0].name, name.rsplit("_", 1)[0] + "_ODrehzahl")
+                else:
+                    self.assertEqual(predicate, ())
+        target = vendor.by_name["Relais_Regler_R1_MinDrehzahl"]
+        for invalid in (
+            replace(target, index=65000),
+            replace(target, metadata={**target.metadata, "force_use": "false"}),
+            replace(target, metadata={**target.metadata, "type_chain": ["Boolean"]}),
+        ):
+            altered = catalog.Catalog(
+                source.digest,
+                tuple(invalid if row.name == target.name else row for row in definitions),
+                source,
+            )
+            self.assertNotIn(
+                target.name,
+                parameters.native_hardware_preference_layout(profile, altered)["controller"],
+            )
+
     def test_native_input_preferences_use_current_hardware_type_owner(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration
