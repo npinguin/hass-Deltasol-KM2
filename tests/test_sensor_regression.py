@@ -2300,6 +2300,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             for node in tree.body
             if isinstance(node, ast.FunctionDef)
             and node.name in (
+                "exclusive_function_devices",
                 "native_setting_root",
                 "current_function_matches",
                 "logical_function_device_info",
@@ -2312,12 +2313,14 @@ class ConfigurationPresentationTests(unittest.TestCase):
             id="controller",
             identifiers={("deltasol", "vbus:gateway/00/7112")},
             via_device_id=None,
+            config_entry_id="entry",
         )
         devices = [parent]
         foreign = SimpleNamespace(
             id="foreign",
             identifiers={("deltasol", "gateway_00_7112_function_Anlage_Wf5")},
             via_device_id=None,
+            config_entry_id="foreign",
         )
 
         def lookup(*, identifiers):
@@ -2337,6 +2340,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 id=f"new{len(devices)}",
                 identifiers=kwargs["identifiers"],
                 via_device_id=parent.id,
+                config_entry_id="entry",
             )
             devices.append(target)
             return target
@@ -2457,6 +2461,61 @@ class ConfigurationPresentationTests(unittest.TestCase):
         mapper(None, "entry", controller, profile, (controller,), functions, config)
         self.assertEqual(entry.device_id, parent.id)
         entities.async_update_entity.assert_called_once()
+
+    def test_native_function_sensor_keeps_configuration_and_runtime_distinct(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        entity = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "NativeFunctionSensor"
+        )
+        entity.bases = []
+        entity.body = [
+            node
+            for node in entity.body
+            if not isinstance(node, ast.AsyncFunctionDef)
+        ]
+        namespace = {"callback": lambda fn: fn, "DeviceInfo": dict}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[entity], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        sensor = namespace["NativeFunctionSensor"](
+            "uid", ("deltasol", "native"), "Anlage_Wf1"
+        )
+        sensor.async_write_ha_state = Mock()
+        function = {
+            "status": "configured",
+            "type": "Funktionsblock",
+            "family": "arrangement",
+            "number": 2,
+            "activity_mode": "switch_controlled",
+        }
+        sensor.update_function(function)
+        self.assertTrue(sensor._attr_available)
+        self.assertEqual(sensor._attr_native_value, "switch_controlled")
+        self.assertEqual(
+            sensor._attr_extra_state_attributes["native_function_status"], "configured"
+        )
+        sensor.async_write_ha_state.assert_not_called()
+        sensor._added = True
+        sensor.update_function(function)
+        sensor.async_write_ha_state.assert_not_called()
+        sensor.update_function({**function, "activity_mode": None})
+        self.assertEqual(sensor._attr_native_value, "configured")
+        sensor.update_function(
+            {**function, "status": "unused", "activity_mode": "disabled"}
+        )
+        self.assertEqual(sensor._attr_native_value, "unused")
+        sensor.update_function(None)
+        self.assertFalse(sensor._attr_available)
+        self.assertIsNone(sensor._attr_native_value)
+        self.assertEqual(
+            sensor._attr_extra_state_attributes, {"native_function_slot": "Anlage_Wf1"}
+        )
+        self.assertEqual(sensor.async_write_ha_state.call_count, 3)
 
     def test_native_meter_reconciliation_is_current_entry_scoped(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")

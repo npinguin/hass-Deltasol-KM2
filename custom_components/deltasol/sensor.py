@@ -771,18 +771,29 @@ class NativeFunctionSensor(SensorEntity):
         self._attr_unique_id = uid
         self._attr_device_info = DeviceInfo(identifiers={identifier})
         self.slot = slot
+        self._added = False
         self._attr_native_value = None
         self._attr_extra_state_attributes = {"native_function_slot": slot}
 
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self._added = True
+        self.async_on_remove(lambda: setattr(self, "_added", False))
+
     @callback
     def update_function(self, function):
-        value = (
-            function.get("activity_mode") or function["status"] if function else None
-        )
+        value = None
+        if function:
+            value = (
+                function.get("activity_mode") or "configured"
+                if function["status"] == "configured"
+                else function["status"]
+            )
         attributes = {"native_function_slot": self.slot}
         if function:
             attributes.update(
                 native_function_type=function["type"],
+                native_function_status=function["status"],
                 native_function_family=function["family"],
                 native_function_number=function["number"],
                 configured_activity=function.get("activity_mode"),
@@ -799,7 +810,7 @@ class NativeFunctionSensor(SensorEntity):
         self._attr_native_value = value
         self._attr_extra_state_attributes = attributes
         self._attr_available = available
-        if getattr(self, "hass", None) is not None and self.entity_id:
+        if self._added:
             self.async_write_ha_state()
 
 
