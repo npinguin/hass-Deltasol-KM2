@@ -35,6 +35,7 @@ from . import (
     physical_identifier,
     reserved_temperature,
 )
+from .configuration_entity import native_function_devices
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
 from .diagnostics import (
@@ -665,6 +666,113 @@ async def async_setup_entry(
     )
     config.async_on_unload(coordinator.async_add_listener(discover_entities))
     discover_entities()
+    register_native_function_entities(config, async_add_entities)
+
+
+def register_native_function_entities(entry, async_add_entities):
+    """Project the existing parameter snapshot through the native HA lifecycle."""
+    relay = entry.runtime_data.vbus_coordinator
+    if relay is None:
+        return
+    telemetry = relay.telemetry
+    registered = {}
+
+    @callback
+    def publish():
+        snapshot = relay.data
+        inventory = telemetry.observed_inventory
+        profile, controller = find_profile(inventory)
+        current = (
+            snapshot is not None
+            and relay.last_update_success
+            and telemetry.last_update_success
+            and controller is not None
+            and snapshot.controller == controller
+        )
+        functions = (
+            snapshot.native_functions(relay._configuration_catalog()) if current else {}
+        )
+        owners = (
+            native_function_devices(
+                relay.hass, entry.entry_id, controller, profile, inventory, functions
+            )
+            if current
+            else {}
+        )
+        active = {}
+        new = []
+        if current:
+            prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+            registry = er.async_get(relay.hass)
+            for slot, owner in owners.items():
+                uid = f"{prefix}_function_{slot}_inventory"
+                identifier = next(
+                    iter(sorted(item for item in owner.identifiers if item[0] == DOMAIN))
+                )
+                entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+                row = registry.async_get(entity_id) if entity_id else None
+                if row is not None:
+                    if row.config_entry_id != entry.entry_id or row.platform != DOMAIN:
+                        continue
+                    if row.device_id != owner.id:
+                        registry.async_update_entity(row.entity_id, device_id=owner.id)
+                active[uid] = functions[slot]
+                if uid not in registered:
+                    entity = NativeFunctionSensor(uid, identifier, slot)
+                    registered[uid] = entity
+                    entity.update_function(functions[slot])
+                    new.append(entity)
+        for uid, entity in registered.items():
+            if entity not in new:
+                entity.update_function(active.get(uid))
+        if new:
+            async_add_entities(new)
+
+    entry.async_on_unload(relay.async_add_listener(publish))
+    entry.async_on_unload(telemetry.async_add_listener(publish))
+    publish()
+
+
+class NativeFunctionSensor(SensorEntity):
+    """Read-only configured function state; never an assertion of runtime activity."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_name = "Configured activity"
+    _attr_available = False
+
+    def __init__(self, uid, identifier, slot):
+        self._attr_unique_id = uid
+        self._attr_device_info = DeviceInfo(identifiers={identifier})
+        self.slot = slot
+        self._attr_native_value = None
+        self._attr_extra_state_attributes = {"native_function_slot": slot}
+
+    @callback
+    def update_function(self, function):
+        value = (function.get("activity_mode") or "configured") if function else None
+        attributes = {"native_function_slot": self.slot}
+        if function:
+            attributes.update(
+                native_function_type=function["type"],
+                native_function_family=function["family"],
+                native_function_number=function["number"],
+                configured_activity=function.get("activity_mode"),
+            )
+            if "initialized" in function:
+                attributes["initialized"] = function["initialized"]
+        available = function is not None
+        if (
+            value == self._attr_native_value
+            and attributes == self._attr_extra_state_attributes
+            and available == self._attr_available
+        ):
+            return
+        self._attr_native_value = value
+        self._attr_extra_state_attributes = attributes
+        self._attr_available = available
+        if self.hass is not None:
+            self.async_write_ha_state()
 
 
 class CommunicationDiagnosticSensor(SensorEntity):

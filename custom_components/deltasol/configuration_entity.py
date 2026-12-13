@@ -138,6 +138,121 @@ def configuration_meter_device(coordinator, capability):
     return native_meter_device(setting, capability, profile, inventory, targets)
 
 
+def native_function_devices(hass, entry_id, controller, profile, inventory, functions):
+    """Publish proven function identities in the native registry, not the dashboard.
+
+    Reuse existing function/weekly identifiers and the exact observed HQM
+    device. A conflicting identity never creates or claims a device.
+    """
+    registry = dr.async_get(hass)
+    entry_devices = dr.async_entries_for_config_entry(registry, entry_id)
+    targets = {}
+    for device in entry_devices:
+        for identifier in device.identifiers:
+            if identifier[0] == DOMAIN:
+                targets.setdefault(identifier, {})[device.id] = device
+
+    def unique_target(identifiers):
+        matches = {}
+        for identifier in identifiers:
+            matches.update(targets.get(identifier, {}))
+        return next(iter(matches.values())) if len(matches) == 1 else None
+
+    parent = unique_target(
+        (
+            (DOMAIN, f"vbus:{controller.native_key}"),
+            (DOMAIN, f"{controller.serial}_{controller.source}"),
+        )
+    )
+    if parent is None:
+        return {}
+    prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+    result = {}
+    for slot, function in functions.items():
+        if (
+            function["status"] != "configured"
+            or function.get("identity_conflict")
+            or function.get("type") is None
+            or function.get("number") is None
+        ):
+            continue
+        if function["family"] == "heat_meter":
+            selector = slot + "_Type"
+            addresses = {
+                setting.owner_address
+                for setting in profile.settings
+                if setting.owner_address is not None
+                and setting.native_slot
+                and setting.native_slot[0] == slot
+                and setting.installed_by.name == selector
+                and setting.installed_by.index == function.get("type_index")
+                and setting.installed_by.matches(
+                    {selector: function.get("type_value")}
+                )
+            }
+            meters = [
+                native
+                for native in inventory
+                if len(addresses) == 1
+                and native.address in addresses
+                and native.serial == controller.serial
+                and native.channel == controller.channel
+            ]
+            if len(meters) != 1:
+                continue
+            meter = meters[0]
+            target = unique_target(
+                (
+                    (DOMAIN, f"vbus:{meter.native_key}"),
+                    (DOMAIN, f"{meter.serial}_{meter.source}"),
+                )
+            )
+            if target is not None and target.id != parent.id:
+                result[slot] = target
+            continue
+        if function["family"] == "weekly":
+            identifiers = ((DOMAIN, f"{prefix}_weekly_{function['slot']}"),)
+            name = f"RESOL Weekly program {function['number']}"
+        else:
+            alias = function.get("native_alias")
+            identifiers = tuple(
+                (DOMAIN, f"{prefix}_function_{root}")
+                for root in dict.fromkeys((alias or slot, slot))
+            )
+            name = f"RESOL {function['type']} {function['number']}"
+        matches = {
+            device.id: device
+            for identifier in identifiers
+            if (device := registry.async_get_device(identifiers={identifier}))
+        }
+        local = {device.id for device in entry_devices}
+        if len(matches) > 1 or any(key not in local for key in matches):
+            continue
+        target = next(iter(matches.values()), None)
+        if target is None:
+            target = registry.async_get_or_create(
+                config_entry_id=entry_id,
+                identifiers={identifiers[0]},
+                name=name,
+                manufacturer="RESOL",
+                model="Native controller function",
+                via_device=next(
+                    identifier
+                    for identifier in (
+                        (DOMAIN, f"vbus:{controller.native_key}"),
+                        (DOMAIN, f"{controller.serial}_{controller.source}"),
+                    )
+                    if identifier in parent.identifiers
+                ),
+            )
+        elif target.id == parent.id:
+            continue
+        elif target.via_device_id != parent.id:
+            target = registry.async_update_device(target.id, via_device_id=parent.id)
+        result[slot] = target
+    return result
+
+
 def configuration_device_info(hass, capability):
     """Preserve existing hardware identities; group new native function controls.
 
