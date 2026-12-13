@@ -43,12 +43,21 @@ test("native RPT read-only settings share function groups and never merge foreig
   asset.capabilities.push({entity_id:"sensor.function_inventory",depth:"status",role:"configured_activity",kind:"sensor"});
   p._hass.states["sensor.function_inventory"]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{
     threshold:{label:"Verified threshold",value:65,unit:"°C",quality:"read",applicability:"applicable",function_group:"function_thermostat_a"},
-    inactive:{label:"Inactive option",value:5,quality:"read",applicability:"inactive",function_group:"function_thermostat_a"}
+    inactive:{label:"Inactive option",value:5,quality:"read",applicability:"inactive",function_group:"function_thermostat_a"},
+    target:{label:"Observed flow target",value:42,unit:"°C",quality:"cached",applicability:"applicable",value_kind:"status",observed_at:"2026-12-13T19:00:00+00:00",function_group:"function_thermostat_a"},
+    hours:{label:"Relay balance",value:1.5,unit:"h",quality:"read",applicability:"not_confirmed",value_kind:"history"}
   }}};
   p._hass.states["sensor.temperature"].attributes.rpt_settings={foreign:{label:"Foreign preference",value:123,quality:"read",applicability:"applicable"}};
   const rows=p.readOnlyRows(asset);
-  assert.equal(rows.length,2);
+  assert.equal(rows.length,4);
   const html=p.objectDetail(asset);
+  const measured=html.indexOf("Observed flow target"),configured=html.indexOf("Verified threshold");
+  assert.ok(measured>=0&&measured<configured);
+  assert.ok(html.indexOf("Relay balance")<configured);
+  assert.equal(html.split("Observed flow target").length-1,1);
+  assert.ok(html.includes("2026-12-13T19:00:00+00:00"));
+  assert.ok(html.includes(p.t("rpt_applicability_not_confirmed")));
+  assert.ok(html.includes(p.t("cached")));
   assert.equal(html.split("Verified threshold").length-1,1);
   assert.ok(html.includes(p.t("function_thermostat_a")));
   assert.ok(html.includes(p.t("rpt_other_settings")));
