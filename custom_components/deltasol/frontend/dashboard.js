@@ -1645,9 +1645,8 @@ class ResolDashboard extends HTMLElement {
     const source=this.current()?.objects.find(item=>item.id===rel.source_object);
     return source?.capabilities.find(row=>row.entity_id===rel.source_entity)||null;
   }
-  relationView(asset,relations=asset.relations||[],wrapped=true,includeReadback=true,outputEditable=true){
+  relationView(asset,relations=asset.relations||[],wrapped=true,includeReadback=true,outputEditable=true,displayed=new Set(asset.capabilities.map(row=>row.entity_id))){
     if(!relations.length)return "";
-    const displayed=new Set(asset.capabilities.map(row=>row.entity_id));
     const content=relations.map(rel=>{
       const source=rel.resolution==="linked"?this.current()?.objects.find(item=>item.id===rel.source_object):null;
       const targets=rel.resolution==="linked"?(rel.source_objects||[]).map(id=>this.current()?.objects.find(item=>item.id===id)).filter(Boolean):[];
@@ -1718,18 +1717,27 @@ class ResolDashboard extends HTMLElement {
     const inputs=relations.filter(row=>row.kind==="sensor_reference"&&!row.function_group);
     const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference"&&row.kind!=="weekly_reference"&&!row.function_group);
     const order=["function_activation","function_thermostat_a","function_thermostat_b","function_thermostat_1","function_thermostat_2","function_thermostat_3","function_thermostat_4","function_thermostat_5","function_differential","function_target","function_flow","function_reference_logic","function_timing","function_mixer","function_meter_inputs","function_conditions"];
-    const isMeasurement=row=>row.depth==="status"&&row.role!=="configured_activity";
-    const isPreference=row=>row.depth==="settings"&&row.role!=="configured_activity";
-    const grouped=(rowFilter,relationFilter,editable,includeReadOnly=false)=>Array.from(groups.entries()).sort((a,b)=>order.indexOf(a[0])-order.indexOf(b[0])).map(([key,group])=>{
-      const groupedRows=group.rows.filter(rowFilter).sort(byPriority),groupedRelations=group.relations.filter(relationFilter);
-      const preferences=includeReadOnly?this.readOnlySettings(asset,group.readOnly,false):"";
-      return groupedRows.length||groupedRelations.length||preferences?'<section class="function-condition"><h4>'+escape(this.t(key))+'</h4>'+this.relationView(asset,groupedRelations,false,true,false)+groupedRows.map(row=>this.detail(row,editable&&row.depth!=="status")).join("")+preferences+'</section>':"";
+    // One RPT group per profile-owned role. A group combines its readings,
+    // settings and references without reproducing the physical entity owner.
+    const displayed=new Set(asset.capabilities.map(row=>row.entity_id));
+    // Reserve the existing editable ungrouped outputs before rendering the
+    // read-only role references. Otherwise a duplicate could hide the editor.
+    const outputRelations=this.relationView(asset,linkedOutputs,false,true,true,displayed);
+    const inputRelations=this.relationView(asset,inputs,false,true,true,displayed);
+    const rank=key=>order.includes(key)?order.indexOf(key):order.length;
+    const grouped=Array.from(groups.entries()).sort((a,b)=>rank(a[0])-rank(b[0])).map(([key,group])=>{
+      const groupRows=group.rows.sort(byPriority);
+      const inputRelations=group.relations.filter(rel=>rel.kind==="sensor_reference");
+      const otherRelations=group.relations.filter(rel=>rel.kind!=="sensor_reference");
+      const inputReadback=this.relationView(asset,inputRelations,false,true,false,displayed);
+      const body=(inputReadback?'<div class="function-measurements">'+inputReadback+'</div>':"")
+        +groupRows.map(row=>this.detail(row,row.depth!=="status")).join("")
+        +this.readOnlySettings(asset,group.readOnly,false)
+        +this.relationView(asset,otherRelations,false,true,false,displayed);
+      return body?'<section class="function-condition"><h4>'+escape(this.t(key))+'</h4>'+body+'</section>':"";
     }).join("");
-    const measurementGroups=grouped(isMeasurement,rel=>rel.kind==="sensor_reference",false);
-    const preferenceGroups=grouped(isPreference,rel=>rel.kind==="weekly_reference",true,true);
-    const operationGroups=grouped(row=>!isMeasurement(row)&&!isPreference(row),rel=>!["sensor_reference","weekly_reference"].includes(rel.kind),true);
     const linkedMeasurementAvailable=relations.some(rel=>{const row=this.linkedMeasurement(rel);return row&&this.valid(row);})||ordinary.some(row=>row.function_group&&row.depth==="status"&&this.valid(row));
-    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':linkedMeasurementAvailable||measurementGroups||!inputs.length?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
+    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':linkedMeasurementAvailable||!inputs.length?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
     // A linked output can be shown in its physical card and in several
     // logical cards, but the selected visible object owns its inline editor.
     const reservedOutputs=(selected&&selected.id!==asset.id?this.operationalRelations(selected):[])
@@ -1737,11 +1745,11 @@ class ResolDashboard extends HTMLElement {
       .map(rel=>rel.source_output_number??asset.capabilities.find(row=>row.entity_id===rel.source_entity&&row.role==="actual_speed")?.output_number);
     const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs,true,reservedOutputs):"");
     const schedule=ordinary.filter(row=>row.schedule&&(!row.program||!row.day)).map(row=>this.detail(row,true)).join("")+this.weekView(Boolean(this.current()?.settings)&&(this.object===asset.id||asset.object_kind==="weekly_program"),asset.id,selected);
-    const configured=preferenceGroups+preferences.map(row=>this.detail(row,true)).join("")+this.readOnlySettings(asset,readOnly.filter(row=>!groupedReadOnly.includes(row)))+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
+    const configured=grouped+preferences.map(row=>this.detail(row,true)).join("")+this.readOnlySettings(asset,readOnly.filter(row=>!groupedReadOnly.includes(row)))+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
     const references=this.relationView(asset,allRelations.filter(rel=>!relations.includes(rel)),false,false);
     const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.assetStatusLabel(asset))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+this.technicalDetails(technicalRows,asset);
-    const measurementBody=measurementGroups+measured+this.relationView(asset,inputs,false);
-    const operationBody=operationGroups+operated+this.relationView(asset,linkedOutputs,false);
+    const measurementBody=measured+inputRelations;
+    const operationBody=operated+outputRelations;
     return (measurementBody?this.objectSection(asset,"measurements",measurementBody,true):"")
       +(operationBody?this.objectSection(asset,"outputs_operation",operationBody,true):"")
       +(configured?this.objectSection(asset,"configuration",configured,true,"function-configuration"):"")

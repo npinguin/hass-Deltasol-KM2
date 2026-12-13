@@ -1765,7 +1765,10 @@ test("native function groups co-locate each sensor role and its settings without
   const input={kind:"sensor_reference",number:22,source_object:source.id,source_entity:"sensor.shared_input",resolution:"linked"};
   asset.relations=[{...input,function_group:"function_thermostat_a",function_role:"function_thermostat_sensor"},{...input,function_group:"function_differential",function_role:"function_differential_sink"},{kind:"actor_reference",number:null,resolution:"unresolved",function_role:"function_assigned_output",function_applicable:true}];
   const html=p.objectDetail(asset);
-  assert.ok(html.includes("<h4>Thermostat a</h4>"));
+  assert.equal(html.split("<h4>Thermostat a</h4>").length-1,1);
+  const thermostat=html.split("<h4>Thermostat a</h4>")[1].split("</section>")[0];
+  assert.ok(thermostat.includes("51.8 °C"));
+  assert.ok(thermostat.includes('data-input="number.thermostat"'));
   assert.ok(html.includes("Assigned output"));
   assert.ok(html.includes("<h4>Differential temperature</h4>"));
   assert.equal(html.split("51.8 °C").length-1,2);
@@ -1842,6 +1845,29 @@ test("operational RPT view keeps inactive and raw candidates in technical assign
   const conflictHtml=p.objectDetail(asset).split('Native assignments')[0];
   assert.ok(conflictHtml.includes("Heat source"));
   assert.ok(!conflictHtml.includes("Target sensor"));
+});
+
+test("native function groups share output readback without moving the existing editor",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const source={id:"em1",name:"EM1",category:"physical",capabilities:[
+    {entity_id:"select.shared_output",name:"R1 mode",kind:"select",depth:"outputs",section:"outputs",role:"relay_mode",output_number:1,control:true},
+    {entity_id:"sensor.shared_speed",name:"R1 speed",kind:"sensor",depth:"status",section:"outputs",role:"actual_speed",output_number:1}
+  ]};
+  const asset={id:"wf6",name:"Function block",category:"logical",capabilities:[],relations:[]};
+  const rel={kind:"relay_assignment",number:15,source_object:source.id,source_entity:"sensor.shared_speed",source_output_number:1,resolution:"linked"};
+  asset.relations=[{...rel,function_group:"function_thermostat_a"},{...rel,function_group:"function_differential"},rel];
+  p.current().objects.push(asset,source);p.object=asset.id;
+  p._hass.states["select.shared_output"]={state:"Auto",attributes:{options:["Auto","On","Off"]}};
+  p._hass.states["sensor.shared_speed"]={state:"75",attributes:{unit_of_measurement:"%"}};
+  let html=p.objectDetail(asset);
+  assert.equal(html.split('data-input="select.shared_output"').length-1,1);
+  assert.equal(html.split('data-inspect="sensor.shared_speed"').length-1,1);
+  assert.ok(!p.objectDetail(source,asset).includes('data-input="select.shared_output"'));
+  asset.relations.pop();
+  html=p.objectDetail(asset);
+  assert.ok(!html.includes('data-input="select.shared_output"'));
+  assert.equal(html.split('data-inspect="sensor.shared_speed"').length-1,1);
+  assert.ok(p.objectDetail(source,asset).includes('data-input="select.shared_output"'));
 });
 
 test("linked actuator shows exact readback even without a relay mode entity",()=>{
