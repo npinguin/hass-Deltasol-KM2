@@ -1068,6 +1068,62 @@ class TelemetryContinuityTests(unittest.TestCase):
             ns["registered_sensor_ids"](registry, "other", "serial", "field"), ()
         )
 
+    def test_reset_and_setup_share_native_telemetry_registration_plan(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        names = {
+            "registered_sensor_ids", "sensor_identity",
+            "sensor_registration_plan", "module_command_field",
+        }
+        namespace = {"DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(
+                    body=[node for node in tree.body
+                          if isinstance(node, ast.FunctionDef) and node.name in names],
+                    type_ignores=[],
+                ), str(SENSOR_SOURCE), "exec",
+            ), namespace,
+        )
+        endpoint = SimpleNamespace(product_details={"serial": "serial"})
+        known = dict.fromkeys(
+            ("old", "temperature", "alias", "command", "absent", "collision", "new"),
+            endpoint,
+        )
+        current = {key: value for key, value in known.items() if key != "old"}
+        rows = {
+            "sensor.legacy": SimpleNamespace(config_entry_id="entry"),
+            "sensor.foreign": SimpleNamespace(config_entry_id="other"),
+        }
+        uids = {"old": "sensor.legacy", "serial_collision": "sensor.foreign"}
+        registry = SimpleNamespace(
+            async_get_entity_id=lambda kind, domain, uid: uids.get(uid),
+            async_get=rows.get,
+        )
+        profile = SimpleNamespace(
+            telemetry_binding=lambda key, endpoint, controller:
+                (0x7112, "command/R1") if key == "command" else None
+        )
+        groups = dict.fromkeys(("temperature", "alias"), ("temperature", "alias"))
+        plan = namespace["sensor_registration_plan"]
+        expected = {"old": "old", "serial_temperature": "temperature", "serial_new": "new"}
+        self.assertEqual(
+            plan(registry, "entry", known, current, groups, {"absent"}, profile, object()),
+            (expected, {"serial_collision"}),
+        )
+        self.assertEqual(
+            plan(registry, "entry", known, current, groups, {"absent"}, profile, object(),
+                 registered={"serial_temperature": "temperature"}),
+            ({"old": "old", "serial_new": "new"}, {"serial_collision"}),
+        )
+        # Existing aliases/transport registrations retain their native IDs;
+        # a deleted or historical-only field never creates a replacement.
+        uids["serial_command"] = "sensor.legacy"
+        uids["alias"] = "sensor.legacy"
+        planned, _ = plan(registry, "entry", known, current, groups, {"absent"}, profile, object())
+        self.assertNotIn("serial_temperature", planned)
+        self.assertEqual(planned["alias"], "alias")
+        self.assertEqual(planned["serial_command"], "command")
+
     def test_registry_reset_preserves_references_and_requires_exact_review(self):
         from hashlib import sha256
         import json
@@ -1188,7 +1244,21 @@ class TelemetryContinuityTests(unittest.TestCase):
             apply(registry, plan, "entry", plan["review"])
         registry.async_remove.assert_not_called()
         command.name = None
-        result = apply(registry, plan, "entry", plan["review"])
+        # References can change after the preview. Unknown is not unused.
+        for observed in (None, ["automation.new_consumer"]):
+            with self.assertRaises(ValueError):
+                apply(
+                    registry, plan, "entry", plan["review"],
+                    references=lambda eid: observed if eid == command.entity_id else [],
+                )
+        registry.async_remove.assert_not_called()
+        unknown = namespace["registry_reset_plan"](
+            rows, "entry", current, profile, controller, groups,
+            lambda eid: None if eid == command.entity_id else references(eid),
+        )
+        self.assertNotIn(command.entity_id, {item["entity_id"] for item in unknown["remove"]})
+        self.assertIn(command.entity_id, {item["entity_id"] for item in unknown["protected"]})
+        result = apply(registry, plan, "entry", plan["review"], references=references)
         self.assertEqual(
             set(result["removed"]),
             {command.entity_id, alias.entity_id, freed.entity_id},
