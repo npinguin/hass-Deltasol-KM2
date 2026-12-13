@@ -13000,6 +13000,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     async def inventory(*_, baseline=baseline, **kwargs):
                         self.assertTrue(kwargs["scope"].rotate_inventory)
                         self.assertTrue(kwargs["admission"]())
+                        self.assertTrue(kwargs["admission"](wait=29))
                         # A released P3 grant consumed the remaining time.
                         # No additional grant may enter on the stale plan.
                         baseline.operational_deadline.return_value = 0
@@ -13513,9 +13514,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         owner.runtime.capture_task = Mock()
                         owner.runtime.capture_task.done.return_value = False
                     owner._commissioning = phase == "timed_active"
-                    # The simulated P1 read renews the cohort before P3.
-                    # Expiry during optional work has its own scenarios.
-                    snapshot.operational_deadline = Mock(return_value=30)
+                    # Commissioning must yield when the early P1 deadline
+                    # is reached. The subsequent optional grant sees the
+                    # simulated renewed cohort's full observation interval.
+                    snapshot.operational_deadline = Mock(
+                        side_effect=lambda *_, **kw: 0 if "lead" in kw else 30
+                    )
                     health.return_value = {"consecutive_transport_failures": 0}
                     # A necessary due read must survive the optional reservation.
                     snapshot.due_scope.return_value = parameters.RefreshScope(
@@ -14444,6 +14448,49 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(lock.locked())
         self.assertEqual(api.parameter_cooldown_remaining.call_count, 3)
 
+    async def test_optional_read_slot_does_not_wait_past_operating_deadline(self):
+        lock = asyncio.Lock()
+        api = SimpleNamespace(parameter_cooldown_remaining=Mock(return_value=10))
+        remaining = 5
+
+        def admit(delay):
+            self.assertTrue(lock.locked())
+            return delay < remaining
+
+        with patch.object(parameters.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+            async with parameters.parameter_read_slot(
+                lock, api, 5, admission=admit
+            ) as admitted:
+                self.assertFalse(admitted)
+            sleep.assert_not_awaited()
+
+        # A legal wait can become obsolete while a foreground owner uses
+        # the bus. Recheck at the next boundary instead of taking the grant.
+        api.parameter_cooldown_remaining.side_effect = (3, 0)
+        remaining = 5
+
+        async def elapse(delay):
+            nonlocal remaining
+            self.assertFalse(lock.locked())
+            self.assertEqual(delay, 3)
+            remaining = 0
+
+        with patch.object(parameters.asyncio, "sleep", side_effect=elapse):
+            async with parameters.parameter_read_slot(
+                lock, api, 5, admission=admit
+            ) as admitted:
+                self.assertFalse(admitted)
+
+        remaining = 5
+        api.parameter_cooldown_remaining.side_effect = None
+        api.parameter_cooldown_remaining.return_value = 0
+        async with parameters.parameter_read_slot(
+            lock, api, 5, admission=admit
+        ) as admitted:
+            self.assertTrue(admitted)
+            self.assertTrue(lock.locked())
+        self.assertFalse(lock.locked())
+
     async def test_optional_read_slot_can_stop_without_consuming_grant(self):
         lock = asyncio.Lock()
         wakeup = asyncio.Event()
@@ -14875,7 +14922,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             scope=parameters.RefreshScope(routine=True),
             progress=progress,
             grant_metrics=metrics,
-            admission=lambda: allowed,
+            admission=lambda *, wait: allowed,
         )
         self.assertIs(result, snapshot)
         self.assertEqual(order, ["first"])

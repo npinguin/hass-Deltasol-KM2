@@ -524,22 +524,28 @@ class Catalog:
                 )
         return result
 
-    def applicable_function_references(self, slot, kind):
-        """Exclude only references belonging exclusively to other native types."""
-        fields = self.function_reference_fields.get(slot, {})
+    def other_function_menus(self, slot, kind):
+        """Exact menus exclusively belonging to other known native types."""
         selector = self.function_selectors.get(slot)
         if selector is None or kind is None:
-            return fields
+            return set()
         options = set(ordinal_options(selector[2]).values()) - {"Frei"}
         if kind not in options:
-            return fields
-        other_menus = {
+            return set()
+        return {
             slot
             if option == "Wmz"
             and "WmzX_Type" in selector[2].metadata.get("type_chain", ())
             else f"{slot}_{option}"
             for option in options - {kind}
         }
+
+    def applicable_function_references(self, slot, kind):
+        """Exclude only references belonging exclusively to other native types."""
+        fields = self.function_reference_fields.get(slot, {})
+        other_menus = self.other_function_menus(slot, kind)
+        if not other_menus:
+            return fields
         result = {}
         for name, row in fields.items():
             menus = row[1].metadata.get("menu_refs", ())

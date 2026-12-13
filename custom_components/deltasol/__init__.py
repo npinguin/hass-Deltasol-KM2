@@ -5352,7 +5352,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
         try:
 
-            def inventory_admission(health=None):
+            def inventory_admission(health=None, *, wait=0):
                 nonlocal optional_preempted
                 if health is None:
                     health = self.api.parameter_transport_health() or {}
@@ -5367,14 +5367,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # P2 or a previous P3 grant is running. Use the same
                     # actual observation deadline as the coordinator, not
                     # discovery completion or a second scheduling clock.
-                    # At this boundary an in-flight grant has already been
-                    # released; never interrupt it or bypass transport pacing.
+                    # Also decline a slot whose required transport wait
+                    # consumes the remaining time. Do not park P1 behind a
+                    # P3 coroutine waiting for a grant it cannot then use.
+                    # Never interrupt a held grant or bypass pacing.
                     allowed = (
                         self.data.operational_deadline(
                             datetime.now(UTC),
                             self._operational_refresh_interval(),
                         )
-                        > 0
+                        > wait
                     )
                 if not allowed:
                     optional_preempted = True

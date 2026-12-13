@@ -6276,8 +6276,9 @@ async def parameter_read_slot(
     probe_gap=None,
     budgeted=False,
     defer_budget=False,
+    admission=None,
 ):
-    """Wait for normal traffic outside the owner; allow capture to stop."""
+    """Wait outside the owner; recheck optional work before waiting or entry."""
     while True:
         if wakeup is not None and wakeup.is_set():
             yield False
@@ -6305,6 +6306,9 @@ async def parameter_read_slot(
                     yield False
                     return
                 delay = max(delay, budget_delay)
+            if admission is not None and not admission(delay):
+                yield False
+                return
             if delay <= 0:
                 yield True
                 return
@@ -6345,6 +6349,11 @@ async def refresh_relay_modes(
             spacing = gap or 0
             return gap
 
+        def check_admission(wait):
+            if guard is not None:
+                guard()
+            return admission(wait=wait)
+
         attempts = 1 if initial or interrupt_on_failure else RELAY_READ_ATTEMPTS
         for attempt in range(attempts):
             try:
@@ -6354,13 +6363,12 @@ async def refresh_relay_modes(
                     current_gap if callable(background_gap) else background_gap,
                     budgeted=background_gap is not None,
                     defer_budget=bool(scope and scope.routine and progress),
+                    admission=check_admission if admission is not None else None,
                 ) as admitted:
                     if not admitted:
                         raise ReadDeferred
-                    if guard is not None:
+                    if guard is not None and admission is None:
                         guard()
-                    if admission is not None and not admission():
-                        raise ReadDeferred
                     if not telemetry.last_update_success:
                         raise VBusTransientError(
                             "Controller telemetry is unavailable", "telemetry"

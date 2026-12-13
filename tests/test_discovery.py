@@ -5753,6 +5753,7 @@ class DiscoveryTests(unittest.TestCase):
             if definition is not None and definition.index == index:
                 record(name, path)
 
+        record_exact("Schema", profile.schema_index, "native_layout_verification")
         for name, index in parameters.selector_layout(profile, bound, parsed):
             record_exact(name, index, "structural_identity")
         for flags in profile.module_registry.values():
@@ -5818,6 +5819,7 @@ class DiscoveryTests(unittest.TestCase):
             )
 
         unresolved_variants = set()
+        other_menu_variants = set()
         for root, ordinal, kind in sorted(roots, key=str):
             candidates = dict(parsed.function_preference_candidates(root, kind))
             candidates.update(
@@ -5841,8 +5843,19 @@ class DiscoveryTests(unittest.TestCase):
                 if conditions is not None:
                     record(name, "function_read_predicate")
                 elif not paths[name] & {"structural_identity"}:
-                    unresolved_variants.add((root, ordinal, name))
+                    # Selection contracts intentionally list the full native
+                    # mask pool before the selected type predicate is applied.
+                    # Only exact vendor menu evidence can exclude a variant;
+                    # common, unknown or mixed menus remain unresolved.
+                    menus = read_fields[name].metadata.get("menu_refs", ())
+                    other_menus = parsed.other_function_menus(root, kind)
+                    variant = (root, ordinal, name)
+                    if menus and all(ref.get("menu") in other_menus for ref in menus):
+                        other_menu_variants.add(variant)
+                    else:
+                        unresolved_variants.add(variant)
 
+        self.assertFalse(unresolved_variants & other_menu_variants)
         # Native identities, typed settings and read predicates are evidence
         # of an implemented owner, not a proof of every vendor-computed mask.
         # Preserve unresolved rows explicitly even when a write binding exists.
@@ -5865,6 +5878,10 @@ class DiscoveryTests(unittest.TestCase):
         print(
             "Variants without independent read predicate:",
             sorted(unresolved_variants, key=str),
+        )
+        print(
+            "Variants excluded by exact other-type menus:",
+            sorted(other_menu_variants, key=str),
         )
 
         # All newly reviewed Solar suppression fields must be covered by the
