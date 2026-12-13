@@ -875,6 +875,38 @@ def bx_plus_input_registry(catalog):
             add(
                 native, slot, physical, base + offset, suffix, "volatile", kind, options
             )
+    # These three native slots have stored configuration, but no proven
+    # BX Plus terminal mapping. Read their exact registry evidence without
+    # creating a physical port, admitting fallback or guessing an enum.
+    for number, base in ((17, 737), (18, 743)):
+        native = f"SensorGrundfosAnalog_Regler_S{number}"
+        slot = f"controller/S{number}"
+        for suffix, offset in (
+            ("Type", 0),
+            ("VolumenstromMinimum", 2),
+            ("VolumenstromMaximum", 3),
+            ("DruckMaximum", 4),
+        ):
+            add(
+                native,
+                slot,
+                None,
+                base + offset,
+                suffix,
+                "preferences",
+                f"SensorGrundfosAnalog_Vt{{0}}_{suffix}",
+                {},
+            )
+    add(
+        "SensorFlowrotor_Regler_S21",
+        "controller/S21",
+        None,
+        759,
+        "Type",
+        "preferences",
+        "SensorFlowrotor_Vt{0}_Type",
+        {},
+    )
     for number, base in ((19, 748), (20, 753)):
         native = f"SensorGrundfosDigital_Regler_S{number}"
         slot = f"controller/S{number}"

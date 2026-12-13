@@ -5490,7 +5490,7 @@ class DiscoveryTests(unittest.TestCase):
             {name: index for name, index in inputs.items() if name in switch_words},
             switch_words,
         )
-        self.assertEqual(len(inputs.keys() - switch_words.keys()), 134)
+        self.assertEqual(len(inputs.keys() - switch_words.keys()), 143)
         self.assertEqual(len(outputs), 49)
         self.assertEqual(len(expected), len(inputs) + len(outputs))
         observed = set()
@@ -5899,7 +5899,7 @@ class DiscoveryTests(unittest.TestCase):
             "No reviewed read owner, families:",
             sorted(
                 Counter(
-                    re.sub(r"(?<=\\D)\\d+", "X", name) for name in read_missing
+                    re.sub(r"(?<=\D)\d+", "X", name) for name in read_missing
                 ).items()
             ),
         )
@@ -6002,7 +6002,7 @@ class DiscoveryTests(unittest.TestCase):
         switch_words = self.exact_switch_words(parsed)
         self.assertEqual({name: inputs[name][1] for name in switch_words}, switch_words)
         self.assertTrue(all(inputs[name][4] is not None for name in switch_words))
-        self.assertEqual(len(inputs.keys() - switch_words.keys()), 279)
+        self.assertEqual(len(inputs.keys() - switch_words.keys()), 288)
         self.assertEqual(len({row[0] for row in inputs.values()}), 66)
         self.assertEqual(
             sum(
@@ -6010,8 +6010,33 @@ class DiscoveryTests(unittest.TestCase):
                 for name, row in inputs.items()
                 if name not in switch_words
             ),
-            134,
+            143,
         )
+        for name, index in (
+            ("SensorGrundfosAnalog_Regler_S17_Type", 737),
+            ("SensorGrundfosAnalog_Regler_S17_VolumenstromMinimum", 739),
+            ("SensorGrundfosAnalog_Regler_S17_VolumenstromMaximum", 740),
+            ("SensorGrundfosAnalog_Regler_S17_DruckMaximum", 741),
+            ("SensorGrundfosAnalog_Regler_S18_Type", 743),
+            ("SensorGrundfosAnalog_Regler_S18_VolumenstromMinimum", 745),
+            ("SensorGrundfosAnalog_Regler_S18_VolumenstromMaximum", 746),
+            ("SensorGrundfosAnalog_Regler_S18_DruckMaximum", 747),
+            ("SensorFlowrotor_Regler_S21_Type", 759),
+        ):
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(row.metadata["rpt_storage"], "preferences")
+            number = row.metadata["struct_ref"].rsplit("_", 1)[-1]
+            self.assertEqual(
+                inputs[name][:3], (f"controller/{number}", index, None)
+            )
+            self.assertIsNotNone(inputs[name][4])
+            self.assertTrue(
+                any(
+                    ref["menu"] == f"EingaengeAusgaenge_Eingaenge_Regler_{number}"
+                    for ref in row.metadata["menu_refs"]
+                )
+            )
         screed = parsed.by_name["Heizung_Estrichtrocknung_HeizkreisMaske"]
         self.assertEqual(screed.index, 17216)
         self.assertIn("HeizkreisEstrichtrocknungMaske", screed.metadata["type_chain"])

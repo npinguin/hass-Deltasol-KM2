@@ -8252,11 +8252,13 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert discovery, "Missing native hardware discovery entity"
             hardware = hass.states.get(discovery).attributes["hardware_discovery"]
             coverage = hardware["hardware_coverage"]
-            assert coverage["inputs"]["definitions_verified"] == 279, coverage
-            assert coverage["inputs"]["read_candidates_verified"] == 134, coverage
+            # Exact archive: 288 registry descriptors plus 45 switch states.
+            # The latter are now real native reads, not declaration-only.
+            assert coverage["inputs"]["definitions_verified"] == 333, coverage
+            assert coverage["inputs"]["read_candidates_verified"] == 188, coverage
             assert coverage["outputs"]["expected"] == 49, coverage
             assert coverage["modules"]["expected"] == 10, coverage
-            assert coverage["inputs"]["attempted"] == 134, coverage
+            assert coverage["inputs"]["attempted"] == 188, coverage
             assert coverage["outputs"]["attempted"] == 49, coverage
             assert coverage["modules"]["attempted"] == 10, coverage
             assert coverage["status"] in ("observed", "unresolved"), coverage
@@ -8264,6 +8266,16 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert analog["status"] == "read" and analog["raw_role"] == 7, analog
             assert analog["physical_port"] == "output/A", analog
             assert analog["observed_at"], analog
+            for slot, name, index in (
+                ("S17", "SensorGrundfosAnalog_Regler_S17_Type", 737),
+                ("S18", "SensorGrundfosAnalog_Regler_S18_Type", 743),
+                ("S21", "SensorFlowrotor_Regler_S21_Type", 759),
+            ):
+                candidate = hardware["input_registry"][f"controller/{slot}"]
+                assert candidate["physical_port"] is None, candidate
+                definition = candidate["definitions"][name]
+                assert definition["index"] == index, definition
+                assert definition["observed_at"], definition
             virtual_input = hardware["input_registry"]["virtual/Hk1"]
             virtual_output = hardware["output_registry"]["virtual/R1"]
             assert virtual_input["physical_port"] is None, virtual_input
