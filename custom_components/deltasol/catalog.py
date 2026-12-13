@@ -841,17 +841,26 @@ class Catalog:
         if kind not in options:
             return {}
         other = {f"{slot}_{option}" for option in options - {kind}}
+        is_meter = "WmzX_Type" in selector[2].metadata.get("type_chain", ())
         other_menus = {
-            slot if option == "Wmz" and "WmzX_Type" in selector[2].metadata.get("type_chain", ())
-            else f"{slot}_{option}"
+            slot if option == "Wmz" and is_meter else f"{slot}_{option}"
             for option in options - {kind}
         }
+        # The exact CSV menus also carry heat-meter-only historical fields.
+        # Their Wmz_Vorhanden mask selects the heat meter, not a pulse counter.
+        # They do not appear in the ordinary Wmz settings menu.
+        other_meter_history = is_meter and kind == "Impulszaehler"
         return {
             name: definition
             for name, definition in fields.items()
             if not any(name.startswith(prefix + "_") for prefix in other)
             and not all(
                 ref.get("menu") in other_menus
+                or (
+                    other_meter_history
+                    and ref.get("menu") in ("Datenlogger_CSV_MX", "Datenlogger_CSV_BX_Plus")
+                    and ref.get("mask") == f"{slot}_Wmz_Vorhanden"
+                )
                 for ref in definition.metadata["menu_refs"]
             )
         }
