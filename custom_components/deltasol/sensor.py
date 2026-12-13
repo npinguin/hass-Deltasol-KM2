@@ -40,6 +40,7 @@ from . import (
 )
 from .configuration_entity import (
     exclusive_entry_devices,
+    native_function_device_plan,
     native_function_devices,
     native_read_only_owner,
     obsolete_native_registrations,
@@ -224,8 +225,7 @@ def registry_reset_metadata(row):
     user_options = dict(row.options)
     native_options = dict(user_options.pop(DOMAIN, {}))
     for name in (
-        "canonical_alias_of", "canonical_alias_hidden",
-        "command_cleanup_hidden", "command_cleanup_disabled",
+        "canonical_alias_of", "command_cleanup_hidden", "command_cleanup_disabled",
     ):
         native_options.pop(name, None)
     if native_options:
@@ -255,7 +255,7 @@ def registry_reset_metadata(row):
 def registry_reset_plan(
     rows, entry_id, current, profile, controller, groups, references, *,
     obsolete=(), devices=(), obsolete_identifiers=(), device_rows=None,
-    device_references=None, child_owners=(),
+    device_references=None, child_owners=(), expected_native=(),
 ):
     """Remove only proven redundant registrations; keep all uncertain identities."""
     rows = tuple(
@@ -364,6 +364,16 @@ def registry_reset_plan(
         "remove_devices": remove_devices,
         "protected_devices": protected_devices,
         "retained_count": len(rows) - len(remove),
+        # Rebuild missing current native configuration identities through the
+        # normal platform lifecycle. Never turn a historical hint into a target.
+        "expected_native": [
+            {"kind": kind, "unique_id": uid}
+            for kind, uid in sorted(set(expected_native))
+            if not any(
+                row.entity_id.partition(".")[0] == kind and row.unique_id == uid
+                for row in rows
+            )
+        ],
         # Include the exact retained identities in the reviewed plan. Native
         # owner reconciliation may move entities, but must not replace IDs.
         "retained_entities": [
@@ -435,6 +445,62 @@ def source_only_device(device, inventory, owners):
     )
 
 
+def expected_native_registrations(hass, entry, profile, controller, inventory):
+    """Current native configuration cohort; no new read or registration owner."""
+    relay = entry.runtime_data.vbus_coordinator
+    snapshot = relay.data if relay else None
+    if (
+        snapshot is None
+        or not relay.last_update_success
+        or not relay.telemetry.last_update_success
+        or snapshot.controller != controller
+        or snapshot.profile != profile
+    ):
+        return set()
+    catalog = relay._configuration_catalog()
+    expected = {
+        (cap.setting.kind, uid)
+        for uid, cap in snapshot.configuration.items()
+        if uid not in snapshot.unverified_bindings
+        and snapshot.command_binding(uid) == cap
+    } | {
+        ("select", uid)
+        for uid, cap in snapshot.capabilities.items()
+        if uid not in snapshot.unverified_bindings
+        and snapshot.command_binding(uid) == cap
+    }
+    # The existing native planner owns admission, even for an as-yet
+    # unregistered function device. Do not infer identity from the menu.
+    registry = dr.async_get(hass)
+    local = {
+        device.id for device in exclusive_entry_devices(registry, entry.entry_id)
+    }
+    functions = snapshot.native_functions(catalog)
+    plan = native_function_device_plan(
+        registry, local, controller, profile, inventory, functions
+    )
+    prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+    expected.update(
+        ("sensor", f"{prefix}_function_{slot}_inventory") for slot in plan
+    )
+    readable = snapshot.native_readable_hardware_settings(catalog, inventory)
+    for group in profile.groups:
+        if not readable.get(group.key):
+            continue
+        physical = find_device(inventory, group.address)
+        if (
+            physical is not None
+            and physical.serial == controller.serial
+            and physical.channel == controller.channel
+            and native_read_only_owner(registry, local, physical) is not None
+        ):
+            expected.add((
+                "sensor",
+                f"{physical.serial}_{physical.channel:02X}_{physical.address:04X}_rpt_settings",
+            ))
+    return expected
+
+
 def native_registry_reset_plan(hass, entry, current, profile, controller, references, device_references):
     """Use one current native inventory for registry cleanup and rebuild."""
     registry = er.async_get(hass)
@@ -470,6 +536,9 @@ def native_registry_reset_plan(hass, entry, current, profile, controller, refere
             registry, device_id, include_disabled_entities=True
         ),
         device_references=device_references,
+        expected_native=expected_native_registrations(
+            hass, entry, profile, controller, inventory
+        ),
         child_owners={
             device.via_device_id for device in devices.devices.values()
             if device.via_device_id
@@ -587,6 +656,21 @@ def registry_reset_readback(
         ):
             missing_entities.append(item["entity_id"])
         check_references(item["entity_id"], item["references"], references)
+    rebuilt = []
+    pending_rebuild = []
+    for item in plan.get("expected_native", ()):
+        uid = item["unique_id"]
+        entity_id = registry.async_get_entity_id(item["kind"], DOMAIN, uid)
+        row = registry.async_get(entity_id) if entity_id else None
+        if (
+            row is None
+            or row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or row.unique_id != uid
+        ):
+            pending_rebuild.append(item)
+        else:
+            rebuilt.append({**item, "entity_id": entity_id})
     removed = set(result["removed"])
     for item in plan["remove"]:
         if item["entity_id"] not in removed:
@@ -645,6 +729,7 @@ def registry_reset_readback(
                 or reappeared_devices
                 or changed_references
                 or unverified_references
+                or pending_rebuild
             )
             else "observed"
         ),
@@ -654,6 +739,8 @@ def registry_reset_readback(
         "removed_devices_reappeared": reappeared_devices,
         "retained_references_changed": changed_references,
         "retained_references_unverified": unverified_references,
+        "rebuilt_native": rebuilt,
+        "pending_native_rebuild": pending_rebuild,
     }
 
 

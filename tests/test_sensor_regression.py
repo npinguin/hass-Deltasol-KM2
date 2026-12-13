@@ -1156,6 +1156,17 @@ class TelemetryContinuityTests(unittest.TestCase):
         plan = namespace["registry_reset_plan"](
             rows, "entry", current, profile, controller, groups, references,
             obsolete={("sensor", freed.unique_id), ("sensor", customized.unique_id)},
+            expected_native={
+                ("sensor", "direct"), ("sensor", "missing_function"),
+                ("select", "missing_relay"),
+            },
+        )
+        self.assertEqual(
+            plan["expected_native"],
+            [
+                {"kind": "select", "unique_id": "missing_relay"},
+                {"kind": "sensor", "unique_id": "missing_function"},
+            ],
         )
         self.assertEqual(
             {item["entity_id"] for item in plan["remove"]},
@@ -1204,7 +1215,25 @@ class TelemetryContinuityTests(unittest.TestCase):
                 registry, device_registry, plan, result, references=references
             )
 
-        self.assertEqual(readback(registry, device_registry, plan, result)["status"], "observed")
+        pending = readback(registry, device_registry, plan, result)
+        self.assertEqual(pending["status"], "incomplete")
+        self.assertEqual(pending["pending_native_rebuild"], plan["expected_native"])
+        retained.extend((
+            row("missing_relay", entity_id="select.missing_relay"),
+            row("missing_function"),
+        ))
+        rebuilt = readback(registry, device_registry, plan, result)
+        self.assertEqual(rebuilt["status"], "observed")
+        self.assertEqual(
+            {item["entity_id"] for item in rebuilt["rebuilt_native"]},
+            {"select.missing_relay", "sensor.missing_function"},
+        )
+        retained[-1].config_entry_id = "foreign"
+        self.assertEqual(
+            readback(registry, device_registry, plan, result)["pending_native_rebuild"],
+            [{"kind": "sensor", "unique_id": "missing_function"}],
+        )
+        retained[-1].config_entry_id = "entry"
         consumers[protected.entity_id] = []
         customized.options["deltasol"]["user_option"] = "changed"
         evidence = readback(registry, device_registry, plan, result)
