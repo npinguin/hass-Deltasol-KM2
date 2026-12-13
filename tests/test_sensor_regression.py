@@ -2528,6 +2528,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 "native_function_device_plan",
                 "current_logical_device_info",
                 "native_function_devices",
+                "configuration_device_info",
             )
         ]
         controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
@@ -2569,6 +2570,11 @@ class ConfigurationPresentationTests(unittest.TestCase):
 
         registry = SimpleNamespace(
             async_get_device=Mock(side_effect=lookup),
+            async_get=Mock(
+                side_effect=lambda device_id: next(
+                    (device for device in devices if device.id == device_id), None
+                )
+            ),
             async_get_or_create=Mock(side_effect=create),
             async_update_device=Mock(),
         )
@@ -2593,6 +2599,9 @@ class ConfigurationPresentationTests(unittest.TestCase):
             "DOMAIN": "deltasol",
             "DeviceInfo": dict,
             "find_profile": lambda inventory: (parameters.PROFILES[0], controller),
+            "physical_identifier": lambda hass, device, *_: (
+                "deltasol", f"vbus:{device.native_key}"
+            ),
             "dr": SimpleNamespace(
                 async_get=lambda hass: registry,
                 async_entries_for_config_entry=lambda registry, entry_id: list(devices),
@@ -2676,6 +2685,40 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertIsNone(
             namespace["current_logical_device_info"](collision_coordinator, cap)
         )
+        fallback = namespace["configuration_device_info"]
+        self.assertEqual(
+            fallback(collision_coordinator, cap),
+            {"identifiers": parent.identifiers},
+        )
+        entry.device_id = collision.id
+        self.assertEqual(
+            fallback(collision_coordinator, cap),
+            {"identifiers": {min(collision.identifiers)}},
+        )
+        entry.device_id = parent.id
+        entities.async_get.return_value = None
+        self.assertEqual(
+            fallback(collision_coordinator, cap),
+            {"identifiers": parent.identifiers},
+        )
+        entities.async_get.return_value = entry
+        # A slot with two conflicting existing aliases must still prevent
+        # a second slot from claiming either of those devices.
+        alias = SimpleNamespace(
+            id="alias",
+            identifiers={("deltasol", "gateway_00_7112_function_Dedicated")},
+            via_device_id=parent.id,
+            config_entry_id="entry",
+        )
+        devices.append(alias)
+        competing["Anlage_Wf1"] = {
+            **competing["Anlage_Wf1"], "native_alias": "Dedicated"
+        }
+        self.assertEqual(
+            mapper(None, "entry", controller, profile, (controller,), competing, config),
+            {},
+        )
+        devices.remove(alias)
         devices.remove(collision)
         result = mapper(
             None, "entry", controller, profile, (controller,), functions, config

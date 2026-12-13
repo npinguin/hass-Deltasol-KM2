@@ -271,12 +271,15 @@ def logical_function_device_info(registry, local, controller, slot, function):
         for identifier in identifiers
         if (device := registry.async_get_device(identifiers={identifier}))
     }
+    claims = {
+        ("identifier", identifier) for identifier in identifiers
+    } | {("device", key) for key in matches}
     if len(matches) > 1 or any(key not in local for key in matches):
-        return None, None
+        return None, None, claims
     target = next(iter(matches.values()), None)
     if target is not None:
         identifier = next(item for item in identifiers if item in target.identifiers)
-        return DeviceInfo(identifiers={identifier}), target
+        return DeviceInfo(identifiers={identifier}), target, claims
     return (
         DeviceInfo(
             identifiers={identifiers[0]},
@@ -285,6 +288,7 @@ def logical_function_device_info(registry, local, controller, slot, function):
             model="Native controller function",
         ),
         None,
+        claims,
     )
 
 
@@ -298,18 +302,15 @@ def native_function_device_plan(registry, local, controller, profile, functions)
             or not native_function_publishable(profile, function)
         ):
             continue
-        info, target = logical_function_device_info(
+        info, target, identities = logical_function_device_info(
             registry, local, controller, slot, function
         )
-        if info is None:
-            continue
-        candidates[slot] = (info, target)
-        key = (
-            ("device", target.id)
-            if target is not None
-            else ("identifiers", frozenset(info["identifiers"]))
-        )
-        claims.setdefault(key, set()).add(slot)
+        # Even an internally ambiguous or foreign slot claim may compete
+        # with another slot. Do not lose that evidence by discarding it early.
+        for identity in identities:
+            claims.setdefault(identity, set()).add(slot)
+        if info is not None:
+            candidates[slot] = (info, target)
     # A legacy registry device may carry identifiers for two otherwise
     # distinct current native functions. Neither may claim it until that
     # ambiguity is resolved. Preserve the device and its existing entities.
@@ -492,53 +493,47 @@ def native_function_devices(
     return result
 
 
-def configuration_device_info(hass, capability):
-    """Preserve existing hardware identities; group new native function controls.
+def configuration_device_info(coordinator, capability):
+    """Retain a registered control or its physical owner until topology is proven.
 
-    HQM uses the verified, observed vendor telemetry device, not a synthetic
-    meter. Configuration transactions still target its owning controller.
+    The native function and HQM mappers are the only paths that may select
+    a new logical device. A valid command binding does not establish a
+    unique current logical registry owner.
     """
+    hass = coordinator.hass
     setting = capability.setting
-    physical = physical_identifier(
-        hass, capability.device, setting.kind, capability.unique_id
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id(
+        setting.kind, DOMAIN, capability.unique_id
     )
+    row = registry.async_get(entity_id) if entity_id else None
+    if (
+        row is not None
+        and row.config_entry_id == coordinator.telemetry.entry_id
+        and row.platform == DOMAIN
+        and row.unique_id == capability.unique_id
+        and row.device_id is not None
+    ):
+        device = dr.async_get(hass).async_get(row.device_id)
+        if device is not None:
+            identifiers = {
+                item for item in device.identifiers if item[0] == DOMAIN
+            }
+            if identifiers:
+                # The existing entity owns this historical association.
+                # Preserve it even if current logical ownership is ambiguous.
+                return DeviceInfo(identifiers={min(identifiers)})
     controller = capability.controller
-    kind, native_id = setting.object_key(controller.address)
-    if kind == "device":
-        return DeviceInfo(identifiers={physical})
-    prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
-    if kind == "weekly":
-        return DeviceInfo(
-            identifiers={(DOMAIN, f"{prefix}_weekly_{native_id}")},
-            name=f"RESOL Weekly program {native_id}",
-            translation_key="weekly_program",
-            translation_placeholders={"number": str(native_id)},
-            manufacturer="RESOL",
-            model="Native weekly program",
-        )
-    slot_id, family, number = setting.native_slot
-    label = {
-        "Anlage_Wf": "Arrangement function",
-        "Solar_Wf": "Solar optional function",
-        "Solar_Sp": "Solar store",
-        "Solar_Kol": "Solar collector",
-        "Solar_Bypass": "Solar bypass",
-        "Solar_CsBypass": "Solar CS bypass",
-        "Solar_Zieltemperatur": "Solar target temperature",
-        "Solar_Roehrenkollektor": "Solar tube collector",
-        "Solar_ExtWT": "Solar external heat exchanger",
-        "Heizung_Wf": "Heating optional function",
-        "Heizung_Heizkreis": "Heating circuit",
-    }[family]
-    return DeviceInfo(
-        identifiers={(DOMAIN, f"{prefix}_function_{slot_id}")},
-        name=f"RESOL {label} {number}",
-        translation_key=f"function_{family.lower()}",
-        translation_placeholders={"number": str(number)},
-        manufacturer="RESOL",
-        model="Native controller function",
+    physical = (
+        controller
+        if native_setting_root(setting) is not None
+        else capability.device
     )
-
+    return DeviceInfo(
+        identifiers={
+            physical_identifier(hass, physical, setting.kind, capability.unique_id)
+        }
+    )
 
 class ConfigurationEntity(CoordinatorEntity):
     """One native configuration projection of a positively discovered setting."""
@@ -578,13 +573,12 @@ class ConfigurationEntity(CoordinatorEntity):
         self._attr_device_info = (
             DeviceInfo(identifiers=meter.identifiers)
             if meter is not None
-            else logical or configuration_device_info(coordinator.hass, capability)
+            else logical or configuration_device_info(coordinator, capability)
         )
         controller = capability.controller
         self._parent_identifier = (
             physical_identifier(coordinator.hass, controller)
             if logical is not None
-            or self.setting.object_key(controller.address)[0] != "device"
             else None
         )
 
