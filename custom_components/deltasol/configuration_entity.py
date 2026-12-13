@@ -260,8 +260,7 @@ def current_logical_device_info(coordinator, capability):
     slot, function = matches[0]
     registry = dr.async_get(coordinator.hass)
     local = {
-        device.id
-        for device in exclusive_function_devices(registry, telemetry.entry_id)
+        device.id for device in exclusive_function_devices(registry, telemetry.entry_id)
     }
     info, _ = logical_function_device_info(registry, local, controller, slot, function)
     return info

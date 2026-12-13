@@ -2299,7 +2299,8 @@ class ConfigurationPresentationTests(unittest.TestCase):
             node
             for node in tree.body
             if isinstance(node, ast.FunctionDef)
-            and node.name in (
+            and node.name
+            in (
                 "exclusive_function_devices",
                 "native_setting_root",
                 "native_function_publishable",
@@ -2482,9 +2483,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         entity.bases = []
         entity.body = [
-            node
-            for node in entity.body
-            if not isinstance(node, ast.AsyncFunctionDef)
+            node for node in entity.body if not isinstance(node, ast.AsyncFunctionDef)
         ]
         namespace = {"callback": lambda fn: fn, "DeviceInfo": dict}
         exec(  # noqa: S102
