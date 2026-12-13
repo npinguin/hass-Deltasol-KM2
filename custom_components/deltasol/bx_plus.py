@@ -2514,9 +2514,8 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
             return ()
         if suffix == "Aktiviert_SensorSchalter_Nr":
             return (Dependency(slot + "_Aktiviert_Modus", activity, (2,)),)
-    if slot == "Solar_Wf1_DrainBack":
-        if suffix == "Aktiviert_SensorSchalter_Nr":
-            return (Dependency(slot + "_Aktiviert_Modus", 4384, (2,)),)
+    if slot == "Solar_Wf1_DrainBack" and suffix == "Aktiviert_SensorSchalter_Nr":
+        return (Dependency(slot + "_Aktiviert_Modus", 4384, (2,)),)
     tube = re.fullmatch(r"Solar_Wf([1-3])_Roehrenkollektor", slot)
     if tube and suffix == "Aktiviert_SensorSchalter_Nr":
         return (

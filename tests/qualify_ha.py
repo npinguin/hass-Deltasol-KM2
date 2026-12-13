@@ -9261,7 +9261,8 @@ async def native_registry_cleanup_prepare(hass, entry, registry, controller_devi
     """Exercise exact command defaults and real admin review before native reload."""
     from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 
-    from custom_components.deltasol import dashboard, sensor as sensor_platform
+    from custom_components.deltasol import dashboard
+    from custom_components.deltasol import sensor as sensor_platform
 
     if not hasattr(dashboard, "ws_registry_cleanup"):
         return None

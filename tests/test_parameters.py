@@ -1932,7 +1932,7 @@ class ParameterTests(unittest.TestCase):
                 ) for name, index, kind, storage in fields),
                 source,
             )
-            def snapshot(value):
+            def snapshot(value, root=root, speed=speed):
                 return parameters.RelayDiscovery(
                     profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
                     selector_hints={} if value is None else {
@@ -16048,7 +16048,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 selector_hints=hints,
             )
 
-            def row(state):
+            def row(state, vendor=vendor, root=root, function=function, name=name):
                 return state.native_readable_function_settings(
                     vendor, {root: function}
                 )[root][name]
@@ -18252,7 +18252,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 if kind == 1:
                     current.update({system: 2, heating: 1})
 
-                def status(name, raw):
+                def status(name, raw, vendor=vendor, root=root, kind=kind):
                     state = parameters.RelayDiscovery(
                         profile, {}, {}, controller=controller,
                         changeset=profile.configuration_changeset,
@@ -18397,7 +18397,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                                 for name, raw in values.items() if raw is not None
                             },
                         )
-                        def applicable(name):
+                        def applicable(name, snapshot=snapshot, root=root):
                             return snapshot.native_sensor_role_applicability(
                                 vendor, root, {"status": "configured"}, name
                             )

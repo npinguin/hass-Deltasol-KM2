@@ -1125,8 +1125,8 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(planned["serial_command"], "command")
 
     def test_registry_reset_preserves_references_and_requires_exact_review(self):
-        from hashlib import sha256
         import json
+        from hashlib import sha256
 
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         names = {
@@ -1255,7 +1255,9 @@ class TelemetryContinuityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 apply(
                     registry, plan, "entry", plan["review"],
-                    references=lambda eid: observed if eid == command.entity_id else [],
+                    references=lambda eid, observed=observed: (
+                        observed if eid == command.entity_id else []
+                    ),
                 )
         registry.async_remove.assert_not_called()
         unknown = namespace["registry_reset_plan"](

@@ -1653,15 +1653,15 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             and physical is not None
             and physical.id in objects
             and objects[physical.id]["category"] == "physical"
-        ):
-            if controller_reference_owner_readable(
+            and controller_reference_owner_readable(
                 hass, registry, entry.entry_id, controller, physical.id, user
-            ):
-                admitted, stored = snapshot.native_controller_relationships(catalog)
-                if stored:
-                    controller_reference_asset = physical.id
-                    assignments.setdefault(physical.id, set()).update(admitted)
-                    stored_assignments.setdefault(physical.id, set()).update(stored)
+            )
+        ):
+            admitted, stored = snapshot.native_controller_relationships(catalog)
+            if stored:
+                controller_reference_asset = physical.id
+                assignments.setdefault(physical.id, set()).update(admitted)
+                stored_assignments.setdefault(physical.id, set()).update(stored)
         output_sources = (
             relay_output_sources(
                 relays,
@@ -1694,10 +1694,11 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             function = asset.get("native_function")
             presentation = None
             if snapshot is not None and function:
+                slot = asset.get("native_slot")
 
                 def presentation(
                     name,
-                    slot=asset.get("native_slot"),
+                    slot=slot,
                     function=function,
                     catalog=catalog if parameter_current else None,
                     snapshot=snapshot,
@@ -1710,7 +1711,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     row.update(presentation(parameter_names.get(row["entity_id"])))
             if asset["id"] == controller_reference_asset:
 
-                def presentation(name):
+                def presentation(name, snapshot=snapshot, catalog=catalog):
                     return snapshot.native_controller_reference_presentation(catalog, name)
 
             current_assignments = assignments.get(asset["id"], ())

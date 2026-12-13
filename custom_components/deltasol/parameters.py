@@ -56,7 +56,6 @@ from .configuration import (
     DeviceIdentity,
     FunctionSelection,
     PeerComparison,
-    RangeDependency,
     Setting,
     SolarSelection,
     WeeklyOwner,
@@ -1810,9 +1809,10 @@ class RelayDiscovery:
                 definition.name
                 for definition in catalog.function_inventory_fields.get(slot, {}).values()
             }
-            if alias := function.get("native_alias"):
-                if activity := catalog.function_activity_field(alias):
-                    identity.add(activity.name)
+            if (alias := function.get("native_alias")) and (
+                activity := catalog.function_activity_field(alias)
+            ):
+                identity.add(activity.name)
             rows = self.native_readable_preferences(
                 catalog,
                 {
@@ -1937,9 +1937,10 @@ class RelayDiscovery:
                             catalog, name, number
                         )
                     )
-                elif kind == "function_reference":
-                    if self.native_function_targets(catalog, name, number):
-                        admitted.add((kind, name, number))
+                elif kind == "function_reference" and self.native_function_targets(
+                    catalog, name, number
+                ):
+                    admitted.add((kind, name, number))
         return admitted, stored
 
     def native_controller_reference_presentation(self, catalog, name):
