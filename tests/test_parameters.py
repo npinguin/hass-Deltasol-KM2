@@ -15339,6 +15339,42 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             general_snapshot.native_readable_hardware_settings(general_catalog, ()),
             {},
         )
+        controller_rows = general_snapshot.native_readable_controller_settings(
+            general_catalog
+        )
+        expected_hardware = general_snapshot.native_readable_hardware_settings(
+            general_catalog, (controller,)
+        )
+        # Membership must agree with the full native projection without
+        # evaluating values; diagnostic reuse must not mutate the source rows.
+        with patch.object(
+            parameters.RelayDiscovery,
+            "native_readable_preferences",
+            side_effect=AssertionError("registry must not decode preferences"),
+        ):
+            self.assertEqual(
+                general_snapshot.native_readable_hardware_groups(
+                    general_catalog, (controller,)
+                ),
+                set(expected_hardware),
+            )
+            self.assertEqual(
+                general_snapshot.native_readable_hardware_groups(general_catalog, ()),
+                set(),
+            )
+        before = dict(controller_rows)
+        with patch.object(
+            parameters.RelayDiscovery,
+            "native_readable_controller_settings",
+            side_effect=AssertionError("controller rows already projected"),
+        ):
+            self.assertEqual(
+                general_snapshot.native_readable_hardware_settings(
+                    general_catalog, (controller,), controller_settings=controller_rows
+                ),
+                expected_hardware,
+            )
+        self.assertEqual(controller_rows, before)
         input_type = catalog.Definition(
             "Sensor_Modul1_S1_Type",
             41000,
