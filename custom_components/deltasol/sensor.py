@@ -43,6 +43,7 @@ from .configuration_entity import (
     native_function_device_plan,
     native_function_devices,
     native_read_only_owner,
+    native_switch_registration_plan,
     obsolete_native_registrations,
 )
 from .const import DOMAIN
@@ -575,6 +576,12 @@ def expected_native_registrations(
                 "sensor",
                 f"{controller.serial}_{controller.channel:02X}_{group.address:04X}_rpt_settings",
             ))
+    switches, blocked = native_switch_registration_plan(
+        hass, entry.entry_id, controller, inventory, snapshot, catalog
+    )
+    expected.update(("binary_sensor", uid) for uid in switches)
+    if unresolved is not None:
+        unresolved.update(("binary_sensor", uid) for uid in blocked)
     return expected
 
 

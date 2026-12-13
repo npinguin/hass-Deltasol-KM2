@@ -103,6 +103,11 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "native_switch_state": {
+        "name": "Entrée de commutation {port}"
+      }
+    },
     "sensor": {
       "http_communication": {
         "name": "Communication HTTP"

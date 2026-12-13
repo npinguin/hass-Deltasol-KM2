@@ -156,6 +156,7 @@ INVENTORY_REFRESH_INTERVAL = timedelta(seconds=60)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
+    Platform.BINARY_SENSOR,
     Platform.SELECT,
     Platform.BUTTON,
     Platform.NUMBER,

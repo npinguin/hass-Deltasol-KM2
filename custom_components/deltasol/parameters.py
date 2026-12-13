@@ -1627,6 +1627,113 @@ class RelayDiscovery:
             self.native_preference_contracts(catalog),
         )
 
+    def native_switch_observations(self, catalog, inventory):
+        """One current logical switch projection from the existing input owner."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or self.profile is None
+            or not catalog.matches(self.controller.address, self.changeset)
+            or self.input_catalog_status != "catalog_verified"
+            or self.input_catalog_digest != catalog.digest
+        ):
+            return {}
+
+        def read(name, index):
+            row, stamp = self.input_roles.get(name, (None, None))
+            if ("input", name) in self.cached_hardware:
+                return None, "historical", stamp
+            if row is None:
+                return None, "not_confirmed", stamp
+            if row.index is not None and row.index != index:
+                return None, "layout_mismatch", stamp
+            if row.status != "read":
+                return None, row.status, stamp
+            if row.index != index or type(row.value) is not int:
+                return None, "invalid_value", stamp
+            return row.value, "read", stamp
+
+        groups = {group.key: group.address for group in self.profile.groups}
+        result = {}
+        for name, (slot, index, physical, _, options) in self.input_layout.items():
+            if not name.startswith("SensorSchalter_") or not name.endswith("_Wert"):
+                continue
+            definition = catalog.by_name.get(name)
+            if (
+                definition is None
+                or definition.index != index
+                or name not in catalog.exact_index_names
+                or index in catalog.sensitive_indices
+                or definition.metadata.get("rpt_storage") != "volatile"
+                or "State" not in definition.metadata.get("type_chain", ())
+            ):
+                continue
+            enum_verified = (
+                "SensorSchalterWert" in definition.metadata.get("type_chain", ())
+                and options == {0: "Aus", 1: "Ein"}
+                and ordinal_options(definition) == options
+            )
+            selector = (
+                name.replace("SensorSchalter_", "Sensor_", 1).removesuffix("_Wert")
+                + "_Type"
+            )
+            selector_layout = self.input_layout.get(selector)
+            mode = None
+            if (
+                selector_layout is not None
+                and selector_layout[0] == slot
+                and selector_layout[2] == physical
+                and (selector_layout[4] or {}).get(6) == "Schalter"
+                and (mode_definition := catalog.by_name.get(selector)) is not None
+                and mode_definition.index == selector_layout[1]
+                and selector in catalog.exact_index_names
+                and mode_definition.index not in catalog.sensitive_indices
+                and ordinal_options(mode_definition).get(6) == "Schalter"
+            ):
+                mode, _, _ = read(selector, selector_layout[1])
+            configured = mode == 6 if type(mode) is int and 0 <= mode <= 8 else None
+            raw, status, stamp = read(name, index)
+            group, port = physical or (None, None)
+            address = groups.get(group)
+            device = find_device(inventory, address) if address is not None else None
+            observed = bool(
+                device is not None
+                and device.serial == self.controller.serial
+                and device.channel == self.controller.channel
+            )
+            if status != "historical":
+                if configured is None or not observed or not port:
+                    status = "not_confirmed"
+                elif configured is False:
+                    status = "inactive"
+                elif status == "read" and enum_verified and raw not in (0, 1):
+                    status = "invalid_value"
+            result[name] = {
+                "parameter": name,
+                "slot": slot,
+                "group": group,
+                "port": port,
+                "address": address,
+                "configured": configured,
+                "source_observed": observed,
+                "enum_verified": enum_verified,
+                "status": status,
+                "raw": raw if status == "read" else None,
+                "value": bool(raw) if status == "read" and enum_verified else None,
+                "observed_at": stamp.isoformat() if stamp else None,
+            }
+        # A physical port must have one exact native switch owner. Never
+        # choose between simultaneous native claims or publish duplicates.
+        owners = Counter(
+            (row["group"], row["port"])
+            for row in result.values()
+            if row["configured"] is True and row["port"]
+        )
+        for row in result.values():
+            if owners[(row["group"], row["port"])] > 1:
+                row.update(status="ownership_unconfirmed", value=None, raw=None)
+        return result
+
     def native_readable_hardware_settings(self, catalog, inventory):
         """Attach preferences to the observed physical owner, not the gateway."""
         if (

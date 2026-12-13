@@ -336,6 +336,10 @@ def controller_discovery_summary(runtime, target):
             }
 
     input_registry = {}
+    switch_observations = (
+        snapshot.native_switch_observations(relay._configuration_catalog(), inventory)
+        if exact_layout else {}
+    )
     input_catalog_status = (
         snapshot.input_catalog_status if exact_layout else "not_confirmed"
     )
@@ -382,29 +386,11 @@ def controller_discovery_summary(runtime, target):
             # Acquisition quality and configured applicability are separate:
             # a successful read of an inactive switch is still a completed
             # registry attempt and must not keep discovery pending.
-            switch_status = status
-            if state_word and not historical:
-                selector = (
-                    name.replace("SensorSchalter_", "Sensor_", 1)
-                    .removesuffix("_Wert") + "_Type"
-                )
-                selector_layout = snapshot.input_layout.get(selector)
-                type_row, _ = snapshot.input_roles.get(selector, (None, None))
-                mode_status, mode = read_evidence(
-                    type_row, selector_layout[1] if selector_layout else None, 0, 8
-                )
-                if (
-                    input_catalog_status != "catalog_verified"
-                    or selector_layout is None
-                    or selector_layout[2] != physical
-                    or physical is None
-                    or source_status.get(physical[0]) != "source_observed"
-                    or ("input", selector) in snapshot.cached_hardware
-                    or mode_status != "read"
-                ):
-                    switch_status = "not_confirmed"
-                elif mode != 6:
-                    switch_status = "inactive"
+            switch = switch_observations.get(name, {})
+            switch_status = (
+                switch.get("status", "historical" if historical else "not_confirmed")
+                if state_word else status
+            )
             decoded = (
                 options.get(raw)
                 if options is not None and not historical
@@ -433,8 +419,9 @@ def controller_discovery_summary(runtime, target):
                 **(
                     {
                         "switch_state_status": switch_status,
-                        "switch_state": decoded,
-                        "switch_state_raw": raw if switch_status == "read" else None,
+                        "switch_state": decoded if switch.get("enum_verified") else None,
+                        "switch_state_value": switch.get("value"),
+                        "switch_state_raw": switch.get("raw"),
                     }
                     if state_word else {}
                 ),

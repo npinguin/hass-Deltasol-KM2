@@ -345,7 +345,9 @@ def bx_plus_sensor_reference_sources(references, catalog, layout, condition_valu
                 "_SensorSchalter_Nr", "_SensorSchalter1_Nr", "_ExtSchalter_Sensor1_Nr"
             ))
         )
-        if switch_role or name.endswith(
+        if switch_role:
+            measurement = "switch_state"
+        elif name.endswith(
             ("_SensorBetriebsartenschalter1_Nr", "_Fernzugriff_SensorBAS_Nr")
         ) or "SensorBetriebsartenschalterNr" in chain:
             measurement = None

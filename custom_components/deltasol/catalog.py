@@ -1317,6 +1317,7 @@ ORDINAL_TYPES = frozenset(
         "Wmz_WmzX_Struct_Vt{0}_FrostschutzArt",
         # RPT 2.02 TypeInfo enum initialization (bytecode 1100–1203).
         "Sensor_Vt{0}_Type",
+        "SensorSchalterWert",
         "WfX_Status",
         "SensorEinstrahlung_Vt{0}_Type",
         "SensorGrundfosDigital_Vt{0}_Type",

@@ -60,6 +60,7 @@ from .configuration_entity import (
     configuration_name,
     exclusive_entry_devices,
     native_function_device_plan,
+    native_switch_registration_plan,
 )
 from .const import (
     CONF_DASHBOARD,
@@ -865,6 +866,14 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if parameter_current and target_entity is None
             else {}
         )
+        native_switches = (
+            native_switch_registration_plan(
+                hass, entry.entry_id, controller, telemetry.observed_inventory,
+                snapshot, catalog,
+            )[0]
+            if parameter_current and target_entity is None and controller is not None
+            else {}
+        )
         conflicting_slots = conflicting_function_slots(native_functions, profile)
         controls = snapshot.configuration if snapshot else {}
         relays = snapshot.capabilities if snapshot else {}
@@ -1283,6 +1292,22 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         semantic_sources.setdefault(identity, set()).add(
                             (device.id, row.entity_id)
                         )
+            if (
+                row.entity_id.startswith("binary_sensor.")
+                and (native_switch := native_switches.get(row.unique_id)) is not None
+                and native_switch[0].id == device.id
+                and (evidence := native_switch[2])["value"] is not None
+                and state is not None
+                and state.state == ("on" if evidence["value"] else "off")
+            ):
+                identity = (
+                    f"{controller.key_for_address(evidence['address'])}/"
+                    f"{evidence['port']}/switch_state"
+                )
+                semantic_sources.setdefault(identity, set()).add(
+                    (device.id, row.entity_id)
+                )
+                section, role = "inputs", "measurement"
             confirmed = bool(cap and availability == "available")
             if route_category and asset["category"] == "physical":
                 asset["category"] = route_category

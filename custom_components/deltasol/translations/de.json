@@ -103,6 +103,11 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "native_switch_state": {
+        "name": "Schalteingang {port}"
+      }
+    },
     "sensor": {
       "http_communication": {
         "name": "HTTP-Kommunikation"

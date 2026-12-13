@@ -12,7 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from . import physical_identifier
 from .configuration import configured_activity, is_operating_control
 from .const import DOMAIN
-from .parameters import find_profile
+from .parameters import find_device, find_profile
 
 # Exact existing profile parameter identities; presentation only.
 _CONFIGURATION_NAMES = {
@@ -169,6 +169,59 @@ def native_read_only_owner(registry, local, physical):
     if device.id not in local:
         return None
     return device, native if native in device.identifiers else legacy
+
+
+def native_switch_registration_plan(hass, entry_id, controller, inventory, snapshot, catalog):
+    """Reuse exact native switch evidence and existing physical HA owners."""
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    local = {device.id for device in exclusive_entry_devices(devices, entry_id)}
+    candidates = {}
+    for evidence in snapshot.native_switch_observations(catalog, inventory).values():
+        address, port = evidence["address"], evidence["port"]
+        if address is None or not port or not evidence["enum_verified"]:
+            continue
+        uid = (
+            f"{controller.serial}_{controller.channel:02X}_{address:04X}_"
+            f"{port.replace('/', '_')}_switch_state"
+        )
+        candidates.setdefault(uid, []).append(evidence)
+    plan, blocked = {}, set()
+    for uid, rows in candidates.items():
+        entity_id = registry.async_get_entity_id("binary_sensor", DOMAIN, uid)
+        registered = registry.async_get(entity_id) if entity_id else None
+        configured = [row for row in rows if row["configured"] is True]
+        if not configured and registered is None:
+            continue
+        selected = configured or rows
+        if len(selected) != 1:
+            blocked.add(uid)
+            continue
+        evidence = selected[0]
+        if evidence["status"] == "ownership_unconfirmed" or (
+            registered is not None
+            and (
+                registered.config_entry_id != entry_id
+                or registered.platform != DOMAIN
+                or registered.unique_id != uid
+                or registered.device_id not in local
+            )
+        ):
+            blocked.add(uid)
+            continue
+        physical = find_device(inventory, evidence["address"])
+        target = (
+            native_read_only_owner(devices, local, physical)
+            if physical is not None and evidence["source_observed"]
+            else None
+        )
+        if target is None:
+            if configured:
+                blocked.add(uid)
+            continue
+        owner, identifier = target
+        plan[uid] = (owner, identifier, evidence)
+    return plan, blocked
 
 
 def native_setting_root(setting):
