@@ -2006,6 +2006,34 @@ class TelemetryContinuityTests(unittest.TestCase):
         reconcile(registry, [old, target], "entry", bindings, {"uid"})
         registry.async_update_entity.assert_not_called()
 
+    def test_physical_registry_claims_are_entry_scoped(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "physical_registry_claim_available"
+        )
+        namespace = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            namespace,
+        )
+        available = namespace["physical_registry_claim_available"]
+        native = ("deltasol", "vbus:gateway/00/6651")
+        legacy = ("deltasol", "gateway_Module")
+        devices = SimpleNamespace(async_get_device=Mock())
+        for identifier in (native, legacy):
+            for entries, expected in (
+                (None, True), ({"entry"}, True),
+                ({"foreign"}, False), ({"entry", "foreign"}, False),
+            ):
+                with self.subTest(identifier=identifier, entries=entries):
+                    devices.async_get_device.return_value = (
+                        None if entries is None else SimpleNamespace(config_entries=entries)
+                    )
+                    self.assertEqual(available(devices, "entry", identifier), expected)
+                    devices.async_get_device.assert_called_with(identifiers={identifier})
+
     def test_sensor_device_binding_preserves_historical_owner_and_name(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         function = next(
