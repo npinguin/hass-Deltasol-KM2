@@ -22,6 +22,7 @@ from .bx_plus import (
     SETTINGS,
     WEEKLY_OWNERS,
     bx_plus_additional_function_inventory,
+    bx_plus_consumed_output_reference,
     bx_plus_function_alias,
     bx_plus_function_presentation,
     bx_plus_hardware_layout,
@@ -140,6 +141,7 @@ class ControllerProfile:
     native_function_alias: Callable | None = None
     native_function_presentation: Callable | None = None
     native_reference_conditions: Callable | None = None
+    native_consumed_output_reference: Callable | None = None
 
     @property
     def module_registry(self):
@@ -300,6 +302,7 @@ PROFILES = (
         native_function_alias=bx_plus_function_alias,
         native_function_presentation=bx_plus_function_presentation,
         native_reference_conditions=bx_plus_reference_conditions,
+        native_consumed_output_reference=bx_plus_consumed_output_reference,
         additional_module_flags=(
             ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
             ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),
@@ -2285,22 +2288,23 @@ class RelayDiscovery:
             is not True
         ):
             return False
-        # A heat meter consumes a reference output; it does not own an
-        # actuator. The profile admits only its exact applicable reference.
-        if function.get("family") == "heat_meter":
+        # A profile can identify a consumer-only output reference (e.g. a
+        # meter or flow monitor). It must not be assigned a fictitious actor.
+        if (
+            self.profile.native_consumed_output_reference
+            and self.profile.native_consumed_output_reference(
+                slot, function, name, definition
+            )
+        ):
             row = catalog.function_reference_fields.get(slot, {}).get(name)
-            if (
-                row is None
-                or row[0] != "output_reference"
-                or "RelaisAllNr" not in definition.metadata.get("type_chain", ())
-            ):
-                return False
-            definition = row[1]
-            return (
-                self.native_condition_values(
+            return bool(
+                row is not None
+                and row[0] == "output_reference"
+                and row[1] == definition
+                and self.native_condition_values(
                     catalog, {name: definition.index}
                 ).get(name) == number
-                and bool(self.native_output_role_values(output))
+                and self.native_output_role_values(output)
             )
         contracts = {
             reference

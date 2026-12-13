@@ -15894,6 +15894,74 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         )
                     )
 
+    def test_native_arrangement_flow_monitor_consumes_reference_without_actor(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = replace(parameters.PROFILES[0], settings=())
+        for number in range(1, 17):
+            slot = f"Anlage_Wf{number}"
+            offset = (number - 1) * 251
+            ref_name = slot + "_Bezugsrelais1_Nr"
+            sensor_name = slot + "_Volumenstromueberwachung_Sensor1_Nr"
+            menu = slot + "_Volumenstromueberwachung"
+            definitions = (
+                catalog.Definition(
+                    slot + "_Type", 6559 + offset, "preferences", "Anlage_WfX_Type",
+                    {"type_chain": ["Anlage_WfX_Type"], "rpt_storage": "preferences"},
+                ),
+                catalog.Definition(
+                    ref_name, 6616 + offset, "preferences", "RelaisOderAusgangAlleNr",
+                    {"type_chain": ["RelaisOderAusgangAlleNr"],
+                     "rpt_storage": "preferences", "menu_refs": [{"menu": menu}]},
+                ),
+                catalog.Definition(
+                    sensor_name, 6793 + offset, "preferences", "SensorVolumenstromNr",
+                    {"type_chain": ["SensorVolumenstromNr"],
+                     "rpt_storage": "preferences", "menu_refs": [{"menu": menu}]},
+                ),
+            )
+            vendor = catalog.Catalog(source.digest, definitions, source)
+            function = {
+                "family": "arrangement", "status": "configured",
+                "type": "Volumenstromueberwachung", "type_value": 12,
+            }
+            def observation(index, value):
+                return parameters.ParameterObservation(index, value, "read")
+
+            hints = {
+                ref_name: observation(6616 + offset, 513),
+                sensor_name: observation(6793 + offset, 13),
+            }
+            snapshot = parameters.RelayDiscovery(
+                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                selector_hints=hints,
+                output_roles={"analog/A1": (observation(2602, 2), None)},
+            )
+            reference = ("output_reference", ref_name, 513)
+            sensor = ("sensor_reference", sensor_name, 13)
+            stored = {slot: {reference, sensor}}
+            self.assertEqual(
+                snapshot.native_verified_references(vendor, {slot: function}, stored),
+                stored,
+            )
+            for invalid in (
+                replace(snapshot, output_roles={}),
+                replace(snapshot, cached_hardware=frozenset({("output", "analog/A1")})),
+                replace(snapshot, cached_selectors=frozenset({ref_name})),
+                replace(snapshot, selector_hints={
+                    **hints, ref_name: observation(6617 + offset, 513),
+                }),
+            ):
+                self.assertEqual(
+                    invalid.native_verified_references(vendor, {slot: function}, stored),
+                    {slot: {sensor}},
+                )
+            self.assertFalse(snapshot.native_output_reference_verified(
+                vendor, slot, {**function, "type_value": 1}, ref_name, 513
+            ))
+
     def test_independent_hqm_reference_requires_current_native_relay_role(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

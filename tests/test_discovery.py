@@ -5684,6 +5684,28 @@ class DiscoveryTests(unittest.TestCase):
                         ),
                         name,
                     )
+        # Every selected arrangement menu reference is independently
+        # represented by a reviewed role contract, not an editable control.
+        for slot in range(1, 17):
+            root = f"Anlage_Wf{slot}"
+            for ordinal, kind in (
+                (1, "Parallelrelais"), (2, "Mischer"), (3, "Boilerladung"),
+                (4, "Fehlerrelais"), (5, "Waermeaustausch"), (6, "Feststoffkessel"),
+                (8, "Ruecklaufanhebung"), (9, "Funktionsblock"),
+                (10, "Strahlungsschalter"), (11, "RLBeimischung"),
+                (12, "Volumenstromueberwachung"),
+            ):
+                for name, (_, row) in parsed.function_reference_fields[root].items():
+                    if any(
+                        ref.get("menu") == f"{root}_{kind}"
+                        for ref in row.metadata.get("menu_refs", ())
+                    ):
+                        self.assertIsNotNone(
+                            bx_plus.bx_plus_reference_conditions(
+                                root, ordinal, name, catalog=parsed
+                            ),
+                            (kind, name),
+                        )
         self.assertIn("Blockierschutz_dtLaufzeit", parsed.controller_preference_fields)
         self.assertIn("Solar_Pendelpause", parsed.controller_preference_fields)
         switch_type = definitions["Sensor_Modul1_S3_Type"]

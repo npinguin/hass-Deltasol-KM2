@@ -1480,18 +1480,20 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
         return properties
     if suffix == "Aktiviert_SensorSchalter_Nr":
         return (Dependency(slot + "_Aktiviert_Modus", 6566 + offset, (2,)),)
-    if type_value in (1, 2, 3, 5, 6, 8, 9, 11) and suffix == "Relais1_Nr":
+    if type_value in (1, 2, 3, 4, 5, 6, 8, 9, 10, 11) and suffix == "Relais1_Nr":
         # These installed native functions require a primary actor in the
         # existing activity/setting contracts, independently of editable
         # properties and whether physical output proof has arrived.
         return ()
     if type_value in (2, 11) and suffix == "Relais2_Nr":
         return ()
-    if type_value == 6 and suffix in ("Relais2_Nr", "Relais3_Nr"):
-        # The reviewed registration callback owns these optional mixer
-        # assignments. A retained actor is not evidence the option is on.
+    if type_value == 6 and suffix in ("Relais2_Nr", "Relais3_Nr", "Sensor4_Nr"):
+        # The original menu groups both mixer actors and the fourth sensor
+        # below OMischer, separately from target-temperature Sensor3.
         return (Dependency(slot + "_Feststoffkessel_OMischer", 6685 + offset, (1,)),)
-    if type_value == 1 and suffix == "Bezugsrelais1_Nr":
+    if type_value in (1, 12) and suffix == "Bezugsrelais1_Nr":
+        return ()
+    if type_value == 12 and suffix == "Volumenstromueberwachung_Sensor1_Nr":
         return ()
     if type_value == 9:
         prefix = slot + "_Funktionsblock_"
@@ -1528,6 +1530,34 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
     elif type_value == 2 and suffix == "Sensor1_Nr":
         return ()
     return None
+
+
+def bx_plus_consumed_output_reference(slot, function, name, definition):
+    """Output consumers do not own an actor or a physical command."""
+    if definition is None:
+        return False
+    chain = definition.metadata.get("type_chain", ())
+    meter = re.fullmatch(r"Wmz([1-7])", slot)
+    if meter and function.get("family") == "heat_meter":
+        return (
+            function.get("type_value") == 1
+            and name == slot + "_Bezugsrelais1_Nr"
+            and definition.index == 17373 + (int(meter[1]) - 1) * 133
+            and "RelaisAllNr" in chain
+        )
+    arrangement = re.fullmatch(r"Anlage_Wf([1-9]|1[0-6])", slot)
+    return bool(
+        arrangement
+        and function.get("family") == "arrangement"
+        and function.get("type_value") == 12
+        and name == slot + "_Bezugsrelais1_Nr"
+        and definition.index == 6616 + (int(arrangement[1]) - 1) * 251
+        and "RelaisOderAusgangAlleNr" in chain
+        and any(
+            row.get("menu") == slot + "_Volumenstromueberwachung"
+            for row in definition.metadata.get("menu_refs", ())
+        )
+    )
 
 
 def bx_plus_function_presentation(slot, function, name):
@@ -1625,6 +1655,16 @@ def bx_plus_function_presentation(slot, function, name):
                 group = "function_reference_logic"
                 if suffix == "Bezugsrelais1_Nr":
                     role = "function_reference_relay"
+        elif kind in ("Fehlerrelais", "Strahlungsschalter"):
+            if suffix == "Relais1_Nr":
+                role = "function_assigned_output"
+        elif kind == "Volumenstromueberwachung":
+            if suffix == "Volumenstromueberwachung_Sensor1_Nr":
+                group, role = "function_flow", "function_flow"
+            elif suffix == "Bezugsrelais1_Nr":
+                group, role = "function_reference_logic", "function_reference_relay"
+            elif property_name == "Ueberwachungszeit":
+                group = "function_timing"
         elif kind == "Mischer":
             if suffix in ("Relais1_Nr", "Relais2_Nr"):
                 group, role = "function_mixer", "function_assigned_output"
@@ -1691,7 +1731,7 @@ def bx_plus_function_presentation(slot, function, name):
                 elif suffix == "Sensor3_Nr":
                     group, role = "function_target", "function_target_sensor"
                 elif suffix == "Sensor4_Nr":
-                    return {"function_technical_only": True}
+                    group, role = "function_mixer", "function_sensor_4"
                 elif suffix.startswith(prefix) and property_name in (
                     "OZieltemperatur",
                     "Zieltemperatur_TZiel",
