@@ -1276,9 +1276,9 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(coverage["modules"]["expected"], 10)
         self.assertEqual(coverage["modules"]["pending"], 10)
-        self.assertEqual(coverage["inputs"]["definitions_expected"], 279)
-        self.assertEqual(coverage["inputs"]["expected"], 134)
-        self.assertEqual(coverage["inputs"]["pending"], 134)
+        self.assertEqual(coverage["inputs"]["definitions_expected"], 312)
+        self.assertEqual(coverage["inputs"]["expected"], 167)
+        self.assertEqual(coverage["inputs"]["pending"], 167)
         self.assertEqual(
             projected["groups"]["controller"]["ports"]["output/R1"][
                 "native_output_slot"
@@ -1358,7 +1358,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(coverage["inputs"]["definitions_verified"], 4)
         self.assertEqual(coverage["inputs"]["read_candidates_verified"], 3)
         self.assertEqual(coverage["inputs"]["read"], 3)
-        self.assertEqual(coverage["inputs"]["pending"], 131)
+        self.assertEqual(coverage["inputs"]["pending"], 164)
         self.assertEqual(
             inputs["groups"]["controller"]["virtual_port_inventory"], "partial"
         )
@@ -1414,7 +1414,7 @@ class DashboardTests(unittest.TestCase):
         coverage = project(runtime, controller)["hardware_coverage"]
         self.assertEqual(coverage["inputs"]["definitions_verified"], 0)
         self.assertEqual(coverage["inputs"]["attempted"], 0)
-        self.assertEqual(coverage["inputs"]["pending"], 134)
+        self.assertEqual(coverage["inputs"]["pending"], 167)
         self.assertEqual(
             project(runtime, controller)["groups"]["controller"][
                 "virtual_port_inventory"
