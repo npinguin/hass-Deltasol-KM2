@@ -834,6 +834,20 @@ def bx_plus_input_registry(catalog):
         ):
             continue
         add(root, slot, physical, inversion.index - 1, "Wert", "volatile", "State", {})
+        # For an unmapped native input the physical preference owner cannot
+        # acquire this word. Keep the exact stored configuration alongside
+        # its existing registry evidence, not as a fabricated HA port.
+        if physical is None:
+            add(
+                root,
+                slot,
+                None,
+                inversion.index,
+                "Invertiert",
+                "preferences",
+                "Boolean",
+                {0: "normal", 1: "inverted"},
+            )
 
     # Specialized physical input families in the exact BX Plus menu.
     # Declare measurements but do not grant them active fallback authority.

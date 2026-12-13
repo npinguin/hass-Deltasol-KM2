@@ -19617,9 +19617,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             **hints,
             **{
                 name: parameters.ParameterObservation(index, raw, "read")
-                for (name, index), raw in zip(
-                    new_actor.items(), (2, 1, 0), strict=True
-                )
+                for (name, index), raw in zip(new_actor.items(), (2, 1, 0), strict=True)
             },
         }
         fresh = {actor: parameters.ParameterObservation(6362, 2, "read")}

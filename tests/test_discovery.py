@@ -5490,7 +5490,7 @@ class DiscoveryTests(unittest.TestCase):
             {name: index for name, index in inputs.items() if name in switch_words},
             switch_words,
         )
-        self.assertEqual(len(inputs.keys() - switch_words.keys()), 143)
+        self.assertEqual(len(inputs.keys() - switch_words.keys()), 167)
         self.assertEqual(len(outputs), 49)
         self.assertEqual(len(expected), len(inputs) + len(outputs))
         observed = set()
@@ -6017,7 +6017,7 @@ class DiscoveryTests(unittest.TestCase):
         switch_words = self.exact_switch_words(parsed)
         self.assertEqual({name: inputs[name][1] for name in switch_words}, switch_words)
         self.assertTrue(all(inputs[name][4] is not None for name in switch_words))
-        self.assertEqual(len(inputs.keys() - switch_words.keys()), 288)
+        self.assertEqual(len(inputs.keys() - switch_words.keys()), 312)
         self.assertEqual(len({row[0] for row in inputs.values()}), 66)
         self.assertEqual(
             sum(
@@ -6025,8 +6025,38 @@ class DiscoveryTests(unittest.TestCase):
                 for name, row in inputs.items()
                 if name not in switch_words
             ),
-            143,
+            167,
         )
+        # Independent native-only inversion cohort. Physical S9 is native
+        # S13; unsupported controller and expansion slots remain unmapped.
+        unmapped_inversions = {
+            **{
+                f"SensorSchalter_Regler_S{number}_Invertiert": 763 + 4 * (number - 1)
+                for number in (9, 10, 11, 12, 14, 15)
+            },
+            **{
+                f"SensorSchalter_Modul{module}_S{number}_Invertiert": 1428
+                + 4 * (6 * (module - 1) + number - 1)
+                for module in (3, 4, 5)
+                for number in range(1, 7)
+            },
+        }
+        self.assertEqual(len(unmapped_inversions), 24)
+        self.assertEqual(
+            {
+                name: row[1]
+                for name, row in inputs.items()
+                if name.endswith("_Invertiert")
+            },
+            unmapped_inversions,
+        )
+        for name, index in unmapped_inversions.items():
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(row.metadata["rpt_storage"], "preferences")
+            self.assertIn("Boolean", row.metadata["type_chain"])
+            self.assertIsNone(inputs[name][2])
+            self.assertEqual(inputs[name][4], {0: "normal", 1: "inverted"})
         for name, index in (
             ("SensorGrundfosAnalog_Regler_S17_Type", 737),
             ("SensorGrundfosAnalog_Regler_S17_VolumenstromMinimum", 739),

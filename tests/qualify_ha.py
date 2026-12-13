@@ -8252,13 +8252,13 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert discovery, "Missing native hardware discovery entity"
             hardware = hass.states.get(discovery).attributes["hardware_discovery"]
             coverage = hardware["hardware_coverage"]
-            # Exact archive: 288 registry descriptors plus 45 switch states.
-            # The latter are now real native reads, not declaration-only.
-            assert coverage["inputs"]["definitions_verified"] == 333, coverage
-            assert coverage["inputs"]["read_candidates_verified"] == 188, coverage
+            # Exact archive: 312 registry descriptors plus 45 switch states.
+            # Native-only inversion words do not establish physical ports.
+            assert coverage["inputs"]["definitions_verified"] == 357, coverage
+            assert coverage["inputs"]["read_candidates_verified"] == 212, coverage
             assert coverage["outputs"]["expected"] == 49, coverage
             assert coverage["modules"]["expected"] == 10, coverage
-            assert coverage["inputs"]["attempted"] == 188, coverage
+            assert coverage["inputs"]["attempted"] == 212, coverage
             assert coverage["outputs"]["attempted"] == 49, coverage
             assert coverage["modules"]["attempted"] == 10, coverage
             assert coverage["status"] in ("observed", "unresolved"), coverage

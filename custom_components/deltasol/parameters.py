@@ -314,8 +314,8 @@ PROFILES = (
         native_sensor_reference=bx_plus_sensor_reference_slot,
         native_sensor_sources=bx_plus_sensor_reference_sources,
         # Exact descriptor/menu verification, not physical port counts.
-        native_input_definition_count=288,
-        native_input_read_count=143,
+        native_input_definition_count=312,
+        native_input_read_count=167,
         additional_function_inventory=bx_plus_additional_function_inventory,
         native_function_alias=bx_plus_function_alias,
         native_function_presentation=bx_plus_function_presentation,
