@@ -101,6 +101,7 @@ from .sensor import (
     canonical_sensor_primary,
     command_registry_candidates,
     native_registry_reset_plan,
+    registry_reset_readback,
     registered_sensor_ids,
 )
 from .vbus import ERROR_CODES, VBusError
@@ -1866,7 +1867,10 @@ async def ws_engineering(hass, connection, msg):
         vol.Required("type"): "deltasol/dashboard/registry_cleanup",
         vol.Required("entry_id"): str,
         vol.Required("action"): vol.In(
-            ("preview", "hide", "restore", "disable", "enable", "reset_preview", "reset")
+            (
+                "preview", "hide", "restore", "disable", "enable",
+                "reset_preview", "reset", "reset_status",
+            )
         ),
         vol.Optional("selection", default={}): {str: str},
         vol.Optional("review", default=""): str,
@@ -1891,12 +1895,23 @@ async def ws_registry_cleanup(hass, connection, msg):
     registry = er.async_get(hass)
 
     def references(entity_id):
-        return (
-            *automation.automations_with_entity(hass, entity_id),
-            *script.scripts_with_entity(hass, entity_id),
-            *scene.scenes_with_entity(hass, entity_id),
-            *group.groups_with_entity(hass, entity_id),
-        )
+        consumers = []
+        for component, module, method in (
+            ("automation", automation, "automations_with_entity"),
+            ("script", script, "scripts_with_entity"),
+            ("scene", scene, "scenes_with_entity"),
+            ("group", group, "groups_with_entity"),
+        ):
+            if component not in hass.config.components:
+                continue
+            finder = getattr(module, method, None)
+            if finder is None:
+                return None
+            observed = finder(hass, entity_id)
+            if observed is None:
+                return None
+            consumers.extend(observed)
+        return consumers
 
     def candidates():
         return command_registry_candidates(
@@ -1911,7 +1926,7 @@ async def ws_registry_cleanup(hass, connection, msg):
     if entry.runtime_data.registry_reset_in_progress:
         connection.send_error(msg["id"], "busy", "Registry reset in progress")
         return
-    if msg["action"] in ("reset_preview", "reset"):
+    if msg["action"] in ("reset_preview", "reset", "reset_status"):
         def device_references(device_id):
             consumers = []
             for component, module, method in (
@@ -1923,8 +1938,36 @@ async def ws_registry_cleanup(hass, connection, msg):
                 finder = getattr(module, method, None)
                 if finder is None:
                     return None
-                consumers.extend(finder(hass, device_id))
+                observed = finder(hass, device_id)
+                if observed is None:
+                    return None
+                consumers.extend(observed)
             return consumers
+
+        if msg["action"] == "reset_status":
+            previous = entry.runtime_data.registry_reset_result
+            if previous is None:
+                connection.send_result(msg["id"], {"result": None})
+                return
+            if (
+                previous[0]["entry_id"] != entry.entry_id
+                or previous[0]["controller"] != controller.native_key
+            ):
+                connection.send_error(
+                    msg["id"], "not_available", "No current registry reset result"
+                )
+                return
+            reviewed, result = previous
+            result = {
+                **result,
+                "registry_readback": registry_reset_readback(
+                    registry, dr.async_get(hass), reviewed, result,
+                    references=references, device_references=device_references,
+                ),
+            }
+            entry.runtime_data.registry_reset_result = (reviewed, result)
+            connection.send_result(msg["id"], {"result": result})
+            return
 
         plan = native_registry_reset_plan(
             hass, entry, current, profile, controller, references, device_references

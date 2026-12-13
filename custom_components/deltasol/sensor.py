@@ -870,6 +870,11 @@ async def async_reset_registry(
             registry, dr.async_get(hass), plan, result,
             references=references, device_references=device_references,
         )
+        # Reload may replace RuntimeData. Keep the reviewed operation only
+        # on the currently loaded entry, not a second registry or disk store.
+        loaded = getattr(entry, "runtime_data", None)
+        if loaded is not None and not loaded.closing:
+            loaded.registry_reset_result = (plan, result)
         return result
     finally:
         runtime.registry_reset_in_progress = False
