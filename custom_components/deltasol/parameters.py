@@ -1072,6 +1072,10 @@ class RelayDiscovery:
     retained_module_flags: dict[
         str, tuple[dict[str, ParameterObservation], datetime]
     ] = field(default_factory=dict)
+    # Derived read demand only; never serialized or used for command admission.
+    selector_plan: "SelectorReadPlan | None" = field(
+        default=None, repr=False, compare=False
+    )
 
     def module_observations(self):
         """Retain exact positive flag reads, never previous failed attempts."""
@@ -4594,15 +4598,35 @@ def controller_reference_contracts(profile, catalog):
 
 @dataclass(frozen=True)
 class SelectorReadPlan:
-    """One turn's structural and preference layout; no live authority."""
+    """Derived read demand for the exact unchanged structure; no live authority."""
 
     structural: tuple
     selectors: tuple
     references: tuple
     inputs: tuple
+    catalog: Catalog | None
+    profile: ControllerProfile | None
+    base: tuple
+    observed_settings: frozenset
+    hardware_groups: frozenset | None
+    include_preferences: bool
 
     def matches(self, hints):
         return all(hints.get(name) == row for name, row in self.inputs)
+
+    def reusable_for(
+        self, base, catalog, profile, hints, observed_settings, hardware_groups
+    ):
+        return (
+            self.include_preferences
+            and self.catalog is catalog
+            and self.profile is profile
+            and self.base == tuple(base)
+            and self.observed_settings == frozenset(observed_settings)
+            and self.hardware_groups
+            == (None if hardware_groups is None else frozenset(hardware_groups))
+            and self.matches(hints)
+        )
 
 
 def reference_selector_layout(
@@ -4641,9 +4665,18 @@ def selector_read_plan(
 ):
     """Extend the existing bounded turn only for positively typed slots."""
     base = dict(selectors)
+    context = (
+        catalog,
+        profile,
+        tuple(base.items()),
+        frozenset(observed_settings),
+        None if hardware_groups is None else frozenset(hardware_groups),
+        include_preferences,
+    )
+    observed_settings, hardware_groups = context[3:5]
     if not isinstance(catalog, Catalog):
         layout = tuple(base.items())
-        return SelectorReadPlan(layout, layout, (), ())
+        return SelectorReadPlan(layout, layout, (), (), *context)
     result = {}
     inputs = {}
 
@@ -4917,7 +4950,9 @@ def selector_read_plan(
                 ).items():
                     if name not in observed_settings:
                         result.setdefault(name, index)
-    return SelectorReadPlan(structural, with_base(), references, tuple(inputs.items()))
+    return SelectorReadPlan(
+        structural, with_base(), references, tuple(inputs.items()), *context
+    )
 
 
 def pending_selector_batch(
@@ -7597,6 +7632,7 @@ class RelayParameters:
             cursor = 0
             selectors = []
             structural_backlog = False
+            plan = None
             # A completed capture is historical. Rotate a small number of
             # exact, authorized selectors through normal polling so a native
             # installer change is discovered without a new 12,812-item scan.
@@ -7617,7 +7653,6 @@ class RelayParameters:
                     and device.channel == controller.channel
                 }
                 selectors = base_selectors
-                plan = None
                 observed_settings = (
                     previous.native_observed_setting_names(exact_catalog)
                     if previous is not None
@@ -7630,14 +7665,23 @@ class RelayParameters:
                     and previous.controller == controller
                     and previous.changeset == changeset
                 ):
-                    plan = selector_read_plan(
+                    plan = previous.selector_plan
+                    if plan is None or not plan.reusable_for(
                         base_selectors,
                         exact_catalog,
+                        profile,
                         previous.selector_hints,
-                        profile=profile,
-                        observed_settings=observed_settings,
-                        hardware_groups=hardware_groups,
-                    )
+                        observed_settings,
+                        hardware_groups,
+                    ):
+                        plan = selector_read_plan(
+                            base_selectors,
+                            exact_catalog,
+                            previous.selector_hints,
+                            profile=profile,
+                            observed_settings=observed_settings,
+                            hardware_groups=hardware_groups,
+                        )
                     selectors = plan.selectors
                     layout = dict(selectors)
                     selector_hints.update(
@@ -7773,6 +7817,7 @@ class RelayParameters:
                     if name in selector_hints
                 },
                 structural_backlog,
+                plan,
             )
 
         def verify_scoped_layout(session):
@@ -7999,6 +8044,7 @@ class RelayParameters:
             cached_selectors = previous.cached_selectors
             selector_cursor = previous.selector_cursor
             selector_total = previous.selector_total
+            selector_plan = previous.selector_plan
             inventory_cursor = previous.inventory_cursor
             invalidated = set()
             new_names = set()
@@ -8015,6 +8061,7 @@ class RelayParameters:
                     cached_selectors,
                     selector_times,
                     structural_backlog,
+                    selector_plan,
                 ) = read_selectors(session, changeset, contracts)
                 live_names = {
                     cap.setting.name for cap in previous.configuration.values()
@@ -8251,6 +8298,7 @@ class RelayParameters:
                 cached_selectors=cached_selectors,
                 selector_cursor=selector_cursor,
                 selector_total=selector_total,
+                selector_plan=selector_plan,
                 inventory_cursor=inventory_cursor,
                 **hardware,
                 inventory_pending=(
@@ -8336,6 +8384,7 @@ class RelayParameters:
                 cached_selectors,
                 selector_times,
                 _,
+                selector_plan,
             ) = read_selectors(session, changeset, contracts)
             effective_hints = {
                 **(configuration_hints or {}),
@@ -8443,6 +8492,7 @@ class RelayParameters:
                 cursor,
                 total,
                 property_reasons=reasons,
+                selector_plan=selector_plan,
                 cached_selectors=cached_selectors,
                 selector_observation_times=selector_times,
                 protocol_capability=protocol_capability,

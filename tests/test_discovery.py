@@ -6497,7 +6497,28 @@ class DiscoveryTests(unittest.TestCase):
             profile.settings_for(profile.configuration_changeset, parsed),
             parsed,
         )
-        plan = parameters.selector_read_plan(base, parsed, hints, profile=profile)
+        plan = parameters.selector_read_plan(
+            base, parsed, hints, profile=profile, hardware_groups={"controller"}
+        )
+        self.assertTrue(
+            plan.reusable_for(base, parsed, profile, hints, (), {"controller"})
+        )
+        self.assertFalse(
+            plan.reusable_for(base, parsed, profile, hints, (), {"M1"})
+        )
+        self.assertFalse(
+            plan.reusable_for(base, parsed, replace(profile), hints, (), {"controller"})
+        )
+        self.assertFalse(
+            plan.reusable_for(
+                base, replace(parsed), profile, hints, (), {"controller"}
+            )
+        )
+        self.assertFalse(
+            plan.reusable_for(
+                base, parsed, profile, hints, {"Solar_SystemId"}, {"controller"}
+            )
+        )
         self.assertEqual(
             plan.structural,
             tuple(
