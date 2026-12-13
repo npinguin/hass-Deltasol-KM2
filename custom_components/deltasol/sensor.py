@@ -616,7 +616,9 @@ def expected_native_registrations(
     for group in profile.groups:
         if not readable.get(group.key) and not (
             group.key == "controller"
-            and snapshot.native_controller_relationship_report(catalog)
+            and snapshot.native_controller_relationship_report(
+                catalog, functions=functions
+            )
         ):
             continue
         physical = find_device(inventory, group.address)
@@ -1813,7 +1815,9 @@ def register_native_function_entities(entry, async_add_entities):
             }
             for group in profile.groups:
                 relationships = (
-                    snapshot.native_controller_relationship_report(catalog)
+                    snapshot.native_controller_relationship_report(
+                        catalog, functions=functions
+                    )
                     if group.key == "controller"
                     else []
                 )

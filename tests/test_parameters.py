@@ -19680,13 +19680,27 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             snapshot.native_function_targets(vendor, mask, 3),
             ("Solar_Sp1", "Solar_Sp2"),
         )
-        self.assertEqual(
-            {
-                row["parameter"]
-                for row in snapshot.native_controller_relationship_report(vendor)
-            },
-            fields,
-        )
+        functions = snapshot.native_functions(vendor)
+        with patch.object(
+            parameters.RelayDiscovery,
+            "native_functions",
+            side_effect=AssertionError("Already resolved native function inventory"),
+        ):
+            self.assertEqual(
+                snapshot.native_controller_relationships(vendor, functions=functions),
+                (admitted, stored),
+            )
+            report = snapshot.native_controller_relationship_report(
+                vendor, functions=functions
+            )
+            self.assertEqual({row["parameter"] for row in report}, fields)
+            sources = parameters.native_reference_sources(
+                admitted | stored, snapshot, vendor, {}, functions=functions
+            )
+            self.assertEqual(
+                sources[("function_reference", mask, 3)]["source_slots"],
+                ["Solar_Sp1", "Solar_Sp2"],
+            )
         planned = dict(
             parameters.reference_selector_layout(
                 [], vendor, hints, profile=profile, include_preferences=False

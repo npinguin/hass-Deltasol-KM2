@@ -2002,7 +2002,7 @@ class RelayDiscovery:
                 result["function_applicable"] = applicable
         return result
 
-    def native_controller_relationships(self, catalog):
+    def native_controller_relationships(self, catalog, *, functions=None):
         """Current global references on the existing physical controller."""
         admitted, stored = set(), set()
         if (
@@ -2040,10 +2040,13 @@ class RelayDiscovery:
                             catalog, name, number
                         )
                     )
-                elif kind == "function_reference" and self.native_function_targets(
-                    catalog, name, number
-                ):
-                    admitted.add((kind, name, number))
+                elif kind == "function_reference":
+                    if functions is None:
+                        functions = self.native_functions(catalog)
+                    if self.native_function_targets(
+                        catalog, name, number, functions=functions
+                    ):
+                        admitted.add((kind, name, number))
         return admitted, stored
 
     def native_controller_reference_presentation(self, catalog, name):
@@ -2064,9 +2067,13 @@ class RelayDiscovery:
             return result
         return {}
 
-    def native_controller_relationship_report(self, catalog):
+    def native_controller_relationship_report(self, catalog, *, functions=None):
         """Native physical-controller evidence without permission-specific links."""
-        admitted, stored = self.native_controller_relationships(catalog)
+        if functions is None:
+            functions = self.native_functions(catalog)
+        admitted, stored = self.native_controller_relationships(
+            catalog, functions=functions
+        )
         if not stored:
             return []
         return project_assignments(
@@ -2074,7 +2081,7 @@ class RelayDiscovery:
             {},
             True,
             reference_sources=native_reference_sources(
-                admitted | stored, self, catalog, {}
+                admitted | stored, self, catalog, {}, functions=functions
             ),
             stored=stored,
             reference_quality=self.native_reference_quality(catalog, stored),
@@ -2097,6 +2104,7 @@ class RelayDiscovery:
             self,
             catalog,
             {},
+            functions=functions,
         )
         return {
             slot: project_assignments(
@@ -2320,12 +2328,7 @@ class RelayDiscovery:
                 function = functions.get(slot, {})
                 conditions = self.native_role_conditions(catalog, slot, function, name)
                 if conditions is not None:
-                    if (
-                        self.native_sensor_role_applicability(
-                            catalog, slot, function, name
-                        )
-                        is True
-                    ):
+                    if self.native_conditions_applicable(catalog, conditions) is True:
                         values = self.native_condition_values(
                             catalog,
                             selection.selection_layout(require_assignments=False),
@@ -2516,9 +2519,7 @@ class RelayDiscovery:
                     )
                     if (
                         conditions is not None
-                        and self.native_sensor_role_applicability(
-                            catalog, slot, function, name
-                        )
+                        and self.native_conditions_applicable(catalog, conditions)
                         is not True
                     ):
                         continue
@@ -2541,10 +2542,7 @@ class RelayDiscovery:
                         catalog, slot, function, name
                     )
                     applicable = (
-                        self.native_sensor_role_applicability(
-                            catalog, slot, function, name
-                        )
-                        is True
+                        self.native_conditions_applicable(catalog, conditions) is True
                         if conditions is not None
                         else owner.active(values)
                     )
@@ -4261,7 +4259,9 @@ def read_hardware_registry(
     return result
 
 
-def native_reference_sources(observations, snapshot, catalog, semantic_sources):
+def native_reference_sources(
+    observations, snapshot, catalog, semantic_sources, *, functions=None
+):
     """Link only exact admitted native references to unique readable sources."""
     profile = snapshot.profile if snapshot else None
     controller = snapshot.controller if snapshot else None
@@ -4321,7 +4321,11 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
                             f"{port}/{measurement}"
                         )
         elif kind == "function_reference":
-            slots = snapshot.native_function_targets(catalog, name, number)
+            if functions is None:
+                functions = snapshot.native_functions(catalog)
+            slots = snapshot.native_function_targets(
+                catalog, name, number, functions=functions
+            )
             if not slots:
                 continue
             record["source_slots"] = list(slots)

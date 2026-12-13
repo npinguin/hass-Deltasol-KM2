@@ -1660,7 +1660,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 hass, registry, entry.entry_id, controller, physical.id, user
             )
         ):
-            admitted, stored = snapshot.native_controller_relationships(catalog)
+            admitted, stored = snapshot.native_controller_relationships(
+                catalog, functions=native_functions
+            )
             if stored:
                 controller_reference_asset = physical.id
                 assignments.setdefault(physical.id, set()).update(admitted)
@@ -1684,6 +1686,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 snapshot,
                 catalog,
                 semantic_sources,
+                functions=native_functions if target_entity is None else None,
             )
             if parameter_current and (assignments or stored_assignments)
             else {}
