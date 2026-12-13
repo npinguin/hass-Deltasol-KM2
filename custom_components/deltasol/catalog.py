@@ -681,13 +681,17 @@ class Catalog:
     def controller_reference_fields(self):
         """Exact typed references in controller-wide menus, not scalar settings."""
         result = {}
-        menus = {"Solar_Experte", "Solar_Urlaubsfunktion", "Solar_Funktionskontrolle"}
+        menus = {
+            "Solar_Experte", "Solar_Urlaubsfunktion", "Solar_Funktionskontrolle",
+            "Heizung_Estrichtrocknung", "Anlage_WTUmwaelzpumpe",
+        }
         for name, definition in self.by_name.items():
             metadata = definition.metadata
             root = metadata.get("struct_ref")
             if (
                 not isinstance(root, str)
-                or not root.startswith("Solar_")
+                or not root.startswith(("Solar_", "Heizung_Estrichtrocknung",
+                                        "Anlage_WTUmwaelzpumpe"))
                 or not name.startswith(root + "_")
                 or name not in self.exact_index_names
                 or definition.index in self.sensitive_indices
@@ -701,7 +705,7 @@ class Catalog:
                 for native in chain
                 if native in FUNCTION_REFERENCE_TYPES
             }
-            if "SpeicherMaske" in chain:
+            if "SpeicherMaske" in chain or "HeizkreisEstrichtrocknungMaske" in chain:
                 kinds.add("function_reference")
             if len(kinds) == 1:
                 result.setdefault(root, {})[name] = (kinds.pop(), definition)
@@ -716,6 +720,8 @@ class Catalog:
         # separate native owners and are not duplicated as settings here.
         global_menus = {
             "Blockierschutz": ("Grundeinstellungen_Blockierschutz",),
+            "Heizung_Estrichtrocknung": ("Heizung_Estrichtrocknung",),
+            "Anlage_WTUmwaelzpumpe": ("Anlage_WTUmwaelzpumpe",),
             "Solar": ("Solar_Grundeinstellungen_Ladelogik", "Solar_Experte"),
             "Solar_Urlaubsfunktion": ("Solar_Urlaubsfunktion",),
             **{
