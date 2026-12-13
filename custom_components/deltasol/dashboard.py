@@ -648,46 +648,6 @@ def dashboard_aggregate_device(routes, profile, controller, inventory, visible_t
     return visible_native_device(controller, visible_targets)
 
 
-def dashboard_meter_device(setting, binding, profile, inventory, visible_targets):
-    """Reuse the profile's exact HQM telemetry owner, not its command owner.
-
-    A controller-owned activity setting must never turn the controller into
-    a meter. Only a unique permitted existing meter device can receive its
-    dashboard projection. Native registry and command binding stay unchanged.
-    """
-    if (
-        binding is None
-        or profile is None
-        or binding.controller.address != profile.address
-    ):
-        return None
-    addresses = {
-        candidate.owner_address
-        for candidate in profile.settings
-        if candidate.owner_address is not None
-        and candidate.native_slot == setting.native_slot
-        and candidate.installed_by == setting.installed_by
-    }
-    if len(addresses) != 1:
-        return None
-    address = next(iter(addresses))
-    controller = binding.controller
-    targets = {}
-    for native in set(inventory) | {binding.device}:
-        if (
-            native.address != address
-            or native.serial != controller.serial
-            or native.channel != controller.channel
-        ):
-            continue
-        for identifier in (
-            f"vbus:{native.native_key}",
-            f"{native.serial}_{native.source}",
-        ):
-            targets.update(visible_targets.get((DOMAIN, identifier), {}))
-    return next(iter(targets.values())) if len(targets) == 1 else None
-
-
 def project_native_inventory(
     objects,
     functions,
@@ -1327,20 +1287,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 device = aggregate
             binding = cap or known
             kind = object_kind(setting)
-            if kind and kind[0] == "meter":
-                meter = dashboard_meter_device(
-                    setting,
-                    cap or known,
-                    snapshot.profile if snapshot else None,
-                    telemetry.observed_inventory,
-                    visible_targets,
-                )
-                if meter is None:
-                    # Keep controller-owned settings accessible on their
-                    # existing device when a meter cannot be bound.
-                    kind = None
-                else:
-                    device = meter
+            # HQM properties retain their native registry owner. The HA
+            # mapper, not the dashboard, reconciles the exact meter binding.
             on_controller = dashboard_device_matches(
                 device, getattr(binding, "controller", None)
             )

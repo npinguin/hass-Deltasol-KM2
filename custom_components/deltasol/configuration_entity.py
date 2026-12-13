@@ -4,6 +4,7 @@ import re
 
 from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -67,6 +68,74 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
 
     entry.async_on_unload(coordinator.async_add_listener(add_discovered))
     add_discovered()
+
+
+def native_meter_device(setting, binding, profile, inventory, visible_targets):
+    """Reuse the profile's exact HQM telemetry owner, not its command owner.
+
+    The HA mapper owns the unique registry target. This does not change
+    the controller command binding or create a synthetic meter.
+    """
+    if (
+        binding is None
+        or profile is None
+        or binding.controller.address != profile.address
+    ):
+        return None
+    addresses = {
+        candidate.owner_address
+        for candidate in profile.settings
+        if candidate.owner_address is not None
+        and candidate.native_slot == setting.native_slot
+        and candidate.installed_by == setting.installed_by
+    }
+    if len(addresses) != 1:
+        return None
+    address = next(iter(addresses))
+    controller = binding.controller
+    targets = {}
+    for native in set(inventory) | {binding.device}:
+        if (
+            native.address != address
+            or native.serial != controller.serial
+            or native.channel != controller.channel
+        ):
+            continue
+        for identifier in (
+            f"vbus:{native.native_key}",
+            f"{native.serial}_{native.source}",
+        ):
+            targets.update(visible_targets.get((DOMAIN, identifier), {}))
+    return next(iter(targets.values())) if len(targets) == 1 else None
+
+
+def configuration_meter_device(coordinator, capability):
+    """Resolve the current HQM property to its existing same-entry device."""
+    if capability is None:
+        return None
+    setting = capability.setting
+    if not setting.native_slot or setting.native_slot[1] != "Wmz":
+        return None
+    telemetry = coordinator.telemetry
+    snapshot = coordinator.data
+    if (
+        snapshot is None
+        or not coordinator.last_update_success
+        or not telemetry.last_update_success
+        or snapshot.configuration.get(capability.unique_id) != capability
+    ):
+        return None
+    inventory = telemetry.observed_inventory
+    profile, controller = find_profile(inventory)
+    if controller != capability.controller or snapshot.controller != controller:
+        return None
+    targets = {}
+    registry = dr.async_get(coordinator.hass)
+    for device in dr.async_entries_for_config_entry(registry, telemetry.entry_id):
+        for identifier in device.identifiers:
+            if identifier[0] == DOMAIN:
+                targets.setdefault(identifier, {})[device.id] = device
+    return native_meter_device(setting, capability, profile, inventory, targets)
 
 
 def configuration_device_info(hass, capability):
@@ -150,7 +219,12 @@ class ConfigurationEntity(CoordinatorEntity):
                 self._attr_name = self.setting.label
         else:
             self._attr_name = self.setting.label
-        self._attr_device_info = configuration_device_info(coordinator.hass, capability)
+        meter = configuration_meter_device(coordinator, capability)
+        self._attr_device_info = (
+            DeviceInfo(identifiers=meter.identifiers)
+            if meter is not None
+            else configuration_device_info(coordinator.hass, capability)
+        )
         controller = capability.controller
         self._parent_identifier = (
             physical_identifier(coordinator.hass, controller)
@@ -160,6 +234,7 @@ class ConfigurationEntity(CoordinatorEntity):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
+        self._reconcile_meter_owner()
         row = self.registry_entry
         if not self._parent_identifier or not row or not row.device_id:
             return
@@ -179,6 +254,32 @@ class ConfigurationEntity(CoordinatorEntity):
             and device.via_device_id != parents[0].id
         ):
             registry.async_update_device(device.id, via_device_id=parents[0].id)
+
+    @callback
+    def _reconcile_meter_owner(self):
+        """Correct a verified legacy HQM association without changing its ID."""
+        slot = self.setting.native_slot
+        if not slot or slot[1] != "Wmz":
+            return
+        registry = er.async_get(self.hass)
+        row = registry.async_get(self.entity_id)
+        if (
+            row is None
+            or row.config_entry_id != self.coordinator.telemetry.entry_id
+            or row.platform != DOMAIN
+            or row.unique_id != self.unique_id
+        ):
+            return
+        meter = configuration_meter_device(self.coordinator, self.capability)
+        if meter is not None:
+            self._attr_device_info = DeviceInfo(identifiers=meter.identifiers)
+            if row.device_id != meter.id:
+                registry.async_update_entity(row.entity_id, device_id=meter.id)
+
+    @callback
+    def _handle_coordinator_update(self):
+        self._reconcile_meter_owner()
+        super()._handle_coordinator_update()
 
     @property
     def capability(self):

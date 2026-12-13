@@ -62,7 +62,6 @@ class DashboardTests(unittest.TestCase):
             "canonical_dashboard_device",
             "dashboard_device_matches",
             "dashboard_route_category",
-            "dashboard_meter_device",
             "visible_native_device",
             "dashboard_aggregate_device",
             "weekly_reference_sources",
@@ -124,6 +123,14 @@ class DashboardTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in functions
         ]
         exec(compile(tree, str(PATH), "exec"), cls.ns)  # noqa: S102
+        mapper = PATH.with_name("configuration_entity.py")
+        mapper_tree = ast.parse(mapper.read_text(encoding="utf-8"))
+        mapper_tree.body = [
+            node
+            for node in mapper_tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "native_meter_device"
+        ]
+        exec(compile(mapper_tree, str(mapper), "exec"), cls.ns)  # noqa: S102
 
     def test_conflicting_dedicated_slots_also_withdraw_shared_alias(self):
         conflicts = self.ns["conflicting_function_slots"]
@@ -1779,7 +1786,7 @@ class DashboardTests(unittest.TestCase):
     def test_hqm_projection_keeps_controller_identity_and_requires_unique_owner(self):
         from dataclasses import replace
 
-        project = self.ns["dashboard_meter_device"]
+        project = self.ns["native_meter_device"]
         setting = bx_plus.BX_PLUS_HQM_SETTINGS[0]
         activity = replace(setting, owner_address=None)
         controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")

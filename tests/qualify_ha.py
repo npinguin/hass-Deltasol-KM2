@@ -7170,10 +7170,14 @@ async def native_dashboard_hqm_owner(hass, registry, entry):
     """Field regression: a meter activity never consumes its controller card."""
     from homeassistant.auth.const import GROUP_ID_ADMIN
 
-    from custom_components.deltasol import dashboard
+    from custom_components.deltasol import configuration_entity, dashboard
 
     # Exact predecessor qualification uses the original published contract.
-    if not hasattr(dashboard, "dashboard_meter_device") or not dashboard.enabled(entry):
+    native_owner = hasattr(configuration_entity, "native_meter_device")
+    if (
+        not (native_owner or hasattr(dashboard, "dashboard_meter_device"))
+        or not dashboard.enabled(entry)
+    ):
         return
     activity = registry.async_get_entity_id(
         "select", "deltasol", "isolated-gateway_7112_Wmz1_Aktiviert_Modus_configuration"
@@ -7194,6 +7198,8 @@ async def native_dashboard_hqm_owner(hass, registry, entry):
     meter_id = registry.async_get(meter_sensor).device_id
     activity_device = registry.async_get(activity).device_id
     assert controller_id != meter_id
+    if native_owner:
+        assert activity_device == meter_id
     user = await hass.auth.async_create_user(
         "HQM ownership qualification", group_ids=[GROUP_ID_ADMIN]
     )
