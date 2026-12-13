@@ -6272,7 +6272,9 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(row.index, index)
             self.assertIn(name, parsed.function_preference_fields[root])
             self.assertIsNotNone(
-                profile.native_reference_conditions(root, ordinal, name, catalog=parsed),
+                profile.native_reference_conditions(
+                    root, ordinal, name, catalog=parsed
+                ),
                 name,
             )
             fields[name] = row
@@ -6349,9 +6351,7 @@ class DiscoveryTests(unittest.TestCase):
                 if name.startswith("Heizung")
                 else ("Solar_Wf1", "Solar_Wf1_ExtWT_Status_dTZiel")
             )
-            self.assertEqual(
-                projected[target[0]][target[1]]["applicability"], expected
-            )
+            self.assertEqual(projected[target[0]][target[1]]["applicability"], expected)
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_vendor_archive(self):
