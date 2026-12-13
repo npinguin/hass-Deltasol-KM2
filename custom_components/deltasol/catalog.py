@@ -666,6 +666,36 @@ class Catalog:
         return result
 
     @cached_property
+    def controller_reference_fields(self):
+        """Exact typed references in controller-wide menus, not scalar settings."""
+        result = {}
+        menus = {"Solar_Experte", "Solar_Urlaubsfunktion", "Solar_Funktionskontrolle"}
+        for name, definition in self.by_name.items():
+            metadata = definition.metadata
+            root = metadata.get("struct_ref")
+            if (
+                not isinstance(root, str)
+                or not root.startswith("Solar_")
+                or not name.startswith(root + "_")
+                or name not in self.exact_index_names
+                or definition.index in self.sensitive_indices
+                or metadata.get("rpt_storage") not in ("preferences", "persistent")
+                or not any(ref.get("menu") in menus for ref in metadata.get("menu_refs", ()))
+            ):
+                continue
+            chain = metadata.get("type_chain", ())
+            kinds = {
+                FUNCTION_REFERENCE_TYPES[native]
+                for native in chain
+                if native in FUNCTION_REFERENCE_TYPES
+            }
+            if "SpeicherMaske" in chain:
+                kinds.add("function_reference")
+            if len(kinds) == 1:
+                result.setdefault(root, {})[name] = (kinds.pop(), definition)
+        return result
+
+    @cached_property
     def controller_preference_fields(self):
         """Exact controller-wide menu preferences, including named global structures."""
         result = {}
