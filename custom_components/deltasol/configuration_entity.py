@@ -204,7 +204,10 @@ def native_switch_registration_plan(hass, entry_id, controller, inventory, snaps
                 registered.config_entry_id != entry_id
                 or registered.platform != DOMAIN
                 or registered.unique_id != uid
-                or registered.device_id not in local
+                or (
+                    registered.device_id is not None
+                    and registered.device_id not in local
+                )
             )
         ):
             blocked.add(uid)
@@ -220,6 +223,12 @@ def native_switch_registration_plan(hass, entry_id, controller, inventory, snaps
                 blocked.add(uid)
             continue
         owner, identifier = target
+        if registered is not None and (
+            registered.device_id not in (None, owner.id)
+            or (registered.device_id is None and not configured)
+        ):
+            blocked.add(uid)
+            continue
         plan[uid] = (owner, identifier, evidence)
     return plan, blocked
 
@@ -498,7 +507,7 @@ def native_function_devices(
             or row.config_entry_id != entry_id
             or row.platform != DOMAIN
             or row.unique_id != uid
-            or row.device_id != parent.id
+            or row.device_id not in (None, parent.id)
             or row.device_id == owner.id
         ):
             continue
@@ -635,10 +644,20 @@ class ConfigurationEntity(CoordinatorEntity):
         ):
             return
         meter = configuration_meter_device(self.coordinator, self.capability)
-        if meter is not None:
-            self._attr_device_info = DeviceInfo(identifiers=meter.identifiers)
-            if row.device_id != meter.id:
-                registry.async_update_entity(row.entity_id, device_id=meter.id)
+        if meter is None:
+            return
+        if row.device_id not in (None, meter.id):
+            devices = dr.async_get(self.hass)
+            entry_id = self.coordinator.telemetry.entry_id
+            local = {
+                device.id for device in exclusive_entry_devices(devices, entry_id)
+            }
+            parent = native_read_only_owner(devices, local, self.capability.controller)
+            if parent is None or row.device_id != parent[0].id:
+                return
+        self._attr_device_info = DeviceInfo(identifiers=meter.identifiers)
+        if row.device_id != meter.id:
+            registry.async_update_entity(row.entity_id, device_id=meter.id)
 
     @callback
     def _handle_coordinator_update(self):
