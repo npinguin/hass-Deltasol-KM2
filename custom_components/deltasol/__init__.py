@@ -5391,7 +5391,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "deferred": False,
             }
 
-            async def read_scope(active_scope, baseline):
+            def inventory_admission():
+                nonlocal optional_preempted
+                health = self.api.parameter_transport_health() or {}
+                allowed = not (
+                    self.has_priority_control_work()
+                    or self._capture_waiting
+                    or health.get("consecutive_transport_failures", 0)
+                    or health.get("post_write_recovery", False)
+                )
+                if not allowed:
+                    optional_preempted = True
+                return allowed
+
+            async def read_scope(active_scope, baseline, *, inventory_only=False):
                 return await refresh_relay_modes(
                     self.telemetry,
                     self._lock,
@@ -5428,9 +5441,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     grant_metrics=(
                         grant_metrics if active_scope and active_scope.routine else None
                     ),
+                    **({"admission": inventory_admission} if inventory_only else {}),
                 )
 
-            result = self.data if skip_discovery else await read_scope(scope, previous)
+            result = (
+                self.data
+                if skip_discovery
+                else await read_scope(scope, previous, inventory_only=fallback_first)
+            )
             dependency_baseline = None
             local_priority = bool(
                 scope
@@ -5566,7 +5584,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             optional_preempted = True
                     if optional_scope:
                         scope = optional_scope
-                        result = await read_scope(scope, expected_snapshot)
+                        result = await read_scope(
+                            scope, expected_snapshot, inventory_only=True
+                        )
 
             local_measurement_scope = None
             async with self._lock:
