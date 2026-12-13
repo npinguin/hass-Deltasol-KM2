@@ -6322,7 +6322,8 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(selector, unit)
                 self.assertIsNotNone(child, name)
                 self.assertEqual(
-                    (child.name, child.index), (name + "_" + suffix, index + 1 + selected)
+                    (child.name, child.index),
+                    (name + "_" + suffix, index + 1 + selected),
                 )
                 hints[child.name] = vbus.ParameterObservation(child.index, 10, "read")
                 expected[name] = child
@@ -6364,7 +6365,9 @@ class DiscoveryTests(unittest.TestCase):
                 )
             )
         self.assertFalse(
-            catalog.bx_plus_other_hardware_menu(parsed.by_name["Sensor_Regler_S13_Wert"])
+            catalog.bx_plus_other_hardware_menu(
+                parsed.by_name["Sensor_Regler_S13_Wert"]
+            )
         )
 
     def exact_conditional_status_fixture(self, parsed, profile):

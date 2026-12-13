@@ -1690,7 +1690,9 @@ def bx_plus_technical_read_kind(definition):
 
 def bx_plus_other_hardware_menu(definition):
     """Exact MX-only production menu, not a BX Plus measurement owner."""
-    match = re.fullmatch(r"Sensor_Regler_S(9|10|11|12|14|15|17|18)_Wert", definition.name)
+    match = re.fullmatch(
+        r"Sensor_Regler_S(9|10|11|12|14|15|17|18)_Wert", definition.name
+    )
     if not match:
         return False
     metadata = definition.metadata
@@ -1720,7 +1722,9 @@ def bx_plus_conditional_status_kind(definition):
     root = metadata.get("struct_ref")
     menus = metadata.get("menu_refs", ())
     burner = re.fullmatch(r"Heizung_Heizkreis([1-7])_Brennerstarts", name)
-    demand = re.fullmatch(r"Heizung_RelaisAnforderung([12])_Status_SollTemperatur", name)
+    demand = re.fullmatch(
+        r"Heizung_RelaisAnforderung([12])_Status_SollTemperatur", name
+    )
     if burner:
         slot = name.removesuffix("_Brennerstarts")
         if (
