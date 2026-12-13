@@ -382,6 +382,16 @@ def native_function_device_plan(
     }
 
 
+def configuration_owner_admitted(row, entry_id, uid, controller_id, owner_id):
+    """Admit only new, detached, exact legacy or already-correct associations."""
+    return row is None or (
+        row.config_entry_id == entry_id
+        and row.platform == DOMAIN
+        and row.unique_id == uid
+        and row.device_id in (None, controller_id, owner_id)
+    )
+
+
 def current_function_device(coordinator, capability):
     """Use the same admitted owner even when a native control registers first."""
     if capability is None:
@@ -425,15 +435,21 @@ def current_function_device(coordinator, capability):
     plan = native_function_device_plan(
         registry, local, controller, profile, telemetry.observed_inventory, functions
     )
-    return plan.get(slot, (None, None))
-
-
-def current_logical_device_info(coordinator, capability):
-    """Non-meter controls use the common native function device plan."""
-    setting = capability.setting
-    if setting.native_slot and setting.native_slot[1] == "Wmz":
-        return None
-    return current_function_device(coordinator, capability)[0]
+    info, target = plan.get(slot, (None, None))
+    if info is None:
+        return None, None
+    parent = native_read_only_owner(registry, local, controller)
+    if parent is None:
+        return None, None
+    entities = er.async_get(coordinator.hass)
+    entity_id = entities.async_get_entity_id(setting.kind, DOMAIN, capability.unique_id)
+    row = entities.async_get(entity_id) if entity_id else None
+    if not configuration_owner_admitted(
+        row, telemetry.entry_id, capability.unique_id,
+        parent[0].id, target.id if target is not None else None,
+    ):
+        return None, None
+    return info, target
 
 
 def configuration_meter_device(coordinator, capability):
@@ -504,10 +520,9 @@ def native_function_devices(
         row = entities.async_get(entity_id) if entity_id else None
         if (
             row is None
-            or row.config_entry_id != entry_id
-            or row.platform != DOMAIN
-            or row.unique_id != uid
-            or row.device_id not in (None, parent.id)
+            or not configuration_owner_admitted(
+                row, entry_id, uid, parent.id, owner.id
+            )
             or row.device_id == owner.id
         ):
             continue
@@ -591,17 +606,14 @@ class ConfigurationEntity(CoordinatorEntity):
                 self._attr_name = self.setting.label
         else:
             self._attr_name = self.setting.label
-        meter = configuration_meter_device(coordinator, capability)
-        logical = current_logical_device_info(coordinator, capability)
-        self._attr_device_info = (
-            DeviceInfo(identifiers=meter.identifiers)
-            if meter is not None
-            else logical or configuration_device_info(coordinator, capability)
+        info, _ = current_function_device(coordinator, capability)
+        self._attr_device_info = info or configuration_device_info(
+            coordinator, capability
         )
-        controller = capability.controller
+        slot = self.setting.native_slot
         self._parent_identifier = (
-            physical_identifier(coordinator.hass, controller)
-            if logical is not None
+            physical_identifier(coordinator.hass, capability.controller)
+            if info is not None and not (slot and slot[1] == "Wmz")
             else None
         )
 
@@ -646,15 +658,6 @@ class ConfigurationEntity(CoordinatorEntity):
         meter = configuration_meter_device(self.coordinator, self.capability)
         if meter is None:
             return
-        if row.device_id not in (None, meter.id):
-            devices = dr.async_get(self.hass)
-            entry_id = self.coordinator.telemetry.entry_id
-            local = {
-                device.id for device in exclusive_entry_devices(devices, entry_id)
-            }
-            parent = native_read_only_owner(devices, local, self.capability.controller)
-            if parent is None or row.device_id != parent[0].id:
-                return
         self._attr_device_info = DeviceInfo(identifiers=meter.identifiers)
         if row.device_id != meter.id:
             registry.async_update_entity(row.entity_id, device_id=meter.id)
