@@ -756,7 +756,8 @@ class Catalog:
             if name == "Schema" or name.endswith(("_Nr", "Maske")):
                 continue
             if (
-                name in (
+                name
+                in (
                     "Heizung_Estrichtrocknung_Phase",
                     "Heizung_Estrichtrocknung_TVorlaufSoll",
                 )
