@@ -6271,6 +6271,7 @@ async def refresh_relay_modes(
     interrupt_on_failure=False,
     background_gap=None,
     grant_metrics=None,
+    admission=None,
 ):
     """Serialize each read and its observation commit, yielding between grants."""
     owner = lock if lock is not None else nullcontext()
@@ -6298,6 +6299,8 @@ async def refresh_relay_modes(
                         raise ReadDeferred
                     if guard is not None:
                         guard()
+                    if admission is not None and not admission():
+                        raise ReadDeferred
                     if not telemetry.last_update_success:
                         raise VBusTransientError(
                             "Controller telemetry is unavailable", "telemetry"
