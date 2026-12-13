@@ -1393,6 +1393,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         planner = Mock(return_value=({"serial_current": "current"}, {"serial_blocked"}))
         unresolved = set()
+        physical_unresolved = set()
         def native_expected(*args, **kwargs):
             kwargs["unresolved"].update(unresolved)
             return {("number", "function_setting")}
@@ -1400,6 +1401,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "find_profile": lambda inventory: (profile, controller) if inventory else (None, None),
             "er": SimpleNamespace(async_get=lambda hass: object()),
             "sensor_registration_plan": planner,
+            "unresolved_native_sensor_owners": lambda *args: set(physical_unresolved),
             "expected_native_registrations": native_expected,
             "communication_diagnostic_kinds": lambda runtime: ("http_communication",),
         }
@@ -1441,8 +1443,82 @@ class TelemetryContinuityTests(unittest.TestCase):
             cohort(None, entry, controller.native_key),
             (expected, "ownership_pending", unresolved),
         )
+        unresolved.clear()
+        physical_unresolved.add(("sensor", "serial_current"))
+        self.assertEqual(
+            cohort(None, entry, controller.native_key),
+            (expected, "ownership_pending", physical_unresolved),
+        )
         telemetry.last_update_success = False
         self.assertEqual(cohort(None, entry, controller.native_key), (set(), "controller_unverified", set()))
+
+    def test_rebuild_detects_retained_physical_sensor_owner_conflicts(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "unresolved_native_sensor_owners"
+        )
+        physical = configuration.DeviceIdentity(0, 0x6651, "Module", "gateway")
+        other = configuration.DeviceIdentity(0, 0x6654, "Other", "gateway")
+        target = SimpleNamespace(id="native")
+        row = SimpleNamespace(
+            entity_id="sensor.original", unique_id="uid", platform="deltasol",
+            config_entry_id="entry", device_id="native",
+        )
+        registry = SimpleNamespace(
+            async_get_entity_id=Mock(return_value=row.entity_id),
+            async_get=Mock(return_value=row),
+            async_update_entity=Mock(),
+        )
+        devices = SimpleNamespace(async_get_device=Mock(return_value=target))
+        local = Mock(return_value=[target])
+        physical_binding = Mock(return_value={("sensor", "uid"): {physical}})
+        namespace = {
+            "DOMAIN": "deltasol",
+            "er": SimpleNamespace(async_get=lambda hass: registry),
+            "dr": SimpleNamespace(async_get=lambda hass: devices),
+            "exclusive_entry_devices": local,
+            "module_command_field": lambda profile, controller, key, endpoint: (
+                key == "command"
+            ),
+            "telemetry_device_owner": lambda *args: physical,
+            "physical_registry_bindings": physical_binding,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            namespace,
+        )
+        check = namespace["unresolved_native_sensor_owners"]
+        current = {"live": object(), "command": object()}
+        planned = {"uid": "live", "technical": "command", "historical": "old"}
+        for case in (
+            "correct", "wrong_device", "missing_device", "shared_device",
+            "foreign_entry", "ambiguous", "missing_entity",
+        ):
+            with self.subTest(case=case):
+                row.device_id = "old" if case == "wrong_device" else "native"
+                row.config_entry_id = "foreign" if case == "foreign_entry" else "entry"
+                registry.async_get.return_value = None if case == "missing_entity" else row
+                devices.async_get_device.return_value = (
+                    None if case == "missing_device" else target
+                )
+                local.return_value = [] if case == "shared_device" else [target]
+                physical_binding.return_value = {
+                    ("sensor", "uid"): (
+                        {physical, other} if case == "ambiguous" else {physical}
+                    )
+                }
+                self.assertEqual(
+                    check(None, "entry", current, (), None, None, planned),
+                    set() if case in ("correct", "missing_entity") else {("sensor", "uid")},
+                )
+                self.assertEqual(
+                    physical_binding.call_args.args[3],
+                    {"live": {"uid"}, "command": set()},
+                )
+        registry.async_update_entity.assert_not_called()
 
     def test_native_rebuild_expectations_use_current_native_snapshot(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
