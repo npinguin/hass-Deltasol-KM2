@@ -2358,6 +2358,49 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
         offset = (int(meter[1]) - 1) * 133
         if type_value in (1, 2) and suffix == "Aktiviert_SensorSchalter_Nr":
             return (Dependency(slot + "_Aktiviert_Modus", 17263 + offset, (2,)),)
+        # Native stored meter histories use the exact selected meter type,
+        # independently of active operation, live telemetry and writer gates.
+        # The current configured Type has already selected this role context.
+        if catalog is not None and type_value in (1, 2):
+            history = {
+                1: {
+                    **{
+                        f"Wert{period}_Wh": 17279 + 4 * number
+                        for number, period in enumerate(
+                            ("", "Heute", "Gestern", "Woche", "Vorwoche",
+                             "Monat", "Vormonat", "Jahr", "Vorjahr")
+                        )
+                    },
+                    **{
+                        f"Volumen{period}_L": 17315 + 3 * number
+                        for number, period in enumerate(
+                            ("", "Heute", "Gestern", "Woche", "Vorwoche",
+                             "Monat", "Vormonat", "Jahr", "Vorjahr")
+                        )
+                    },
+                },
+                2: {
+                    f"Impulszaehler_Zaehlerstand{period}": 17386 + number
+                    for number, period in enumerate(("", "Heute", "Woche", "Monat", "Jahr"))
+                },
+            }[type_value]
+            definition = catalog.menu_preference_fields.get(name)
+            if (
+                suffix in history
+                and definition is not None
+                and definition.index == history[suffix] + offset
+                and definition.metadata.get("rpt_storage") == "persistent"
+                and any(
+                    (
+                        row.get("menu") in ("Datenlogger_CSV_MX", "Datenlogger_CSV_BX_Plus")
+                        and row.get("mask") == slot + "_Wmz_Vorhanden"
+                        if type_value == 1
+                        else row.get("menu") == "Status_" + slot + "_Impulszaehler"
+                    )
+                    for row in definition.metadata.get("menu_refs", ())
+                )
+            ):
+                return ()
         if type_value == 1:
             if suffix in ("Sensor1_Nr", "Sensor2_Nr"):
                 return ()
