@@ -12779,6 +12779,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "UTC": UTC,
             "timedelta": timedelta,
             "monotonic": lambda: 100,
+            "replace": replace,
             "MIN_SCAN_INTERVAL": 5,
             "OPERATIONAL_REFRESH_INTERVAL": timedelta(seconds=30),
             "INVENTORY_REFRESH_INTERVAL": timedelta(seconds=60),
@@ -15861,6 +15862,13 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     bx_plus.bx_plus_function_alias("solar_optional", kind, number)
                 )
             self.assertIsNone(bx_plus.bx_plus_function_alias("arrangement", kind, 1))
+        self.assertEqual(
+            bx_plus.bx_plus_function_alias("solar_optional", "Drainback", 1),
+            "Solar_Wf1_DrainBack",
+        )
+        self.assertIsNone(
+            bx_plus.bx_plus_function_alias("solar_optional", "Drainback", 2)
+        )
 
     def test_inventory_without_settings_and_cached_or_mismatched_selectors(self):
         from dataclasses import replace

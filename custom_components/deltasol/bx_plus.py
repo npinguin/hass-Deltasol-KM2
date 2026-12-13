@@ -3498,7 +3498,7 @@ def bx_plus_function_presentation(slot, function, name):
                 group, role = "function_target", "function_sensor_1"
             elif suffix in ("Zieltemperatur", "Anstieg"):
                 group = "function_target"
-        elif kind == "DrainBack":
+        elif root == "Solar_Wf1_DrainBack":
             if suffix == "Relais1_Nr":
                 role = "function_pump"
             elif suffix in (
@@ -3544,6 +3544,11 @@ def bx_plus_function_presentation(slot, function, name):
 
 def bx_plus_function_alias(family, kind, number):
     """Dedicated solar instance identity, separate from its registry position."""
+    # The native Type enum calls this Drainback; its dedicated XML
+    # structure uses DrainBack. Preserve the observed type and map only
+    # the storage identity here, for discovery, projection and invalidation.
+    if kind == "Drainback":
+        kind = "DrainBack"
     limits = {
         "Roehrenkollektor": 3,
         "Bypass": 3,

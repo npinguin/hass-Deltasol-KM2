@@ -5912,6 +5912,55 @@ class DiscoveryTests(unittest.TestCase):
             sorted(other_menu_variants, key=str),
         )
 
+        # The registered enum and dedicated structure differ in case. Exercise
+        # the same exact native selection in acquisition and live projection.
+        root, alias = "Solar_Wf8", "Solar_Wf1_DrainBack"
+        selector = parsed.function_selectors[root][2]
+        self.assertEqual(catalog.ordinal_options(selector)[10], "Drainback")
+        values = {
+            root + "_Type": 10,
+            root + "_Nr": 1,
+            alias + "_Aktiviert_Modus": 2,
+            alias + "_OBooster": 1,
+            "Solar_SystemId": 10201,
+        }
+        hints = {
+            name: parameters.ParameterObservation(
+                parsed.by_name[name].index, raw, "read"
+            )
+            for name, raw in values.items()
+        }
+        layout = dict(
+            parameters.reference_selector_layout((), parsed, hints, profile=profile)
+        )
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=parameters.DeviceIdentity(0, profile.address, "BX Plus", "test"),
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        )
+        function = snapshot.native_functions(parsed)[root]
+        self.assertEqual(function["type"], "Drainback")
+        self.assertEqual(function["native_alias"], alias)
+        self.assertEqual(function["activity_mode"], "switch_controlled")
+        for suffix, index in (
+            ("Aktiviert_SensorSchalter_Nr", 4386),
+            ("OBooster", 4392),
+            ("Relais1_Nr", 4397),
+        ):
+            name = alias + "_" + suffix
+            self.assertEqual(layout[name], index)
+            self.assertIn("function_read_predicate", paths[name])
+            self.assertTrue(
+                snapshot.native_sensor_role_applicability(parsed, root, function, name)
+            )
+        self.assertEqual(
+            bx_plus.bx_plus_function_presentation(root, function, alias + "_Relais1_Nr"),
+            {"function_role": "function_pump"},
+        )
+
         # All newly reviewed Solar suppression fields must be covered by the
         # actual pinned archive and independent read rules, not a typed editor.
         for family, count, ordinal, prefix, base, stride in (
