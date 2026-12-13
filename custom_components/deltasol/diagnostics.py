@@ -7,6 +7,7 @@ from hashlib import sha256
 from math import isfinite
 from types import SimpleNamespace
 
+from .catalog import BX_PLUS_CHANGESET, bx_plus_other_hardware_menu
 from .configuration import (
     ActorReferences,
     capability_device_key,
@@ -1147,6 +1148,13 @@ def performance_summary(test, timing=None):
 
 def menu_parameter_reason(profile, definition):
     """Use the existing native menu review, not an inferred write flag."""
+    if (
+        definition
+        and profile.address == 0x7112
+        and profile.configuration_changeset == BX_PLUS_CHANGESET
+        and bx_plus_other_hardware_menu(definition)
+    ):
+        return "native_other_hardware_menu"
     if (
         profile.menu_review is not None
         and definition

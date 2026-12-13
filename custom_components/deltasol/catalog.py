@@ -679,6 +679,10 @@ class Catalog:
                 continue
             menu = f"EingaengeAusgaenge_Eingaenge_{match[1]}_{match[2]}"
             for name, definition in fields.items():
+                # Specialized native offsets have a single technical controller
+                # owner, even when another role maps to the same physical port.
+                if bx_plus_technical_read_kind(definition):
+                    continue
                 balance = (
                     root == "Sensor_Regler_S1"
                     and name in (root + "_MinimumWert", root + "_MaximumWert")
@@ -1607,6 +1611,24 @@ def bx_plus_technical_read_kind(definition):
     metadata = definition.metadata
     chain = metadata.get("type_chain", ())
     menus = metadata.get("menu_refs", ())
+    offset = re.fullmatch(r"Sensor_Regler_S(17|18|19|20)_Offset", name)
+    if offset:
+        number = int(offset[1])
+        root = name.removesuffix("_Offset")
+        if (
+            definition.index == 228 + 17 * (number - 1)
+            and metadata.get("struct_ref") == root
+            and metadata.get("rpt_storage") == "abstract"
+            and "Sensor_Vt{0}_Offset" in chain
+            and "HysteresisProxy" in chain
+            and any(
+                ref.get("menu") == f"EingaengeAusgaenge_Eingaenge_Regler_S{number}"
+                and ref.get("mask") == f"SensorTemperatur_Regler_S{number}_Verfuegbar"
+                for ref in menus
+            )
+        ):
+            return "engineering"
+        return None
     humidity = re.fullmatch(
         r"SensorLuftfeuchtigkeit_Regler_S(17|18|19|20)_(MaximumWert|MinimumWert)",
         name,
@@ -1663,6 +1685,74 @@ def bx_plus_technical_read_kind(definition):
         )
     ):
         return "engineering"
+    return None
+
+
+def bx_plus_other_hardware_menu(definition):
+    """Exact MX-only production menu, not a BX Plus measurement owner."""
+    match = re.fullmatch(r"Sensor_Regler_S(9|10|11|12|14|15|17|18)_Wert", definition.name)
+    if not match:
+        return False
+    metadata = definition.metadata
+    menus = metadata.get("menu_refs", ())
+    chain = metadata.get("type_chain", ())
+    return (
+        definition.index == 224 + 17 * (int(match[1]) - 1)
+        and metadata.get("struct_ref") == definition.name.removesuffix("_Wert")
+        and metadata.get("rpt_storage") == "abstract"
+        and "Sensor_Vt{0}_Wert" in chain
+        and "TemperatureProxy" in chain
+        and bool(menus)
+        and all(
+            ref.get("menu") == "Produktionstest"
+            and ref.get("menu_type") == "Produktionsmenu"
+            and ref.get("mask") == "Produktionstest_IsHardwareMx"
+            for ref in menus
+        )
+    )
+
+
+def bx_plus_conditional_status_kind(definition):
+    """Exact status evidence whose computed menu applicability is separate."""
+    name = definition.name
+    metadata = definition.metadata
+    chain = metadata.get("type_chain", ())
+    root = metadata.get("struct_ref")
+    menus = metadata.get("menu_refs", ())
+    burner = re.fullmatch(r"Heizung_Heizkreis([1-7])_Brennerstarts", name)
+    demand = re.fullmatch(r"Heizung_RelaisAnforderung([12])_Status_SollTemperatur", name)
+    if burner:
+        slot = name.removesuffix("_Brennerstarts")
+        if (
+            root == slot
+            and definition.index == 14032 + 495 * (int(burner[1]) - 1)
+            and metadata.get("rpt_storage") == "persistent"
+            and "Heizung_Heizung_HeizkreisX_Struct_Vt{0}_Brennerstarts" in chain
+            and "Number" in chain
+            and any(
+                ref.get("menu") == "Status_" + slot
+                and ref.get("mask") == slot + "_Relais6_Vorhanden"
+                and ref.get("extraRef") == name + "Status"
+                for ref in menus
+            )
+        ):
+            return "history"
+    elif demand:
+        slot = name.removesuffix("_Status_SollTemperatur")
+        if (
+            root == slot
+            and definition.index == 10731 + 221 * (int(demand[1]) - 1)
+            and metadata.get("rpt_storage") == "abstract"
+            and "Heizung_Heizung_RelaisAnforderungX_Struct_Vt{0}_Status_SollTemperatur"
+            in chain
+            and "TemperatureProxy" in chain
+            and any(
+                ref.get("menu") == "Status_" + slot
+                and ref.get("mask") == f"{slot}_Aktiv,{slot}_OAusgang1Aktiviert"
+                for ref in menus
+            )
+        ):
+            return "status"
     return None
 
 

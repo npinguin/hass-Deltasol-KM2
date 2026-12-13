@@ -44,6 +44,7 @@ from .catalog import (
     SOLAR_DEDICATED,
     Catalog,
     CatalogError,
+    bx_plus_conditional_status_kind,
     bx_plus_technical_read_kind,
     decoded_value,
     native_time_unit,
@@ -1885,10 +1886,17 @@ class RelayDiscovery:
                 )
                 # The profile's reviewed read-only option conditions own
                 # applicability, not the editor's activation/write guards.
-                if (
-                    self.native_role_conditions(catalog, slot, function, name)
-                    is not None
-                ):
+                conditions = self.native_role_conditions(catalog, slot, function, name)
+                definition = fields.get(name)
+                conditional_kind = (
+                    bx_plus_conditional_status_kind(definition) if definition else None
+                )
+                if conditional_kind and conditions is None:
+                    # Stored read evidence does not establish a computed mask.
+                    row["technical_only"] = True
+                    row["value_kind"] = conditional_kind
+                    row["applicability"] = "not_confirmed"
+                if conditions is not None:
                     applicable = row.get("function_applicable")
                     row["applicability"] = (
                         "applicable"
