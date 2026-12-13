@@ -1666,15 +1666,19 @@ class RelayDiscovery:
             return {}
         return self.native_readable_preferences(
             catalog,
-            catalog.controller_preference_candidates(
-                self.native_condition_values(catalog, {"Solar_SystemId": 3416}).get(
-                    "Solar_SystemId"
-                )
-            ),
+            self.native_controller_preference_fields(catalog),
             self.native_preference_contracts(catalog)
             if contracts is None
             else contracts,
             writable=writable,
+        )
+
+    def native_controller_preference_fields(self, catalog):
+        """Exact controller-wide candidates, independent of value projection."""
+        return catalog.controller_preference_candidates(
+            self.native_condition_values(catalog, {"Solar_SystemId": 3416}).get(
+                "Solar_SystemId"
+            )
         )
 
     def native_switch_observations(self, catalog, inventory):
@@ -1784,8 +1788,8 @@ class RelayDiscovery:
                 row.update(status="ownership_unconfirmed", value=None, raw=None)
         return result
 
-    def native_readable_hardware_settings(self, catalog, inventory):
-        """Attach preferences to the observed physical owner, not the gateway."""
+    def native_hardware_preference_sources(self, catalog, inventory):
+        """Shared exact physical admission for membership and projection."""
         if (
             not isinstance(catalog, Catalog)
             or self.controller is None
@@ -1800,7 +1804,30 @@ class RelayDiscovery:
             and device.serial == self.controller.serial
             and device.channel == self.controller.channel
         }
-        layout = native_hardware_preference_layout(self.profile, catalog, groups)
+        return groups, native_hardware_preference_layout(self.profile, catalog, groups)
+
+    def native_readable_hardware_groups(self, catalog, inventory):
+        """Registry membership needs field names, not decoded property rows."""
+        sources = self.native_hardware_preference_sources(catalog, inventory)
+        if not sources:
+            return set()
+        groups, layout = sources
+        writable = self.native_observed_setting_names(catalog)
+        result = {group for group, fields in layout.items() if fields.keys() - writable}
+        if "controller" in groups and (
+            self.native_controller_preference_fields(catalog).keys() - writable
+        ):
+            result.add("controller")
+        return result
+
+    def native_readable_hardware_settings(
+        self, catalog, inventory, *, controller_settings=None
+    ):
+        """Attach preferences to the observed physical owner, not the gateway."""
+        sources = self.native_hardware_preference_sources(catalog, inventory)
+        if not sources:
+            return {}
+        groups, layout = sources
         contracts = self.native_preference_contracts(catalog)
         writable = self.native_observed_setting_names(catalog)
         # The controller's global preferences and local I/O share one native
@@ -1808,11 +1835,15 @@ class RelayDiscovery:
         # preference structures; never publish them on the gateway or a module.
         result = {}
         if "controller" in groups:
-            rows = self.native_readable_controller_settings(
-                catalog, contracts=contracts, writable=writable
+            rows = (
+                self.native_readable_controller_settings(
+                    catalog, contracts=contracts, writable=writable
+                )
+                if controller_settings is None
+                else controller_settings
             )
             if rows:
-                result["controller"] = rows
+                result["controller"] = dict(rows)
         for group, fields in layout.items():
             rows = self.native_readable_preferences(
                 catalog,
@@ -7826,10 +7857,12 @@ class RelayParameters:
                     cached_selectors = cached_selectors.intersection(
                         selector_hints
                     ).difference(fresh_selectors)
-                    # The whole admitted selector cohort must settle before
-                    # starting another broad property pass from an empty cursor.
+                    # Optional read-only preferences must not starve typed
+                    # control discovery. Only structural evidence blocks it.
+                    structural_names = {name for name, _ in plan.structural}
                     selector_backlog = bool(
-                        layout.keys() - selector_hints.keys() or cached_selectors
+                        structural_names - selector_hints.keys()
+                        or structural_names & cached_selectors
                     )
                     cursor = cursor % len(selectors) if selectors else 0
             return (
