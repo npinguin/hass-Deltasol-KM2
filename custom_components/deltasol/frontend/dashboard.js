@@ -1708,7 +1708,9 @@ class ResolDashboard extends HTMLElement {
     const groupFor=key=>{if(!groups.has(key))groups.set(key,{rows:[],relations:[],readOnly:[]});return groups.get(key);};
     for(const row of ordinary)if(row.function_group&&!row.schedule)groupFor(row.function_group).rows.push(row);
     for(const rel of relations)if(rel.function_group)groupFor(rel.function_group).relations.push(rel);
-    const readOnly=this.readOnlyRows(asset);
+    const nativeValues=this.readOnlyRows(asset);
+    const sampled=nativeValues.filter(([,item])=>["status","history"].includes(item.value_kind));
+    const readOnly=nativeValues.filter(row=>!sampled.includes(row));
     const groupedReadOnly=readOnly.filter(([,item])=>item.applicability==="applicable"&&item.function_group);
     for(const row of groupedReadOnly)groupFor(row[1].function_group).readOnly.push(row);
     const remaining=ordinary.filter(row=>!row.function_group||row.schedule);
@@ -1749,7 +1751,7 @@ class ResolDashboard extends HTMLElement {
     const configured=grouped+preferences.map(row=>this.detail(row,true)).join("")+this.readOnlySettings(asset,readOnly.filter(row=>!groupedReadOnly.includes(row)))+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
     const references=this.relationView(asset,allRelations.filter(rel=>!relations.includes(rel)),false,false);
     const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.assetStatusLabel(asset))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+this.technicalDetails(technicalRows,asset);
-    const measurementBody=measured+inputRelations;
+    const measurementBody=measured+inputRelations+this.readOnlySettings(asset,sampled,false);
     const operationBody=operated+outputRelations;
     return (measurementBody?this.objectSection(asset,"measurements",measurementBody,true):"")
       +(operationBody?this.objectSection(asset,"outputs_operation",operationBody,true):"")
@@ -1865,8 +1867,8 @@ class ResolDashboard extends HTMLElement {
   readOnlySettings(asset,rows=this.readOnlyRows(asset),wrapped=true){
     if(!rows.length)return "";
     const value=item=>item.value==null?(item.raw!=null?this.formatNumber(item.raw)+" · "+this.t(item.quality):this.t(item.quality)):typeof item.value==="boolean"?this.optionLabel(item.value?"On":"Off"):typeof item.value==="number"?this.formatNumber(item.value):String(item.value);
-    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small>'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small></div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
-    if(!wrapped)return rows.map(row=>line(row)).join("");
+    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small>'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small>'+ (["status","history"].includes(item.value_kind)?'<small>'+escape(this.t("last_observed")+": "+(item.observed_at||this.t("not_confirmed")))+'</small>':"")+'</div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
+    if(!wrapped)return rows.map(row=>line(row,row[1].applicability!=="applicable")).join("");
     const applicable=rows.filter(([,item])=>item.applicability==="applicable");
     const other=rows.filter(([,item])=>item.applicability!=="applicable");
     return '<details data-disclosure="'+escape(JSON.stringify(["rpt",asset.id]))+'"><summary>'+escape(this.t("rpt_read_only"))+' ('+rows.length+')</summary>'+applicable.map(row=>line(row)).join("")+(other.length?'<details data-disclosure="'+escape(JSON.stringify(["rpt-unconfirmed",asset.id]))+'"><summary>'+escape(this.t("rpt_other_settings"))+' ('+other.length+')</summary>'+other.map(row=>line(row,true)).join("")+'</details>':"")+'</details>';
