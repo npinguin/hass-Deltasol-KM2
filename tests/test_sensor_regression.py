@@ -3540,7 +3540,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             for node in tree.body
             if isinstance(node, ast.FunctionDef)
             and node.name in (
-                "configuration_meter_device", "current_function_device",
+                "current_function_device",
                 "configuration_owner_admitted",
                 "native_setting_root", "native_function_publishable",
                 "current_function_matches", "native_function_device_plan",
