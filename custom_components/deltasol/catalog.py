@@ -679,7 +679,16 @@ class Catalog:
                 continue
             menu = f"EingaengeAusgaenge_Eingaenge_{match[1]}_{match[2]}"
             for name, definition in fields.items():
-                if any(
+                balance = (
+                    root == "Sensor_Regler_S1"
+                    and name in (root + "_MinimumWert", root + "_MaximumWert")
+                    and any(
+                        ref.get("menu") == "Status_MessBilanzwerte_Sensor"
+                        and ref.get("menu_type") == "SensorBilanzwerte"
+                        for ref in definition.metadata.get("menu_refs", ())
+                    )
+                )
+                if balance or any(
                     ref.get("menu") == menu
                     for ref in definition.metadata.get("menu_refs", ())
                 ):
@@ -754,6 +763,20 @@ class Catalog:
         }
         for name, definition in self.menu_preference_fields.items():
             if name == "Schema" or name.endswith(("_Nr", "Maske")):
+                continue
+            if (
+                name == "Solar_Funktionskontrolle_Neustarts_Neustarts"
+                and definition.index == 6460
+                and definition.metadata.get("struct_ref")
+                == "Solar_Funktionskontrolle_Neustarts"
+                and definition.metadata.get("rpt_storage") == "persistent"
+                and any(
+                    ref.get("menu") == "Datenlogger_CSV_BX_Plus"
+                    and not ref.get("mask")
+                    for ref in definition.metadata["menu_refs"]
+                )
+            ):
+                result[name] = definition
                 continue
             if (
                 name

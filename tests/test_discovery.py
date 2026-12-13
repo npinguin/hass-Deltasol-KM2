@@ -5827,6 +5827,30 @@ class DiscoveryTests(unittest.TestCase):
                 if definition is not None and definition.index == index:
                     record(name, "native_relay_owner")
 
+        # Reconcile the existing actual telemetry proxy owner, not a second
+        # preference read or an assumed physical port. The native packet's
+        # first nine temperature values have already verified exact bindings.
+        controller = parameters.DeviceIdentity(0, profile.address, "Controller", "fixture")
+        inventory = {controller: []}
+        for number in range(9):
+            endpoint = SimpleNamespace(
+                product_details={"serial": "fixture"},
+                bus_src="Controller",
+                unit="°C",
+            )
+            key = f"00_0010_{profile.address:04X}_0100__{2 * number:03d}_2_0"
+            candidates = parameters.telemetry_parameter_candidates(
+                key, endpoint, controller, catalog.BX_PLUS_CHANGESET, parsed, inventory
+            )
+            native = number + 1 if number < 8 else 13
+            parent = f"Sensor_Regler_S{native}_Wert"
+            index = 224 + 17 * (native - 1)
+            self.assertEqual(
+                dict(candidates).get("temperature_proxy"),
+                (("TemperatureHysteresisSelector", 60), (parent, index)),
+            )
+            record_exact(parent, index, "native_temperature_proxy")
+
         roots = set()
         for root, (_, family, selector) in parsed.function_selectors.items():
             for ordinal, kind in catalog.ordinal_options(selector).items():
@@ -5897,6 +5921,20 @@ class DiscoveryTests(unittest.TestCase):
         read_missing = sorted(name for name, owners in paths.items() if not owners)
         print("Exact read surface:", len(read_fields), sorted(read_summary.items()))
         print("No reviewed read owner, exact IDs:", read_missing)
+        non_read = {
+            name: diagnostics.menu_parameter_reason(profile, read_fields[name])
+            for name in read_missing
+        }
+        dispositions = {
+            name: reason
+            for name, reason in non_read.items()
+            if reason in (
+                "native_menu_permanently_hidden",
+                "unsupported_native_topology_slot",
+            )
+        }
+        print("Explicit non-read dispositions:", sorted(dispositions.items()))
+        print("Unresolved read owners:", sorted(set(read_missing) - dispositions.keys()))
         # Keep exact native evidence in the existing report for the remaining
         # rows, rather than relying on inferred names or a reduced denominator.
         for name in read_missing:
@@ -6222,6 +6260,81 @@ class DiscoveryTests(unittest.TestCase):
                 diagnostics.menu_parameter_reason(profile, parsed.by_name[name]),
                 "unsupported_native_topology_slot",
             )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_sensor_balance_and_restart_history(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        hints = {
+            "Sensor_Regler_S1_Type": vbus.ParameterObservation(227, 1, "read"),
+            "TemperatureHysteresisSelector": vbus.ParameterObservation(60, 0, "read"),
+            "Solar_SystemId": vbus.ParameterObservation(3416, 10201, "read"),
+        }
+        layout = parameters.native_hardware_preference_layout(
+            profile, parsed, {"controller"}
+        )["controller"]
+        names = {
+            "Sensor_Regler_S1_MinimumWert": (231, 173),
+            "Sensor_Regler_S1_MaximumWert": (234, 421),
+        }
+        for name, (index, raw) in names.items():
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(layout[name], (row, "input/S1", False))
+            self.assertEqual(
+                profile.native_installation_preference_conditions(parsed, row),
+                (parameters.Dependency("Sensor_Regler_S1_Type", 227, (1, 2, 3), tuple(range(9))),),
+            )
+            selector, child = parsed.preference_variant(row, 0)
+            self.assertEqual(selector.name, "TemperatureHysteresisSelector")
+            self.assertEqual((child.name, child.index), (name + "_C", index + 1))
+            hints[name] = vbus.ParameterObservation(index, raw, "read")
+            hints[child.name] = vbus.ParameterObservation(child.index, raw, "read")
+        counter = "Solar_Funktionskontrolle_Neustarts_Neustarts"
+        row = parsed.by_name[counter]
+        self.assertEqual(row.index, 6460)
+        self.assertIn(counter, parsed.controller_preference_fields)
+        self.assertEqual(profile.native_installation_preference_conditions(parsed, row), ())
+        hints[counter] = vbus.ParameterObservation(6460, 7, "read")
+        plan = dict(parameters.reference_selector_layout(
+            (), parsed, hints, profile=profile, hardware_groups={"controller"}
+        ))
+        for name, (index, _) in names.items():
+            self.assertEqual(plan[name], index)
+            self.assertEqual(plan[name + "_C"], index + 1)
+        self.assertEqual(plan[counter], 6460)
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        )
+        rows = state.native_readable_hardware_settings(parsed, (controller,))["controller"]
+        for name, (_, raw) in names.items():
+            self.assertEqual(rows[name]["value"], raw / 10)
+            self.assertEqual(rows[name]["value_kind"], "history")
+            self.assertEqual(rows[name]["write_access"], "not_confirmed")
+            self.assertEqual(rows[name]["native_port"], "input/S1")
+        self.assertEqual(rows[counter]["value"], 7)
+        self.assertEqual(rows[counter]["value_kind"], "history")
+        self.assertEqual(rows[counter]["write_access"], "not_confirmed")
+        self.assertNotIn(counter, {setting.name for setting in profile.settings_for(
+            profile.configuration_changeset, parsed
+        )})
+        # The input's stored type can withdraw applicability independently
+        # from retained historical balance values.
+        hints["Sensor_Regler_S1_Type"] = vbus.ParameterObservation(227, 6, "read")
+        inactive = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller,
+            changeset=profile.configuration_changeset, selector_hints=hints,
+        ).native_readable_hardware_settings(parsed, (controller,))["controller"]
+        for name in names:
+            self.assertEqual(inactive[name]["applicability"], "inactive")
+            self.assertEqual(inactive[name]["write_access"], "not_confirmed")
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_native_status_targets_use_selected_unit_and_owner(self):

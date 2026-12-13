@@ -508,6 +508,21 @@ def bx_plus_installation_preference_conditions(catalog, definition):
         return ()
     if name == "Urlaubsfunktion_Tage" and menu_matches("Status", 19063):
         return ()
+    # The independent exact CSV read does not require the computed message
+    # marker or its reset action. It is a historical counter, not a setting.
+    if (
+        name == "Solar_Funktionskontrolle_Neustarts_Neustarts"
+        and definition.index == 6460
+        and definition.metadata.get("struct_ref")
+        == "Solar_Funktionskontrolle_Neustarts"
+        and definition.metadata.get("rpt_storage") == "persistent"
+        and "Number" in definition.metadata.get("type_chain", ())
+        and any(
+            row.get("menu") == "Datenlogger_CSV_BX_Plus" and not row.get("mask")
+            for row in definition.metadata.get("menu_refs", ())
+        )
+    ):
+        return ()
     blocking = {
         "Blockierschutz_tStartzeit": 18396,
         "Blockierschutz_dtLaufzeit": 18397,
@@ -669,7 +684,8 @@ def bx_plus_installation_preference_conditions(catalog, definition):
         return None
 
     normal = re.fullmatch(
-        r"Sensor_(Regler|Modul[1-5])_S([1-9][0-9]*)_(Type|Offset)", name
+        r"Sensor_(Regler|Modul[1-5])_S([1-9][0-9]*)_(Type|Offset|MinimumWert|MaximumWert)",
+        name,
     )
     switch = re.fullmatch(
         r"SensorSchalter_(Regler|Modul[1-5])_S([1-9][0-9]*)_Invertiert", name
@@ -704,6 +720,22 @@ def bx_plus_installation_preference_conditions(catalog, definition):
             }
         ):
             return None
+        if normal and normal[3] in ("MinimumWert", "MaximumWert"):
+            if (
+                owner != "Regler"
+                or number != 1
+                or definition.index != (231 if normal[3] == "MinimumWert" else 234)
+                or definition.metadata.get("struct_ref") != "Sensor_Regler_S1"
+                or definition.metadata.get("rpt_storage") != "abstract"
+                or "TemperatureProxy" not in definition.metadata.get("type_chain", ())
+                or not any(
+                    row.get("menu") == "Status_MessBilanzwerte_Sensor"
+                    and row.get("menu_type") == "SensorBilanzwerte"
+                    for row in definition.metadata.get("menu_refs", ())
+                )
+            ):
+                return None
+            return (Dependency(selector_name, base + 7, (1, 2, 3), tuple(range(9))),)
         if normal:
             index = base + (7 if normal[3] == "Type" else 8)
             allowed = () if normal[3] == "Type" else (1, 2, 3)

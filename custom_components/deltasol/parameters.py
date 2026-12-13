@@ -1633,8 +1633,17 @@ class RelayDiscovery:
             # configuration. Keep the existing read-only owner and quality.
             menus = definition.metadata.get("menu_refs", ())
             if (
-                name.endswith(("_Betriebssekunden", "_Brennerstarts"))
+                (
+                    name.endswith(("_Betriebssekunden", "_Brennerstarts"))
+                    or name == "Solar_Funktionskontrolle_Neustarts_Neustarts"
+                )
                 and definition.metadata.get("rpt_storage") == "persistent"
+            ) or (
+                name in ("Sensor_Regler_S1_MinimumWert", "Sensor_Regler_S1_MaximumWert")
+                and definition.metadata.get("rpt_storage") == "abstract"
+                and any(
+                    ref.get("menu_type") == "SensorBilanzwerte" for ref in menus
+                )
             ):
                 rows[name]["value_kind"] = "history"
             elif (
