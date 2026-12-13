@@ -4195,19 +4195,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         # A known dependent with no new observation is not reconciled
         # merely because the scoped grant returned without throwing.
         failed.update(snapshot.unresolved_control_reads(previous, names))
-        unresolved_owners = {
-            owner
-            for owner in owners
-            if owner in snapshot.cached_selectors
-            or (
-                (row := snapshot.selector_hints.get(owner)) is not None
-                and row.status not in ("read", "layout_mismatch")
-            )
-        }
+        unresolved_owners = snapshot.unresolved_weekly_owners(previous, owners)
         if failed or unresolved_owners:
             self._pending_names.difference_update(names)
             self._pending_names.update(failed)
-            self._pending_weekly_owners.update(owners)
+            self._pending_weekly_owners.difference_update(owners)
+            self._pending_weekly_owners.update(unresolved_owners)
             health = self.api.parameter_transport_health() or {}
             self._request_control_recovery(
                 scoped=not health.get("consecutive_transport_failures", 0)
@@ -5108,7 +5101,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # An uncertain action is recovered before any broad scan. Do not
                 # restore unrelated stale capabilities from the old snapshot.
                 recovering_controls = True
-                self._control_recovery = True
                 scope = RefreshScope(
                     recovery_relays=frozenset(recovery),
                     control_recovery=not was_current,
@@ -5640,6 +5632,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         )
                     ):
                         self._control_recovery = False
+                    if (self.api.parameter_transport_health() or {}).get(
+                        "consecutive_transport_failures", 0
+                    ):
+                        self._prioritize_control_recovery()
                     self.update_interval = self._recovery_interval()
                 elif scoped_demand:
                     # The scoped read may return partial results rather than
@@ -5650,24 +5646,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         previous, requested_names
                     )
                     self._pending_names.update(unresolved)
-                    if (
-                        result.controller == previous.controller
-                        and result.changeset == previous.changeset
-                        and (
-                            unresolved
-                            or result.incomplete
-                            or any(
-                                owner in result.cached_selectors
-                                or (
-                                    (row := result.selector_hints.get(owner))
-                                    is not None
-                                    and row.status not in ("read", "layout_mismatch")
-                                )
-                                for owner in requested_owners
-                            )
-                        )
-                    ):
-                        self._pending_weekly_owners.update(requested_owners)
+                    self._pending_weekly_owners.update(
+                        result.unresolved_weekly_owners(previous, requested_owners)
+                    )
                 if not (scope and scope.recovery_relays):
                     # A partial refresh may publish completed observations
                     # while a later grant fails. Recover controls before scans.

@@ -2892,6 +2892,34 @@ class RelayDiscovery:
             )
         }
 
+    def unresolved_weekly_owners(self, previous, owners):
+        """Settle only exact freshly observed program reference demand."""
+        if (
+            self.controller != previous.controller
+            or self.changeset != previous.changeset
+        ):
+            return set()
+        expected = {
+            owner.name: owner.index
+            for owner in (self.profile.weekly_owners if self.profile else ())
+        }
+        unresolved = set(owners)
+        for name in unresolved.copy():
+            if name not in expected or name in self.cached_selectors:
+                continue
+            stamp = self.selector_observation_times.get(name)
+            prior = previous.selector_observation_times.get(name)
+            if stamp is None or (prior is not None and stamp <= prior):
+                continue
+            row = self.selector_hints.get(name)
+            if row is not None and (
+                row.status == "layout_mismatch"
+                or weekly_reference(self.selector_hints, name, expected[name])
+                is not None
+            ):
+                unresolved.remove(name)
+        return unresolved
+
     def affected_configuration(self, *names, timer_owner=None):
         """Find affected properties once for a set of changed native names."""
         changed = set(names)
@@ -7735,7 +7763,9 @@ class RelayParameters:
             }
             if relay_stamp is not None:
                 times.update(dict.fromkeys(capabilities, relay_stamp))
-            if catalog is not None and selector_total:
+            if observed:
+                # These references were independently read at their exact
+                # profile indices, including when the catalogue is absent.
                 cached_selectors = invalidate_native_function_context(
                     catalog,
                     selector_hints,
@@ -7744,6 +7774,13 @@ class RelayParameters:
                     profile=profile,
                 )
                 selector_hints.update(observed)
+                if not selector_total:
+                    selector_total = len(
+                        selector_layout(
+                            profile, profile.settings_for(changeset, catalog), catalog
+                        )
+                    )
+                selector_total = max(selector_total, len(selector_hints))
             hardware = {}
             if (
                 (scope.rotate_inventory or scope.hardware_only)

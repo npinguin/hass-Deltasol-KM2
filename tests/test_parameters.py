@@ -1334,6 +1334,52 @@ class ParameterTests(unittest.TestCase):
         restored = replace(previous, configuration={}).reconcile(previous)
         self.assertEqual(restored.restoration_read_names(), set(names))
 
+    def test_weekly_recovery_requires_fresh_exact_reference_evidence(self):
+        now = datetime.now(UTC)
+        owner = SimpleNamespace(name="weekly", index=99)
+        before = parameters.RelayDiscovery(
+            SimpleNamespace(weekly_owners=(owner,)),
+            {},
+            {},
+            controller="same",
+            changeset=1,
+            selector_hints={
+                "weekly": parameters.ParameterObservation(99, 1, "read")
+            },
+            selector_observation_times={"weekly": now},
+        )
+        for status, index, value, age, cached, expected in (
+            ("read", 99, 0, 1, False, set()),
+            ("read", 99, 50, 1, False, set()),
+            ("layout_mismatch", 98, None, 1, False, set()),
+            ("read", 98, 1, 1, False, {"weekly"}),
+            ("read", 99, 51, 1, False, {"weekly"}),
+            ("read", 99, 1, 0, False, {"weekly"}),
+            ("read", 99, 1, -1, False, {"weekly"}),
+            ("read", 99, 1, 1, True, {"weekly"}),
+            ("read_refused", 99, None, 1, False, {"weekly"}),
+            (None, None, None, 1, False, {"weekly"}),
+        ):
+            with self.subTest(status=status, index=index, age=age, cached=cached):
+                result = replace(
+                    before,
+                    selector_hints={
+                        "weekly": parameters.ParameterObservation(index, value, status)
+                    } if status else {},
+                    selector_observation_times={
+                        "weekly": now + timedelta(seconds=age)
+                    },
+                    cached_selectors=frozenset({"weekly"}) if cached else frozenset(),
+                    incomplete=True,
+                    failed_objects=(("device", 0x7132),),
+                )
+                self.assertEqual(
+                    result.unresolved_weekly_owners(before, {"weekly"}), expected
+                )
+        self.assertFalse(
+            replace(before, changeset=2).unresolved_weekly_owners(before, {"weekly"})
+        )
+
     def test_first_optional_refusal_ends_priority_demand_not_inventory(self):
         c = parameters_configuration
         first = c.Setting("Test_A", 100, "A", "switch", True)
@@ -12299,13 +12345,19 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         uid = target.unique_id
         stamp = datetime.now(UTC) - timedelta(seconds=1)
         initial = parameters.RelayDiscovery(
-            None,
+            SimpleNamespace(
+                weekly_owners=(SimpleNamespace(name="weekly", index=99),)
+            ),
             {},
             {},
             controller=identity,
             changeset=123,
             configuration={uid: target, sibling.unique_id: sibling},
             observed_at=stamp,
+            selector_hints={
+                "weekly": parameters.ParameterObservation(99, 1, "read")
+            },
+            selector_observation_times={"weekly": stamp},
         )
         previous = initial.invalidate_configuration({"Target"})
         refresh = AsyncMock()
@@ -12341,6 +12393,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         cached_selectors=(
                             frozenset({"weekly"}) if fault else frozenset()
                         ),
+                        selector_observation_times={"weekly": datetime.now(UTC)},
                     )
                 refresh.reset_mock()
                 refresh.return_value = result
@@ -12985,6 +13038,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         second.kwargs["background_gap"], owner._background_read_gap
                     )
                     self.assertEqual(owner._pending_relay_recovery, {"refused"})
+                    self.assertFalse(owner._control_recovery)
                     self.assertTrue(owner.last_update_success)
                     owner._async_performance_cycle.assert_not_awaited()
                     continue
@@ -13005,6 +13059,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     snapshot.selector_hints = {}
                     snapshot.unresolved_control_reads = Mock(
                         return_value={"target"} if partial else set()
+                    )
+                    snapshot.unresolved_weekly_owners = Mock(
+                        return_value={"weekly"} if partial else set()
                     )
 
                     async def read_priority(*_, owner=owner, **kwargs):
