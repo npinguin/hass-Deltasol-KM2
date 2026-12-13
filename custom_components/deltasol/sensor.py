@@ -1492,8 +1492,17 @@ async def async_setup_entry(
                 effective_identifier = identifier or (
                     DOMAIN, endpoint.product_details["serial"] + "_" + endpoint.bus_src
                 )
-                if not physical_registry_claim_available(
-                    devices, config.entry_id, effective_identifier
+                owner = owners.get(key)
+                if (
+                    not physical_registry_claim_available(
+                        devices, config.entry_id, effective_identifier
+                    )
+                    or (
+                        owner is not None
+                        and not physical_registry_claim_available(
+                            devices, config.entry_id, (DOMAIN, f"vbus:{owner.native_key}")
+                        )
+                    )
                 ):
                     continue
             new.append(
