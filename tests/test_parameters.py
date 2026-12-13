@@ -12669,7 +12669,39 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIs(await refresh(owner), snapshot)
                     owner._async_refresh_missing_measurements.assert_not_awaited()
                     continue
-                if phase in ("capture_arrives_during_p2", "recovery_arrives_during_p2"):
+                if phase in (
+                    "capture_arrives_during_p2",
+                    "recovery_arrives_during_p2",
+                    "p1_publish_before_p2",
+                ):
+                    # Each new boundary case starts with its own clean cohort;
+                    # prior timing scenarios mutate their shared fixture.
+                    baseline = SimpleNamespace(
+                        controller=identity,
+                        changeset=123,
+                        cached_selectors=frozenset(),
+                        selector_coverage={"pending": 0},
+                        inventory_cursor=None,
+                        inventory_pending=None,
+                        hardware_pending=False,
+                        failed_objects=(),
+                        property_reasons={},
+                        configuration={},
+                        capabilities={},
+                        known_relays={},
+                        group_status={},
+                        restoration_read_names=Mock(return_value=set()),
+                        failed_recovery_scope=Mock(
+                            return_value=(frozenset(), frozenset())
+                        ),
+                        due_scope=Mock(return_value=parameters.RefreshScope()),
+                    )
+                    baseline.reconcile = Mock(return_value=baseline)
+                    owner.data = baseline
+                if phase in (
+                    "capture_arrives_during_p2",
+                    "recovery_arrives_during_p2",
+                ):
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._last_full_attempt = 0
                     owner._configuration_hints = Mock(return_value={})
@@ -12683,27 +12715,22 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             owner._pending_names.add("target")
 
                     owner._async_refresh_missing_measurements.side_effect = arrive
-                    read = AsyncMock(return_value=snapshot)
+                    read = AsyncMock(return_value=baseline)
                     namespace["refresh_relay_modes"] = read
-                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertIs(await refresh(owner), baseline)
                     read.assert_not_awaited()
                     owner._async_performance_cycle.assert_not_awaited()
                     self.assertEqual(owner._last_full_attempt, 0)
                     self.assertEqual(owner._capture_turn.is_set(), capture)
-                    self.assertEqual(owner._pending_names, set() if capture else {"target"})
+                    self.assertEqual(
+                        owner._pending_names, set() if capture else {"target"}
+                    )
                     continue
                 if phase == "p1_publish_before_p2":
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._configuration_hints = Mock(return_value={})
-                    baseline = SimpleNamespace(
-                        **{
-                            **vars(snapshot),
-                            "due_scope": Mock(
-                                return_value=parameters.RefreshScope(
-                                    names=frozenset({"operating"})
-                                )
-                            ),
-                        }
+                    baseline.due_scope.return_value = parameters.RefreshScope(
+                        names=frozenset({"operating"})
                     )
                     updated = SimpleNamespace(**vars(baseline))
                     updated.reconcile = Mock(return_value=updated)
