@@ -6398,6 +6398,152 @@ class DiscoveryTests(unittest.TestCase):
         # Report the remaining catalogue/menu review surface as part of the
         # existing exact-archive check. A menu reference does not grant write
         # permission; the inventory is evidence, not an automatic allowlist.
+        # Reconcile the complete read surface independently of the write
+        # review below. Menu membership and an index do not prove applicability.
+        # Keep distinct evidence paths, including unresolved variants of a
+        # shared field, rather than counting a writable variant as read parity.
+        read_fields = dict(parsed.menu_preference_fields)
+        for groups in (parsed.function_reference_fields, parsed.controller_reference_fields):
+            for fields in groups.values():
+                for name, (_, definition) in fields.items():
+                    if definition.metadata.get("menu_refs"):
+                        read_fields[name] = definition
+        for name, variants in profile.function_selection_contracts.items():
+            definition = parsed.by_name.get(name)
+            if (
+                definition is not None
+                and name in parsed.exact_index_names
+                and definition.index not in parsed.sensitive_indices
+                and definition.metadata.get("menu_refs")
+                and any(selection.index == definition.index for _, _, selection in variants)
+            ):
+                read_fields[name] = definition
+
+        paths = {name: set() for name in read_fields}
+
+        def record(name, path):
+            if name in paths:
+                paths[name].add(path)
+
+        for setting in bound:
+            definition = read_fields.get(setting.name)
+            if definition is not None and setting.index == definition.index:
+                record(setting.name, "typed_setting")
+
+        for fields in parsed.function_inventory_fields.values():
+            for definition in fields.values():
+                record(definition.name, "structural_identity")
+
+        for name, definition in parsed.controller_preference_fields.items():
+            if bx_plus.bx_plus_installation_preference_conditions(parsed, definition) is not None:
+                record(name, "controller_read_predicate")
+        for fields in parameters.controller_reference_contracts(profile, parsed).values():
+            for name in fields:
+                record(name, "controller_reference_predicate")
+        for fields in parameters.native_hardware_preference_layout(profile, parsed).values():
+            for name, (definition, _, registry_read) in fields.items():
+                if registry_read:
+                    record(name, "native_input_registry")
+                if bx_plus.bx_plus_installation_preference_conditions(parsed, definition) is not None:
+                    record(name, "hardware_read_predicate")
+        for group in profile.groups:
+            for name, index in parameters._relay_parameters(
+                group, range(1, len(group.indices) + 1)
+            ).items():
+                definition = read_fields.get(name)
+                if definition is not None and definition.index == index:
+                    record(name, "native_relay_owner")
+
+        roots = set()
+        for root, (_, family, selector) in parsed.function_selectors.items():
+            for ordinal, kind in catalog.ordinal_options(selector).items():
+                if kind == "Frei":
+                    continue
+                roots.add((root, ordinal, kind))
+                if family == "solar_optional":
+                    for number in range(1, 6):
+                        alias = profile.native_function_alias(family, kind, number)
+                        if alias is None:
+                            continue
+                        roots.add((alias, ordinal, None))
+                        if activity := parsed.function_activity_field(alias):
+                            record(activity.name, "structural_identity")
+        roots.update((f"Solar_Kol{n}", None, None) for n in range(1, 4))
+        roots.update((f"Solar_Sp{n}", None, None) for n in range(1, 5))
+        for family, kind in (
+            ("Anforderung", 1), ("Pumpe", 2), ("Ventil", 3)
+        ):
+            roots.update((f"Heizung_Relais{family}{n}", kind, None) for n in range(1, 3))
+
+        unresolved_variants = set()
+        for root, ordinal, kind in sorted(roots, key=str):
+            candidates = dict(parsed.function_preference_candidates(root, kind))
+            candidates.update({
+                name: definition
+                for name, (_, definition) in parsed.applicable_function_references(
+                    root, kind
+                ).items()
+            })
+            for name, variants in profile.function_selection_contracts.items():
+                if name in read_fields and any(
+                    owner == root and selection.index == read_fields[name].index
+                    for owner, _, selection in variants
+                ):
+                    candidates[name] = read_fields[name]
+            for name in candidates.keys() & read_fields.keys():
+                conditions = profile.native_reference_conditions(
+                    root, ordinal, name, catalog=parsed
+                )
+                if conditions is not None:
+                    record(name, "function_read_predicate")
+                elif not paths[name] & {"structural_identity"}:
+                    unresolved_variants.add((root, ordinal, name))
+
+        # Native identities, typed settings and read predicates are evidence
+        # of an implemented owner, not a proof of every vendor-computed mask.
+        # Preserve unresolved rows explicitly even when a write binding exists.
+        read_summary = Counter(
+            "+".join(sorted(owners)) if owners else "no_reviewed_read_owner"
+            for owners in paths.values()
+        )
+        self.assertEqual(sum(read_summary.values()), len(read_fields))
+        read_missing = sorted(name for name, owners in paths.items() if not owners)
+        print("Exact read surface:", len(read_fields), sorted(read_summary.items()))
+        print("No reviewed read owner, exact IDs:", read_missing)
+        print("No reviewed read owner, families:", sorted(Counter(
+            re.sub(r"(?<=\\D)\\d+", "X", name) for name in read_missing
+        ).items()))
+        print("Variants without independent read predicate:", sorted(unresolved_variants, key=str))
+
+        # All newly reviewed Solar suppression fields must be covered by the
+        # actual pinned archive and independent read rules, not a typed editor.
+        for family, count, ordinal, prefix, base, stride in (
+            ("Heizung_Wf", 16, 2, "", 11282, 151),
+            ("Heizung_Heizkreis", 7, 1, "Nachheizung_", 14141, 495),
+        ):
+            for number in range(1, count + 1):
+                root = family + str(number)
+                for offset, suffix in enumerate((
+                    "OSolarAus", "SolarAus_SpeicherMaske", "SolarAus_OTSoll"
+                )):
+                    name = root + "_" + prefix + suffix
+                    with self.subTest(read_contract=name):
+                        self.assertEqual(
+                            parsed.by_name[name].index,
+                            base + (number - 1) * stride + offset,
+                        )
+                        conditions = profile.native_reference_conditions(
+                            root, ordinal, name, catalog=parsed
+                        )
+                        self.assertIsNotNone(conditions)
+                        self.assertTrue(any(dep.name == "Solar_SystemId" for dep in conditions))
+                        self.assertIn("function_read_predicate", paths[name])
+        holiday = parsed.by_name["Urlaubsfunktion_Tage"]
+        self.assertEqual(
+            bx_plus.bx_plus_installation_preference_conditions(parsed, holiday), ()
+        )
+        self.assertIn("controller_read_predicate", paths[holiday.name])
+
         bound_names = {setting.name for setting in bound}
         menu_preferences = {
             name
