@@ -8209,8 +8209,75 @@ async def representative_refresh(hass, entry, registry, directory, button):
             before = Peer.sessions
             transport_before = relay.api.parameter_transport_health()
             started = time.monotonic()
-            await refresh_external_inventory(relay)
-            await hass.async_block_till_done()
+            # Measure the actual native refresh, including the failing case.
+            # Inclusive stage times can overlap; do not sum them as CPU time.
+            from custom_components.deltasol import parameters
+
+            calls = Counter()
+            elapsed = Counter()
+
+            def measured(owner, name):
+                original = getattr(owner, name)
+
+                def run(*args, **kwargs):
+                    tick = time.perf_counter()
+                    try:
+                        return original(*args, **kwargs)
+                    finally:
+                        calls[name] += 1
+                        elapsed[name] += time.perf_counter() - tick
+
+                return run
+
+            try:
+                with ExitStack() as stack:
+                    for owner, names in (
+                        (
+                            parameters,
+                            (
+                                "selector_read_plan",
+                                "selector_read_turn",
+                                "inventory_rotation",
+                                "native_hardware_preference_layout",
+                            ),
+                        ),
+                        (
+                            parameters.RelayDiscovery,
+                            (
+                                "native_functions",
+                                "native_readable_preferences",
+                                "native_observed_setting_names",
+                                "native_preference_contracts",
+                            ),
+                        ),
+                    ):
+                        for name in names:
+                            stack.enter_context(
+                                patch.object(owner, name, measured(owner, name))
+                            )
+                    await refresh_external_inventory(relay)
+                    await hass.async_block_till_done()
+            finally:
+                print(
+                    "DEVELOPER_DISCOVERY_STAGE_COST "
+                    + json.dumps(
+                        {
+                            "wall_seconds": round(time.monotonic() - started, 3),
+                            "stages": {
+                                name: {
+                                    "calls": count,
+                                    "inclusive_seconds": round(elapsed[name], 4),
+                                }
+                                for name, count in sorted(calls.items())
+                            },
+                            "selectors": relay.data.selector_coverage,
+                            "controls": len(relay.data.configuration),
+                            "grants": Peer.sessions - before,
+                        },
+                        sort_keys=True,
+                    ),
+                    flush=True,
+                )
             full_sessions = Peer.sessions - before
             transport_after = relay.api.parameter_transport_health()
             delta = {

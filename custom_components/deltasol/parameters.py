@@ -4689,9 +4689,7 @@ def selector_read_plan(
         if count == 1 and (activity := catalog.function_activity_field(alias)):
             result.setdefault(activity.name, activity.index)
     if profile and profile.additional_function_inventory:
-        additional = profile.additional_function_inventory(
-            catalog, observed
-        )
+        additional = profile.additional_function_inventory(catalog, observed)
         roots.update(
             {
                 slot: None
@@ -4856,9 +4854,7 @@ def selector_read_plan(
         read_conditions = {}
         if profile and profile.native_installation_preference_conditions:
             for name, definition in candidates.items():
-                conditions = profile.installation_read_conditions(
-                    catalog, definition
-                )
+                conditions = profile.installation_read_conditions(catalog, definition)
                 if conditions is not None:
                     read_conditions[name] = conditions
         for root, kind in sorted(roots.items()):
@@ -4927,9 +4923,7 @@ def selector_read_plan(
                 ).items():
                     if name not in observed_settings:
                         result.setdefault(name, index)
-    return SelectorReadPlan(
-        structural, with_base(), references, tuple(inputs.items())
-    )
+    return SelectorReadPlan(structural, with_base(), references, tuple(inputs.items()))
 
 
 def pending_selector_batch(
@@ -4997,7 +4991,15 @@ def pending_selector_batch(
 
 
 def selector_read_turn(
-    structural, selectors, catalog, hints, cached, times, profile, cursor, *,
+    structural,
+    selectors,
+    catalog,
+    hints,
+    cached,
+    times,
+    profile,
+    cursor,
+    *,
     references=None,
 ):
     """One bounded turn: current structure first, then static read-only values."""

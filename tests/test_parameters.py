@@ -5785,6 +5785,62 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(profile.weekly_owners)
         self.assertIsNone(profile.menu_review)
 
+    def test_profile_read_predicates_and_index_share_exact_binding(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        base = parameters.PROFILES[0]
+        setting = next(s for s in base.settings if s.name == "AutoSommerWinterzeit")
+        source = catalogue.source_for(base.address, base.configuration_changeset)
+        definition = catalogue.Definition(
+            setting.name,
+            setting.index,
+            "unspecified",
+            "Boolean",
+            {"type_chain": ["Boolean"]},
+        )
+        vendor = catalogue.Catalog(source.digest, (definition,), source)
+        reference = MagicMock(return_value=())
+        installation = MagicMock(return_value=())
+        profile = replace(
+            base,
+            settings=(setting,),
+            weekly_factory=None,
+            native_reference_conditions=reference,
+            native_installation_preference_conditions=installation,
+        )
+        state = parameters.RelayDiscovery(profile, {}, {}, changeset=source.changeset)
+        first = state.native_preference_contracts(vendor)
+        self.assertIs(first, state.native_preference_contracts(vendor))
+        self.assertEqual(first[setting.name], (setting,))
+        for _ in range(3):
+            self.assertEqual(
+                profile.reference_read_conditions(
+                    "root", 1, definition.name, catalog=vendor
+                ),
+                (),
+            )
+            self.assertEqual(
+                profile.installation_read_conditions(vendor, definition), ()
+            )
+        reference.assert_called_once()
+        installation.assert_called_once()
+        profile.reference_read_conditions("root", 2, definition.name, catalog=vendor)
+        self.assertEqual(reference.call_count, 2)
+        # A replacement catalogue, profile, or noncanonical definition must
+        # not inherit even an otherwise identical static predicate.
+        replacement = catalogue.Catalog(source.digest, (definition,), source)
+        profile.reference_read_conditions(
+            "root", 1, definition.name, catalog=replacement
+        )
+        replace(profile).reference_read_conditions(
+            "root", 1, definition.name, catalog=vendor
+        )
+        self.assertEqual(reference.call_count, 4)
+        profile.installation_read_conditions(
+            vendor, replace(definition, index=definition.index + 1)
+        )
+        self.assertEqual(installation.call_count, 2)
+        self.assertIsNot(first, state.native_preference_contracts(replacement))
+
     def test_verified_archive_reuses_only_exact_contents(self):
         import hashlib
         import io

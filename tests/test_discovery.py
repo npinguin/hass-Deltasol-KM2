@@ -6487,6 +6487,65 @@ class DiscoveryTests(unittest.TestCase):
         return cases, hints, expected
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_read_plan_reuses_only_unchanged_structural_inputs(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        _, hints, expected = self.exact_conditional_status_fixture(parsed, profile)
+        base = parameters.selector_layout(
+            profile,
+            profile.settings_for(profile.configuration_changeset, parsed),
+            parsed,
+        )
+        plan = parameters.selector_read_plan(base, parsed, hints, profile=profile)
+        self.assertEqual(
+            plan.structural,
+            tuple(
+                parameters.reference_selector_layout(
+                    base, parsed, hints, profile=profile, include_preferences=False
+                )
+            ),
+        )
+        self.assertEqual(
+            plan.references,
+            tuple(
+                parameters.reference_selector_layout(
+                    (), parsed, hints, profile=profile, include_preferences=False
+                )
+            ),
+        )
+        self.assertEqual(plan.selectors[: len(plan.structural)], plan.structural)
+        counter = expected["Heizung_Heizkreis1_Brennerstarts"]
+        self.assertIn(counter.name, dict(plan.selectors))
+        self.assertNotIn(counter.name, dict(plan.inputs))
+        self.assertTrue(
+            plan.matches(
+                {
+                    **hints,
+                    counter.name: vbus.ParameterObservation(counter.index, 11, "read"),
+                }
+            )
+        )
+        for name in ("Heizung_Heizkreis1_Type", "TemperatureHysteresisSelector"):
+            self.assertIn(name, dict(plan.inputs))
+            self.assertFalse(
+                plan.matches(
+                    {
+                        **hints,
+                        name: replace(
+                            hints[name], value=0 if name.endswith("_Type") else 1
+                        ),
+                    }
+                )
+            )
+            self.assertFalse(
+                plan.matches({**hints, name: replace(hints[name], status="read_refused")})
+            )
+        changed = dict(hints)
+        changed.pop("Heizung_Heizkreis1_Type")
+        self.assertFalse(plan.matches(changed))
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_conditional_status_acquisition_and_native_masks(self):
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
