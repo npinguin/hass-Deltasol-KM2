@@ -5217,10 +5217,10 @@ class ParameterTests(unittest.TestCase):
                 for call in self.session.read_parameter_observations.call_args_list
                 for name in call.args[1]
             }
-            self.assertEqual(seeded.cached_selectors, {"Type2", "Type3"})
+            self.assertEqual(seeded.cached_selectors, {"Type3"})
             self.assertFalse(read_names & seeded.cached_selectors)
-            self.assertTrue({"Type0", "Type1", "Type4"} <= read_names)
-            self.assertEqual(seeded.selector_coverage["observed"], 2)
+            self.assertTrue({"Type0", "Type1", "Type2", "Type4"} <= read_names)
+            self.assertEqual(seeded.selector_coverage["observed"], 3)
             self.assertEqual(seeded.selector_coverage["pending"], 0)
             self.assertEqual(
                 {cap.setting.name for cap in seeded.configuration.values()},
@@ -5233,12 +5233,15 @@ class ParameterTests(unittest.TestCase):
                 for call in self.session.read_parameter_observations.call_args_list
                 for name in call.args[1]
             }
-            self.assertIn("Type4", read_names)
-            self.assertFalse(read_names & {"Type0", "Type1", "Type2", "Type3"})
+            # Fill the unused first-pass budget with retained selectors,
+            # without renewing the remaining historical row prematurely.
+            self.assertTrue({"Type0", "Type1", "Type2", "Type4"} <= read_names)
+            self.assertNotIn("Type3", read_names)
             self.assertEqual(len(second.selector_hints), 5)
             self.assertEqual(second.selector_total, 5)
-            self.assertEqual(second.selector_coverage["observed"], 1)
-            self.assertEqual(second.selector_coverage["cached"], 4)
+            self.assertEqual(second.selector_coverage["observed"], 3)
+            self.assertEqual(second.cached_selectors, {"Type3"})
+            self.assertEqual(second.selector_coverage["cached"], 1)
             self.assertEqual(second.selector_coverage["pending"], 0)
             for name in second.cached_selectors:
                 self.assertEqual(
@@ -5252,19 +5255,20 @@ class ParameterTests(unittest.TestCase):
             self.values["Type0"] = (300, 1)
             self.values["Type4"] = (304, 0)
             third = self.api.discover(telemetry(), {}, vendor, second)
-            # Retry earlier unresolved selectors after the initial pass.
-            self.assertEqual(third.selector_coverage["observed"], 5)
-            # Any previously selected setting is independently checked live,
-            # even when its selector is not in the next rotating batch.
-            self.assertEqual(
-                [cap.setting.name for cap in third.configuration.values()],
-                ["Value0"],
-            )
+            # Complete the remaining retained cohort first. The old
+            # positive Value4 hint must not admit a now-inactive setting.
+            self.assertFalse(third.cached_selectors)
+            self.assertNotIn(capability.unique_id, third.configuration)
             with self.assertRaises(parameters.VBusError):
                 self.api.set_configuration(telemetry(), capability, 6, vendor)
-            # Value4 is now absent from the positive hint selection. Only
-            # the fresh exact selector read can classify it as inactive.
+            # Ordinary rotation retries the previously unresolved selector.
+            # The newly enabled Value0 must become live without a capture.
             fourth = self.api.discover(telemetry(), {}, vendor, third).reconcile(second)
+            self.assertEqual(fourth.selector_coverage["observed"], 5)
+            self.assertEqual(
+                [cap.setting.name for cap in fourth.configuration.values()],
+                ["Value0"],
+            )
             self.assertEqual(fourth.property_quality(capability.unique_id), "inactive")
             self.assertNotIn(capability.unique_id, fourth.configuration)
         self.session.write_verified.assert_not_called()
@@ -8619,30 +8623,29 @@ class ParameterTests(unittest.TestCase):
         self.assertIsNone(group(ambiguous, controller, inventory, device))
 
     def test_exact_controller_temperature_binding(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
         key = "00_0010_7112_0100__000_2_0"
         endpoint = SimpleNamespace(
             product_details={"serial": "gateway"}, bus_src="BX Plus", unit="°C"
         )
         controller = parameters.http_field_identity(key, endpoint)[0]
-        row = SimpleNamespace(
-            index=225,
-            excluded=None,
-            metadata={
+        row = catalogue.Definition(
+            "Sensor_Regler_S1_Wert_C",
+            225,
+            "volatile",
+            "TemperatureCelsiusSensor",
+            {
                 "rpt_storage": "volatile",
                 "compound_ref": "Sensor_Regler_S1_Wert",
                 "storeFactor": "0.1",
                 "type_chain": ["TemperatureCelsiusSensor"],
             },
         )
-        catalog = SimpleNamespace(
-            matches=lambda address, changeset: (
-                (address, changeset) == (0x7112, 0x2734DABC)
-            ),
-            by_name={"Sensor_Regler_S1_Wert_C": row},
-        )
+        vendor = catalogue.Catalog(source.digest, (row,), source)
         binding = parameters.temperature_binding
         self.assertEqual(
-            binding(key, endpoint, controller, 0x2734DABC, catalog),
+            binding(key, endpoint, controller, 0x2734DABC, vendor),
             ("Sensor_Regler_S1_Wert_C", 225),
         )
         for other in (
@@ -8650,27 +8653,45 @@ class ParameterTests(unittest.TestCase):
             "00_0010_7112_0100__040_1_0",
             "01_0010_7112_0100__000_2_0",
         ):
-            self.assertIsNone(binding(other, endpoint, controller, 0x2734DABC, catalog))
-        self.assertIsNone(binding(key, endpoint, controller, 0, catalog))
+            self.assertIsNone(binding(other, endpoint, controller, 0x2734DABC, vendor))
+        self.assertIsNone(binding(key, endpoint, controller, 0, vendor))
         # BX Plus terminal S9 uses native S13, not the generic MX S9.
         key9 = "00_0010_7112_0100__016_2_0"
-        catalog.by_name["Sensor_Regler_S9_Wert_C"] = SimpleNamespace(
+        wrong = replace(
+            row,
+            name="Sensor_Regler_S9_Wert_C",
             index=361,
-            excluded=None,
             metadata={**row.metadata, "compound_ref": "Sensor_Regler_S9_Wert"},
         )
-        self.assertIsNone(binding(key9, endpoint, controller, 0x2734DABC, catalog))
-        catalog.by_name["Sensor_Regler_S13_Wert_C"] = SimpleNamespace(
+        vendor = replace(vendor, definitions=(row, wrong))
+        self.assertIsNone(binding(key9, endpoint, controller, 0x2734DABC, vendor))
+        correct = replace(
+            row,
+            name="Sensor_Regler_S13_Wert_C",
             index=429,
-            excluded=None,
             metadata={**row.metadata, "compound_ref": "Sensor_Regler_S13_Wert"},
         )
+        vendor = replace(vendor, definitions=(row, wrong, correct))
         self.assertEqual(
-            binding(key9, endpoint, controller, 0x2734DABC, catalog),
+            binding(key9, endpoint, controller, 0x2734DABC, vendor),
             ("Sensor_Regler_S13_Wert_C", 429),
         )
-        row.metadata["storeFactor"] = "1"
-        self.assertIsNone(binding(key, endpoint, controller, 0x2734DABC, catalog))
+        # An exact typed word must also have a unique, nonsensitive index.
+        for collision in (
+            replace(row, name="UnrelatedTemperature"),
+            replace(row, name="Password", excluded="sensitive"),
+        ):
+            invalid = replace(vendor, definitions=(*vendor.definitions, collision))
+            self.assertIsNone(binding(key, endpoint, controller, 0x2734DABC, invalid))
+            self.assertEqual(
+                binding(key9, endpoint, controller, 0x2734DABC, invalid),
+                ("Sensor_Regler_S13_Wert_C", 429),
+            )
+        invalid = replace(
+            vendor,
+            definitions=(replace(row, metadata={**row.metadata, "storeFactor": "1"}),),
+        )
+        self.assertIsNone(binding(key, endpoint, controller, 0x2734DABC, invalid))
 
     def test_telemetry_device_owner_uses_only_observed_exact_native_owner(self):
         controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "gateway")
@@ -8716,6 +8737,8 @@ class ParameterTests(unittest.TestCase):
         )
 
     def test_exact_module_temperature_binding_requires_live_physical_owner(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
         controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         bind = parameters.temperature_binding
         for module_number, base in ((1, 920), (2, 1022)):
@@ -8730,22 +8753,19 @@ class ParameterTests(unittest.TestCase):
                     parent = f"Sensor_Modul{module_number}_S{sensor_number}_Wert"
                     name = f"{parent}_{suffix}"
                     index = base + 17 * (sensor_number - 1) + offset
-                    row = SimpleNamespace(
-                        index=index,
-                        excluded=None,
-                        metadata={
+                    row = catalogue.Definition(
+                        name,
+                        index,
+                        "volatile",
+                        kind,
+                        {
                             "rpt_storage": "volatile",
                             "compound_ref": parent,
                             "storeFactor": "0.1",
                             "type_chain": [kind],
                         },
                     )
-                    catalog = SimpleNamespace(
-                        matches=lambda address, changeset: (
-                            (address, changeset) == (0x7112, 0x2734DABC)
-                        ),
-                        by_name={name: row},
-                    )
+                    catalog = catalogue.Catalog(source.digest, (row,), source)
                     endpoint = SimpleNamespace(
                         product_details={"serial": "gateway"},
                         bus_src="Aggregate",
