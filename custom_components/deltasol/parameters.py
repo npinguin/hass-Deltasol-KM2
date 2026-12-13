@@ -1797,6 +1797,12 @@ class RelayDiscovery:
             )
             for name, row in rows.items():
                 row["native_port"] = fields[name][1]
+                if row["native_port"] is None:
+                    # Native mode eligibility is not physical applicability.
+                    # Keep the existing technical/unconfirmed presentation.
+                    row["native_applicability"] = row["applicability"]
+                    if row["applicability"] == "applicable":
+                        row["applicability"] = "not_confirmed"
             if rows:
                 result.setdefault(group, {}).update(rows)
         return result
@@ -4381,7 +4387,7 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
     )
     targets = {}
     for slot, _, physical, _, _ in inputs.values():
-        if physical is None or physical[0] not in groups:
+        if physical is None:
             continue
         group, port = physical
         native = slot.rsplit("/", 1)[-1]
@@ -4390,17 +4396,40 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
     result = {}
     for root, fields in catalog.input_preference_fields.items():
         matches = targets.get(root, ())
-        if len(matches) != 1:
+        if len(matches) == 1:
+            group, port = next(iter(matches))
+            if group not in groups:
+                continue
+        elif not matches and "controller" in groups:
+            # Keep unmapped native configuration under the controller's
+            # technical RPT evidence, not an invented physical input.
+            # A mapped but currently absent module never falls back here.
+            type_role = inputs.get(f"Sensor_{root[0]}_{root[1]}_Type")
+            if (
+                type_role is None
+                or type_role[2] is not None
+                or type_role[4] is None
+            ):
+                continue
+            group, port = "controller", None
+        else:
             continue
-        group, port = next(iter(matches))
         for name, definition in fields.items():
             role = inputs.get(name)
             registry_read = (
                 role is not None
                 and role[1] == definition.index
-                and role[2] == (group, port)
+                and role[2] == (None if port is None else (group, port))
                 and role[4] is not None
             )
+            if port is None and not registry_read and (
+                not profile.native_installation_preference_conditions
+                or profile.native_installation_preference_conditions(
+                    catalog, definition
+                )
+                is None
+            ):
+                continue
             result.setdefault(group, {})[name] = (definition, port, registry_read)
 
     if not profile.native_output_registry:
