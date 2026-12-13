@@ -169,17 +169,22 @@ class ControllerProfile:
     def function_selection_contracts(self):
         """One exact native selection inventory, independent of write admission."""
         result = {}
+        for root, selection in self.native_read_selections:
+            result.setdefault(selection.name, []).append((root, None, selection))
         for setting in self.settings:
             if not setting.native_slot:
                 continue
             for selection in setting.reference_dependencies():
-                if isinstance(selection, (FunctionSelection, SolarSelection)):
-                    variants = result.setdefault(selection.name, [])
+                if isinstance(selection, SolarSelection):
+                    # Read relations do not depend on editor target-unit variants.
+                    row = (setting.native_slot[0], None, replace(selection, target_unit=None))
+                elif isinstance(selection, FunctionSelection):
                     row = (setting.native_slot[0], setting, selection)
-                    if row not in variants:
-                        variants.append(row)
-        for root, selection in self.native_read_selections:
-            result.setdefault(selection.name, []).append((root, None, selection))
+                else:
+                    continue
+                variants = result.setdefault(selection.name, [])
+                if row not in variants:
+                    variants.append(row)
         return {name: tuple(variants) for name, variants in result.items()}
 
     @cached_property

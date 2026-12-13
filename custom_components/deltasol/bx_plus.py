@@ -1404,35 +1404,32 @@ def _arrangement_read_property_conditions(slot, type_value, name, offset, catalo
     return None
 
 
-# Native selection masks without an associated writable property. Reuse
-# SolarSelection for the same current topology and identity checks.
-BX_PLUS_READ_SOLAR_SELECTIONS = (
-    *(
-        (
-            f"Solar_Wf{number}_Frostschutz",
-            SolarSelection(
-                f"Solar_Wf{number}_Frostschutz_KollektorMaske",
-                4005 + 30 * (number - 1),
-            ),
-        )
-        for number in range(1, 4)
-    ),
-    *(
-        (
-            f"Solar_Wf{number}",
-            SolarSelection(
-                f"Solar_Wf{number}_{suffix}", index + 120 * (number - 1),
-                stores=stores,
-            ),
-        )
-        for number in range(1, 17)
-        for suffix, index, stores in (
-            ("Ueberwaerme_KollektorMaske", 4478, False),
-            ("Volumenstromueberwachung_SpeicherMaske", 4488, True),
-        )
-    ),
+# Exact native read selections, independently of editor and writer settings.
+# Existing SolarSelection owns the topology and selected-target semantics.
+BX_PLUS_READ_SOLAR_SELECTIONS = tuple(
+    (
+        root.format(number),
+        SolarSelection(
+            root.format(number) + "_" + suffix,
+            index + stride * (number - 1),
+            stores=stores,
+        ),
+    )
+    for root, suffix, index, stride, count, stores in (
+        ("Solar_Wf{}_Roehrenkollektor", "KollektorMaske", 3839, 18, 3, False),
+        ("Solar_Wf{}_Bypass", "KollektorMaske", 3893, 31, 3, False),
+        ("Solar_Wf{}_CsBypass", "KollektorMaske", 3986, 0, 1, False),
+        ("Solar_Wf{}_Frostschutz", "KollektorMaske", 4005, 30, 3, False),
+        ("Solar_Wf{}_ExtWT", "SpeicherMaske", 4089, 49, 5, True),
+        ("Solar_Wf{}", "NhUnterdrueckung_SpeicherMaske", 4461, 120, 16, True),
+        ("Solar_Wf{}", "Parallelrelais_SpeicherMaske", 4464, 120, 16, True),
+        ("Solar_Wf{}", "Ueberwaerme_KollektorMaske", 4478, 120, 16, False),
+        ("Solar_Wf{}", "Volumenstromueberwachung_SpeicherMaske", 4488, 120, 16, True),
+        ("Heizung_Wf{}", "SolarAus_SpeicherMaske", 11283, 151, 16, True),
+        ("Heizung_Heizkreis{}", "Nachheizung_SolarAus_SpeicherMaske", 14142, 495, 7, True),
+    )
+    for number in range(1, count + 1)
 )
-
 
 def _solar_native_read_conditions(slot, type_value, name, catalog):
     """Reviewed logical Solar selections and menu properties, not writer gates."""
@@ -1909,6 +1906,81 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
         )
         cooling_timer = (*cooling, dep("Kuehlung_OTimer", 14098))
         energy = (*heating, dep("OEnergiesparbetrieb", 14158))
+        frost = (*heating, dep("OFrostschutz", 13722))
+        excess = (*heating, dep("OUeberwaermeabfuhr", 14144))
+        remote = (dep("OFernzugriff", 14044),)
+        external = (*cooling, dep("Kuehlung_Modus", 14066, (1, 2), (0, 1, 2)))
+        dew_switch = (
+            *cooling, dep("Kuehlung_Taupunkt_Modus", 14101, (1,), (0, 1, 2)),
+        )
+        dew_humidity = (
+            *cooling, dep("Kuehlung_Taupunkt_Modus", 14101, (2,), (0, 1, 2)),
+        )
+        dew_emergency = (*dew_humidity, dep("Kuehlung_Taupunkt_ONotAus", 14127))
+        additional = {
+            "OSchornsteinfeger": (13721, heating, slot),
+            "OFrostschutz": (13722, heating, slot),
+            "Frostschutz_Sensor": (13723, frost, slot),
+            "Frostschutz_dtLaufzeit": (13724, frost, slot),
+            "TFrostschutzAussen": (
+                13753, (*frost, dep("Frostschutz_Sensor", 13723, (1,), (0, 1))), slot,
+            ),
+            "TFrostschutzVorlauf": (
+                13756, (*frost, dep("Frostschutz_Sensor", 13723, (0,), (0, 1))), slot,
+            ),
+            "TFrostschutzVorlaufSoll": (13759, frost, slot),
+            "OFernzugriff": (14044, (), slot),
+            "Fernzugriff_Modus": (14045, remote, slot + "_Fernzugriff"),
+            "OUeberwaermeabfuhr": (14144, heating, slot),
+            "Ueberwaermeabfuhr_TEin": (14149, excess, slot + "_Ueberwaermeabfuhr"),
+            "Ueberwaermeabfuhr_TAus": (14152, excess, slot + "_Ueberwaermeabfuhr"),
+            "Ueberwaermeabfuhr_TVorlaufSoll": (
+                14155, excess, slot + "_Ueberwaermeabfuhr",
+            ),
+            "Kuehlung_ExtSchalter_Invertiert": (14071, external, slot),
+            "Kuehlung_Taupunkt_Modus": (14101, cooling, slot),
+            "Kuehlung_Taupunkt_dTErhoehung": (14124, dew_humidity, slot),
+            "Kuehlung_Taupunkt_ONotAus": (14127, dew_humidity, slot),
+            "Kuehlung_Taupunkt_NotAus_Feuchte": (14128, dew_emergency, slot),
+            "Kuehlung_Taupunkt_NotAus_Hysterese": (14129, dew_emergency, slot),
+            "Kuehlung_TVorlaufMin": (
+                14092,
+                (*cooling, dep("Kuehlung_Kuehlsystem", 14075, (0, 1), (0, 1))),
+                slot + "_Kuehlung_Kuehlsystem",
+            ),
+            "Kuehlung_TVorlaufMax": (
+                14095,
+                (*cooling, dep("Kuehlung_Kuehlsystem", 14075, (1,), (0, 1))),
+                slot + "_Kuehlung_Kuehlsystem",
+            ),
+            "Heizkurve": (
+                13698, (*heating, dep("Heizsystem", 13978, (1, 5), (0, 1, 2, 3, 4, 5))),
+                slot + "_Heizsystem",
+            ),
+            "MischerIntervall": (13719, heating, slot + "_Heizsystem"),
+            "Mischer_dTEin": (14168, heating, slot + "_Heizsystem"),
+            "Mischer_dTAus": (14171, heating, slot + "_Heizsystem"),
+            "Nachheizung_Aktiviert_Modus": (13708, supplementary, slot + "_Nachheizung"),
+            "RTH_HKaus": (14041, heating, slot + "_Raumthermostate"),
+        }
+        references = {
+            "Ueberwaermeabfuhr_Sensor1_Nr": (
+                14146, excess, slot + "_Ueberwaermeabfuhr",
+            ),
+            "Kuehlung_Taupunkt_SensorSchalter1_Nr": (14106, dew_switch, slot),
+            "Kuehlung_Taupunkt_Relais1_Nr": (14117, dew_switch, slot),
+            "Kuehlung_Taupunkt_SensorLuftfeuchtigkeit1_Nr": (
+                14110, dew_humidity, slot,
+            ),
+            "Kuehlung_Taupunkt_NotAus_Relais1_Nr": (14131, dew_emergency, slot),
+            "Relais5_Nr": (13788, thermostat, slot + "_Nachheizung"),
+        }
+        if suffix in additional:
+            index, conditions, menu = additional[suffix]
+            return preference(index, conditions, menu=menu)
+        if suffix in references:
+            index, conditions, menu = references[suffix]
+            return reference(index, conditions, menu=menu)
         groups = {
             "System": (13697, ()),
             "OSchaltuhr": (13703, (*heating, *independent, dep("Heizsystem", 13978, (1, 2, 3, 5)))),
@@ -1997,6 +2069,10 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
                 return reference(base + 19, switch)
             if room[2] == "SchaltuhrNr":
                 return reference(base + 30, scheduled)
+            if room[2] == "Relais1_Nr":
+                return reference(
+                    base + 23, installed, menu=slot + "_Raumthermostate"
+                )
             room_fields = {
                 "Option": (base, heating),
                 "Aktiviert": (base + 1, installed),
@@ -2015,7 +2091,40 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
     if demand and type_value == 1:
         offset = 221 * (int(demand[1]) - 1)
         output = (dep("OAusgang1", 10744),)
+        relay = (dep("ORelais1", 10734),)
         feedback = (*output, dep("Ausgang_OVorlauf", 10773))
+        boiler_min = (*relay, dep("OKesselschutzMin", 10783))
+        boiler_max = (*relay, dep("OKesselschutzMax", 10787))
+        boiler = (
+            *relay,
+            AnyDependencies((
+                (dep("OKesselschutzMin", 10783),),
+                (dep("OKesselschutzMax", 10787),),
+            )),
+        )
+        protection = {
+            "OKesselschutzMin": (10783, relay, slot + "_Relais1"),
+            "KesselschutzMin_TMin": (10784, boiler_min, slot + "_Relais1"),
+            "OKesselschutzMax": (10787, relay, slot + "_Relais1"),
+            "KesselschutzMax_TMax": (10788, boiler_max, slot + "_Relais1"),
+            "Kesselschutz_dTMinMax": (10791, boiler, slot + "_Relais1"),
+            "Ausgang_Temperatur1": (10754, output, slot + "_Ausgang1"),
+            "Ausgang_Spannung1": (10757, output, slot + "_Ausgang1"),
+            "Ausgang_Temperatur2": (10758, output, slot + "_Ausgang1"),
+            "Ausgang_Spannung2": (10761, output, slot + "_Ausgang1"),
+            "Ausgang_ODauerSpannung": (10762, output, slot + "_Ausgang1"),
+            "Ausgang_DauerSpannung": (
+                10763, (*output, dep("Ausgang_ODauerSpannung", 10762)), slot + "_Ausgang1",
+            ),
+            "Ausgang_TMin": (10764, output, slot + "_Ausgang1"),
+            "Ausgang_TMax": (10767, output, slot + "_Ausgang1"),
+            "Handbetrieb": (10800, (), slot),
+        }
+        if suffix in protection:
+            index, conditions, menu = protection[suffix]
+            return preference(index, conditions, menu=menu)
+        if suffix == "Kesselschutz_Sensor1_Nr":
+            return reference(10795, boiler, menu=slot + "_Relais1")
         groups = {
             "ORelais1": (10734, ()),
             "OAusgang1": (10744, ()),
@@ -2033,6 +2142,8 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
     pump = re.fullmatch(r"Heizung_RelaisPumpe([12])", slot)
     if pump and type_value == 2:
         offset = 29 * (int(pump[1]) - 1)
+        if suffix == "Handbetrieb":
+            return preference(11192, menu=slot)
         for phase, index in (("Anlauf", 11178), ("Nachlauf", 11183)):
             if suffix == phase + "_Modus":
                 return preference(index)
@@ -2214,6 +2325,11 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
                         (
                             heating_mode,
                             Dependency(slot + "_OHeizgrenze", 13739 + offset, (1,)),
+                        ),
+                        (
+                            heating_mode,
+                            Dependency(slot + "_OFrostschutz", 13722 + offset, (1,)),
+                            Dependency(slot + "_Frostschutz_Sensor", 13723 + offset, (1,), (0, 1)),
                         ),
                         (
                             cooling_mode,
@@ -2718,6 +2834,8 @@ def bx_plus_function_presentation(slot, function, name):
                     if prop == "Sensor1_Nr"
                     else "function_thermostat_switch"
                 )
+            elif prop == "Relais1_Nr":
+                group, role = f"function_thermostat_{number}", "function_assigned_output"
             elif prop in ("Option", "Aktiviert", "Typ", "OSchaltuhr") or re.fullmatch(
                 r"(?:TRaum|dTRaum|dTAbsenkung)(?:_[CFKR])?", prop
             ):
@@ -2730,12 +2848,22 @@ def bx_plus_function_presentation(slot, function, name):
             elif not suffix.endswith("_Nr"):
                 group = "function_conditions"
         elif suffix.startswith("Kuehlung_"):
-            if suffix == "Kuehlung_ExtSchalter_Sensor1_Nr":
+            if suffix == "Kuehlung_Taupunkt_SensorSchalter1_Nr":
+                group, role = "function_conditions", "function_external_switch"
+            elif suffix == "Kuehlung_Taupunkt_SensorLuftfeuchtigkeit1_Nr":
+                group, role = "function_conditions", "function_sensor_1"
+            elif suffix in ("Kuehlung_Taupunkt_Relais1_Nr", "Kuehlung_Taupunkt_NotAus_Relais1_Nr"):
+                group, role = "function_conditions", "function_assigned_output"
+            elif suffix == "Kuehlung_ExtSchalter_Sensor1_Nr":
                 group, role = "function_conditions", "function_external_switch"
             elif suffix == "Kuehlung_Relais1_Nr":
                 group, role = "function_conditions", "function_assigned_output"
             elif not suffix.endswith("_Nr"):
                 group = "function_conditions"
+        elif suffix == "Relais5_Nr":
+            group, role = "function_differential", "function_pump"
+        elif suffix == "Ueberwaermeabfuhr_Sensor1_Nr":
+            group, role = "function_conditions", "function_sensor_1"
         elif suffix in ("Sensor4_Nr", "Sensor5_Nr"):
             group = "function_differential"
             role = (
