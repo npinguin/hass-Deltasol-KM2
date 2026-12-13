@@ -4684,7 +4684,9 @@ def selector_read_plan(
     roots = {}
     native_types = {}
     additional = {}
-    for slot, function in native_function_identities(catalog, profile, observed).items():
+    for slot, function in native_function_identities(
+        catalog, profile, observed
+    ).items():
         if function["status"] != "configured":
             continue
         roots[slot] = function["type"]
