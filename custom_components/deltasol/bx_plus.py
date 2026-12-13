@@ -401,6 +401,23 @@ def bx_plus_installation_preference_conditions(catalog, definition):
     # Read-only global Solar conditions use the configured scheme and options,
     # not the writer's additional active equipment and peer-limit guards.
     structure = definition.metadata.get("struct_ref")
+    diagnostic_flags = {
+        "dTZuHoch": 6405,
+        "Nachtzirkulation": 6415,
+        "VlRlVertauscht": 6424,
+        "SpeicherMaximal": 6465,
+        "Neustarts": 6454,
+        "Datenspeicher": 6481,
+        "Echtzeituhr": 6491,
+    }
+    for kind, index in diagnostic_flags.items():
+        root = f"Solar_Funktionskontrolle_{kind}_Basis"
+        if (
+            structure == root
+            and name == root + "_Aktiviert"
+            and menu_matches("Solar_Funktionskontrolle", index)
+        ):
+            return ()
     if structure in ("Solar", "Solar_Urlaubsfunktion"):
         known_systems = (0, 1, *sorted(BX_PLUS_SOLAR_SYSTEMS))
 
@@ -416,6 +433,17 @@ def bx_plus_installation_preference_conditions(catalog, definition):
             )
 
         if structure == "Solar":
+            expert = {
+                "Solar_OVorlaufSensor": 3428,
+                "Solar_ORuecklaufSensor": 3433,
+                "Solar_Losreissimpuls": 3438,
+            }
+            if name in expert:
+                return (
+                    (topology(),)
+                    if menu_matches("Solar_Experte", expert[name])
+                    else None
+                )
             menu = "Solar_Grundeinstellungen_Ladelogik"
             pendulum = Dependency("Solar_Beladungstyp", 3417, (0,), known_values=(0, 1))
             sequence = (topology(2), pendulum)
@@ -439,19 +467,22 @@ def bx_plus_installation_preference_conditions(catalog, definition):
                 "Solar_Spreizladung_dTDifferenz": (
                     3425, (*parallel, Dependency("Solar_OSpreizladung", 3424, (1,))),
                 ),
-                "Solar_Losreissimpuls": (3438, (topology(),)),
             }
         else:
             menu = structure
             root = structure + "_"
             mode = Dependency(root + "Kuehlung", 6329, (2,), known_values=(0, 1, 2))
             cooling = Dependency(root + "Speicherkuehlung_Aktiviert", 6338, (1,))
+            excess = Dependency(root + "Ueberwaermeabfuhr_Aktiviert", 6360, (1,))
             properties = {
                 root + "Kuehlung": (6329, (topology(),)),
                 root + "Kollektorkuehlung_TKolMax": (6330, (topology(), mode)),
                 root + "Speicherkuehlung_Aktiviert": (6338, (topology(),)),
                 root + "Speicherkuehlung_dTEin": (6339, (topology(), cooling)),
                 root + "Speicherkuehlung_dTAus": (6342, (topology(), cooling)),
+                root + "Ueberwaermeabfuhr_Aktiviert": (6360, (topology(),)),
+                root + "Ueberwaermeabfuhr_TEin": (6373, (topology(), excess)),
+                root + "Ueberwaermeabfuhr_TAus": (6376, (topology(), excess)),
             }
             for slot in range(1, 5):
                 properties[root + f"Vorrang{slot}"] = (
