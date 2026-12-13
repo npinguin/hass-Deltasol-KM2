@@ -205,6 +205,9 @@ class Dependency:
     name: str
     index: int
     allowed: tuple[int, ...]
+    # Optional reviewed universe for three-valued read-only applicability.
+    # Existing writer admission continues to use allowed alone.
+    known_values: tuple[int, ...] | None = None
 
     def matches(self, values):
         raw = values.get(self.name)

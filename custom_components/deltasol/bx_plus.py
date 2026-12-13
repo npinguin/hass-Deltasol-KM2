@@ -396,6 +396,74 @@ def bx_plus_installation_preference_conditions(catalog, definition):
     if name in blocking and menu_matches("Grundeinstellungen_Blockierschutz", blocking[name]):
         return ()
 
+    # Read-only global Solar conditions use the configured scheme and options,
+    # not the writer's additional active equipment and peer-limit guards.
+    structure = definition.metadata.get("struct_ref")
+    if structure in ("Solar", "Solar_Urlaubsfunktion"):
+        known_systems = (0, 1, *sorted(BX_PLUS_SOLAR_SYSTEMS))
+
+        def topology(minimum=1):
+            return Dependency(
+                "Solar_SystemId",
+                3416,
+                tuple(
+                    system for system in sorted(BX_PLUS_SOLAR_SYSTEMS)
+                    if (system // 100) % 100 >= minimum
+                ),
+                known_values=known_systems,
+            )
+
+        if structure == "Solar":
+            menu = "Solar_Grundeinstellungen_Ladelogik"
+            pendulum = Dependency("Solar_Beladungstyp", 3417, (0,), known_values=(0, 1))
+            sequence = (topology(2), pendulum)
+            parallel = (
+                topology(2),
+                Dependency("Solar_ParallelbeladungMoeglich", 3439, (1,), known_values=(0, 1)),
+            )
+            properties = {
+                "Solar_Beladungstyp": (3417, (topology(2),)),
+                "Solar_Pendelpause": (3418, sequence),
+                "Solar_Umwaelzzeit": (3419, sequence),
+                "Solar_OPausendrehzahl": (3420, sequence),
+                "Solar_Pausendrehzahl": (
+                    3421, (*sequence, Dependency("Solar_OPausendrehzahl", 3420, (1,))),
+                ),
+                "Solar_OPumpenverzoegerung": (3422, (topology(),)),
+                "Solar_Pumpenverzoegerung": (
+                    3423, (topology(), Dependency("Solar_OPumpenverzoegerung", 3422, (1,))),
+                ),
+                "Solar_OSpreizladung": (3424, parallel),
+                "Solar_Spreizladung_dTDifferenz": (
+                    3425, (*parallel, Dependency("Solar_OSpreizladung", 3424, (1,))),
+                ),
+                "Solar_Losreissimpuls": (3438, (topology(),)),
+            }
+        else:
+            menu = structure
+            root = structure + "_"
+            mode = Dependency(root + "Kuehlung", 6329, (2,), known_values=(0, 1, 2))
+            cooling = Dependency(root + "Speicherkuehlung_Aktiviert", 6338, (1,))
+            properties = {
+                root + "Kuehlung": (6329, (topology(),)),
+                root + "Kollektorkuehlung_TKolMax": (6330, (topology(), mode)),
+                root + "Speicherkuehlung_Aktiviert": (6338, (topology(),)),
+                root + "Speicherkuehlung_dTEin": (6339, (topology(), cooling)),
+                root + "Speicherkuehlung_dTAus": (6342, (topology(), cooling)),
+            }
+            for slot in range(1, 5):
+                properties[root + f"Vorrang{slot}"] = (
+                    6333 + slot - 1, (topology(slot),),
+                )
+                properties[root + f"TSp{slot}Max"] = (
+                    6345 + 3 * (slot - 1), (topology(slot),),
+                )
+        if name in properties:
+            index, conditions = properties[name]
+            if menu_matches(menu, index):
+                return conditions
+        return None
+
     normal = re.fullmatch(
         r"Sensor_(Regler|Modul[1-5])_S([1-9][0-9]*)_(Type|Offset)", name
     )

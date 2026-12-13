@@ -17061,6 +17061,103 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(rows(unresolved)[setting.name]["value"], True)
             self.assertEqual(rows(unresolved)[setting.name]["write_access"], "not_confirmed")
 
+    def test_native_global_solar_preferences_independent_of_active_equipment(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        loading = "Solar_Grundeinstellungen_Ladelogik"
+        holiday = "Solar_Urlaubsfunktion"
+        specs = (
+            ("Solar_SystemId", 3416, "Number", None),
+            ("Solar_Beladungstyp", 3417, "Number", loading),
+            ("Solar_Pendelpause", 3418, "Number", loading),
+            ("Solar_OPausendrehzahl", 3420, "Boolean", loading),
+            ("Solar_Pausendrehzahl", 3421, "Number", loading),
+            ("Solar_OPumpenverzoegerung", 3422, "Boolean", loading),
+            ("Solar_Pumpenverzoegerung", 3423, "Number", loading),
+            ("Solar_OSpreizladung", 3424, "Boolean", loading),
+            ("Solar_Spreizladung_dTDifferenz", 3425, "Number", loading),
+            ("Solar_ParallelbeladungMoeglich", 3439, "Boolean", None),
+            (holiday + "_Kuehlung", 6329, "Number", holiday),
+            (holiday + "_Kollektorkuehlung_TKolMax", 6330, "Number", holiday),
+            (holiday + "_Vorrang2", 6334, "Number", holiday),
+            (holiday + "_Speicherkuehlung_Aktiviert", 6338, "Boolean", holiday),
+            (holiday + "_Speicherkuehlung_dTEin", 6339, "Number", holiday),
+            (holiday + "_TSp2Max", 6348, "Number", holiday),
+        )
+        definitions = tuple(
+            catalog.Definition(
+                name, index, "preferences", kind,
+                {
+                    "type_chain": [kind],
+                    "rpt_storage": "preferences",
+                    "struct_ref": holiday if menu == holiday else "Solar",
+                    "menu_refs": [{"menu": menu}] if menu else [],
+                },
+            )
+            for name, index, kind, menu in specs
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        indices = {name: index for name, index, _, _ in specs}
+        profile = replace(parameters.PROFILES[0], settings=())
+        current = {
+            "Solar_SystemId": 10201,
+            "Solar_Beladungstyp": 0,
+            "Solar_OPausendrehzahl": 1,
+            "Solar_OPumpenverzoegerung": 1,
+            "Solar_OSpreizladung": 1,
+            "Solar_ParallelbeladungMoeglich": 1,
+            holiday + "_Kuehlung": 2,
+            holiday + "_Speicherkuehlung_Aktiviert": 1,
+        }
+        def snapshot(values):
+            return parameters.RelayDiscovery(
+                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                selector_hints={
+                    name: parameters.ParameterObservation(indices[name], value, "read")
+                    for name, value in values.items()
+                },
+            )
+
+        def applicability(state, name):
+            return state.native_preference_applicability(vendor, vendor.by_name[name], ())
+
+        state = snapshot(current)
+        reviewed = [name for name, _, _, menu in specs if menu]
+        for name in reviewed:
+            with self.subTest(name=name):
+                self.assertEqual(applicability(state, name), "applicable")
+        for selector, value, target in (
+            ("Solar_Beladungstyp", 1, "Solar_Pendelpause"),
+            ("Solar_OPausendrehzahl", 0, "Solar_Pausendrehzahl"),
+            ("Solar_OPumpenverzoegerung", 0, "Solar_Pumpenverzoegerung"),
+            ("Solar_ParallelbeladungMoeglich", 0, "Solar_OSpreizladung"),
+            ("Solar_OSpreizladung", 0, "Solar_Spreizladung_dTDifferenz"),
+            (holiday + "_Kuehlung", 1, holiday + "_Kollektorkuehlung_TKolMax"),
+            (holiday + "_Speicherkuehlung_Aktiviert", 0, holiday + "_Speicherkuehlung_dTEin"),
+            ("Solar_SystemId", 10101, holiday + "_Vorrang2"),
+            ("Solar_SystemId", 10101, holiday + "_TSp2Max"),
+        ):
+            with self.subTest(selector=selector, target=target):
+                self.assertEqual(applicability(snapshot({**current, selector: value}), target), "inactive")
+                self.assertEqual(applicability(snapshot({k: v for k, v in current.items() if k != selector}), target), "not_confirmed")
+        for selector, invalid, target in (
+            ("Solar_SystemId", 99999, "Solar_Pendelpause"),
+            ("Solar_Beladungstyp", 9, "Solar_Pendelpause"),
+            ("Solar_OPausendrehzahl", 9, "Solar_Pausendrehzahl"),
+        ):
+            self.assertEqual(applicability(snapshot({**current, selector: invalid}), target), "not_confirmed")
+        cached = replace(state, cached_selectors=frozenset({"Solar_OPausendrehzahl"}))
+        self.assertEqual(applicability(cached, "Solar_Pausendrehzahl"), "not_confirmed")
+        wrong = replace(state, selector_hints={
+            **state.selector_hints,
+            "Solar_OPausendrehzahl": parameters.ParameterObservation(999, 1, "read"),
+        })
+        self.assertEqual(applicability(wrong, "Solar_Pausendrehzahl"), "not_confirmed")
+        self.assertNotIn("Solar_Kol1_Sensor1_Nr", state.selector_hints)
+        self.assertNotIn("Solar_Relais1_Nr", state.selector_hints)
+
     def test_native_input_preferences_use_current_hardware_type_owner(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

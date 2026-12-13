@@ -2047,6 +2047,18 @@ class RelayDiscovery:
                         options = ordinal_options(definition) if definition else {}
                         if options and values[name] not in options:
                             valid = False
+                        if (
+                            definition is not None
+                            and "Boolean" in definition.metadata.get("type_chain", ())
+                            and values[name] not in (0, 1)
+                        ):
+                            valid = False
+                    if (
+                        isinstance(dep, Dependency)
+                        and dep.known_values is not None
+                        and values[dep.name] not in dep.known_values
+                    ):
+                        valid = False
                 results.append(dep.matches(values) if valid else None)
             if False in results:
                 return False
