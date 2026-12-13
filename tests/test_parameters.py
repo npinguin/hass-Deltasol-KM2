@@ -17152,6 +17152,17 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertIsNone(status(root, 4, root + "_Zirkulation_dtLaufzeit", {
             **current, root + "_Zirkulation_Variante": 99,
         }))
+        wrong = replace(vendor.by_name[room + "_Sensor1_Nr"], index=40000)
+        wrong_catalog = catalog.Catalog(
+            source.digest,
+            tuple(wrong if item.name == wrong.name else item for item in vendor.definitions),
+            source,
+        )
+        self.assertIsNone(
+            bx_plus.bx_plus_reference_conditions(
+                circuit, 1, wrong.name, catalog=wrong_catalog
+            )
+        )
 
     def test_solar_logical_selection_retains_writer_assignment_guards(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
@@ -17214,6 +17225,20 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             )
 
         current = snapshot({**values, option: 1})
+        self.assertIn(
+            mask,
+            current.native_function_reference_fields(
+                vendor, root, {**functions[root], "type": "ThBwErwaermung"}
+            ),
+        )
+        self.assertNotIn(
+            mask,
+            current.native_function_reference_fields(
+                vendor, root, {
+                    **functions[root], "type": "BwVorerwaermung", "type_value": 3,
+                }
+            ),
+        )
         self.assertEqual(
             current.native_function_targets(vendor, mask, 3, functions=functions),
             ("Solar_Sp1", "Solar_Sp2"),

@@ -1977,19 +1977,7 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
                     (0,) if suffix == "Fernzugriff_SensorBAS_Nr" else (1,),
                 ),
             )
-        room = re.fullmatch(
-            r"Raumthermostat([1-5])_(Sensor1_Nr|SensorSchalter1_Nr)", suffix
-        )
-        if room:
-            prefix = slot + "_Raumthermostat" + room[1]
-            base = 13819 + offset + 32 * (int(room[1]) - 1)
-            return (
-                heating_mode,
-                Dependency(prefix + "_Option", base, (1,)),
-                Dependency(
-                    prefix + "_Typ", base + 4, (0 if room[2] == "Sensor1_Nr" else 1,)
-                ),
-            )
+        # Exact room relationships are owned by the reviewed read contract above.
         return None
     pump = re.fullmatch(r"Heizung_RelaisPumpe([12])", slot)
     if pump and type_value == 2:

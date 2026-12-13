@@ -1822,6 +1822,11 @@ class RelayDiscovery:
                     selection
                     for setting, selection in variants
                     if setting.native_slot[0] in (slot, alias)
+                    and (
+                        not isinstance(selection, SolarSelection)
+                        or self.native_role_conditions(catalog, slot, function, name)
+                        is not None
+                    )
                 ]
                 if not matching:
                     continue
@@ -4204,9 +4209,6 @@ def reference_selector_layout(
             for setting, selection in variants:
                 if setting.native_slot[0] not in roots:
                     continue
-                include_exact(
-                    {setting.name: setting.index, selection.name: selection.index}
-                )
                 root = setting.native_slot[0]
                 conditions = (
                     profile.native_reference_conditions(
@@ -4216,6 +4218,20 @@ def reference_selector_layout(
                     and isinstance(selection, (FunctionSelection, SolarSelection))
                     else None
                 )
+                if isinstance(selection, SolarSelection):
+                    if conditions is not None:
+                        include_exact(selection.selection_layout(require_assignments=False))
+                        for dep in conditions:
+                            include_exact(
+                                dep.expected
+                                if isinstance(dep, (AnyDependencies, PeerComparison))
+                                else {dep.name: dep.index}
+                            )
+                    # No duplicate editor or other-type read mandate.
+                    continue
+                include_exact(
+                    {setting.name: setting.index, selection.name: selection.index}
+                )
                 if conditions is not None:
                     include_exact(selection.selection_layout(require_assignments=False))
                     for dep in conditions:
@@ -4224,10 +4240,6 @@ def reference_selector_layout(
                             if isinstance(dep, (AnyDependencies, PeerComparison))
                             else {dep.name: dep.index}
                         )
-                    continue
-                if isinstance(selection, SolarSelection):
-                    # An unreviewed selection is still stored evidence, not an
-                    # independent read mandate for the editor's physical guards.
                     continue
                 raw = selector_observed_value(hints, catalog.by_name.get(setting.name))
                 layout = setting.reference_observation_layout(raw)
