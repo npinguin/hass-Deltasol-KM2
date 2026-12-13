@@ -8270,25 +8270,36 @@ class RelayParameters:
                     and catalog.matches(profile.address, changeset)
                     else None
                 )
-                planned_selectors = reference_selector_layout(
-                    selector_layout(
-                        profile, profile.settings_for(changeset, catalog), exact_catalog
-                    ),
-                    exact_catalog,
-                    selector_hints,
-                    profile=profile,
-                    observed_settings=previous.native_observed_setting_names(
-                        exact_catalog
-                    ),
-                    hardware_groups={
-                        group.key
-                        for group in profile.groups
-                        if (device := physical_owners.get(group.address)) is not None
-                        and device.channel == controller.channel
-                    },
+                base_selectors = selector_layout(
+                    profile, profile.settings_for(changeset, catalog), exact_catalog
                 )
+                observed_settings = previous.native_observed_setting_names(
+                    exact_catalog
+                )
+                hardware_groups = {
+                    group.key
+                    for group in profile.groups
+                    if (device := physical_owners.get(group.address)) is not None
+                    and device.channel == controller.channel
+                }
+                if selector_plan is None or not selector_plan.reusable_for(
+                    base_selectors,
+                    exact_catalog,
+                    profile,
+                    selector_hints,
+                    observed_settings,
+                    hardware_groups,
+                ):
+                    selector_plan = selector_read_plan(
+                        base_selectors,
+                        exact_catalog,
+                        selector_hints,
+                        profile=profile,
+                        observed_settings=observed_settings,
+                        hardware_groups=hardware_groups,
+                    )
                 selector_total = len(
-                    dict(planned_selectors).keys() | selector_hints.keys()
+                    dict(selector_plan.selectors).keys() | selector_hints.keys()
                 )
             hardware = {}
             if (

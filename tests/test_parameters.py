@@ -10267,6 +10267,9 @@ class ParameterTests(unittest.TestCase):
                     self.assertEqual(snapshot.selector_coverage["attempted"], count)
                     self.assertEqual(snapshot.selector_coverage["total"], count + 1)
                     self.assertEqual(snapshot.selector_coverage["pending"], 1)
+                    self.assertIsNotNone(snapshot.selector_plan)
+                    if prior.selector_plan is not None:
+                        self.assertIs(snapshot.selector_plan, prior.selector_plan)
                     self.assertFalse(snapshot.unresolved_weekly_owners(prior, {name}))
                     self.assertTrue(
                         any(
