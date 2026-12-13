@@ -18185,6 +18185,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         loading = "Solar_Grundeinstellungen_Ladelogik"
         holiday = "Solar_Urlaubsfunktion"
+        expert = "Solar_Experte"
+        diagnostic = "Solar_Funktionskontrolle"
         specs = (
             ("Solar_SystemId", 3416, "Number", None),
             ("Solar_Beladungstyp", 3417, "Number", loading),
@@ -18196,12 +18198,20 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ("Solar_OSpreizladung", 3424, "Boolean", loading),
             ("Solar_Spreizladung_dTDifferenz", 3425, "Number", loading),
             ("Solar_ParallelbeladungMoeglich", 3439, "Boolean", None),
+            ("Solar_OVorlaufSensor", 3428, "Boolean", expert),
+            ("Solar_ORuecklaufSensor", 3433, "Boolean", expert),
+            ("Solar_Losreissimpuls", 3438, "Boolean", expert),
+            (diagnostic + "_dTZuHoch_Basis_Aktiviert", 6405, "Boolean", diagnostic),
+            (diagnostic + "_Echtzeituhr_Basis_Aktiviert", 6491, "Boolean", diagnostic),
             (holiday + "_Kuehlung", 6329, "Number", holiday),
             (holiday + "_Kollektorkuehlung_TKolMax", 6330, "Number", holiday),
             (holiday + "_Vorrang2", 6334, "Number", holiday),
             (holiday + "_Speicherkuehlung_Aktiviert", 6338, "Boolean", holiday),
             (holiday + "_Speicherkuehlung_dTEin", 6339, "Number", holiday),
             (holiday + "_TSp2Max", 6348, "Number", holiday),
+            (holiday + "_Ueberwaermeabfuhr_Aktiviert", 6360, "Boolean", holiday),
+            (holiday + "_Ueberwaermeabfuhr_TEin", 6373, "Number", holiday),
+            (holiday + "_Ueberwaermeabfuhr_TAus", 6376, "Number", holiday),
         )
         definitions = tuple(
             catalog.Definition(
@@ -18209,7 +18219,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 {
                     "type_chain": [kind],
                     "rpt_storage": "preferences",
-                    "struct_ref": holiday if menu == holiday else "Solar",
+                    "struct_ref": (
+                        name.removesuffix("_Aktiviert")
+                        if menu == diagnostic
+                        else holiday if menu == holiday else "Solar"
+                    ),
                     "menu_refs": [{"menu": menu}] if menu else [],
                 },
             )
@@ -18227,6 +18241,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "Solar_ParallelbeladungMoeglich": 1,
             holiday + "_Kuehlung": 2,
             holiday + "_Speicherkuehlung_Aktiviert": 1,
+            holiday + "_Ueberwaermeabfuhr_Aktiviert": 1,
         }
         def snapshot(values):
             return parameters.RelayDiscovery(
@@ -18253,6 +18268,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ("Solar_OSpreizladung", 0, "Solar_Spreizladung_dTDifferenz"),
             (holiday + "_Kuehlung", 1, holiday + "_Kollektorkuehlung_TKolMax"),
             (holiday + "_Speicherkuehlung_Aktiviert", 0, holiday + "_Speicherkuehlung_dTEin"),
+            (holiday + "_Ueberwaermeabfuhr_Aktiviert", 0, holiday + "_Ueberwaermeabfuhr_TEin"),
+            (holiday + "_Ueberwaermeabfuhr_Aktiviert", 0, holiday + "_Ueberwaermeabfuhr_TAus"),
+            ("Solar_SystemId", 1, "Solar_Losreissimpuls"),
             ("Solar_SystemId", 10101, holiday + "_Vorrang2"),
             ("Solar_SystemId", 10101, holiday + "_TSp2Max"),
         ):
@@ -18272,6 +18290,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "Solar_OPausendrehzahl": parameters.ParameterObservation(999, 1, "read"),
         })
         self.assertEqual(applicability(wrong, "Solar_Pausendrehzahl"), "not_confirmed")
+        self.assertEqual(
+            applicability(snapshot({**current, "Solar_SystemId": 1}),
+                          diagnostic + "_Echtzeituhr_Basis_Aktiviert"),
+            "applicable",
+        )
         self.assertNotIn("Solar_Kol1_Sensor1_Nr", state.selector_hints)
         self.assertNotIn("Solar_Relais1_Nr", state.selector_hints)
 
