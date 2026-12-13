@@ -231,6 +231,34 @@ class ControllerProfile:
             return (), {}
         return catalog.profile_binding(self, self._bind_catalog)
 
+    def reference_read_conditions(self, root, type_value, name, *, catalog):
+        """Bind native read predicates once, never their live applicability."""
+        if self.native_reference_conditions is None:
+            return None
+        if (
+            isinstance(catalog, Catalog)
+            and catalog.matches(self.address, self.configuration_changeset)
+            and name in catalog.by_name
+            and (type_value is None or type(type_value) is int)
+        ):
+            return catalog.bound_profile(self, self._bind_catalog).reference_predicate(
+                catalog, root, type_value, name
+            )
+        return self.native_reference_conditions(root, type_value, name, catalog=catalog)
+
+    def installation_read_conditions(self, catalog, definition):
+        if self.native_installation_preference_conditions is None:
+            return None
+        if (
+            isinstance(catalog, Catalog)
+            and catalog.matches(self.address, self.configuration_changeset)
+            and catalog.by_name.get(definition.name) is definition
+        ):
+            return catalog.bound_profile(
+                self, self._bind_catalog
+            ).installation_predicate(catalog, definition)
+        return self.native_installation_preference_conditions(catalog, definition)
+
     def _bind_catalog(self, catalog):
         """Compile only the static, already provenance-checked metadata."""
         try:
@@ -1422,7 +1450,7 @@ class RelayDiscovery:
         ):
             return "not_confirmed"
         if self.profile and self.profile.native_installation_preference_conditions:
-            conditions = self.profile.native_installation_preference_conditions(
+            conditions = self.profile.installation_read_conditions(
                 catalog, definition
             )
             if conditions is not None:
@@ -1471,6 +1499,14 @@ class RelayDiscovery:
         """Index existing exact profile codecs and predicates by property name."""
         contracts = {}
         if self.profile:
+            if (
+                isinstance(catalog, Catalog)
+                and self.changeset == self.profile.configuration_changeset
+                and catalog.matches(self.profile.address, self.changeset)
+            ):
+                return catalog.bound_profile(
+                    self.profile, self.profile._bind_catalog
+                ).settings_by_name
             for setting in self.profile.settings_for(self.changeset, catalog):
                 contracts.setdefault(setting.name, []).append(setting)
         return contracts
@@ -1496,10 +1532,11 @@ class RelayDiscovery:
         }
 
     def native_readable_preferences(
-        self, catalog, fields, contracts, *, input_fields=()
+        self, catalog, fields, contracts, *, input_fields=(), writable=None
     ):
         """One property projection for controller, hardware and functional values."""
-        writable = self.native_observed_setting_names(catalog)
+        if writable is None:
+            writable = self.native_observed_setting_names(catalog)
         rows = {}
         for name, definition in sorted(fields.items()):
             if name in writable:
@@ -1664,7 +1701,9 @@ class RelayDiscovery:
                 rows[name]["raw_candidates"] = {name: raw, source: value}
         return rows
 
-    def native_readable_controller_settings(self, catalog):
+    def native_readable_controller_settings(
+        self, catalog, *, contracts=None, writable=None
+    ):
         """Read installation preferences under the existing physical controller."""
         if (
             not isinstance(catalog, Catalog)
@@ -1679,7 +1718,8 @@ class RelayDiscovery:
                     "Solar_SystemId"
                 )
             ),
-            self.native_preference_contracts(catalog),
+            self.native_preference_contracts(catalog) if contracts is None else contracts,
+            writable=writable,
         )
 
     def native_switch_observations(self, catalog, inventory):
@@ -1807,12 +1847,15 @@ class RelayDiscovery:
         }
         layout = native_hardware_preference_layout(self.profile, catalog, groups)
         contracts = self.native_preference_contracts(catalog)
+        writable = self.native_observed_setting_names(catalog)
         # The controller's global preferences and local I/O share one native
         # physical owner. Keep global settings even when there are no I/O
         # preference structures; never publish them on the gateway or a module.
         result = {}
         if "controller" in groups:
-            rows = self.native_readable_controller_settings(catalog)
+            rows = self.native_readable_controller_settings(
+                catalog, contracts=contracts, writable=writable
+            )
             if rows:
                 result["controller"] = rows
         for group, fields in layout.items():
@@ -1825,6 +1868,7 @@ class RelayDiscovery:
                     for name, (_, _, registry_read) in fields.items()
                     if registry_read
                 },
+                writable=writable,
             )
             for name, row in rows.items():
                 row["native_port"] = fields[name][1]
@@ -1847,6 +1891,7 @@ class RelayDiscovery:
         ):
             return {}
         contracts = self.native_preference_contracts(catalog)
+        writable = self.native_observed_setting_names(catalog)
         result = {}
         for slot, function in functions.items():
             if function["status"] != "configured" or function.get("identity_conflict"):
@@ -1876,9 +1921,14 @@ class RelayDiscovery:
                     if name not in references and name not in identity
                 },
                 contracts,
+                writable=writable,
             )
             if function["family"] == "weekly":
-                rows.update(self.native_readable_weekly_days(catalog, function))
+                rows.update(
+                    self.native_readable_weekly_days(
+                        catalog, function, writable=writable
+                    )
+                )
             for name, row in rows.items():
                 row.update(
                     self.native_function_property_presentation(
@@ -1910,13 +1960,14 @@ class RelayDiscovery:
                 result[slot] = rows
         return result
 
-    def native_readable_weekly_days(self, catalog, function):
+    def native_readable_weekly_days(self, catalog, function, *, writable=None):
         """An allocated day can be read without admitting any shared editor."""
         if function.get("initialized") is not True:
             return {}
         slot = function["slot"]
         days = native_weekly_read_layout(catalog, slot)
-        writable = self.native_observed_setting_names(catalog)
+        if writable is None:
+            writable = self.native_observed_setting_names(catalog)
         labels = (
             "Monday",
             "Tuesday",
@@ -2342,7 +2393,7 @@ class RelayDiscovery:
             return None
         alias = function.get("native_alias")
         root = alias if alias and name.startswith(alias + "_") else slot
-        return self.profile.native_reference_conditions(
+        return self.profile.reference_read_conditions(
             root, function.get("type_value"), name, catalog=catalog
         )
 
@@ -4461,7 +4512,7 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
                 and not registry_read
                 and (
                     not profile.native_installation_preference_conditions
-                    or profile.native_installation_preference_conditions(
+                    or profile.installation_read_conditions(
                         catalog, definition
                     )
                     is None
@@ -4505,7 +4556,7 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
                 continue
             if name not in catalog.menu_preference_fields and (
                 not profile.native_installation_preference_conditions
-                or profile.native_installation_preference_conditions(
+                or profile.installation_read_conditions(
                     catalog, definition
                 )
                 is None
@@ -4539,7 +4590,7 @@ def controller_reference_contracts(profile, catalog):
     result = {}
     for root, fields in catalog.controller_reference_fields.items():
         for name, (kind, definition) in fields.items():
-            conditions = profile.native_reference_conditions(
+            conditions = profile.reference_read_conditions(
                 root, None, name, catalog=catalog
             )
             if conditions is not None:
@@ -4637,7 +4688,7 @@ def reference_selector_layout(
                 if root not in roots and root not in controller_refs:
                     continue
                 conditions = (
-                    profile.native_reference_conditions(
+                    profile.reference_read_conditions(
                         root, native_types.get(root), selection.name, catalog=catalog
                     )
                     if profile.native_reference_conditions
@@ -4694,7 +4745,7 @@ def reference_selector_layout(
                 and profile
                 and profile.native_reference_conditions
             ):
-                conditions = profile.native_reference_conditions(
+                conditions = profile.reference_read_conditions(
                     root, native_types.get(root), name, catalog=catalog
                 )
                 if conditions is not None:
@@ -4751,7 +4802,7 @@ def reference_selector_layout(
         read_conditions = {}
         if profile and profile.native_installation_preference_conditions:
             for name, definition in candidates.items():
-                conditions = profile.native_installation_preference_conditions(
+                conditions = profile.installation_read_conditions(
                     catalog, definition
                 )
                 if conditions is not None:
@@ -4761,7 +4812,7 @@ def reference_selector_layout(
             candidates.update(fields)
             if profile and profile.native_reference_conditions:
                 for name in fields:
-                    conditions = profile.native_reference_conditions(
+                    conditions = profile.reference_read_conditions(
                         root, native_types.get(root), name, catalog=catalog
                     )
                     if conditions is not None:

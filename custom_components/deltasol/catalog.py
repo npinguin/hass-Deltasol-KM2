@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from functools import cached_property, lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
@@ -366,6 +367,48 @@ def is_sensitive(definition):
 
 
 @dataclass(frozen=True)
+class ProfileBinding:
+    """Static contracts of one exact catalogue and native profile."""
+
+    profile: object
+    bound: tuple
+    rejected: dict
+    _reference_predicates: dict = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _installation_predicates: dict = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    @cached_property
+    def settings_by_name(self):
+        index = {}
+        for setting in self.bound:
+            index.setdefault(setting.name, []).append(setting)
+        return MappingProxyType(
+            {name: tuple(settings) for name, settings in index.items()}
+        )
+
+    def reference_predicate(self, catalog, root, type_value, name):
+        key = (root, type_value, name)
+        if key not in self._reference_predicates:
+            result = self.profile.native_reference_conditions(
+                root, type_value, name, catalog=catalog
+            )
+            self._reference_predicates.setdefault(key, result)
+        return self._reference_predicates[key]
+
+    def installation_predicate(self, catalog, definition):
+        name = definition.name
+        if name not in self._installation_predicates:
+            result = self.profile.native_installation_preference_conditions(
+                catalog, definition
+            )
+            self._installation_predicates.setdefault(name, result)
+        return self._installation_predicates[name]
+
+
+@dataclass(frozen=True)
 class Catalog:
     digest: str
     definitions: tuple[Definition, ...]
@@ -377,7 +420,7 @@ class Catalog:
         default_factory=dict, init=False, repr=False, compare=False
     )
 
-    def profile_binding(self, profile, build):
+    def bound_profile(self, profile, build):
         """Reuse static contracts, never live observations or write authority."""
         key = id(profile)
         cached = self._profile_bindings.get(key)
@@ -385,9 +428,14 @@ class Catalog:
             bound, rejected = build(self)
             # Retain the profile identity to avoid object-ID reuse. Concurrent
             # first readers may compile twice but publish one complete result.
-            cached = self._profile_bindings.setdefault(key, (profile, bound, rejected))
-        _, bound, rejected = cached
-        return bound, dict(rejected)
+            cached = self._profile_bindings.setdefault(
+                key, ProfileBinding(profile, bound, rejected)
+            )
+        return cached
+
+    def profile_binding(self, profile, build):
+        binding = self.bound_profile(profile, build)
+        return binding.bound, dict(binding.rejected)
 
     def matches(self, address, changeset):
         """One compatibility check for all consumers of normalized metadata."""
