@@ -283,7 +283,8 @@ def registry_reset_metadata(row):
     user_options = dict(row.options)
     native_options = dict(user_options.pop(DOMAIN, {}))
     for name in (
-        "canonical_alias_of", "command_cleanup_hidden", "command_cleanup_disabled",
+        "canonical_alias_of", "canonical_hidden",
+        "command_cleanup_hidden", "command_cleanup_disabled",
     ):
         native_options.pop(name, None)
     if native_options:
@@ -360,9 +361,14 @@ def registry_reset_plan(
             if options.get("canonical_alias_of") != primary.unique_id:
                 continue
             consumers = entity_consumers[row.entity_id]
+            # A user can explicitly unhide an automatically hidden alias.
+            # Preserve that choice even though the migration marker is ours.
+            explicitly_unhidden = (
+                options.get("canonical_hidden") is True and row.hidden_by is None
+            )
             candidates[row.entity_id] = (
                 "canonical_alias",
-                not consumers,
+                not consumers and not explicitly_unhidden,
                 consumers,
             )
     for row in rows:
