@@ -564,7 +564,10 @@ def expected_native_registrations(
         )
     readable = snapshot.native_readable_hardware_settings(catalog, inventory)
     for group in profile.groups:
-        if not readable.get(group.key):
+        if not readable.get(group.key) and not (
+            group.key == "controller"
+            and snapshot.native_controller_relationship_report(catalog)
+        ):
             continue
         physical = find_device(inventory, group.address)
         if (
@@ -1700,7 +1703,13 @@ def register_native_function_entities(entry, async_add_entities):
                 for device in exclusive_entry_devices(device_registry, entry.entry_id)
             }
             for group in profile.groups:
-                if not readable_hardware.get(group.key):
+                relationships = (
+                    snapshot.native_controller_relationship_report(catalog)
+                    if group.key == "controller"
+                    else []
+                )
+                settings = readable_hardware.get(group.key)
+                if not settings and not relationships:
                     continue
                 physical = find_device(inventory, group.address)
                 if (
@@ -1729,7 +1738,7 @@ def register_native_function_entities(entry, async_add_entities):
                         continue
                     if row.device_id != owner.id:
                         registry.async_update_entity(row.entity_id, device_id=owner.id)
-                active_hardware[uid] = readable_hardware[group.key]
+                active_hardware[uid] = (settings or {}, relationships)
                 if uid in hardware_entities:
                     hardware_entities[uid]._attr_device_info = DeviceInfo(
                         identifiers={identifier}
@@ -1737,11 +1746,11 @@ def register_native_function_entities(entry, async_add_entities):
                 else:
                     entity = NativeFunctionSensor(uid, identifier, None)
                     hardware_entities[uid] = entity
-                    entity.update_hardware(active_hardware[uid])
+                    entity.update_hardware(*active_hardware[uid])
                     new.append(entity)
         for uid, entity in hardware_entities.items():
             if entity not in new:
-                entity.update_hardware(active_hardware.get(uid))
+                entity.update_hardware(*active_hardware.get(uid, (None, ())))
         if new:
             async_add_entities(new)
 
@@ -1816,10 +1825,13 @@ class NativeFunctionSensor(SensorEntity):
         self._publish_inventory(value, attributes, function is not None)
 
     @callback
-    def update_hardware(self, settings):
+    def update_hardware(self, settings, relationships=()):
+        attributes = {"rpt_settings": settings} if settings else {}
+        if relationships:
+            attributes["native_relationships"] = relationships
         self._publish_inventory(
-            len(settings) if settings is not None else None,
-            {"rpt_settings": settings} if settings else {},
+            len(settings or {}) if settings is not None else None,
+            attributes,
             settings is not None,
         )
 
