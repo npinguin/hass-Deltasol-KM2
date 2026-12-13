@@ -674,8 +674,15 @@ class Catalog:
         # separate native owners and are not duplicated as settings here.
         global_menus = {
             "Blockierschutz": ("Grundeinstellungen_Blockierschutz",),
-            "Solar": ("Solar_Grundeinstellungen_Ladelogik",),
+            "Solar": ("Solar_Grundeinstellungen_Ladelogik", "Solar_Experte"),
             "Solar_Urlaubsfunktion": ("Solar_Urlaubsfunktion",),
+            **{
+                f"Solar_Funktionskontrolle_{kind}_Basis": ("Solar_Funktionskontrolle",)
+                for kind in (
+                    "dTZuHoch", "Nachtzirkulation", "VlRlVertauscht",
+                    "SpeicherMaximal", "Neustarts", "Datenspeicher", "Echtzeituhr",
+                )
+            },
         }
         for name, definition in self.menu_preference_fields.items():
             if name == "Schema":
@@ -705,7 +712,7 @@ class Catalog:
         return {
             name: definition
             for name, definition in self.controller_preference_fields.items()
-            if definition.metadata.get("struct_ref") not in ("Solar", "Solar_Urlaubsfunktion")
+            if not (definition.metadata.get("struct_ref") or "").startswith("Solar")
             or type(solar_system) is int and solar_system != 0
         }
 
