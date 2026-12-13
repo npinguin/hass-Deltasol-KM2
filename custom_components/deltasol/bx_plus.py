@@ -2788,6 +2788,8 @@ def bx_plus_function_presentation(slot, function, name):
             "Solar_Urlaubsfunktion_Ueberwaermeabfuhr_Relais1_Nr": "function_holiday_excess_output",
             "Solar_Urlaubsfunktion_Ueberwaermeabfuhr_Sensor1_Nr": "function_holiday_excess_sensor",
             "Solar_Funktionskontrolle_SpeicherMaximal_SpeicherMaske": "function_maximum_store_selection",
+            "Heizung_Estrichtrocknung_HeizkreisMaske": "function_screed_circuits",
+            "Anlage_WTUmwaelzpumpe_Relais_Nr": "function_heat_exchanger_pump",
         }.get(name)
         return {"function_role": role} if role else {}
     if (
