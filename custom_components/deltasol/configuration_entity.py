@@ -445,8 +445,11 @@ def current_function_device(coordinator, capability):
     entity_id = entities.async_get_entity_id(setting.kind, DOMAIN, capability.unique_id)
     row = entities.async_get(entity_id) if entity_id else None
     if not configuration_owner_admitted(
-        row, telemetry.entry_id, capability.unique_id,
-        parent[0].id, target.id if target is not None else None,
+        row,
+        telemetry.entry_id,
+        capability.unique_id,
+        parent[0].id,
+        target.id if target is not None else None,
     ):
         return None, None
     return info, target
