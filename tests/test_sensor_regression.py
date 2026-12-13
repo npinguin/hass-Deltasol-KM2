@@ -2903,6 +2903,21 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertIsNone(attributes["native_function_number"])
         self.assertNotIn("retained_identity", attributes)
         self.assertNotIn("native_relationships", attributes)
+        sensor.update_function(
+            {**function, "ownership_unconfirmed": True},
+            {"old": {"value": 1}},
+            [{"role": "old"}],
+        )
+        self.assertEqual(sensor._attr_native_value, "unknown")
+        attributes = sensor._attr_extra_state_attributes
+        self.assertTrue(attributes["ownership_unconfirmed"])
+        self.assertNotIn("identity_conflict", attributes)
+        self.assertNotIn("rpt_settings", attributes)
+        self.assertNotIn("native_relationships", attributes)
+        sensor.update_function(function, {"new": {"value": 2}}, [{"role": "new"}])
+        self.assertEqual(sensor._attr_native_value, "switch_controlled")
+        self.assertNotIn("ownership_unconfirmed", sensor._attr_extra_state_attributes)
+        self.assertEqual(sensor._attr_extra_state_attributes["rpt_settings"], {"new": {"value": 2}})
         namespace["EntityCategory"] = SimpleNamespace(DIAGNOSTIC="diagnostic")
         module = namespace["NativeFunctionSensor"]("module", ("deltasol", "module"), None)
         module.async_write_ha_state = Mock()
@@ -3017,7 +3032,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
                         "family": "heat_meter", "type": "HQM", "status": "configured",
                         "slot": 1, "number": 1,
                         "type_index": setting.installed_by.index,
-                        "type_value": next(iter(setting.installed_by.values)),
+                        "type_value": setting.installed_by.allowed[0],
                     },
                 },
             ),
@@ -3058,6 +3073,11 @@ class ConfigurationPresentationTests(unittest.TestCase):
         reconcile(control)
         registry.async_update_entity.assert_not_called()
         owner.telemetry.observed_inventory = (controller, meter)
+        live_functions = owner.data.native_functions
+        owner.data.native_functions = lambda catalog: {}
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        owner.data.native_functions = live_functions
         reconcile(control)
         devices.assert_called_with(device_registry, "entry")
         registry.async_update_entity.assert_called_once_with(

@@ -7173,7 +7173,10 @@ async def native_dashboard_hqm_owner(hass, registry, entry):
     from custom_components.deltasol import configuration_entity, dashboard
 
     # Exact predecessor qualification uses the original published contract.
-    native_owner = hasattr(configuration_entity, "native_meter_device")
+    native_owner = (
+        hasattr(configuration_entity, "native_function_device_plan")
+        or hasattr(configuration_entity, "native_meter_device")
+    )
     if not native_owner and (
         not hasattr(dashboard, "dashboard_meter_device") or not dashboard.enabled(entry)
     ):

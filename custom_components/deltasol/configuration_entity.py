@@ -291,7 +291,9 @@ def native_function_device_plan(
             target = next(iter(matches.values()), None) if len(matches) == 1 else None
             info = None
             if target is not None and target.id in local:
-                identifier = next(item for item in identifiers if item in target.identifiers)
+                identifier = next(
+                    item for item in identifiers if item in target.identifiers
+                )
                 info = DeviceInfo(identifiers={identifier})
         else:
             info, target, identities = logical_function_device_info(
@@ -380,6 +382,7 @@ def configuration_meter_device(coordinator, capability):
     if not slot or slot[1] != "Wmz":
         return None
     return current_function_device(coordinator, capability)[1]
+
 
 def native_function_devices(
     hass, entry_id, controller, profile, inventory, functions, configuration

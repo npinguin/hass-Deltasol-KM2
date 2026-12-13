@@ -1225,7 +1225,7 @@ def register_native_function_entities(entry, async_add_entities):
                     continue
                 historical = function
                 if function["status"] == "configured":
-                    historical = {**function, "identity_conflict": True}
+                    historical = {**function, "ownership_unconfirmed": True}
                 active[uid] = (historical, {}, [])
                 if uid not in registered:
                     device = dr.async_get(relay.hass).async_get(row.device_id)
@@ -1367,21 +1367,25 @@ class NativeFunctionSensor(SensorEntity):
         attributes = {"native_function_slot": self.slot}
         if function:
             conflict = bool(function.get("identity_conflict"))
-            configured = function["status"] == "configured" and not conflict
+            unconfirmed = bool(function.get("ownership_unconfirmed"))
+            unresolved = conflict or unconfirmed
+            configured = function["status"] == "configured" and not unresolved
             value = (
-                "unknown" if conflict
+                "unknown" if unresolved
                 else function.get("activity_mode") or "configured"
                 if configured else function["status"]
             )
             attributes.update(
-                native_function_type=function["type"] if not conflict else None,
-                native_function_status="unknown" if conflict else function["status"],
+                native_function_type=function["type"] if not unresolved else None,
+                native_function_status="unknown" if unresolved else function["status"],
                 native_function_family=function["family"],
                 native_function_number=function["number"] if configured else None,
                 configured_activity=function.get("activity_mode") if configured else None,
             )
             if conflict:
                 attributes["identity_conflict"] = True
+            if unconfirmed:
+                attributes["ownership_unconfirmed"] = True
             if function.get("retained_identity") and function["status"] == "unknown":
                 attributes["retained_identity"] = function["retained_identity"]
             if configured:

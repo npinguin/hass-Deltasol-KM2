@@ -1746,7 +1746,7 @@ class DashboardTests(unittest.TestCase):
         function = {
             "family": "heat_meter", "type": "HQM", "status": "configured",
             "slot": 1, "number": 1, "type_index": setting.installed_by.index,
-            "type_value": next(iter(setting.installed_by.values)),
+            "type_value": setting.installed_by.allowed[0],
         }
         devices = [physical, logical]
         registry = SimpleNamespace(
