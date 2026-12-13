@@ -1403,7 +1403,7 @@ def _known_display_scaling(chain, factor, display):
 
 
 def _time_bound(text):
-    """RPT Time metadata uses native minutes or hours:minutes literals."""
+    """RPT Time metadata uses native base-60 integer bounds."""
     if isinstance(text, str) and (match := re.fullmatch(r"([0-9]+):([0-5][0-9])", text)):
         return int(match[1]) * 60 + int(match[2])
     number = _number(text)
@@ -1458,8 +1458,8 @@ def decoded_value(definition, raw):
     if type(raw) is not int:
         return None
     if "Time" in chain and chain[-1] == "Time":
-        # RPT TypeInfo.parseTimeValue uses base 60; exact BX Plus Time
-        # preferences store minutes. Display quantization is not storage.
+        # RPT TypeInfo.parseTimeValue uses base 60. The raw integer is
+        # preserved; native_time_unit establishes minutes versus seconds.
         metadata = definition.metadata
         minimum = _time_bound(metadata.get("minimum"))
         maximum = _time_bound(metadata.get("maximum"))

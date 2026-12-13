@@ -5631,6 +5631,7 @@ class DiscoveryTests(unittest.TestCase):
         pressure = {
             name: row for name, row in parsed.menu_preference_fields.items()
             if row.metadata.get("compound_child_read_candidate")
+            and row.metadata.get("selector_ref") == "PressureSelector"
         }
         self.assertEqual(len(pressure), 64)
         for name, parent in pressure.items():
