@@ -1695,7 +1695,10 @@ def register_native_function_entities(entry, async_add_entities):
         catalog = relay._configuration_catalog() if current else None
         structure = telemetry.structure_revision
         if (
-            snapshot is last_snapshot
+            (
+                snapshot is last_snapshot
+                or (relay.defer_inventory_projection and current and last_current)
+            )
             and catalog is last_catalog
             and structure == last_structure
             and current == last_current
@@ -2071,7 +2074,12 @@ class DiscoveryStatusSensor(DiscoverySensor):
         )
         relay = self.runtime.vbus_coordinator
         if relay:
-            self.async_on_remove(relay.async_add_listener(self.async_write_ha_state))
+            self.async_on_remove(relay.async_add_listener(self._publish_relay_inventory))
+
+    @callback
+    def _publish_relay_inventory(self):
+        if not self.runtime.vbus_coordinator.defer_inventory_projection:
+            self.async_write_ha_state()
 
     @property
     def native_value(self):
