@@ -18216,7 +18216,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 name, index, "preferences", kind,
                 {
                     "type_chain": [kind], "rpt_storage": "preferences",
-                    "struct_ref": root, "menu_refs": [{"menu": root}],
+                    "struct_ref": root, "menu_refs": [{"menu": (
+                        "Solar_Grundeinstellungen_Kol1" if root == "Solar_Kol1" else root
+                    )}],
                 },
             )
             for name, index, kind, root in specs
@@ -18254,6 +18256,75 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             False,
         )
         self.assertIsNone(status("Solar_Wf1_ExtWT", name, {}))
+
+    def test_all_native_collector_protection_preferences_use_exact_menu(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = replace(parameters.PROFILES[0], settings=())
+        controller = parameters_configuration.DeviceIdentity(
+            0, 0x7112, "Controller", "gateway"
+        )
+        definitions = [
+            catalog.Definition("Solar_SystemId", 3416, "preferences", "Number", {
+                "type_chain": ["Number"], "rpt_storage": "preferences",
+            })
+        ]
+        for number in range(1, 4):
+            root = f"Solar_Kol{number}"
+            for suffix, index, kind in (
+                ("Omin", 3533, "Boolean"), ("Onot", 3534, "Boolean"),
+                ("Tmin", 3539, "Number"), ("Tnot", 3542, "Number"),
+            ):
+                definitions.append(catalog.Definition(
+                    root + "_" + suffix, index + 14 * (number - 1),
+                    "preferences", kind, {
+                        "type_chain": [kind], "rpt_storage": "preferences",
+                        "struct_ref": root, "menu_refs": [
+                            {"menu": f"Solar_Grundeinstellungen_Kol{number}"}
+                        ],
+                    },
+                ))
+        vendor = catalog.Catalog(source.digest, tuple(definitions), source)
+        for number in range(1, 4):
+            root = f"Solar_Kol{number}"
+            for flag, threshold in (("Omin", "Tmin"), ("Onot", "Tnot")):
+                flag, threshold = root + "_" + flag, root + "_" + threshold
+                for topology in parameters_configuration.BX_PLUS_SOLAR_SYSTEMS:
+                    installed = topology // 10000 >= number
+                    for enabled in (0, 1, 9, None):
+                        values = {"Solar_SystemId": topology, flag: enabled}
+                        snapshot = parameters.RelayDiscovery(
+                            profile, {}, {}, controller=controller,
+                            changeset=0x2734DABC, selector_hints={
+                                name: parameters.ParameterObservation(
+                                    vendor.by_name[name].index, raw, "read"
+                                )
+                                for name, raw in values.items() if raw is not None
+                            },
+                        )
+                        def applicable(name):
+                            return snapshot.native_sensor_role_applicability(
+                                vendor, root, {"status": "configured"}, name
+                            )
+                        self.assertIs(applicable(flag), installed)
+                        # A known absent collector is inactive independently
+                        # of its enable word; unknown options cannot prove
+                        # applicable protection settings.
+                        expected = (
+                            False if not installed or enabled == 0
+                            else True if enabled == 1 else None
+                        )
+                        self.assertIs(applicable(threshold), expected)
+                wrong = replace(vendor.by_name[threshold], metadata={
+                    **vendor.by_name[threshold].metadata,
+                    "menu_refs": [{"menu": "wrong"}],
+                })
+                altered = catalog.Catalog(source.digest, tuple(
+                    wrong if row.name == threshold else row for row in definitions
+                ), source)
+                self.assertIsNone(profile.native_reference_conditions(
+                    root, 1, threshold, catalog=altered
+                ))
 
     def test_native_controller_solar_relationships_use_exact_current_evidence(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
