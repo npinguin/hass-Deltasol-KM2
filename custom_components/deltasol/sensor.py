@@ -612,9 +612,9 @@ def expected_native_registrations(
             for slot, function in functions.items()
             if function.get("status") == "configured" and slot not in plan
         )
-    readable = snapshot.native_readable_hardware_settings(catalog, inventory)
+    readable = snapshot.native_readable_hardware_groups(catalog, inventory)
     for group in profile.groups:
-        if not readable.get(group.key) and not (
+        if group.key not in readable and not (
             group.key == "controller"
             and snapshot.native_controller_relationship_report(
                 catalog, functions=functions
