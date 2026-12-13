@@ -6061,7 +6061,9 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(plan[name], index)
                 if name in offsets:
                     for selected in (0, 1):
-                        selector, child = parsed.preference_variant(definition, selected)
+                        selector, child = parsed.preference_variant(
+                            definition, selected
+                        )
                         self.assertEqual(selector, unit)
                         self.assertIsNotNone(child)
                         self.assertEqual(child.index, index + 1 + selected)
