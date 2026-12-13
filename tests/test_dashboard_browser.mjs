@@ -195,29 +195,29 @@ function journey(){
     check(query('[data-input="select.mode"]'),"Inline daily mode missing");
     const measurementFold=card("native").querySelector(".object-group");
     measurementFold.open=false;publish("sensor.temp",state("41",{unit_of_measurement:"°C"}));
-    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("41 °C"),"Live measurement update failed");
+    await until(()=>query('[data-observation-value="sensor.temp"]')?.textContent.includes("41 °C"),"Live measurement update failed");
     check(!card("native").querySelector(".object-group").open,"Closed measurement fold reopened");
     card("native").querySelector(".object-group").open=true;
     publish("sensor.temp",state("42",{unit_of_measurement:"°C"}));
     // The host can deliver state and dashboard projection in either order.
     rows[0].availability="telemetry_unavailable";
     click("[data-refresh]");
-    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C"),"Old projection hid a valid native measurement");
+    await until(()=>query('[data-observation-value="sensor.temp"]')?.textContent.includes("42 °C"),"Old projection hid a valid native measurement");
     publish("sensor.temp",state("unavailable",{ "Measurement status":"field_missing" }));
-    await until(()=>visible("Unavailable")&&!query('[data-live-value="sensor.temp"]'),"Native outage not displayed");
+    await until(()=>query('[data-observation-value="sensor.temp"]')?.textContent.trim()==="Unavailable","Native outage not displayed on the exact measurement");
     publish("sensor.temp",state("42",{unit_of_measurement:"°C"}));
-    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C"),"Native recovery still hidden by stale projection");
+    await until(()=>query('[data-observation-value="sensor.temp"]')?.textContent.includes("42 °C"),"Native recovery still hidden by stale projection");
     delete rows[0].availability;
     // The new native contract retains the observation, not an outage state.
     const observedAt="2026-12-08T09:00:00Z";
     publish("sensor.temp",state("42",{unit_of_measurement:"°C",freshness:"stale_last_known",source:"http",observed_at:observedAt,"Measurement status":"packet_stale"}));
-    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C"),"Retained native observation missing");
-    check(!query('[data-live-value="sensor.temp"]').textContent.includes("Last known"),"Technical history leaked into normal measurements");
+    await until(()=>query('[data-observation-value="sensor.temp"]')?.textContent.includes("42 °C"),"Retained native observation missing");
+    check(!query('[data-observation-value="sensor.temp"]').textContent.includes("Last known"),"Technical history leaked into normal measurements");
     check(!query(".attention-list"),"Routine stale measurement raised an attention warning");
     publish("sensor.temp",state("42",{unit_of_measurement:"°C",freshness:"stale_last_known",source:"http",observed_at:observedAt,"Measurement status":"field_missing"}));
-    await until(()=>query('[data-inspect="sensor.temp"]')?.textContent.includes("Unavailable")&&!query('[data-live-value="sensor.temp"]'),"Missing source shown as live");
+    await until(()=>query('[data-observation-value="sensor.temp"]')?.textContent.trim()==="Unavailable","Missing source shown as live");
     publish("sensor.temp",state("42",{unit_of_measurement:"°C",freshness:"stale_last_known",source:"http",observed_at:observedAt,"Measurement status":"packet_stale"}));
-    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("42 °C"),"Native measurement did not recover");
+    await until(()=>query('[data-observation-value="sensor.temp"]')?.textContent.includes("42 °C"),"Native measurement did not recover");
     let sourceInspected;
     panel.addEventListener("hass-more-info",event=>{sourceInspected=event.detail.entityId;},{once:true});
     click('[data-inspect="sensor.temp"]');
@@ -228,7 +228,7 @@ function journey(){
     publish("select.mode",state("Auto",{options:["Auto","Off"]}));
     await until(()=>query('[data-input="select.mode"]')?.disabled===false,"Native control did not recover");
     publish("sensor.temp",state("43",{unit_of_measurement:"°C",freshness:"fresh",source:"http",observed_at:"2026-12-08T09:00:01Z"}));
-    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent==="43 °C","New native observation did not replace retained value");
+    await until(()=>query('[data-observation-value="sensor.temp"]')?.textContent==="43 °C","New native observation did not replace retained value");
     open("solar_store");
     check(card("solar_store").textContent.includes("Solar store 1"),"Solar preference missing");
     check(card("solar_store").querySelector('[data-input="number.solar"]'),"Solar owner control must be inline");
@@ -247,7 +247,7 @@ function journey(){
     check(inspected==="sensor.temp","Native entity inspection not delegated");
     inspected=null;
     panel.addEventListener("hass-more-info",event=>{inspected=event.detail.entityId;},{once:true});
-    const measurement=root.querySelector('[data-live-value="sensor.temp"]');
+    const measurement=root.querySelector('[data-observation-value="sensor.temp"]');
     check(measurement,"Native measurement not visible");
     measurement.click();
     check(inspected==="sensor.temp","Clicking the displayed measurement must open native HA inspection");
@@ -277,7 +277,7 @@ function journey(){
     click('[data-inspect="sensor.temp"]');
     check(during==="sensor.temp","Pending action blocked native inspection");
     publish("sensor.temp",state("43",{unit_of_measurement:"°C"}));
-    await until(()=>query('[data-live-value="sensor.temp"]')?.textContent.includes("43"),"Pending action blocked telemetry");
+    await until(()=>query('[data-observation-value="sensor.temp"]')?.textContent.includes("43"),"Pending action blocked telemetry");
     choose("#installation","two");check(selectedInstallation()==="two","Pending action blocked installation navigation");
     delayedAction.resolve({outcome:"observed",value:"Off"});await tick();delayedAction=null;
     check(selectedInstallation()==="two","Late action changed installation");

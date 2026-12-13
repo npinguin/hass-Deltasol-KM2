@@ -149,7 +149,7 @@ test("valid measurement updates do not cause repeated full dashboard rebuilds",(
   const p=model();
   p.loaded=true;p.tab="devices";p.object="device";
   const row=p.row("sensor.temperature");
-  const node={dataset:{liveValue:row.entity_id},textContent:""};
+  const node={dataset:{observationValue:row.entity_id},textContent:""};
   let replacements=0;
   p.shadowRoot={querySelectorAll:()=>[node],querySelector:()=>null,set innerHTML(_markup){replacements++;}};
   p.render();
@@ -172,7 +172,7 @@ test("native sensor and switch readbacks remain live during another edit",()=>{
   const sensor=p.row("sensor.temperature"),editor=p.row("select.heating");
   const sw={entity_id:"binary_sensor.input",depth:"status",kind:"binary_sensor",section:"inputs"};
   asset.capabilities.push(sw);
-  const nodes=[sensor,sw].map(row=>({dataset:{liveValue:row.entity_id},textContent:""}));
+  const nodes=[sensor,sw].map(row=>({dataset:{observationValue:row.entity_id},textContent:""}));
   const focus={value:"Manual",matches:()=>true};
   let renders=0;
   p.shadowRoot={querySelectorAll:()=>nodes,activeElement:focus};
@@ -182,9 +182,9 @@ test("native sensor and switch readbacks remain live during another edit",()=>{
   const advance=(row,state)=>{p.hass={...p._hass,states:{...p._hass.states,[row.entity_id]:state}};};
   p._hass.states[sensor.entity_id]={state:"unavailable",attributes:{}};
   p._hass.states[sw.entity_id]={state:"off",attributes:{}};
-  assert.ok(p.detail(sensor,false).includes('data-live-value="sensor.temperature"'));
-  assert.ok(p.detail(sw,false).includes('data-live-value="binary_sensor.input"'));
-  assert.ok(!p.detail(editor,true).includes("data-live-value"));
+  assert.ok(p.detail(sensor,false).includes('data-observation-value="sensor.temperature"'));
+  assert.ok(p.detail(sw,false).includes('data-observation-value="binary_sensor.input"'));
+  assert.ok(!p.detail(editor,true).includes("data-observation-value"));
   p.updateObservationLabels();
   assert.equal(nodes[0].textContent,p.t("unavailable"));
   assert.equal(nodes[1].textContent,p.t("off"));

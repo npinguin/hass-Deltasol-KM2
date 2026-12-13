@@ -2414,8 +2414,8 @@ async def qualify_native_browser(
                             "?.textContent===p.t(group);});"
                             "if(matches.length!==1)return false;"
                             "const row=matches[0];"
-                            "const reading=row.querySelector('[data-live-value]');"
-                            "return reading?.dataset.liveValue===id&&"
+                            "const reading=row.querySelector('[data-observation-value]');"
+                            "return reading?.dataset.observationValue===id&&"
                             "reading.textContent===p.formatNumber(value)+' '+unit&&"
                             "(!name||row.textContent.includes(name))&&"
                             "!row.querySelector('[data-input]');})&&"
@@ -2601,7 +2601,7 @@ async def qualify_native_browser(
                     )
                     await panel(
                         f"const entity=p.shadowRoot.querySelector({inspect_button});"
-                        "(entity.querySelector('[data-live-value]')||entity).click();"
+                        "(entity.querySelector('[data-observation-value]')||entity).click();"
                         "return true;"
                     )
                     await ready(
