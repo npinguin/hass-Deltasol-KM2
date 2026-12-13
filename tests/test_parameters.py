@@ -12993,11 +12993,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     baseline.inventory_cursor = "remaining"
                     during_p2 = phase == "operating_deadline_during_p2"
 
-                    async def measure(*_, during_p2=during_p2):
+                    async def measure(*_, during_p2=during_p2, baseline=baseline):
                         if during_p2:
                             baseline.operational_deadline.return_value = 0
 
-                    async def inventory(*_, **kwargs):
+                    async def inventory(*_, baseline=baseline, **kwargs):
                         self.assertTrue(kwargs["scope"].rotate_inventory)
                         self.assertTrue(kwargs["admission"]())
                         # A released P3 grant consumed the remaining time.
@@ -13022,7 +13022,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     )
                     owner._async_refresh_missing_measurements.side_effect = None
 
-                    async def renew(*_, **kwargs):
+                    async def renew(*_, baseline=baseline, **kwargs):
                         selected = kwargs["scope"]
                         self.assertEqual(selected.names, {"operating"})
                         self.assertFalse(selected.rotate_inventory)
