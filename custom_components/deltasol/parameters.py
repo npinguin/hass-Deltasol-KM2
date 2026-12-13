@@ -4598,6 +4598,19 @@ def controller_reference_contracts(profile, catalog):
     return result
 
 
+@dataclass(frozen=True)
+class SelectorReadPlan:
+    """One turn's structural and preference layout; no live authority."""
+
+    structural: tuple
+    selectors: tuple
+    references: tuple
+    inputs: tuple
+
+    def matches(self, hints):
+        return all(hints.get(name) == row for name, row in self.inputs)
+
+
 def reference_selector_layout(
     selectors,
     catalog,
@@ -4608,10 +4621,49 @@ def reference_selector_layout(
     observed_settings=(),
     hardware_groups=None,
 ):
+    """Expose the existing ordered layout to checkpoint and read consumers."""
+    return list(
+        selector_read_plan(
+            selectors,
+            catalog,
+            hints,
+            profile=profile,
+            include_preferences=include_preferences,
+            observed_settings=observed_settings,
+            hardware_groups=hardware_groups,
+        ).selectors
+    )
+
+
+def selector_read_plan(
+    selectors,
+    catalog,
+    hints,
+    *,
+    profile=None,
+    include_preferences=True,
+    observed_settings=(),
+    hardware_groups=None,
+):
     """Extend the existing bounded turn only for positively typed slots."""
-    result = dict(selectors)
+    base = dict(selectors)
     if not isinstance(catalog, Catalog):
-        return list(result.items())
+        layout = tuple(base.items())
+        return SelectorReadPlan(layout, layout, (), ())
+    result = {}
+    inputs = {}
+
+    def observed(definition):
+        if definition is not None:
+            inputs[definition.name] = hints.get(definition.name)
+        return selector_observed_value(hints, definition)
+
+    def with_base():
+        layout = dict(base)
+        for name, index in result.items():
+            layout.setdefault(name, index)
+        return tuple(layout.items())
+
     roots = {}
     native_types = {}
     aliases = Counter()
@@ -4620,15 +4672,15 @@ def reference_selector_layout(
         selector = fields.get("type")
         if selector is None:
             continue
-        kind = ordinal_options(selector).get(selector_observed_value(hints, selector))
+        kind = ordinal_options(selector).get(observed(selector))
         if kind in (None, "Frei"):
             continue
         roots[slot] = kind
-        native_types[slot] = selector_observed_value(hints, selector)
+        native_types[slot] = observed(selector)
         if profile and profile.native_function_alias:
             _, family, _ = catalog.function_selectors[slot]
             alias = profile.native_function_alias(
-                family, kind, selector_observed_value(hints, fields.get("number"))
+                family, kind, observed(fields.get("number"))
             )
             if alias is not None:
                 aliases[alias] += 1
@@ -4638,7 +4690,7 @@ def reference_selector_layout(
             result.setdefault(activity.name, activity.index)
     if profile and profile.additional_function_inventory:
         additional = profile.additional_function_inventory(
-            catalog, partial(selector_observed_value, hints)
+            catalog, observed
         )
         roots.update(
             {
@@ -4668,7 +4720,7 @@ def reference_selector_layout(
 
     solar = catalog.by_name.get("Solar_SystemId")
     solar_system = (
-        selector_observed_value(hints, solar)
+        observed(solar)
         if solar is not None
         and solar.index == 3416
         and solar.name in catalog.exact_index_names
@@ -4720,7 +4772,7 @@ def reference_selector_layout(
                             else {dep.name: dep.index}
                         )
                     continue
-                raw = selector_observed_value(hints, catalog.by_name.get(setting.name))
+                raw = observed(catalog.by_name.get(setting.name))
                 layout = setting.reference_observation_layout(raw)
                 if selection.name in layout:
                     include_exact(layout)
@@ -4755,7 +4807,7 @@ def reference_selector_layout(
                             if isinstance(dep, (AnyDependencies, PeerComparison))
                             else {dep.name: dep.index}
                         )
-            number = selector_observed_value(hints, definition)
+            number = observed(definition)
             if kind == "actor_reference" and ActorReferences.actor_layout(number):
                 reference = ActorReferences(name, definition.index, ())
                 include_exact({**reference.expected, **reference.actor_layout(number)})
@@ -4766,6 +4818,8 @@ def reference_selector_layout(
                         include_exact({field: index})
             elif kind == "weekly_reference" and name in owners and number:
                 include_exact(owners[name].expected)
+    references = tuple(result.items())
+    structural = with_base()
     if include_preferences:
         # Use the same verified bounded read turn, after structural references.
         # Typed properties have their own existing live configuration read path.
@@ -4773,7 +4827,7 @@ def reference_selector_layout(
         solar = catalog.by_name.get("Solar_SystemId")
         candidates = dict(
             catalog.controller_preference_candidates(
-                selector_observed_value(hints, solar)
+                observed(solar)
                 if solar is not None
                 and solar.index == 3416
                 and solar.name in catalog.exact_index_names
@@ -4828,7 +4882,7 @@ def reference_selector_layout(
             selector, _ = catalog.preference_variant(definition)
             if selector is not None:
                 include_exact({selector.name: selector.index})
-                selected = selector_observed_value(hints, selector)
+                selected = observed(selector)
                 _, child = catalog.preference_variant(definition, selected)
                 if child is not None:
                     include_exact({child.name: child.index})
@@ -4873,10 +4927,14 @@ def reference_selector_layout(
                 ).items():
                     if name not in observed_settings:
                         result.setdefault(name, index)
-    return list(result.items())
+    return SelectorReadPlan(
+        structural, with_base(), references, tuple(inputs.items())
+    )
 
 
-def pending_selector_batch(selectors, catalog, hints, cached, profile):
+def pending_selector_batch(
+    selectors, catalog, hints, cached, profile, *, references=None
+):
     """Recover installed role evidence within the existing selector budget."""
     missing = {name: index for name, index in selectors if name not in hints}
     retained = {name: index for name, index in selectors if name in cached}
@@ -4901,9 +4959,10 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
                 for role in ("type", "number", "activity")
                 if (definition := fields.get(role)) is not None
             )
-        references = reference_selector_layout(
-            (), catalog, hints, profile=profile, include_preferences=False
-        )
+        if references is None:
+            references = reference_selector_layout(
+                (), catalog, hints, profile=profile, include_preferences=False
+            )
         preferred.update(
             (name, eligible[name])
             for name in (*identities, *(name for name, _ in references))
@@ -4938,10 +4997,13 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
 
 
 def selector_read_turn(
-    structural, selectors, catalog, hints, cached, times, profile, cursor
+    structural, selectors, catalog, hints, cached, times, profile, cursor, *,
+    references=None,
 ):
     """One bounded turn: current structure first, then static read-only values."""
-    batch = pending_selector_batch(structural, catalog, hints, cached, profile)
+    batch = pending_selector_batch(
+        structural, catalog, hints, cached, profile, references=references
+    )
     if batch:
         return batch, cursor
     if structural:
@@ -7559,6 +7621,7 @@ class RelayParameters:
                     and device.channel == controller.channel
                 }
                 selectors = base_selectors
+                plan = None
                 observed_settings = (
                     previous.native_observed_setting_names(exact_catalog)
                     if previous is not None
@@ -7571,7 +7634,7 @@ class RelayParameters:
                     and previous.controller == controller
                     and previous.changeset == changeset
                 ):
-                    selectors = reference_selector_layout(
+                    plan = selector_read_plan(
                         base_selectors,
                         exact_catalog,
                         previous.selector_hints,
@@ -7579,6 +7642,7 @@ class RelayParameters:
                         observed_settings=observed_settings,
                         hardware_groups=hardware_groups,
                     )
+                    selectors = plan.selectors
                     layout = dict(selectors)
                     selector_hints.update(
                         (name, row)
@@ -7622,24 +7686,19 @@ class RelayParameters:
                 }
                 selector_hints.update(historical)
                 cached_selectors = cached_selectors.union(historical)
-                selectors = reference_selector_layout(
-                    base_selectors,
-                    exact_catalog,
-                    selector_hints,
-                    profile=profile,
-                    observed_settings=observed_settings,
-                    hardware_groups=hardware_groups,
-                )
-                if selectors:
-                    structural = reference_selector_layout(
+                if plan is None or not plan.matches(selector_hints):
+                    plan = selector_read_plan(
                         base_selectors,
                         exact_catalog,
                         selector_hints,
                         profile=profile,
-                        include_preferences=False,
+                        observed_settings=observed_settings,
+                        hardware_groups=hardware_groups,
                     )
+                selectors = plan.selectors
+                if selectors:
                     batch, cursor = selector_read_turn(
-                        structural,
+                        plan.structural,
                         selectors,
                         exact_catalog,
                         selector_hints,
@@ -7647,6 +7706,7 @@ class RelayParameters:
                         selector_times,
                         profile,
                         cursor,
+                        references=plan.references,
                     )
                     # Both planning paths have already positively checked
                     # Schema in this same grant. Retain the live changeset
@@ -7681,14 +7741,16 @@ class RelayParameters:
                     )
                     # A newly read type may expand the exact stored reference
                     # scope; a free/unknown slot withdraws its reference plan.
-                    selectors = reference_selector_layout(
-                        base_selectors,
-                        exact_catalog,
-                        selector_hints,
-                        profile=profile,
-                        observed_settings=observed_settings,
-                        hardware_groups=hardware_groups,
-                    )
+                    if not plan.matches(selector_hints):
+                        plan = selector_read_plan(
+                            base_selectors,
+                            exact_catalog,
+                            selector_hints,
+                            profile=profile,
+                            observed_settings=observed_settings,
+                            hardware_groups=hardware_groups,
+                        )
+                    selectors = plan.selectors
                     layout = dict(selectors)
                     selector_hints = {
                         name: row
@@ -7696,16 +7758,7 @@ class RelayParameters:
                         if name in layout
                     }
                     cached_selectors = cached_selectors.intersection(selector_hints)
-                    structural_names = {
-                        name
-                        for name, _ in reference_selector_layout(
-                            base_selectors,
-                            exact_catalog,
-                            selector_hints,
-                            profile=profile,
-                            include_preferences=False,
-                        )
-                    }
+                    structural_names = {name for name, _ in plan.structural}
                     structural_backlog = bool(
                         structural_names - selector_hints.keys()
                         or structural_names & cached_selectors
