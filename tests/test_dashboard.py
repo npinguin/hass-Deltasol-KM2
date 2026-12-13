@@ -100,6 +100,7 @@ class DashboardTests(unittest.TestCase):
                 f"{package.__name__}.const"
             ).communication_options,
             "POLICY_CONTROL": "control",
+            "POLICY_READ": "read",
             "OBSERVED_MODES": {0: "Off", 1: "Min", 2: "Auto", 3: "Max", 4: "On"},
             "HomeAssistantError": ValueError,
             "isclose": isclose,
@@ -1715,6 +1716,9 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertTrue(check(hass, registry, "entry", controller, "controller", user))
         registry.async_get_entity_id.assert_called_once_with("sensor", "deltasol", uid)
+        user.permissions.check_entity.assert_called_once_with(
+            "sensor.controller_settings", "read"
+        )
         for field, value in (
             ("platform", "foreign"),
             ("config_entry_id", "foreign"),

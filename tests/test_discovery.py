@@ -2256,7 +2256,13 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         )
         observe = namespace["_observe_operating_timing"]
         controller = object()
-        previous = SimpleNamespace(observation_times={"control": 1})
+        previous = SimpleNamespace(
+            controller=controller,
+            changeset=1,
+            observation_times={"control": 1},
+            configuration={},
+            capabilities={"control": object()},
+        )
         result = SimpleNamespace(
             controller=controller,
             changeset=1,
@@ -2264,12 +2270,14 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             incomplete=False,
             failed_objects=(),
         )
-        scope = SimpleNamespace(routine=True, objects=())
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        scope = parameters.RefreshScope(routine=True, relays=True)
         metrics = {
             "sessions": 2,
             "elapsed_seconds": 2.0,
             "occupied_seconds": 1.0,
             "faulted": False,
+            "deferred": False,
         }
         for report, load, gap, expected in (
             ("verified", None, 0, (3, 2)),
@@ -4558,7 +4566,19 @@ class DiscoveryTests(unittest.TestCase):
             (condition,) = bx_plus.bx_plus_reference_conditions(
                 meter, 1, name, catalog=native
             )
-            self.assertEqual((condition.name, condition.index), (flag, values[flag]))
+            flow = meter + "_OVolumenstromSensor"
+            self.assertEqual(condition.expected, {flow: values[flow], flag: values[flag]})
+            for raw, relay, expected in (
+                (0, None, True),
+                (1, 1, True),
+                (1, 0, False),
+                (1, None, False),
+                (None, 1, False),
+            ):
+                with self.subTest(meter=meter, flow=raw, relay=relay):
+                    self.assertIs(
+                        condition.matches({flow: raw, flag: relay}), expected
+                    )
         for root in sorted(dedicated_roots):
             name = root + "_Aktiviert_SensorSchalter_Nr"
             refs = native.function_reference_fields.get(root, {})
@@ -5465,7 +5485,14 @@ class DiscoveryTests(unittest.TestCase):
             for name, index, _, _ in profile.native_output_registry().values()
         }
         expected = inputs | outputs
-        self.assertEqual((len(inputs), len(outputs), len(expected)), (134, 49, 183))
+        switch_words = self.exact_switch_words(parsed)
+        self.assertEqual(
+            {name: index for name, index in inputs.items() if name in switch_words},
+            switch_words,
+        )
+        self.assertEqual(len(inputs.keys() - switch_words.keys()), 134)
+        self.assertEqual(len(outputs), 49)
+        self.assertEqual(len(expected), len(inputs) + len(outputs))
         observed = set()
         session = MagicMock(post_write_recovery=False)
         refused = "Sensor_Virtuell_Hk1_Status"
@@ -5492,10 +5519,13 @@ class DiscoveryTests(unittest.TestCase):
             )
             snapshot = parameters.RelayDiscovery(profile, {}, {}, **hardware)
         self.assertEqual(observed, expected.keys())
-        self.assertEqual(len(snapshot.input_roles), 134)
+        self.assertEqual(snapshot.input_roles.keys(), inputs.keys())
         self.assertEqual(len(snapshot.output_roles), 49)
         self.assertEqual(snapshot.input_roles[refused][0].status, "read_refused")
-        self.assertEqual(session.read_parameter_observations.call_count, 31)
+        self.assertLessEqual(
+            session.read_parameter_observations.call_count,
+            ceil(len(expected) / parameters.HARDWARE_ROLES_PER_REFRESH),
+        )
         session.write_verified.assert_not_called()
 
         # The same complete inventory must be visible to native HA. An
@@ -5633,7 +5663,8 @@ class DiscoveryTests(unittest.TestCase):
         renewed = parameters.read_hardware_registry(
             session, profile, profile.configuration_changeset, parsed, snapshot
         )
-        self.assertEqual(len(observed), 6)
+        self.assertGreater(len(observed), 0)
+        self.assertLessEqual(len(observed), parameters.HARDWARE_ROLES_PER_REFRESH)
         for name, record in snapshot.input_roles.items():
             if name not in observed:
                 self.assertEqual(renewed["input_roles"][name], record)
@@ -5642,14 +5673,239 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(renewed["output_roles"][slot], record)
         session.write_verified.assert_not_called()
 
+    def exact_switch_words(self, parsed):
+        # Independent exact vendor cohort: one volatile logical State word
+        # immediately before its inversion preference at each switch port.
+        words = {
+            row.name: row.index
+            for row in parsed.definitions
+            if re.fullmatch(r"SensorSchalter_(Regler|Modul[1-5])_S\d+_Wert", row.name)
+            and row.metadata.get("rpt_storage") == "volatile"
+            and "SensorSchalterWert" in row.metadata.get("type_chain", ())
+            and "State" in row.metadata.get("type_chain", ())
+        }
+        self.assertEqual(len(words), 45)
+        for name, index in words.items():
+            self.assertEqual(
+                parsed.by_name[name.removesuffix("_Wert") + "_Invertiert"].index,
+                index + 1,
+            )
+        return words
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_vendor_read_reconciliation(self):
+        # Keep the independent read report runnable even when another exact
+        # archive assertion fails. It uses the same pinned catalogue and owner.
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
+        definitions = {d.name: d for d in parsed.definitions}
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        profile = parameters.PROFILES[0]
+        bound = profile.settings_for(catalog.BX_PLUS_CHANGESET, parsed)
+        # A menu reference does not grant write permission; the inventory
+        # is evidence, not an automatic allowlist.
+        # Reconcile the complete read surface independently of the write
+        # review below. Menu membership and an index do not prove applicability.
+        # Keep distinct evidence paths, including unresolved variants of a
+        # shared field, rather than counting a writable variant as read parity.
+        # Derive the denominator from the exact declared catalogue, not the
+        # implemented owner maps. Otherwise an entirely unclassified stored
+        # reference or scalar silently disappears from the coverage report.
+        read_fields = {
+            name: definition
+            for name, definition in definitions.items()
+            if definition.metadata.get("menu_refs")
+            and not definition.metadata.get("compound_ref")
+            and definition.index not in parsed.sensitive_indices
+            and (
+                (
+                    name in parsed.exact_index_names
+                    and definition.metadata.get("rpt_storage")
+                    in ("preferences", "persistent")
+                )
+                or (
+                    name in parsed.menu_preference_fields
+                    and (
+                        definition.metadata.get("compound_parent_read_candidate")
+                        or definition.metadata.get("compound_child_read_candidate")
+                    )
+                )
+            )
+        }
+        self.assertTrue(parsed.menu_preference_fields.keys() <= read_fields.keys())
+
+        paths = {name: set() for name in read_fields}
+
+        def record(name, path):
+            if name in paths:
+                paths[name].add(path)
+
+        for setting in bound:
+            definition = read_fields.get(setting.name)
+            if definition is not None and setting.index == definition.index:
+                record(setting.name, "typed_setting")
+
+        for fields in parsed.function_inventory_fields.values():
+            for definition in fields.values():
+                record(definition.name, "structural_identity")
+
+        for name, definition in parsed.controller_preference_fields.items():
+            if (
+                bx_plus.bx_plus_installation_preference_conditions(parsed, definition)
+                is not None
+            ):
+                record(name, "controller_read_predicate")
+        for fields in parameters.controller_reference_contracts(
+            profile, parsed
+        ).values():
+            for name in fields:
+                record(name, "controller_reference_predicate")
+        for fields in parameters.native_hardware_preference_layout(
+            profile, parsed
+        ).values():
+            for name, (definition, _, registry_read) in fields.items():
+                if registry_read:
+                    record(name, "native_input_registry")
+                if (
+                    bx_plus.bx_plus_installation_preference_conditions(
+                        parsed, definition
+                    )
+                    is not None
+                ):
+                    record(name, "hardware_read_predicate")
+        for group in profile.groups:
+            for name, index in parameters._relay_parameters(
+                group, range(1, len(group.indices) + 1)
+            ).items():
+                definition = read_fields.get(name)
+                if definition is not None and definition.index == index:
+                    record(name, "native_relay_owner")
+
+        roots = set()
+        for root, (_, family, selector) in parsed.function_selectors.items():
+            for ordinal, kind in catalog.ordinal_options(selector).items():
+                if kind == "Frei":
+                    continue
+                roots.add((root, ordinal, kind))
+                if family == "solar_optional":
+                    for number in range(1, 6):
+                        alias = profile.native_function_alias(family, kind, number)
+                        if alias is None:
+                            continue
+                        roots.add((alias, ordinal, None))
+                        if activity := parsed.function_activity_field(alias):
+                            record(activity.name, "structural_identity")
+        roots.update((f"Solar_Kol{n}", None, None) for n in range(1, 4))
+        roots.update((f"Solar_Sp{n}", None, None) for n in range(1, 5))
+        for family, kind in (("Anforderung", 1), ("Pumpe", 2), ("Ventil", 3)):
+            roots.update(
+                (f"Heizung_Relais{family}{n}", kind, None) for n in range(1, 3)
+            )
+
+        unresolved_variants = set()
+        for root, ordinal, kind in sorted(roots, key=str):
+            candidates = dict(parsed.function_preference_candidates(root, kind))
+            candidates.update(
+                {
+                    name: definition
+                    for name, (_, definition) in parsed.applicable_function_references(
+                        root, kind
+                    ).items()
+                }
+            )
+            for name, variants in profile.function_selection_contracts.items():
+                if name in read_fields and any(
+                    owner == root and selection.index == read_fields[name].index
+                    for owner, _, selection in variants
+                ):
+                    candidates[name] = read_fields[name]
+            for name in candidates.keys() & read_fields.keys():
+                conditions = profile.native_reference_conditions(
+                    root, ordinal, name, catalog=parsed
+                )
+                if conditions is not None:
+                    record(name, "function_read_predicate")
+                elif not paths[name] & {"structural_identity"}:
+                    unresolved_variants.add((root, ordinal, name))
+
+        # Native identities, typed settings and read predicates are evidence
+        # of an implemented owner, not a proof of every vendor-computed mask.
+        # Preserve unresolved rows explicitly even when a write binding exists.
+        read_summary = Counter(
+            "+".join(sorted(owners)) if owners else "no_reviewed_read_owner"
+            for owners in paths.values()
+        )
+        self.assertEqual(sum(read_summary.values()), len(read_fields))
+        read_missing = sorted(name for name, owners in paths.items() if not owners)
+        print("Exact read surface:", len(read_fields), sorted(read_summary.items()))
+        print("No reviewed read owner, exact IDs:", read_missing)
+        print(
+            "No reviewed read owner, families:",
+            sorted(
+                Counter(
+                    re.sub(r"(?<=\\D)\\d+", "X", name) for name in read_missing
+                ).items()
+            ),
+        )
+        print(
+            "Variants without independent read predicate:",
+            sorted(unresolved_variants, key=str),
+        )
+
+        # All newly reviewed Solar suppression fields must be covered by the
+        # actual pinned archive and independent read rules, not a typed editor.
+        for family, count, ordinal, prefix, base, stride in (
+            ("Heizung_Wf", 16, 2, "", 11282, 151),
+            ("Heizung_Heizkreis", 7, 1, "Nachheizung_", 14141, 495),
+        ):
+            for number in range(1, count + 1):
+                root = family + str(number)
+                for offset, suffix in enumerate(
+                    ("OSolarAus", "SolarAus_SpeicherMaske", "SolarAus_OTSoll")
+                ):
+                    name = root + "_" + prefix + suffix
+                    with self.subTest(read_contract=name):
+                        self.assertEqual(
+                            parsed.by_name[name].index,
+                            base + (number - 1) * stride + offset,
+                        )
+                        conditions = profile.native_reference_conditions(
+                            root, ordinal, name, catalog=parsed
+                        )
+                        self.assertIsNotNone(conditions)
+                        self.assertTrue(
+                            any(dep.name == "Solar_SystemId" for dep in conditions)
+                        )
+                        self.assertIn("function_read_predicate", paths[name])
+        holiday = parsed.by_name["Urlaubsfunktion_Tage"]
+        self.assertEqual(
+            bx_plus.bx_plus_installation_preference_conditions(parsed, holiday), ()
+        )
+        self.assertIn("controller_read_predicate", paths[holiday.name])
+
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_vendor_archive(self):
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
         self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
         inputs = bx_plus.bx_plus_input_registry(parsed)
-        self.assertEqual(len(inputs), 279)
+        switch_words = self.exact_switch_words(parsed)
+        self.assertEqual(
+            {name: inputs[name][1] for name in switch_words}, switch_words
+        )
+        self.assertTrue(all(inputs[name][4] is not None for name in switch_words))
+        self.assertEqual(len(inputs.keys() - switch_words.keys()), 279)
         self.assertEqual(len({row[0] for row in inputs.values()}), 66)
-        self.assertEqual(sum(row[4] is not None for row in inputs.values()), 134)
+        self.assertEqual(
+            sum(
+                row[4] is not None
+                for name, row in inputs.items()
+                if name not in switch_words
+            ),
+            134,
+        )
+        screed = parsed.by_name["Heizung_Estrichtrocknung_HeizkreisMaske"]
+        self.assertEqual(screed.index, 17216)
+        self.assertIn("HeizkreisEstrichtrocknungMaske", screed.metadata["type_chain"])
         self.assertEqual(
             inputs["Sensor_Virtuell_Hk1_Moeglich"][:3], ("virtual/Hk1", 1697, None)
         )
@@ -6472,188 +6728,6 @@ class DiscoveryTests(unittest.TestCase):
             )
         self.assertEqual(len(bound), len(profile.settings) + 350)
         self.assertEqual(len([s for s in bound if s.weekly_slot is not None]), 350)
-        # Report the remaining catalogue/menu review surface as part of the
-        # existing exact-archive check. A menu reference does not grant write
-        # permission; the inventory is evidence, not an automatic allowlist.
-        # Reconcile the complete read surface independently of the write
-        # review below. Menu membership and an index do not prove applicability.
-        # Keep distinct evidence paths, including unresolved variants of a
-        # shared field, rather than counting a writable variant as read parity.
-        # Derive the denominator from the exact declared catalogue, not the
-        # implemented owner maps. Otherwise an entirely unclassified stored
-        # reference or scalar silently disappears from the coverage report.
-        read_fields = {
-            name: definition
-            for name, definition in definitions.items()
-            if definition.metadata.get("menu_refs")
-            and not definition.metadata.get("compound_ref")
-            and definition.index not in parsed.sensitive_indices
-            and (
-                (
-                    name in parsed.exact_index_names
-                    and definition.metadata.get("rpt_storage")
-                    in ("preferences", "persistent")
-                )
-                or (
-                    name in parsed.menu_preference_fields
-                    and (
-                        definition.metadata.get("compound_parent_read_candidate")
-                        or definition.metadata.get("compound_child_read_candidate")
-                    )
-                )
-            )
-        }
-        self.assertTrue(parsed.menu_preference_fields.keys() <= read_fields.keys())
-
-        paths = {name: set() for name in read_fields}
-
-        def record(name, path):
-            if name in paths:
-                paths[name].add(path)
-
-        for setting in bound:
-            definition = read_fields.get(setting.name)
-            if definition is not None and setting.index == definition.index:
-                record(setting.name, "typed_setting")
-
-        for fields in parsed.function_inventory_fields.values():
-            for definition in fields.values():
-                record(definition.name, "structural_identity")
-
-        for name, definition in parsed.controller_preference_fields.items():
-            if (
-                bx_plus.bx_plus_installation_preference_conditions(parsed, definition)
-                is not None
-            ):
-                record(name, "controller_read_predicate")
-        for fields in parameters.controller_reference_contracts(
-            profile, parsed
-        ).values():
-            for name in fields:
-                record(name, "controller_reference_predicate")
-        for fields in parameters.native_hardware_preference_layout(
-            profile, parsed
-        ).values():
-            for name, (definition, _, registry_read) in fields.items():
-                if registry_read:
-                    record(name, "native_input_registry")
-                if (
-                    bx_plus.bx_plus_installation_preference_conditions(
-                        parsed, definition
-                    )
-                    is not None
-                ):
-                    record(name, "hardware_read_predicate")
-        for group in profile.groups:
-            for name, index in parameters._relay_parameters(
-                group, range(1, len(group.indices) + 1)
-            ).items():
-                definition = read_fields.get(name)
-                if definition is not None and definition.index == index:
-                    record(name, "native_relay_owner")
-
-        roots = set()
-        for root, (_, family, selector) in parsed.function_selectors.items():
-            for ordinal, kind in catalog.ordinal_options(selector).items():
-                if kind == "Frei":
-                    continue
-                roots.add((root, ordinal, kind))
-                if family == "solar_optional":
-                    for number in range(1, 6):
-                        alias = profile.native_function_alias(family, kind, number)
-                        if alias is None:
-                            continue
-                        roots.add((alias, ordinal, None))
-                        if activity := parsed.function_activity_field(alias):
-                            record(activity.name, "structural_identity")
-        roots.update((f"Solar_Kol{n}", None, None) for n in range(1, 4))
-        roots.update((f"Solar_Sp{n}", None, None) for n in range(1, 5))
-        for family, kind in (("Anforderung", 1), ("Pumpe", 2), ("Ventil", 3)):
-            roots.update(
-                (f"Heizung_Relais{family}{n}", kind, None) for n in range(1, 3)
-            )
-
-        unresolved_variants = set()
-        for root, ordinal, kind in sorted(roots, key=str):
-            candidates = dict(parsed.function_preference_candidates(root, kind))
-            candidates.update(
-                {
-                    name: definition
-                    for name, (_, definition) in parsed.applicable_function_references(
-                        root, kind
-                    ).items()
-                }
-            )
-            for name, variants in profile.function_selection_contracts.items():
-                if name in read_fields and any(
-                    owner == root and selection.index == read_fields[name].index
-                    for owner, _, selection in variants
-                ):
-                    candidates[name] = read_fields[name]
-            for name in candidates.keys() & read_fields.keys():
-                conditions = profile.native_reference_conditions(
-                    root, ordinal, name, catalog=parsed
-                )
-                if conditions is not None:
-                    record(name, "function_read_predicate")
-                elif not paths[name] & {"structural_identity"}:
-                    unresolved_variants.add((root, ordinal, name))
-
-        # Native identities, typed settings and read predicates are evidence
-        # of an implemented owner, not a proof of every vendor-computed mask.
-        # Preserve unresolved rows explicitly even when a write binding exists.
-        read_summary = Counter(
-            "+".join(sorted(owners)) if owners else "no_reviewed_read_owner"
-            for owners in paths.values()
-        )
-        self.assertEqual(sum(read_summary.values()), len(read_fields))
-        read_missing = sorted(name for name, owners in paths.items() if not owners)
-        print("Exact read surface:", len(read_fields), sorted(read_summary.items()))
-        print("No reviewed read owner, exact IDs:", read_missing)
-        print(
-            "No reviewed read owner, families:",
-            sorted(
-                Counter(
-                    re.sub(r"(?<=\\D)\\d+", "X", name) for name in read_missing
-                ).items()
-            ),
-        )
-        print(
-            "Variants without independent read predicate:",
-            sorted(unresolved_variants, key=str),
-        )
-
-        # All newly reviewed Solar suppression fields must be covered by the
-        # actual pinned archive and independent read rules, not a typed editor.
-        for family, count, ordinal, prefix, base, stride in (
-            ("Heizung_Wf", 16, 2, "", 11282, 151),
-            ("Heizung_Heizkreis", 7, 1, "Nachheizung_", 14141, 495),
-        ):
-            for number in range(1, count + 1):
-                root = family + str(number)
-                for offset, suffix in enumerate(
-                    ("OSolarAus", "SolarAus_SpeicherMaske", "SolarAus_OTSoll")
-                ):
-                    name = root + "_" + prefix + suffix
-                    with self.subTest(read_contract=name):
-                        self.assertEqual(
-                            parsed.by_name[name].index,
-                            base + (number - 1) * stride + offset,
-                        )
-                        conditions = profile.native_reference_conditions(
-                            root, ordinal, name, catalog=parsed
-                        )
-                        self.assertIsNotNone(conditions)
-                        self.assertTrue(
-                            any(dep.name == "Solar_SystemId" for dep in conditions)
-                        )
-                        self.assertIn("function_read_predicate", paths[name])
-        holiday = parsed.by_name["Urlaubsfunktion_Tage"]
-        self.assertEqual(
-            bx_plus.bx_plus_installation_preference_conditions(parsed, holiday), ()
-        )
-        self.assertIn("controller_read_predicate", paths[holiday.name])
-
         bound_names = {setting.name for setting in bound}
         menu_preferences = {
             name

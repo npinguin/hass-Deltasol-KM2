@@ -2627,12 +2627,15 @@ class RelayDiscovery:
                 | verified.get(slot, set())
                 | by_slot.get(function.get("native_alias"), set())
             )
-            # The existing live property binding is not evidence that a
-            # separately and positively disproved function role remains active.
+            # Weekly owners already use either exact current independent
+            # verification or newer contradictory evidence against readback.
+            # An undated/older predicate must not withdraw that readback.
+            # Other role evidence must still respect positive inapplicability.
             admitted = {
                 row
                 for row in admitted
-                if self.native_sensor_role_applicability(
+                if row[0] == "weekly_reference"
+                or self.native_sensor_role_applicability(
                     catalog, slot, function, row[1]
                 )
                 is not False

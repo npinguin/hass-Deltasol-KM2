@@ -1932,7 +1932,11 @@ class ParameterTests(unittest.TestCase):
                         {
                             "rpt_storage": storage,
                             "struct_ref": root,
-                            "type_chain": [kind],
+                            "type_chain": [
+                                f"{root.split('_', 1)[0]}_Vt{{0}}_{name.removeprefix(root + '_')}",
+                                kind,
+                            ],
+                            "force_use": "true",
                             "menu_refs": [{"menu": root}],
                         },
                     )
@@ -12536,7 +12540,10 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         uid = target.unique_id
         stamp = datetime.now(UTC) - timedelta(seconds=1)
         initial = parameters.RelayDiscovery(
-            SimpleNamespace(weekly_owners=(SimpleNamespace(name="weekly", index=99),)),
+            replace(
+                parameters.PROFILES[0],
+                weekly_owners=(parameters_configuration.WeeklyOwner("weekly", 99, ()),),
+            ),
             {},
             {},
             controller=identity,
@@ -14797,7 +14804,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             allowed = False
 
         source.api.relay_discovery_batches = batches
-        metrics = {"deferred": False}
+        source.api.parameter_transport_health = Mock(return_value={})
+        metrics = {"deferred": False, "faulted": False}
         result = await parameters.refresh_relay_modes(
             source,
             asyncio.Lock(),
@@ -16425,6 +16433,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         cooling = root + "_Kuehlung_Modus"
         summer = root + "_OHeizgrenze"
         curve = root + "_Kuehlung_Kuehlsystem"
+        frost = root + "_OFrostschutz"
+        frost_source = root + "_Frostschutz_Sensor"
         indices = {
             name: 13800 + offset,
             system: 13697 + offset,
@@ -16432,6 +16442,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             cooling: 14066 + offset,
             summer: 13739 + offset,
             curve: 14075 + offset,
+            frost: 13722 + offset,
+            frost_source: 13723 + offset,
         }
         definitions = tuple(
             catalog.Definition(
@@ -16480,6 +16492,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         (cooling, cool),
                         (summer, cutoff),
                         (curve, linear),
+                        (frost, 0),
                     )
                     if value is not None
                 }
@@ -16492,6 +16505,38 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     live.native_verified_references(vendor, {root: fn}, stored),
                     stored if expected is True else {},
                 )
+        # An independently enabled outdoor frost input remains applicable
+        # even with neither a weather curve nor a summer cutoff configured.
+        for enabled, source_value, expected in (
+            (1, 1, True),
+            (1, 0, False),
+            (1, None, None),
+            (None, 1, None),
+            (0, None, False),
+        ):
+            with self.subTest(frost=enabled, source=source_value):
+                hints = {
+                    field: parameters.ParameterObservation(indices[field], raw, "read")
+                    for field, raw in (
+                        (name, 22),
+                        (system, 0),
+                        (heating, 2),
+                        (summer, 0),
+                        (frost, enabled),
+                        (frost_source, source_value),
+                    )
+                    if raw is not None
+                }
+                live = replace(snapshot, selector_hints=hints)
+                self.assertIs(
+                    live.native_sensor_role_applicability(vendor, root, fn, name),
+                    expected,
+                )
+                self.assertEqual(
+                    live.native_verified_references(vendor, {root: fn}, stored),
+                    stored if expected is True else {},
+                )
+
 
     def test_conditional_demand_remote_and_booster_roles(self):
         from dataclasses import replace
@@ -16594,6 +16639,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     for field, position, raw in flags
                 }
                 observations = {name: (index, 1), **values}
+                if alias == "Solar_Wf1_DrainBack":
+                    observations["Solar_SystemId"] = (3416, 20101)
                 definitions = tuple(
                     catalog.Definition(
                         field,
@@ -16626,6 +16673,30 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     snapshot.native_sensor_role_applicability(vendor, slot, fn, name),
                     True,
                 )
+                if alias == "Solar_Wf1_DrainBack":
+                    missing_topology = replace(
+                        snapshot, cached_selectors=frozenset({"Solar_SystemId"})
+                    )
+                    self.assertIsNone(
+                        missing_topology.native_sensor_role_applicability(
+                            vendor, slot, fn, name
+                        )
+                    )
+                    no_store = replace(
+                        snapshot,
+                        selector_hints={
+                            **hints,
+                            "Solar_SystemId": parameters.ParameterObservation(
+                                3416, 0, "read"
+                            ),
+                        },
+                    )
+                    self.assertIs(
+                        no_store.native_sensor_role_applicability(
+                            vendor, slot, fn, name
+                        ),
+                        False,
+                    )
                 sensor_role = suffix in (
                     "SensorBetriebsartenschalter1_Nr",
                     "SensorSchalter1_Nr",
@@ -18270,7 +18341,18 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         profile = replace(parameters.PROFILES[0], settings=())
         controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
         # All reviewed masks have a native read owner even without an editor.
-        self.assertEqual(len(profile.native_read_selections), 103)
+        self.assertEqual(
+            profile.native_read_selections,
+            (
+                *bx_plus.BX_PLUS_READ_SOLAR_SELECTIONS,
+                (
+                    "Heizung_Estrichtrocknung",
+                    parameters_configuration.FunctionSelection(
+                        "Heizung_Estrichtrocknung_HeizkreisMaske", 17216, heating=True
+                    ),
+                ),
+            ),
+        )
         for root, selection in profile.native_read_selections:
             self.assertEqual(
                 profile.function_selection_contracts[selection.name],
@@ -20498,7 +20580,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "switch",
             True,
             installed_by=config.Dependency(root + "_Type", 11266, (2,)),
-            dependencies=(selection,),
+            dependencies=(
+                config.Dependency(root + "_OFeststoffkesselAus", 11285, (1,)),
+                selection,
+            ),
             compound_mirrors=(("Mirror", 41001, "Mirror_C", 41002),),
         )
         profile = replace(parameters.PROFILES[0], settings=(setting,), weekly_owners=())
@@ -20507,6 +20592,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         values.update(
             {
                 root + "_Type": 2,
+                root + "_OFeststoffkesselAus": 1,
                 selection.name: 1,
                 "Anlage_Wf4_Type": 6,
                 "Anlage_Wf4_Nr": 1,
@@ -20559,6 +20645,20 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             snapshot.native_function_targets(vendor, selection.name, 1),
             ("Anlage_Wf4",),
         )
+        for flag in (0, None):
+            with self.subTest(suppression=flag):
+                changed = replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        root + "_OFeststoffkesselAus": parameters.ParameterObservation(
+                            11285, flag, "read" if flag is not None else "read_refused"
+                        ),
+                    },
+                )
+                self.assertEqual(
+                    changed.native_function_targets(vendor, selection.name, 1), ()
+                )
         planned = dict(
             parameters.reference_selector_layout(
                 (), vendor, hints, profile=profile, include_preferences=False
