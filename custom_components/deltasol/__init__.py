@@ -3598,6 +3598,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._lock = asyncio.Lock()
         self.closing = False
         self.initial_refresh = True
+        self.defer_inventory_projection = False
         self._command_only_bootstrapped = False
         self._protocol_test_stop = None
         self._protocol_test_task = None
@@ -3930,6 +3931,32 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # advance on the existing coordinator, not another poller.
             interval = min(interval, MIN_SCAN_INTERVAL)
         return timedelta(seconds=max(1, interval))
+
+    def _notify_progress(self, previous):
+        """Notify immediate controls; coalesce unchanged-context read-only reports."""
+        current = self.data
+        self.defer_inventory_projection = bool(
+            previous
+            and self.last_update_success
+            and self.telemetry.last_update_success
+            and current.controller == previous.controller
+            and current.profile is previous.profile
+            and current.changeset == previous.changeset
+            and current.selector_plan is not None
+            and current.selector_plan is previous.selector_plan
+            and current.group_status == previous.group_status
+            and current.module_flags == previous.module_flags
+            and current.input_catalog_digest == previous.input_catalog_digest
+            and current.input_catalog_status == previous.input_catalog_status
+            and current.input_layout == previous.input_layout
+            and current.cached_hardware == previous.cached_hardware
+        )
+        try:
+            self.async_update_listeners()
+        finally:
+            # Final coordinator notification and unrelated source events
+            # always publish the actual latest inventory.
+            self.defer_inventory_projection = False
 
     def _publish_action(self, snapshot):
         # The verified action updates the existing snapshot, not the polling
@@ -5358,9 +5385,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             guard()
             if snapshot.controller is None and self.data and self.data.controller:
                 raise VBusError("Controller parameter access is unavailable")
-            self.data = snapshot.reconcile(expected_snapshot)
+            previous_snapshot = expected_snapshot
+            self.data = snapshot.reconcile(previous_snapshot)
             expected_snapshot = self.data
-            self.async_update_listeners()
+            self._notify_progress(previous_snapshot)
 
         try:
 
