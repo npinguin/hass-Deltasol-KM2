@@ -1190,107 +1190,45 @@ class RelayDiscovery:
                 return row.value
             return None
 
-        functions = {}
-        for name, (slot, family, selector) in catalog.function_selectors.items():
+        functions = native_function_identities(catalog, self.profile, observed)
+        for name, function in functions.items():
             fields = catalog.function_inventory_fields[name]
-            raw_type = observed(fields.get("type"))
-            kind = ordinal_options(selector).get(raw_type)
-            status = (
-                "unknown"
-                if kind is None
-                else "unused"
-                if kind == "Frei"
-                else "configured"
-            )
-            number = observed(fields.get("number"))
-            mode = observed(fields.get("activity"))
-            functions[name] = {
-                "slot": slot,
-                "family": family,
-                "type": kind,
-                "type_index": selector.index,
-                "type_value": raw_type if kind is not None else None,
-                "status": status,
-                "number": (
-                    number
-                    if status == "configured"
-                    and number is not None
-                    and 1 <= number <= 127
-                    else None
-                ),
-                "activity_mode": (
-                    {0: "disabled", 1: "enabled", 2: "switch_controlled"}.get(mode)
-                    if status == "configured"
-                    else None
-                ),
-            }
-            # Keep only an exact, wholly historical identity pair for the
-            # display. Never combine a newly read type with its old number,
-            # or admit activity, links or writes from the retained identity.
-            if status == "unknown":
-                retained_type = ordinal_options(selector).get(
-                    observed(fields.get("type"), retained=True)
+            status = function["status"]
+            mode = None
+            if status == "configured":
+                alias = function.get("native_alias")
+                dedicated = (
+                    self.profile
+                    and self.profile.native_function_alias
+                    and self.profile.native_function_alias(
+                        function["family"], function["type"], 1
+                    )
+                    is not None
                 )
+                if alias is not None:
+                    mode = observed(catalog.function_activity_field(alias))
+                elif not dedicated:
+                    mode = observed(fields.get("activity"))
+            function["activity_mode"] = {
+                0: "disabled",
+                1: "enabled",
+                2: "switch_controlled",
+            }.get(mode)
+            # Retained identity is a display fact, never a current relationship.
+            if status == "unknown":
+                retained_type = ordinal_options(
+                    catalog.function_selectors[name][2]
+                ).get(observed(fields.get("type"), retained=True))
                 retained_number = observed(fields.get("number"), retained=True)
                 if (
                     retained_type not in (None, "Frei")
                     and retained_number is not None
                     and 1 <= retained_number <= 127
                 ):
-                    functions[name]["retained_identity"] = {
+                    function["retained_identity"] = {
                         "type": retained_type,
                         "number": retained_number,
                     }
-        # Arrangement instance numbers are scoped by the native function
-        # type, not the registration slot. Two current equal identities
-        # cannot establish distinct native relationships. Keep slot evidence
-        # for Engineering and leave the underlying native entities intact.
-        identities = {}
-        for function in functions.values():
-            if (
-                function["family"] == "arrangement"
-                and function["status"] == "configured"
-                and function["number"] is not None
-            ):
-                key = (function["type"], function["number"])
-                identities.setdefault(key, []).append(function)
-        for matches in identities.values():
-            if len(matches) > 1:
-                for function in matches:
-                    function["identity_conflict"] = True
-        if self.profile and self.profile.native_function_alias:
-            aliases = {}
-            for function in functions.values():
-                if function["status"] != "configured":
-                    continue
-                # Dedicated functions do not use the generic slot's
-                # activity word, even if their native instance is unresolved.
-                if (
-                    self.profile.native_function_alias(
-                        function["family"], function["type"], 1
-                    )
-                    is not None
-                ):
-                    function["activity_mode"] = None
-                alias = self.profile.native_function_alias(
-                    function["family"], function["type"], function["number"]
-                )
-                if alias is not None:
-                    aliases.setdefault(alias, []).append(function)
-            for alias, matches in aliases.items():
-                if len(matches) == 1:
-                    function = matches[0]
-                    function["native_alias"] = alias
-                    activity = catalog.function_activity_field(alias)
-                    if activity is not None:
-                        function["activity_mode"] = {
-                            0: "disabled",
-                            1: "enabled",
-                            2: "switch_controlled",
-                        }.get(observed(activity))
-                else:
-                    for function in matches:
-                        function["identity_conflict"] = True
         if self.profile and self.profile.additional_function_inventory:
             functions.update(
                 self.profile.additional_function_inventory(catalog, observed)
@@ -4454,6 +4392,58 @@ def selector_observed_value(hints, definition):
     return None
 
 
+def native_function_identities(catalog, profile, observed):
+    """Resolve native identity and alias once, from caller-qualified evidence.
+
+    Live projection excludes cached observations; bounded read planning may
+    use historical hints to decide what to verify. Neither grants write access.
+    """
+    functions = {}
+    identities = {}
+    aliases = {}
+    for name, (slot, family, selector) in catalog.function_selectors.items():
+        fields = catalog.function_inventory_fields[name]
+        raw_type = observed(fields.get("type"))
+        kind = ordinal_options(selector).get(raw_type)
+        status = (
+            "unknown" if kind is None else "unused" if kind == "Frei" else "configured"
+        )
+        number = observed(fields.get("number")) if status == "configured" else None
+        if number is not None and not 1 <= number <= 127:
+            number = None
+        function = {
+            "slot": slot,
+            "family": family,
+            "type": kind,
+            "type_index": selector.index,
+            "type_value": raw_type if kind is not None else None,
+            "status": status,
+            "number": number,
+        }
+        functions[name] = function
+        if status != "configured":
+            continue
+        if family == "arrangement" and number is not None:
+            identities.setdefault((kind, number), []).append(function)
+        if profile and profile.native_function_alias:
+            alias = profile.native_function_alias(family, kind, number)
+            if alias is not None:
+                aliases.setdefault(alias, []).append(function)
+    # Native arrangement numbers are unique within a function type, and
+    # dedicated aliases cannot be claimed by two registration slots.
+    for matches in identities.values():
+        if len(matches) > 1:
+            for function in matches:
+                function["identity_conflict"] = True
+    for alias, matches in aliases.items():
+        if len(matches) == 1:
+            matches[0]["native_alias"] = alias
+        else:
+            for function in matches:
+                function["identity_conflict"] = True
+    return functions
+
+
 def native_actor_physical_contracts(profile, name, index):
     """Reuse existing exact actor/physical ordinal dependencies for discovery."""
     return {
@@ -4693,28 +4683,16 @@ def selector_read_plan(
 
     roots = {}
     native_types = {}
-    aliases = Counter()
     additional = {}
-    for slot, fields in catalog.function_inventory_fields.items():
-        selector = fields.get("type")
-        if selector is None:
+    for slot, function in native_function_identities(catalog, profile, observed).items():
+        if function["status"] != "configured":
             continue
-        kind = ordinal_options(selector).get(observed(selector))
-        if kind in (None, "Frei"):
-            continue
-        roots[slot] = kind
-        native_types[slot] = observed(selector)
-        if profile and profile.native_function_alias:
-            _, family, _ = catalog.function_selectors[slot]
-            alias = profile.native_function_alias(
-                family, kind, observed(fields.get("number"))
-            )
-            if alias is not None:
-                aliases[alias] += 1
-    roots.update({alias: None for alias, count in aliases.items() if count == 1})
-    for alias, count in aliases.items():
-        if count == 1 and (activity := catalog.function_activity_field(alias)):
-            result.setdefault(activity.name, activity.index)
+        roots[slot] = function["type"]
+        native_types[slot] = function["type_value"]
+        if (alias := function.get("native_alias")) is not None:
+            roots[alias] = None
+            if activity := catalog.function_activity_field(alias):
+                result.setdefault(activity.name, activity.index)
     if profile and profile.additional_function_inventory:
         additional = profile.additional_function_inventory(catalog, observed)
         roots.update(

@@ -6503,16 +6503,12 @@ class DiscoveryTests(unittest.TestCase):
         self.assertTrue(
             plan.reusable_for(base, parsed, profile, hints, (), {"controller"})
         )
-        self.assertFalse(
-            plan.reusable_for(base, parsed, profile, hints, (), {"M1"})
-        )
+        self.assertFalse(plan.reusable_for(base, parsed, profile, hints, (), {"M1"}))
         self.assertFalse(
             plan.reusable_for(base, parsed, replace(profile), hints, (), {"controller"})
         )
         self.assertFalse(
-            plan.reusable_for(
-                base, replace(parsed), profile, hints, (), {"controller"}
-            )
+            plan.reusable_for(base, replace(parsed), profile, hints, (), {"controller"})
         )
         self.assertFalse(
             plan.reusable_for(
