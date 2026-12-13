@@ -2685,6 +2685,15 @@ def bx_plus_consumed_output_reference(slot, function, name, definition):
 
 def bx_plus_function_presentation(slot, function, name):
     """Native RPT groups for verified roles, never runtime predicate truth."""
+    if function is None:
+        role = {
+            "Solar_VorlaufSensor_Nr": "function_solar_flow_sensor",
+            "Solar_RuecklaufSensor_Nr": "function_solar_return_sensor",
+            "Solar_Urlaubsfunktion_Ueberwaermeabfuhr_Relais1_Nr": "function_holiday_excess_output",
+            "Solar_Urlaubsfunktion_Ueberwaermeabfuhr_Sensor1_Nr": "function_holiday_excess_sensor",
+            "Solar_Funktionskontrolle_SpeicherMaximal_SpeicherMaske": "function_maximum_store_selection",
+        }.get(name)
+        return {"function_role": role} if role else {}
     if (
         not isinstance(slot, str)
         or not isinstance(name, str)
