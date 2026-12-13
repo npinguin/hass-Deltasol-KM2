@@ -5066,8 +5066,7 @@ def selector_read_turn(
             cursor %= len(structural)
             count = min(SELECTORS_PER_REFRESH, len(structural))
             batch = dict(
-                structural[(cursor + index) % len(structural)]
-                for index in range(count)
+                structural[(cursor + index) % len(structural)] for index in range(count)
             )
             cursor = (cursor + count) % len(structural)
         else:
