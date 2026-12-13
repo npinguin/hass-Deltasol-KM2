@@ -1687,7 +1687,7 @@ class ResolDashboard extends HTMLElement {
       if(rel.function_applicable===false||rel.function_technical_only)return false;
       if(rel.resolution==="linked"||rel.resolution==="ambiguous")return true;
       if(rel.function_role||rel.function_applicable===true)return true;
-      if(["sensor_reference","output_reference"].includes(rel.kind))return rel.resolution==="native_reference_only";
+      if(["sensor_reference","output_reference"].includes(rel.kind))return false;
       if(["actor_reference","function_reference","weekly_reference"].includes(rel.kind))return false;
       return true;
     });

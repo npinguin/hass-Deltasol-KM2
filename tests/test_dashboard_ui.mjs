@@ -991,6 +991,7 @@ test("all physical and logical kinds share complete foldable sections without gu
     assert.ok(html.includes('data-inspect="sensor.extra5"'),kind+" truncated measurements");
     assert.ok(html.includes('data-input="number.limit"'),kind+" missing setting");
     assert.ok(html.includes(p.t("native_reference_only")));
+    assert.ok(html.indexOf(p.t("native_reference_only"))>headings[3],kind+" unclassified reference leaked into operation");
     assert.ok(!html.includes('data-inspect="button.discovery"'));
     assert.equal((html.match(/data-inspect="sensor.temperature"/g)||[]).length,1);
   }
