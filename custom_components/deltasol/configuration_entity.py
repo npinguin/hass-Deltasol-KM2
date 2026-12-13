@@ -230,6 +230,7 @@ def current_function_matches(setting, slot, function):
     """Require the positive native setting type for publication and migration."""
     return (
         not setting.native_slot
+        or setting.installed_by is None
         or setting.installed_by.name != slot + "_Type"
         or (
             setting.installed_by.index == function.get("type_index")

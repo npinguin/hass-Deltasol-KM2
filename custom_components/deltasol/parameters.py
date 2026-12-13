@@ -1266,20 +1266,50 @@ class RelayDiscovery:
                 observation = self.selector_hints.get(name)
                 raw = selector_observed_value(self.selector_hints, definition)
                 historical = name in self.cached_selectors
-                decoded = decoded_value(definition, raw)
-                quality = (
-                    "cached" if historical and raw is not None
-                    else "read" if raw is not None and decoded is not None
-                    else "raw_only" if raw is not None
-                    else observation.status if observation is not None
-                    and observation.status != "read"
-                    else "not_confirmed"
-                )
+                codec = definition
+                value = raw
+                source = name
+                conflict = False
+                selector, _ = catalog.preference_variant(definition)
+                if selector is not None:
+                    selected = selector_observed_value(self.selector_hints, selector)
+                    _, child = catalog.preference_variant(definition, selected)
+                    if child is not None:
+                        child_raw = selector_observed_value(self.selector_hints, child)
+                        if child_raw is not None:
+                            codec, value, source = child, child_raw, child.name
+                            variant_cached = bool(
+                                {selector.name, child.name} & self.cached_selectors
+                            )
+                            conflict = (
+                                raw is not None
+                                and not historical
+                                and not variant_cached
+                                and raw != child_raw
+                            )
+                            historical = variant_cached
+                decoded = None if conflict else decoded_value(codec, value)
+                if conflict:
+                    quality = "value_conflict"
+                elif value is not None:
+                    if historical:
+                        quality = "cached"
+                    else:
+                        quality = "read" if decoded is not None else "raw_only"
+                elif observation is None:
+                    quality = "not_confirmed"
+                elif observation.status == "read":
+                    quality = "layout_mismatch"
+                else:
+                    quality = observation.status
+                stamp = self.selector_observation_times.get(source)
                 rows[name] = {
                     "value": decoded,
                     "raw": raw if decoded is None else None,
-                    "unit": definition.metadata.get("unit"),
+                    "unit": codec.metadata.get("unit"),
                     "quality": quality,
+                    "observed_at": stamp.isoformat() if stamp else None,
+                    "source_parameter": source,
                     # Menu membership is not proof of a conditional role.
                     "applicability": "not_confirmed",
                     "write_access": "not_confirmed",
@@ -3618,8 +3648,16 @@ def reference_selector_layout(
         for root, kind in sorted(roots.items()):
             candidates = catalog.function_preference_candidates(root, kind)
             for name, definition in candidates.items():
-                if name not in observed_settings:
-                    result.setdefault(name, definition.index)
+                if name in observed_settings:
+                    continue
+                result.setdefault(name, definition.index)
+                selector, _ = catalog.preference_variant(definition)
+                if selector is not None:
+                    include_exact({selector.name: selector.index})
+                    selected = selector_observed_value(hints, selector)
+                    _, child = catalog.preference_variant(definition, selected)
+                    if child is not None:
+                        include_exact({child.name: child.index})
     return list(result.items())
 
 
@@ -3800,6 +3838,25 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
                 for observations in (hints, {**hints, **fresh}):
                     number = selector_observed_value(observations, definition)
                     invalidated.update(ActorReferences.actor_layout(number))
+    # A changed unit selector invalidates the previously selected variant
+    # even when its native raw word happens to be numerically identical.
+    changed_units = {
+        name
+        for name in ("TemperatureHysteresisSelector", "FlowSelector")
+        if name in fresh and hints.get(name) != fresh[name]
+    }
+    if changed_units:
+        for name in hints:
+            definition = catalog.by_name.get(name)
+            if definition is None:
+                continue
+            parent = catalog.by_name.get(definition.metadata.get("compound_ref"))
+            if (
+                definition.metadata.get("selector_ref") in changed_units
+                or parent is not None
+                and parent.metadata.get("selector_ref") in changed_units
+            ):
+                invalidated.add(name)
     return cached.union(invalidated & hints.keys()).difference(fresh)
 
 

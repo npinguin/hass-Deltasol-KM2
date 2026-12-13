@@ -547,28 +547,89 @@ class Catalog:
     def function_preference_fields(self):
         """Exact scalar menu preferences, independent of write contracts."""
         result = {}
+        counts = Counter(definition.index for definition in self.definitions)
         for name, definition in self.by_name.items():
             root = SOLAR_DEDICATED.match(name) or re.match(r"^(.+?[1-9][0-9]*)_", name)
             metadata = definition.metadata
             chain = metadata.get("type_chain", ())
             if (
                 root is None
-                or name not in self.exact_index_names
+                or is_sensitive(definition)
                 or definition.index in self.sensitive_indices
-                or metadata.get("rpt_storage") != "preferences"
                 or not metadata.get("menu_refs")
-                or metadata.get("struct_ref")
                 or metadata.get("compound_ref")
-                or not (
+            ):
+                continue
+            # struct_ref is membership in the native function, not a
+            # declaration that an indexed preference is itself a structure.
+            scalar = (
+                name in self.exact_index_names
+                and metadata.get("rpt_storage") == "preferences"
+                and (
                     "Boolean" in chain
                     or "Number" in chain
                     or explicit_options(definition)
                     or ordinal_options(definition)
                 )
-            ):
-                continue
-            result.setdefault(root[1], {})[name] = definition
+            )
+            proxy = (
+                metadata.get("compound_parent_read_candidate") is True
+                and metadata.get("rpt_storage") == "abstract"
+                and type(definition.index) is int
+                and 0 < definition.index <= 65535
+                and counts[definition.index] == 1
+            )
+            if scalar or proxy:
+                result.setdefault(root[1], {})[name] = definition
         return result
+
+    def preference_variant(self, definition, selected=None):
+        """Resolve the exact unit selector and selected native proxy child.
+
+        The verified RPT parent/child contract is read-only here. A missing
+        selector or ambiguous child never supplies a guessed codec.
+        """
+        metadata = definition.metadata
+        if not metadata.get("compound_parent_read_candidate"):
+            return None, None
+        selector = self.by_name.get(metadata.get("selector_ref"))
+        if (
+            selector is None
+            or selector.name not in self.exact_index_names
+            or selector.index in self.sensitive_indices
+            or type(definition.index) is not int
+            or is_sensitive(definition)
+            or definition.index in self.sensitive_indices
+        ):
+            return None, None
+        chain = metadata.get("type_chain", ())
+        if selector.name == "TemperatureHysteresisSelector":
+            suffixes = (
+                ("C", "F") if "TemperatureProxy" in chain
+                else ("K", "R") if "HysteresisProxy" in chain
+                else ()
+            )
+        elif selector.name == "FlowSelector" and "FlowProxy" in chain:
+            suffixes = ("LpMin", "GpMin")
+        else:
+            suffixes = ()
+        if not suffixes or set(ordinal_options(selector)) != {0, 1}:
+            return None, None
+        if type(selected) is not int or selected not in (0, 1):
+            return selector, None
+        child = self.by_name.get(f"{definition.name}_{suffixes[selected]}")
+        if (
+            child is None
+            or child.name not in self.exact_index_names
+            or child.index in self.sensitive_indices
+            or child.index != definition.index + 1 + selected
+            or child.metadata.get("compound_ref") != definition.name
+            or child.metadata.get("struct_ref") != metadata.get("struct_ref")
+            or child.metadata.get("rpt_storage") != "preferences"
+            or "Number" not in child.metadata.get("type_chain", ())
+        ):
+            return selector, None
+        return selector, child
 
     def function_preference_candidates(self, slot, kind):
         """Read selected-type menu words, without claiming menu applicability."""

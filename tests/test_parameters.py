@@ -14172,28 +14172,121 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         # Menu-backed exact read-only preference, not a writer contract.
         name = "Solar_Kol1_TestPreference"
         preference = catalog.Definition(
-            name, 40001, "unspecified", "Number",
+            name,
+            40001,
+            "unspecified",
+            "Number",
             {
                 "type_chain": ["Number"],
                 "rpt_storage": "preferences",
                 "menu_refs": [{"menu": "Solar_Kol1"}],
+                "struct_ref": "Solar_Kol1",
                 "storeFactor": "0.1",
                 "displayFactor": "0.1",
             },
         )
+        proxy_name = "Solar_Kol1_TestTemperature"
+        proxy = catalog.Definition(
+            proxy_name,
+            40010,
+            "abstract",
+            "TemperatureProxy",
+            {
+                "type_chain": ["TemperatureProxy"],
+                "rpt_storage": "abstract",
+                "menu_refs": [{"menu": "Solar_Kol1"}],
+                "struct_ref": "Solar_Kol1",
+                "selector_ref": "TemperatureHysteresisSelector",
+                "compound_parent_read_candidate": True,
+            },
+            "non_value_definition",
+        )
+        unit = catalog.Definition(
+            "TemperatureHysteresisSelector",
+            60,
+            "unspecified",
+            "VtTemperatureHysteresisSelector",
+            {
+                "type_chain": ["VtTemperatureHysteresisSelector"],
+                "rpt_storage": "preferences",
+                "value_text": [
+                    {"value": None, "id": "Celsius", "label": "°C"},
+                    {"value": None, "id": "Fahrenheit", "label": "°F"},
+                ],
+            },
+        )
+        child = catalog.Definition(
+            proxy_name + "_C",
+            40011,
+            "unspecified",
+            "TemperatureCelsiusShort",
+            {
+                "type_chain": ["TemperatureCelsiusShort", "Number"],
+                "rpt_storage": "preferences",
+                "struct_ref": "Solar_Kol1",
+                "compound_ref": proxy_name,
+                "storeFactor": "0.1",
+                "displayFactor": "0.1",
+                "unit": "°C",
+            },
+        )
         readable_catalog = catalog.Catalog(
-            source.digest, (*definitions, preference), source
+            source.digest, (*definitions, preference, proxy, unit, child), source
         )
         readonly = replace(
             snapshot,
             selector_hints={
-                **hints, name: parameters.ParameterObservation(40001, 125, "read")
+                **hints,
+                name: parameters.ParameterObservation(40001, 125, "read"),
+                proxy_name: parameters.ParameterObservation(40010, 650, "read"),
+                unit.name: parameters.ParameterObservation(60, 0, "read"),
+                child.name: parameters.ParameterObservation(40011, 650, "read"),
             },
         )
         plan = dict(parameters.reference_selector_layout(
             (), readable_catalog, readonly.selector_hints, profile=profile
         ))
         self.assertEqual(plan[name], 40001)
+        self.assertEqual(plan[proxy_name], 40010)
+        self.assertEqual(plan[unit.name], 60)
+        self.assertEqual(plan[child.name], 40011)
+        settings = readonly.native_readable_function_settings(
+            readable_catalog, functions
+        )["Solar_Kol1"]
+        self.assertEqual(settings[proxy_name]["value"], 65)
+        self.assertEqual(settings[proxy_name]["source_parameter"], child.name)
+        self.assertEqual(settings[proxy_name]["unit"], "°C")
+        self.assertNotIn(child.name, settings)
+        conflicted = replace(
+            readonly,
+            selector_hints={
+                **readonly.selector_hints,
+                child.name: parameters.ParameterObservation(40011, 660, "read"),
+            },
+        )
+        self.assertEqual(
+            conflicted.native_readable_function_settings(
+                readable_catalog, functions
+            )["Solar_Kol1"][proxy_name]["quality"],
+            "value_conflict",
+        )
+        cached_variant = replace(readonly, cached_selectors=frozenset({unit.name}))
+        self.assertEqual(
+            cached_variant.native_readable_function_settings(
+                readable_catalog, functions
+            )["Solar_Kol1"][proxy_name]["quality"],
+            "cached",
+        )
+        self.assertIn(
+            proxy_name,
+            parameters.invalidate_native_function_context(
+                readable_catalog,
+                readonly.selector_hints,
+                {unit.name: parameters.ParameterObservation(60, 1, "read")},
+                frozenset(),
+                profile=profile,
+            ),
+        )
         row = readonly.native_readable_function_settings(
             readable_catalog, functions
         )["Solar_Kol1"][name]
