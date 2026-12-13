@@ -5612,6 +5612,15 @@ class DiscoveryTests(unittest.TestCase):
                 )
         self.assertIn("Blockierschutz_dtLaufzeit", parsed.controller_preference_fields)
         self.assertIn("Solar_Pendelpause", parsed.controller_preference_fields)
+        switch_type = definitions["Sensor_Modul1_S3_Type"]
+        self.assertEqual(switch_type.index, 956)
+        self.assertEqual(catalog.ordinal_options(switch_type)[6], "Schalter")
+        self.assertEqual(definitions["SensorSchalter_Modul1_S3_Wert"].index, 1435)
+        self.assertIn(
+            "SensorSchalterWert",
+            definitions["SensorSchalter_Modul1_S3_Wert"].metadata["type_chain"],
+        )
+        self.assertEqual(definitions["SensorSchalter_Modul1_S3_Invertiert"].index, 1436)
         # Extract exact catalogue metadata for physical input/output candidates.
         # This is research evidence only, not a declared HTTP equivalence.
         candidates = [

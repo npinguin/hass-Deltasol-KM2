@@ -16688,6 +16688,72 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertEqual(newer.native_condition_values(vendor, expected), {name: 0})
 
+    def test_native_switch_reference_maps_verified_terminal_without_inventing_state(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        module = next(group for group in profile.groups if group.key == "M1")
+        field = "Sensor_Modul1_S3_Type"
+        definition = catalog.Definition(
+            field, 956, "unspecified", "SensorType",
+            {
+                "type_chain": ["Sensor_Vt{0}_Type"],
+                "rpt_storage": "preferences",
+                "value_text": [
+                    {"value": None, "id": label}
+                    for label in ("kein", "KTY", "Pt500", "Pt1000", "BAS",
+                                  "RTA", "Schalter", "Impuls", "FW7")
+                ],
+            },
+        )
+        vendor = catalog.Catalog(source.digest, (definition,), source)
+        switch = ("sensor_reference", "Anlage_Wf1_Aktiviert_SensorSchalter_Nr", 24)
+        temp_name = "Anlage_Wf1_Sensor1_Nr"
+        temp_definition = catalog.Definition(
+            temp_name, 41001, "unspecified", "SensorNr",
+            {"type_chain": ["SensorNr"], "rpt_storage": "preferences"},
+        )
+        vendor = replace(vendor, definitions=(definition, temp_definition))
+        temperature = ("sensor_reference", temp_name, 24)
+        snapshot = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller, changeset=0x2734DABC,
+            input_catalog_status="catalog_verified",
+            input_catalog_digest=vendor.digest,
+            input_layout={
+                field: ("M1/S3", 956, ("M1", "input/S3"), "SensorType", {6: "Schalter"}),
+                "Sensor_Modul1_S3_Wert_C": (
+                    "M1/S3", 954, ("M1", "input/S3"), "TemperatureCelsiusSensor", None
+                ),
+            },
+            input_roles={
+                field: (parameters.ParameterObservation(956, 6, "read"), datetime.now(UTC))
+            },
+        )
+        key = controller.key_for_address(module.address)
+        entities = {
+            f"{key}/input/S3/temperature": {("module", "sensor.unrelated_temperature")},
+            f"{key}/input/S3/resistance": {("module", "sensor.raw_resistance")},
+        }
+
+        def mapped(current):
+            return parameters.native_reference_sources(
+                (switch, temperature), current, vendor, entities
+            )
+
+        self.assertEqual(
+            mapped(snapshot)[switch],
+            {"source_slot": "M1/S3", "source_port": "input/S3"},
+        )
+        self.assertEqual(mapped(snapshot)[temperature], {"source_slot": "M1/S3"})
+        for uncertain in (
+            replace(snapshot, cached_hardware=frozenset({("input", field)})),
+            replace(snapshot, input_catalog_digest=None),
+            replace(snapshot, input_roles={}),
+        ):
+            self.assertEqual(mapped(uncertain)[switch], {"source_slot": "M1/S3"})
+
     def test_read_only_pressure_proxy_uses_selected_stored_child_not_parent(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

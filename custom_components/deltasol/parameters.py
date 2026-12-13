@@ -3742,6 +3742,27 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
     # Reuse the hardware owner's exact catalogue layout. Native reference
     # numbers are not physical terminals, nor interchangeable measurement kinds.
     ports = {}
+    switch_ports = {}
+    # Native switch types describe the physical terminal even when no
+    # authoritative live switch-state entity has yet been established.
+    # Never use a temperature or resistance observation as its state.
+    if (
+        snapshot.input_catalog_status == "catalog_verified"
+        and snapshot.input_catalog_digest == catalog.digest
+    ):
+        for name, (slot, index, physical, _, _) in snapshot.input_layout.items():
+            definition = catalog.by_name.get(name)
+            if (
+                physical is None
+                or definition is None
+                or not name.startswith("Sensor_")
+                or not name.endswith("_Type")
+                or "Sensor_Vt{0}_Type" not in definition.metadata.get("type_chain", ())
+                or ordinal_options(definition).get(6) != "Schalter"
+                or snapshot.native_condition_values(catalog, {name: index}).get(name) != 6
+            ):
+                continue
+            switch_ports.setdefault(slot, set()).add(physical)
     for name, (slot, _, physical, _, _) in snapshot.input_layout.items():
         if physical is None:
             continue
@@ -3783,20 +3804,25 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
             # SensorNr also carries switch references in native function
             # menus. A temperature packet on the same input is not proof of
             # switch state. Keep the native slot without inventing a source.
-            if name.endswith(
-                (
-                    "_SensorSchalter_Nr",
-                    "_SensorSchalter1_Nr",
-                    "_SensorBetriebsartenschalter1_Nr",
-                    "_ExtSchalter_Sensor1_Nr",
-                    "_Fernzugriff_SensorBAS_Nr",
-                )
-            ):
+            switch_role = (
+                "SensorSchalterNr" in chain
+                or name.endswith(("_SensorSchalter_Nr", "_SensorSchalter1_Nr", "_ExtSchalter_Sensor1_Nr"))
+            )
+            if switch_role or name.endswith(
+                ("_SensorBetriebsartenschalter1_Nr", "_Fernzugriff_SensorBAS_Nr")
+            ) or "SensorBetriebsartenschalterNr" in chain:
                 measurement = None
             if measurement == "irradiance":
                 slot = slot.replace("controller/", "controller/irradiance/")
             record["source_slot"] = slot
-            physical = ports.get((slot, measurement), set())
+            physical = (
+                switch_ports.get(slot, set()) if switch_role
+                else ports.get((slot, measurement), set())
+            )
+            if measurement == "temperature" and slot in switch_ports:
+                # A positively observed switch mode disproves a temperature
+                # source on that terminal; retain the stored reference only.
+                physical = set()
             if (
                 snapshot.input_catalog_status == "catalog_verified"
                 and len(physical) == 1
@@ -3811,6 +3837,8 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
                     identity = (
                         f"{controller.key_for_address(addresses[group])}/"
                         f"{port}/{measurement}"
+                        if measurement is not None
+                        else None
                     )
                 else:
                     identity = None
