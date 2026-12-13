@@ -16537,7 +16537,6 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     stored if expected is True else {},
                 )
 
-
     def test_conditional_demand_remote_and_booster_roles(self):
         from dataclasses import replace
 

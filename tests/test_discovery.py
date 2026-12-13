@@ -4567,7 +4567,9 @@ class DiscoveryTests(unittest.TestCase):
                 meter, 1, name, catalog=native
             )
             flow = meter + "_OVolumenstromSensor"
-            self.assertEqual(condition.expected, {flow: values[flow], flag: values[flag]})
+            self.assertEqual(
+                condition.expected, {flow: values[flow], flag: values[flag]}
+            )
             for raw, relay, expected in (
                 (0, None, True),
                 (1, 1, True),
@@ -4576,9 +4578,7 @@ class DiscoveryTests(unittest.TestCase):
                 (None, 1, False),
             ):
                 with self.subTest(meter=meter, flow=raw, relay=relay):
-                    self.assertIs(
-                        condition.matches({flow: raw, flag: relay}), expected
-                    )
+                    self.assertIs(condition.matches({flow: raw, flag: relay}), expected)
         for root in sorted(dedicated_roots):
             name = root + "_Aktiviert_SensorSchalter_Nr"
             refs = native.function_reference_fields.get(root, {})
@@ -5889,9 +5889,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
         inputs = bx_plus.bx_plus_input_registry(parsed)
         switch_words = self.exact_switch_words(parsed)
-        self.assertEqual(
-            {name: inputs[name][1] for name in switch_words}, switch_words
-        )
+        self.assertEqual({name: inputs[name][1] for name in switch_words}, switch_words)
         self.assertTrue(all(inputs[name][4] is not None for name in switch_words))
         self.assertEqual(len(inputs.keys() - switch_words.keys()), 279)
         self.assertEqual(len({row[0] for row in inputs.values()}), 66)
