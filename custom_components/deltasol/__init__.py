@@ -3792,6 +3792,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or not scope
             or not scope.routine
             or scope.objects
+            or previous.controller != result.controller
+            or previous.changeset != result.changeset
             or ids != self._operating_ids(previous)
             or metrics["faulted"]
             or metrics["deferred"]
@@ -3817,6 +3819,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         }
         if scope.relays:
             selected.update(previous.capabilities)
+        renewed.intersection_update(selected)
         if selected - renewed:
             # Partial readback is not a completed operating sample.
             self._operating_timing_pending = set(ids)
