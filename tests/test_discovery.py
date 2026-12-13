@@ -4633,6 +4633,95 @@ class DiscoveryTests(unittest.TestCase):
         cases = []
         _, text_rva, text_size, text_offset = sections[".text"]
         code = binary[text_offset : text_offset + text_size]
+        # Independently locate the mask dispatch and composite-mask tables
+        # in the registered DLL, then join each condition's exact parameter
+        # descriptor. Addresses from the private build are not trust pins.
+        dispatch = bytes.fromhex("2d008000003dbc0b00000f87")
+        self.assertEqual(code.count(dispatch), 1)
+        pos = code.index(dispatch) + len(dispatch) + 4
+        self.assertEqual(code[pos : pos + 3], bytes.fromhex("8b0485"))
+        self.assertEqual(code[pos + 7 : pos + 9], bytes.fromhex("ffe0"))
+        jump_table = struct.unpack_from("<I", code, pos + 3)[0]
+        jumps = struct.unpack_from(
+            "<3005I", binary, locate(jump_table, 3005 * 4, ".rdata")
+        )
+        _, data_rva, data_size, data_offset = sections[".rdata"]
+        data = binary[data_offset : data_offset + data_size]
+        first_name = b"AktorAuswahl_AnforderungNr_Vorhanden\x00"
+        self.assertEqual(data.count(first_name), 1)
+        first_ptr = base + data_rva + data.index(first_name)
+        needle = struct.pack("<I", first_ptr)
+        self.assertEqual(data.count(needle), 1)
+        name_ptrs = struct.unpack_from("<3005I", data, data.index(needle))
+        mask_names = []
+        for ptr in name_ptrs:
+            start = locate(ptr, 1, ".rdata")
+            end = binary.index(b"\x00", start)
+            mask_names.append(binary[start:end].decode("ascii"))
+        self.assertEqual(mask_names[-1], "ZzzNop")
+        self.assertEqual(len(set(mask_names)), 3005)
+        mask_ids = {name: 0x8000 + i for i, name in enumerate(mask_names)}
+        composition = bytes.fromhex("66817decbc0b77140fb745ec0fb78400")
+        self.assertEqual(code.count(composition), 1)
+        pos = code.index(composition) + len(composition)
+        offsets_address = struct.unpack_from("<I", code, pos)[0]
+        offsets = struct.unpack_from(
+            "<3005H", binary, locate(offsets_address, 3005 * 2, ".rdata")
+        )
+        members_marker = bytes.fromhex("3d3310000077168b45f00fb78400")
+        self.assertEqual(code.count(members_marker), 1)
+        pos = code.index(members_marker) + len(members_marker)
+        members_address = struct.unpack_from("<I", code, pos)[0]
+        members = struct.unpack_from(
+            "<4148H", binary, locate(members_address, 4148 * 2, ".rdata")
+        )
+
+        def mask_bytes(name, length):
+            target = jumps[mask_ids[name] - 0x8000]
+            start = locate(target, length, ".text")
+            return binary[start : start + length]
+
+        for number in range(1, 8):
+            slot = f"Heizung_Heizkreis{number}"
+            mask = slot + "_Relais6_Vorhanden"
+            pointer, flags, *_ = descriptor(slot + "_Relais6_Nr")
+            self.assertEqual(flags, 7)
+            self.assertEqual(offsets[mask_ids[mask] - 0x8000], 0)
+            self.assertEqual(
+                mask_bytes(mask, 9),
+                bytes.fromhex("0fb605")
+                + struct.pack("<I", pointer)
+                + bytes.fromhex("84c0"),
+            )
+        for number in (1, 2):
+            slot = f"Heizung_RelaisAnforderung{number}"
+            active = slot + "_Aktiv"
+            enabled = slot + "_OAusgang1Aktiviert"
+            compound = active + "," + enabled
+            member_offset = offsets[mask_ids[compound] - 0x8000]
+            self.assertGreater(member_offset, 0)
+            self.assertEqual(
+                members[member_offset : member_offset + 3],
+                (mask_ids[active], mask_ids[enabled], 0),
+            )
+            pointer, flags, *_ = descriptor(slot + "_Status")
+            self.assertEqual(flags, 7)
+            self.assertEqual(
+                mask_bytes(active, 9),
+                bytes.fromhex("0fb605")
+                + struct.pack("<I", pointer)
+                + bytes.fromhex("3c0a"),
+            )
+            pointer, flags, *_ = descriptor(slot + "_OAusgang1")
+            self.assertEqual(flags, 0xFFFE)
+            self.assertEqual(
+                mask_bytes(enabled, 12),
+                bytes.fromhex("0fb605")
+                + struct.pack("<I", pointer)
+                + bytes.fromhex("83e00284c0"),
+            )
+        print("NATIVE_STATUS_MASK_EQUIVALENCE", "7 burner + 2 demand", flush=True)
+
         for number in range(1, 66):
             slot = bx_plus.bx_plus_sensor_reference_slot(number)
             group, port = slot.split("/")
@@ -5912,25 +6001,6 @@ class DiscoveryTests(unittest.TestCase):
                         unresolved_variants.add(variant)
 
         self.assertFalse(unresolved_variants & other_menu_variants)
-        # Independently exercise the actual existing configured-function
-        # acquisition path; its unverified vendor mask remains unresolved.
-        cases, hints, expected = self.exact_conditional_status_fixture(parsed, profile)
-        plan = dict(
-            parameters.reference_selector_layout((), parsed, hints, profile=profile)
-        )
-        conditional_acquisitions = set()
-        for slot, (name, index, _) in cases.items():
-            source = expected[name]
-            self.assertIn((slot, 1, name), unresolved_variants)
-            self.assertEqual(plan[name], index)
-            self.assertEqual(plan[source.name], source.index)
-            record_exact(name, index, "conditional_acquisition_unconfirmed_mask")
-            conditional_acquisitions.add(name)
-        self.assertEqual(len(conditional_acquisitions), 9)
-        print(
-            "Read acquisitions with unverified menu masks:",
-            sorted(conditional_acquisitions),
-        )
         # Native identities, typed settings and read predicates are evidence
         # of an implemented owner, not a proof of every vendor-computed mask.
         # Preserve unresolved rows explicitly even when a write binding exists.
@@ -5956,6 +6026,10 @@ class DiscoveryTests(unittest.TestCase):
                 "native_other_hardware_menu",
             )
         }
+        self.assertEqual(len(read_fields), 4565)
+        self.assertEqual(len(dispositions), 48)
+        self.assertEqual(set(read_missing), dispositions.keys())
+        self.assertFalse(unresolved_variants)
         print("Explicit non-read dispositions:", sorted(dispositions.items()))
         print(
             "Unresolved read owners:", sorted(set(read_missing) - dispositions.keys())
@@ -6376,6 +6450,7 @@ class DiscoveryTests(unittest.TestCase):
         for number in range(1, 8):
             slot = f"Heizung_Heizkreis{number}"
             values[slot + "_Type"] = 1
+            values[slot + "_Relais6_Nr"] = 1
             cases[slot] = (
                 slot + "_Brennerstarts",
                 14032 + 495 * (number - 1),
@@ -6385,6 +6460,8 @@ class DiscoveryTests(unittest.TestCase):
             slot = f"Heizung_RelaisAnforderung{number}"
             values[slot + "_Type"] = 1
             values[slot + "_Aktiviert_Modus"] = 1
+            values[slot + "_Status"] = 10
+            values[slot + "_OAusgang1"] = 1
             cases[slot] = (
                 slot + "_Status_SollTemperatur",
                 10731 + 221 * (number - 1),
@@ -6396,9 +6473,7 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(row.index, index)
             self.assertEqual(catalog.bx_plus_conditional_status_kind(row), kind)
             self.assertIn(name, parsed.function_preference_fields[slot])
-            # No independently indexed exact mask: do not infer applicability
-            # from a registered heating function or an assigned output.
-            self.assertIsNone(
+            self.assertIsNotNone(
                 profile.native_reference_conditions(slot, 1, name, catalog=parsed)
             )
             source = row if kind == "history" else parsed.preference_variant(row, 0)[1]
@@ -6412,7 +6487,7 @@ class DiscoveryTests(unittest.TestCase):
         return cases, hints, expected
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
-    def test_exact_conditional_status_acquisition_without_mask_equivalence(self):
+    def test_exact_conditional_status_acquisition_and_native_masks(self):
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
         profile = parameters.PROFILES[0]
@@ -6440,9 +6515,77 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(row["value"], catalog.decoded_value(source, 10))
             self.assertEqual(row["quality"], "read")
             self.assertEqual(row["value_kind"], kind)
-            self.assertTrue(row["technical_only"])
-            self.assertEqual(row["applicability"], "not_confirmed")
+            self.assertFalse(row.get("technical_only", False))
+            self.assertEqual(row["applicability"], "applicable")
             self.assertEqual(row["write_access"], "not_confirmed")
+            conditions = profile.native_reference_conditions(
+                slot, 1, name, catalog=parsed
+            )
+            for dep in conditions:
+                self.assertEqual(plan[dep.name], dep.index)
+                active = hints[dep.name].value
+                inactive = 9 if dep.name.endswith("_Status") else 0
+                invalid = (
+                    11
+                    if dep.name.endswith("_Status")
+                    else 101
+                    if kind == "history"
+                    else 2
+                )
+                for value, cached, applicability in (
+                    (active, False, "applicable"),
+                    (inactive, False, "inactive"),
+                    (invalid, False, "not_confirmed"),
+                    (None, False, "not_confirmed"),
+                    (active, True, "not_confirmed"),
+                ):
+                    changed = dict(hints)
+                    if value is None:
+                        changed.pop(dep.name)
+                    else:
+                        changed[dep.name] = vbus.ParameterObservation(
+                            dep.index, value, "read"
+                        )
+                    updated = replace(
+                        state,
+                        selector_hints=changed,
+                        cached_selectors=frozenset({dep.name} if cached else ()),
+                    )
+                    projected = updated.native_readable_function_settings(
+                        parsed, updated.native_functions(parsed)
+                    )[slot][name]
+                    self.assertEqual(projected["applicability"], applicability)
+                    self.assertEqual(projected["write_access"], "not_confirmed")
+        runtime = {
+            name: index
+            for name, index in plan.items()
+            if bx_plus.bx_plus_demand_status_read(parsed, name, index)
+        }
+        self.assertEqual(
+            runtime,
+            {
+                "Heizung_RelaisAnforderung1_Status": 10726,
+                "Heizung_RelaisAnforderung2_Status": 10947,
+            },
+        )
+        self.assertFalse(
+            bx_plus.bx_plus_demand_status_read(
+                parsed, "Heizung_RelaisAnforderung1_Status", 10727
+            )
+        )
+        session = MagicMock()
+        parameters._read_operational_observations(
+            session,
+            profile,
+            profile.configuration_changeset,
+            runtime,
+            parsed,
+            runtime_names=runtime,
+        )
+        self.assertEqual(
+            set(session.read_parameter_observations.call_args.kwargs["direct"]),
+            runtime.keys(),
+        )
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_controller_technical_history_and_engineering(self):
