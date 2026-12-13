@@ -17165,6 +17165,104 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(rows(unresolved)[setting.name]["value"], True)
             self.assertEqual(rows(unresolved)[setting.name]["write_access"], "not_confirmed")
 
+    def test_native_standby_drainback_and_interlock_read_ownership(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        profile = replace(parameters.PROFILES[0], settings=())
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        standby = "Solar_Wf1_Bereitschaft"
+        drain = "Solar_Wf1_DrainBack"
+        dhw = "Heizung_Wf16"
+        circuit = "Heizung_Heizkreis7"
+        twin = "Solar_Wf16"
+        valve = "Heizung_RelaisVentil2"
+        ho, co, so = 151 * 15, 495 * 6, 120 * 15
+        specs = (
+            ("Solar_SystemId", 3416, "Number", "Solar", "Solar"),
+            (standby + "_Variante", 4363, "Number", standby, standby),
+            (standby + "_OSpeicherkuehlung", 4364, "Boolean", standby, standby),
+            (standby + "_TKolMax", 4370, "Number", standby, standby),
+            (standby + "_dTEin", 4373, "Number", standby, standby),
+            (standby + "_Vorrang2", 4366, "Number", standby, standby),
+            (drain + "_Befuellzeit", 4389, "Number", drain, drain),
+            (drain + "_OBooster", 4392, "Boolean", drain, drain),
+            (drain + "_ODrainImpuls", 4393, "Boolean", drain, drain),
+            (drain + "_DrainImpuls_Dauer", 4395, "Number", drain, drain),
+            (drain + "_Relais1_Nr", 4397, "RelaisNr", drain, drain),
+            (twin + "_Zwillingspumpe_Laufzeit", 4465 + so, "Number", twin, twin + "_Zwillingspumpe"),
+            (dhw + "_OFeststoffkesselAus", 11285 + ho, "Boolean", dhw, dhw + "_ThBwErwaermung"),
+            (dhw + "_FeststoffkesselMaske", 11286 + ho, "Number", dhw, dhw + "_ThBwErwaermung"),
+            (circuit + "_System", 13697 + co, "Number", circuit, circuit),
+            (circuit + "_ONachheizung", 13705 + co, "Boolean", circuit, circuit),
+            (circuit + "_OBwVorrang", 13725 + co, "Boolean", circuit, circuit),
+            (circuit + "_Nachheizung_OFeststoffkesselAus", 14037 + co, "Boolean", circuit, circuit),
+            (circuit + "_Nachheizung_FeststoffkesselMaske", 14038 + co, "Number", circuit, circuit),
+            (valve + "_Relais1_Nr", 11255, "RelaisNr", valve, valve),
+        )
+        definitions = tuple(
+            catalogue.Definition(
+                name, index, "preferences", kind,
+                {"rpt_storage": "preferences", "struct_ref": root,
+                 "type_chain": [kind], "menu_refs": [{"menu": menu}]},
+            )
+            for name, index, kind, root, menu in specs
+        )
+        vendor = catalogue.Catalog(source.digest, definitions, source)
+        raw = {
+            "Solar_SystemId": 10201,
+            standby + "_Variante": 2,
+            standby + "_OSpeicherkuehlung": 1,
+            drain + "_OBooster": 1,
+            drain + "_ODrainImpuls": 1,
+            dhw + "_OFeststoffkesselAus": 1,
+            circuit + "_System": 2,
+            circuit + "_ONachheizung": 1,
+            circuit + "_Nachheizung_OFeststoffkesselAus": 1,
+        }
+
+        def status(root, kind, name, values=raw, catalog=vendor):
+            snapshot = parameters.RelayDiscovery(
+                profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+                selector_hints={
+                    field: parameters.ParameterObservation(vendor.by_name[field].index, value, "read")
+                    for field, value in values.items()
+                },
+            )
+            return snapshot.native_sensor_role_applicability(
+                catalog, root, {"status": "configured", "type_value": kind}, name
+            )
+
+        cases = (
+            (standby, 8, standby + "_TKolMax", standby + "_Variante", 0),
+            (standby, 8, standby + "_dTEin", standby + "_OSpeicherkuehlung", 0),
+            (standby, 8, standby + "_Vorrang2", "Solar_SystemId", 10101),
+            (drain, 10, drain + "_Befuellzeit", "Solar_SystemId", 1),
+            (drain, 10, drain + "_DrainImpuls_Dauer", drain + "_ODrainImpuls", 0),
+            (drain, 10, drain + "_Relais1_Nr", drain + "_OBooster", 0),
+            (dhw, 2, dhw + "_FeststoffkesselMaske", dhw + "_OFeststoffkesselAus", 0),
+            (circuit, 1, circuit + "_OBwVorrang", circuit + "_System", 1),
+            (circuit, 1, circuit + "_Nachheizung_FeststoffkesselMaske",
+             circuit + "_ONachheizung", 0),
+        )
+        for root, kind, name, selector, inactive in cases:
+            with self.subTest(name=name):
+                self.assertIs(status(root, kind, name), True)
+                self.assertIs(status(root, kind, name, {**raw, selector: inactive}), False)
+                self.assertIsNone(status(root, kind, name, {
+                    field: value for field, value in raw.items() if field != selector
+                }))
+                wrong = replace(vendor.by_name[name], index=40000)
+                wrong_catalog = catalogue.Catalog(
+                    source.digest,
+                    tuple(wrong if d.name == name else d for d in definitions),
+                    source,
+                )
+                self.assertIsNone(status(root, kind, name, catalog=wrong_catalog))
+        self.assertIs(status(twin, 11, twin + "_Zwillingspumpe_Laufzeit"), True)
+        self.assertIsNone(status(twin, 7, twin + "_Zwillingspumpe_Laufzeit"))
+        self.assertIs(status(valve, 3, valve + "_Relais1_Nr"), True)
+        self.assertIsNone(status(valve, 2, valve + "_Relais1_Nr"))
+
     def test_native_heating_properties_and_timer_roles_follow_selected_options(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalog.source_for(0x7112, 0x2734DABC)

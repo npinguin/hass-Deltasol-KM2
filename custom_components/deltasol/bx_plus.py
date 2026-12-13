@@ -1516,9 +1516,49 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
             )
             return preference(properties[suffix] + offset, conditions)
 
+    if slot == "Solar_Wf1_Bereitschaft":
+        installed = (topology(1, stores=True),)
+        cooling = Dependency(slot + "_OSpeicherkuehlung", 4364, (1,), (0, 1))
+        collector = Dependency(slot + "_Variante", 4363, (2,), (0, 1, 2))
+        properties = {
+            "Variante": (4363, installed),
+            "OSpeicherkuehlung": (4364, installed),
+            "TKolMax": (4370, (*installed, collector)),
+            "dTEin": (4373, (*installed, cooling)),
+            "dTAus": (4376, (*installed, cooling)),
+        }
+        for number in range(1, 5):
+            properties[f"Vorrang{number}"] = (
+                4365 + number - 1, (topology(number, stores=True),),
+            )
+        if suffix in properties:
+            index, conditions = properties[suffix]
+            return preference(index, conditions)
+
+    if slot == "Solar_Wf1_DrainBack":
+        installed = (topology(1, stores=True),)
+        pulse = Dependency(slot + "_ODrainImpuls", 4393, (1,), (0, 1))
+        booster = Dependency(slot + "_OBooster", 4392, (1,), (0, 1))
+        properties = {
+            "Befuellzeit": (4389, installed),
+            "Erholungszeit": (4390, installed),
+            "Initialisierungszeit": (4391, installed),
+            "OBooster": (4392, installed),
+            "ODrainImpuls": (4393, installed),
+            "DrainImpuls_Verzoegerung": (4394, (*installed, pulse)),
+            "DrainImpuls_Dauer": (4395, (*installed, pulse)),
+        }
+        if suffix in properties:
+            index, conditions = properties[suffix]
+            return preference(index, conditions)
+        if suffix == "Relais1_Nr":
+            return reference(4397, (*installed, booster))
+
     generic = re.fullmatch(r"Solar_Wf([1-9]|1[0-6])", slot)
     if generic:
         offset = 120 * (int(generic[1]) - 1)
+        if type_value == 11 and suffix == "Zwillingspumpe_Laufzeit":
+            return preference(4465 + offset)
         if type_value == 6 and suffix == "NhUnterdrueckung_SpeicherMaske":
             return reference(4461 + offset)
         if type_value == 7 and suffix == "Parallelrelais_SpeicherMaske":
@@ -1602,6 +1642,7 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
             mode = dep(kind + "_Modus", 11378, (0, 1), (0, 1))
             groups = {
                 "OUrlaubAus": (11281, ()),
+                "OFeststoffkesselAus": (11285, ()),
                 "OSchaltuhr": (11288, ()),
                 "OBetriebsartenschalterAus": (11287, ()),
                 kind + "_OLadepumpe": (11375, ()),
@@ -1614,6 +1655,8 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
             }
             if suffix == "SchaltuhrNr":
                 return reference(11346, (dep("OSchaltuhr", 11288),))
+            if suffix == "FeststoffkesselMaske":
+                return reference(11286, (dep("OFeststoffkesselAus", 11285),))
         elif type_value == 3:
             kind = "BwVorerwaermung"
             differential = dep(kind + "_ODifferenz", 11398)
@@ -1681,6 +1724,8 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
             "Nachheizung_tFruehstart": (13715, (*thermostat, dep("Nachheizung_OFruehstart", 13714))),
             "Nachheizung_OBlockierung": (13716, thermostat),
             "Nachheizung_tBlockierung": (13717, (*thermostat, dep("Nachheizung_OBlockierung", 13716))),
+            "OBwVorrang": (13725, heating),
+            "Nachheizung_OFeststoffkesselAus": (14037, supplementary),
             "dTTageskorrektur": (13727, regulation),
             "dTNachtkorrektur": (
                 13730, (*regulation, *timer, dep("ModusSchaltuhr", 13704, (0,), (0, 1))),
@@ -1736,6 +1781,10 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
             )
         if suffix == "SchaltuhrNr":
             return reference(13817, timer)
+        if suffix == "Nachheizung_FeststoffkesselMaske":
+            return reference(
+                14038, (*supplementary, dep("Nachheizung_OFeststoffkesselAus", 14037)),
+            )
         if suffix in groups:
             index, conditions = groups[suffix]
             return preference(index, conditions)
@@ -1796,6 +1845,11 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
                 return preference(index + 1, (dep(phase + "_Modus", index, (1,), (0, 1, 2)),))
             if suffix == phase + "_dt" + phase:
                 return preference(index + 4, (dep(phase + "_Modus", index, (2,), (0, 1, 2)),))
+    valve = re.fullmatch(r"Heizung_RelaisVentil([12])", slot)
+    if valve and type_value == 3:
+        offset = 21 * (int(valve[1]) - 1)
+        if suffix == "Relais1_Nr":
+            return reference(11234, ())
     return None
 
 
@@ -1929,8 +1983,6 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
         if suffix == "Aktiviert_SensorSchalter_Nr":
             return (Dependency(slot + "_Aktiviert_Modus", activity, (2,)),)
     if slot == "Solar_Wf1_DrainBack":
-        if suffix == "Relais1_Nr":
-            return (Dependency(slot + "_OBooster", 4392, (1,)),)
         if suffix == "Aktiviert_SensorSchalter_Nr":
             return (Dependency(slot + "_Aktiviert_Modus", 4384, (2,)),)
     tube = re.fullmatch(r"Solar_Wf([1-3])_Roehrenkollektor", slot)
