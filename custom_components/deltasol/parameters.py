@@ -1637,10 +1637,12 @@ class RelayDiscovery:
                 and definition.metadata.get("rpt_storage") == "persistent"
             ):
                 rows[name]["value_kind"] = "history"
-            elif menus and all(
-                ref.get("menu", "").startswith("Status_") for ref in menus
-            ) and (
-                definition.metadata.get("rpt_storage") in ("abstract", "persistent")
+            elif (
+                menus
+                and all(ref.get("menu", "").startswith("Status_") for ref in menus)
+                and (
+                    definition.metadata.get("rpt_storage") in ("abstract", "persistent")
+                )
             ):
                 rows[name]["value_kind"] = "status"
             if conflict:
