@@ -5934,6 +5934,7 @@ class DiscoveryTests(unittest.TestCase):
             in (
                 "native_menu_permanently_hidden",
                 "unsupported_native_topology_slot",
+                "native_other_hardware_menu",
             )
         }
         print("Explicit non-read dispositions:", sorted(dispositions.items()))
@@ -6265,6 +6266,157 @@ class DiscoveryTests(unittest.TestCase):
                 diagnostics.menu_parameter_reason(profile, parsed.by_name[name]),
                 "unsupported_native_topology_slot",
             )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_specialized_offsets_and_other_hardware_menus(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        unit = parsed.by_name["TemperatureHysteresisSelector"]
+        offsets = {
+            f"Sensor_Regler_S{number}_Offset": 228 + 17 * (number - 1)
+            for number in range(17, 21)
+        }
+        layout = parameters.native_hardware_preference_layout(
+            profile, parsed, {"controller"}
+        )["controller"]
+        for name, index in offsets.items():
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(catalog.bx_plus_technical_read_kind(row), "engineering")
+            self.assertEqual(parsed.controller_preference_fields[name], row)
+            self.assertNotIn(name, layout)
+            self.assertEqual(
+                profile.native_installation_preference_conditions(parsed, row), ()
+            )
+            self.assertIsNone(
+                catalog.bx_plus_technical_read_kind(replace(row, index=index + 1))
+            )
+        for selected, suffix in enumerate(("K", "R")):
+            hints = {unit.name: vbus.ParameterObservation(unit.index, selected, "read")}
+            expected = {}
+            for name, index in offsets.items():
+                row = parsed.by_name[name]
+                selector, child = parsed.preference_variant(row, selected)
+                self.assertEqual(selector, unit)
+                self.assertIsNotNone(child, name)
+                self.assertEqual(
+                    (child.name, child.index), (name + "_" + suffix, index + 1 + selected)
+                )
+                hints[child.name] = vbus.ParameterObservation(child.index, 10, "read")
+                expected[name] = child
+            plan = dict(
+                parameters.reference_selector_layout(
+                    (), parsed, hints, profile=profile, hardware_groups={"controller"}
+                )
+            )
+            rows = parameters.RelayDiscovery(
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=profile.configuration_changeset,
+                selector_hints=hints,
+            ).native_readable_hardware_settings(parsed, (controller,))["controller"]
+            for name, child in expected.items():
+                self.assertEqual(plan[name], offsets[name])
+                self.assertEqual(plan[child.name], child.index)
+                self.assertEqual(rows[name]["source_parameter"], child.name)
+                self.assertEqual(rows[name]["value"], catalog.decoded_value(child, 10))
+                self.assertEqual(rows[name]["quality"], "read")
+                self.assertEqual(rows[name]["applicability"], "not_confirmed")
+                self.assertTrue(rows[name]["technical_only"])
+                self.assertNotIn("native_port", rows[name])
+                self.assertEqual(rows[name]["write_access"], "not_confirmed")
+        for number in (9, 10, 11, 12, 14, 15, 17, 18):
+            name = f"Sensor_Regler_S{number}_Wert"
+            row = parsed.by_name[name]
+            self.assertTrue(catalog.bx_plus_other_hardware_menu(row))
+            self.assertEqual(
+                diagnostics.menu_parameter_reason(profile, row),
+                "native_other_hardware_menu",
+            )
+            self.assertNotIn(name, plan)
+            self.assertFalse(
+                catalog.bx_plus_other_hardware_menu(
+                    replace(row, metadata={**row.metadata, "menu_refs": []})
+                )
+            )
+        self.assertFalse(
+            catalog.bx_plus_other_hardware_menu(parsed.by_name["Sensor_Regler_S13_Wert"])
+        )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_conditional_status_acquisition_without_mask_equivalence(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        cases = {}
+        values = {"TemperatureHysteresisSelector": 0}
+        for number in range(1, 8):
+            slot = f"Heizung_Heizkreis{number}"
+            values[slot + "_Type"] = 1
+            cases[slot] = (
+                slot + "_Brennerstarts",
+                14032 + 495 * (number - 1),
+                "history",
+            )
+        for number in (1, 2):
+            slot = f"Heizung_RelaisAnforderung{number}"
+            values[slot + "_Type"] = 1
+            values[slot + "_Aktiviert_Modus"] = 1
+            cases[slot] = (
+                slot + "_Status_SollTemperatur",
+                10731 + 221 * (number - 1),
+                "status",
+            )
+        expected = {}
+        for slot, (name, index, kind) in cases.items():
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(catalog.bx_plus_conditional_status_kind(row), kind)
+            self.assertIn(name, parsed.function_preference_fields[slot])
+            # No independently indexed exact mask: do not infer applicability
+            # from a registered heating function or an assigned output.
+            self.assertIsNone(
+                profile.native_reference_conditions(slot, 1, name, catalog=parsed)
+            )
+            source = row if kind == "history" else parsed.preference_variant(row, 0)[1]
+            self.assertIsNotNone(source, name)
+            values[source.name] = 10
+            expected[name] = source
+        hints = {
+            name: vbus.ParameterObservation(parsed.by_name[name].index, raw, "read")
+            for name, raw in values.items()
+        }
+        plan = dict(
+            parameters.reference_selector_layout((), parsed, hints, profile=profile)
+        )
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        )
+        functions = state.native_functions(parsed)
+        settings = state.native_readable_function_settings(parsed, functions)
+        for slot, (name, index, kind) in cases.items():
+            source = expected[name]
+            row = settings[slot][name]
+            self.assertEqual(plan[name], index)
+            self.assertEqual(plan[source.name], source.index)
+            self.assertEqual(row["source_parameter"], source.name)
+            self.assertEqual(row["value"], catalog.decoded_value(source, 10))
+            self.assertEqual(row["quality"], "read")
+            self.assertEqual(row["value_kind"], kind)
+            self.assertTrue(row["technical_only"])
+            self.assertEqual(row["applicability"], "not_confirmed")
+            self.assertEqual(row["write_access"], "not_confirmed")
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_controller_technical_history_and_engineering(self):
