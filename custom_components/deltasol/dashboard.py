@@ -92,10 +92,12 @@ from .parameters import (
 )
 from .sensor import (
     apply_command_registry_cleanup,
+    async_reset_registry,
     canonical_sensor_groups,
     canonical_sensor_primary,
     command_registry_candidates,
     registered_sensor_ids,
+    registry_reset_plan,
 )
 from .vbus import ERROR_CODES, VBusError
 
@@ -1854,9 +1856,11 @@ async def ws_engineering(hass, connection, msg):
         vol.Required("type"): "deltasol/dashboard/registry_cleanup",
         vol.Required("entry_id"): str,
         vol.Required("action"): vol.In(
-            ("preview", "hide", "restore", "disable", "enable")
+            ("preview", "hide", "restore", "disable", "enable", "reset_preview", "reset")
         ),
         vol.Optional("selection", default={}): {str: str},
+        vol.Optional("review", default=""): str,
+        vol.Optional("confirmed", default=False): bool,
     }
 )
 @websocket_api.async_response
@@ -1894,6 +1898,32 @@ async def ws_registry_cleanup(hass, connection, msg):
             references=references,
         )
 
+    if entry.runtime_data.registry_reset_in_progress:
+        connection.send_error(msg["id"], "busy", "Registry reset in progress")
+        return
+    if msg["action"] in ("reset_preview", "reset"):
+        plan = registry_reset_plan(
+            er.async_entries_for_config_entry(registry, entry.entry_id),
+            entry.entry_id,
+            current,
+            profile,
+            controller,
+            telemetry.equivalent_sensor_identity_groups,
+            references,
+        )
+        if msg["action"] == "reset_preview":
+            connection.send_result(msg["id"], {"reset": plan})
+            return
+        if not msg.get("confirmed") or msg.get("selection"):
+            connection.send_error(msg["id"], "review_required", "Confirm the reset review")
+            return
+        try:
+            result = await async_reset_registry(hass, entry, plan, msg.get("review"))
+        except ValueError as error:
+            connection.send_error(msg["id"], "review_required", str(error))
+            return
+        connection.send_result(msg["id"], {"result": result})
+        return
     if msg["action"] != "preview":
         try:
             apply_command_registry_cleanup(

@@ -1034,6 +1034,107 @@ class TelemetryContinuityTests(unittest.TestCase):
             ns["registered_sensor_ids"](registry, "other", "serial", "field"), ()
         )
 
+    def test_registry_reset_preserves_references_and_requires_exact_review(self):
+        from hashlib import sha256
+        import json
+
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        names = {
+            "module_command_field",
+            "command_registry_candidates",
+            "canonical_sensor_groups",
+            "canonical_sensor_primary",
+            "registry_reset_metadata",
+            "registry_reset_plan",
+            "apply_registry_reset",
+        }
+        namespace = {
+            "DOMAIN": "deltasol",
+            "json": json,
+            "sha256": sha256,
+            "er": SimpleNamespace(
+                RegistryEntryHider=SimpleNamespace(INTEGRATION="integration"),
+                RegistryEntryDisabler=SimpleNamespace(INTEGRATION="integration"),
+            ),
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(
+                    body=[
+                        node for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name in names
+                    ],
+                    type_ignores=[],
+                ),
+                str(SENSOR_SOURCE),
+                "exec",
+            ),
+            namespace,
+        )
+
+        def row(uid, **changes):
+            return SimpleNamespace(
+                **{
+                    "entity_id": f"sensor.{uid}",
+                    "unique_id": uid,
+                    "config_entry_id": "entry",
+                    "platform": "deltasol",
+                    "device_id": "device",
+                    "name": None,
+                    "original_name": uid,
+                    "disabled_by": None,
+                    "hidden_by": None,
+                    "options": {},
+                    **changes,
+                }
+            )
+
+        command = row("command")
+        protected = row("used")
+        primary = row("direct")
+        alias = row(
+            "aggregate",
+            options={"deltasol": {"canonical_alias_of": "direct"}},
+            hidden_by="integration",
+        )
+        foreign = row("serial_command", config_entry_id="other")
+        rows = [command, protected, primary, alias, foreign]
+        endpoint = SimpleNamespace(product_details={"serial": "serial"})
+        current = dict.fromkeys(("command", "used", "direct", "aggregate"), endpoint)
+        profile = SimpleNamespace(
+            telemetry_binding=lambda key, endpoint, controller: (
+                (0x6651, "command/R1/1/speed") if key in ("command", "used") else None
+            )
+        )
+        controller = SimpleNamespace(native_key="serial/00/7112")
+        groups = dict.fromkeys(("direct", "aggregate"), ("direct", "aggregate"))
+        plan = namespace["registry_reset_plan"](
+            rows, "entry", current, profile, controller, groups,
+            lambda entity_id: ["automation.uses"] if entity_id == protected.entity_id else [],
+        )
+        self.assertEqual(
+            {item["entity_id"] for item in plan["remove"]},
+            {command.entity_id, alias.entity_id},
+        )
+        self.assertEqual(
+            [item["entity_id"] for item in plan["protected"]], [protected.entity_id]
+        )
+        registry = SimpleNamespace(
+            async_get=lambda eid: next((row for row in rows if row.entity_id == eid), None),
+            async_remove=Mock(),
+        )
+        apply = namespace["apply_registry_reset"]
+        with self.assertRaises(ValueError):
+            apply(registry, plan, "entry", "stale")
+        command.name = "New user name"
+        with self.assertRaises(ValueError):
+            apply(registry, plan, "entry", plan["review"])
+        registry.async_remove.assert_not_called()
+        command.name = None
+        result = apply(registry, plan, "entry", plan["review"])
+        self.assertEqual(set(result["removed"]), {command.entity_id, alias.entity_id})
+        self.assertIsNone(result["failure"])
+
     def test_canonical_presentation_preserves_and_reverses_native_aliases(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         names = {

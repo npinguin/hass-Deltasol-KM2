@@ -216,6 +216,7 @@ class RuntimeData:
     passive_catalog_task: asyncio.Task | None = None
     closing: bool = False
     dashboard_registered: bool = False
+    registry_reset_in_progress: bool = False
     reload_config: tuple | None = dataclass_field(default=None, repr=False)
 
     def notify_capture(self):

@@ -1,10 +1,12 @@
 """Sensor entities."""
 
+import json
 import logging
 import re
 from collections import defaultdict
 from collections.abc import Mapping
 from datetime import date
+from hashlib import sha256
 from typing import Any, ClassVar
 
 from homeassistant.components.sensor import (
@@ -209,6 +211,133 @@ def apply_command_registry_cleanup(registry, candidates, selection, action):
             options.pop("command_cleanup_disabled", None)
             registry.async_update_entity(row.entity_id, disabled_by=None)
         registry.async_update_entity_options(row.entity_id, DOMAIN, options or None)
+
+
+def registry_reset_metadata(row):
+    """Reviewable native registry metadata; no controller data or credentials."""
+    return {
+        "entity_id": row.entity_id,
+        "unique_id": row.unique_id,
+        "device_id": row.device_id,
+        "name": row.name,
+        "original_name": row.original_name,
+        "icon": getattr(row, "icon", None),
+        "area_id": getattr(row, "area_id", None),
+        "labels": sorted(getattr(row, "labels", ()) or ()),
+        "disabled_by": str(row.disabled_by) if row.disabled_by is not None else None,
+        "hidden_by": str(row.hidden_by) if row.hidden_by is not None else None,
+        "options": dict(row.options.get(DOMAIN, {})),
+    }
+
+
+def registry_reset_plan(rows, entry_id, current, profile, controller, groups, references):
+    """Remove only proven redundant registrations; keep all uncertain identities."""
+    rows = tuple(
+        row for row in rows
+        if row.config_entry_id == entry_id and row.platform == DOMAIN
+    )
+    by_id = {row.entity_id: row for row in rows}
+    command = command_registry_candidates(
+        rows, entry_id, current, profile, controller, references
+    )
+    candidates = {}
+    for item in command:
+        candidates[item["entity_id"]] = (
+            "transport_only",
+            item["action"] is not None and not item["references"],
+            item["references"],
+        )
+    for members in canonical_sensor_groups(rows, entry_id, current, groups):
+        if len(members) < 2:
+            continue
+        primary = canonical_sensor_primary(members)
+        if primary.disabled_by is not None or primary.hidden_by is not None:
+            continue
+        for row in members:
+            if row.unique_id == primary.unique_id or row.entity_id in candidates:
+                continue
+            options = row.options.get(DOMAIN, {})
+            if options.get("canonical_alias_of") != primary.unique_id:
+                continue
+            consumers = sorted(set(references(row.entity_id)))
+            candidates[row.entity_id] = (
+                "canonical_alias",
+                not consumers,
+                consumers,
+            )
+    remove, protected = [], []
+    for entity_id, (reason, eligible, consumers) in sorted(candidates.items()):
+        row = by_id[entity_id]
+        metadata = registry_reset_metadata(row)
+        # A user's explicit choices and unrelated integration options survive.
+        eligible = (
+            eligible
+            and not metadata["name"]
+            and not metadata["icon"]
+            and not metadata["area_id"]
+            and not metadata["labels"]
+            and not (set(row.options) - {DOMAIN})
+            and getattr(row, "device_class", None) is None
+            and getattr(row, "aliases", None) in (None, set(), [])
+            and row.disabled_by in (None, er.RegistryEntryDisabler.INTEGRATION)
+            and row.hidden_by in (None, er.RegistryEntryHider.INTEGRATION)
+        )
+        target = remove if eligible else protected
+        target.append({**metadata, "reason": reason, "references": consumers})
+    plan = {
+        "entry_id": entry_id,
+        "controller": controller.native_key,
+        "remove": remove,
+        "protected": protected,
+        "retained_count": len(rows) - len(remove),
+    }
+    plan["review"] = sha256(
+        json.dumps(plan, sort_keys=True, default=str).encode()
+    ).hexdigest()
+    return plan
+
+
+def apply_registry_reset(registry, plan, entry_id, review):
+    """Recheck the complete reviewed set before any destructive registry edit."""
+    if not review or plan["review"] != review or plan["entry_id"] != entry_id:
+        raise ValueError("Registry reset review changed; preview again")
+    for item in plan["remove"]:
+        row = registry.async_get(item["entity_id"])
+        if (
+            row is None
+            or row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or any(item[key] != value for key, value in registry_reset_metadata(row).items())
+        ):
+            raise ValueError("Registry identity changed; preview again")
+    removed = []
+    failed = None
+    for item in plan["remove"]:
+        try:
+            registry.async_remove(item["entity_id"])
+        except (ValueError, KeyError) as error:
+            failed = str(error)
+            break
+        removed.append(item["entity_id"])
+    return {"removed": removed, "failure": failed}
+
+
+async def async_reset_registry(hass, entry, plan, review):
+    """Rebuild through the existing native entry lifecycle, never a controller reset."""
+    runtime = entry.runtime_data
+    if runtime.registry_reset_in_progress or runtime.closing:
+        raise ValueError("Registry reset already in progress")
+    runtime.registry_reset_in_progress = True
+    try:
+        result = apply_registry_reset(er.async_get(hass), plan, entry.entry_id, review)
+        # Re-register missing supported native entities and reconcile retained
+        # devices via the normal platform setup. No factory reset or SET/SAVE.
+        result["reload_succeeded"] = bool(
+            await hass.config_entries.async_reload(entry.entry_id)
+        )
+        return result
+    finally:
+        runtime.registry_reset_in_progress = False
 
 
 def canonical_sensor_groups(rows, entry_id, known, equivalent_groups):
@@ -594,6 +723,11 @@ async def async_setup_entry(
         for key, endpoint in known.items():
             ids = owned_ids[key]
             if not ids:
+                # Wire-only commands remain in native engineering evidence.
+                # Preserve existing registrations, but never recreate removed
+                # or previously unregistered transport command fields.
+                if module_command_field(profile, controller, key, endpoint):
+                    continue
                 if (
                     key not in current
                     or key in existing_keys
@@ -716,6 +850,14 @@ def register_native_function_entities(entry, async_add_entities):
             if current
             else {}
         )
+        readable = (
+            snapshot.native_readable_function_settings(catalog, functions)
+            if functions else {}
+        )
+        relationships = (
+            snapshot.native_function_relationship_report(catalog, functions)
+            if functions else {}
+        )
         active = {}
         new = []
         if current:
@@ -726,7 +868,7 @@ def register_native_function_entities(entry, async_add_entities):
             for slot, function in functions.items():
                 uid = f"{prefix}_function_{slot}_inventory"
                 if function["status"] == "unused" and uid in registered:
-                    active[uid] = function
+                    active[uid] = (function, {}, [])
             for slot, owner in owners.items():
                 uid = f"{prefix}_function_{slot}_inventory"
                 identifiers = {item for item in owner.identifiers if item[0] == DOMAIN}
@@ -738,7 +880,9 @@ def register_native_function_entities(entry, async_add_entities):
                         continue
                     if row.device_id != owner.id:
                         registry.async_update_entity(row.entity_id, device_id=owner.id)
-                active[uid] = functions[slot]
+                active[uid] = (
+                    functions[slot], readable.get(slot, {}), relationships.get(slot, [])
+                )
                 if uid in registered:
                     registered[uid]._attr_device_info = DeviceInfo(
                         identifiers={identifier}
@@ -746,11 +890,11 @@ def register_native_function_entities(entry, async_add_entities):
                 else:
                     entity = NativeFunctionSensor(uid, identifier, slot)
                     registered[uid] = entity
-                    entity.update_function(functions[slot])
+                    entity.update_function(*active[uid])
                     new.append(entity)
         for uid, entity in registered.items():
             if entity not in new:
-                entity.update_function(active.get(uid))
+                entity.update_function(*active.get(uid, (None, {}, [])))
         if new:
             async_add_entities(new)
 
@@ -781,7 +925,7 @@ class NativeFunctionSensor(SensorEntity):
         self.async_on_remove(lambda: setattr(self, "_added", False))
 
     @callback
-    def update_function(self, function):
+    def update_function(self, function, settings=None, relationships=None):
         value = None
         if function:
             value = (
@@ -800,6 +944,10 @@ class NativeFunctionSensor(SensorEntity):
             )
             if "initialized" in function:
                 attributes["initialized"] = function["initialized"]
+            if settings:
+                attributes["rpt_settings"] = settings
+            if relationships:
+                attributes["native_relationships"] = relationships
         available = function is not None
         if (
             value == self._attr_native_value

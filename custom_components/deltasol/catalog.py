@@ -544,6 +544,53 @@ class Catalog:
         return result
 
     @cached_property
+    def function_preference_fields(self):
+        """Exact scalar menu preferences, independent of write contracts."""
+        result = {}
+        for name, definition in self.by_name.items():
+            root = SOLAR_DEDICATED.match(name) or re.match(r"^(.+?[1-9][0-9]*)_", name)
+            metadata = definition.metadata
+            chain = metadata.get("type_chain", ())
+            if (
+                root is None
+                or name not in self.exact_index_names
+                or definition.index in self.sensitive_indices
+                or metadata.get("rpt_storage") != "preferences"
+                or not metadata.get("menu_refs")
+                or metadata.get("struct_ref")
+                or metadata.get("compound_ref")
+                or not (
+                    "Boolean" in chain
+                    or "Number" in chain
+                    or explicit_options(definition)
+                    or ordinal_options(definition)
+                )
+            ):
+                continue
+            result.setdefault(root[1], {})[name] = definition
+        return result
+
+    def function_preference_candidates(self, slot, kind):
+        """Read selected-type menu words, without claiming menu applicability."""
+        fields = self.function_preference_fields.get(slot, {})
+        selector = self.function_selectors.get(slot)
+        if selector is None or kind is None:
+            return fields
+        options = set(ordinal_options(selector[2]).values()) - {"Frei"}
+        if kind not in options:
+            return {}
+        other = {f"{slot}_{option}" for option in options - {kind}}
+        return {
+            name: definition
+            for name, definition in fields.items()
+            if not any(name.startswith(prefix + "_") for prefix in other)
+            and not all(
+                ref.get("menu") in other
+                for ref in definition.metadata["menu_refs"]
+            )
+        }
+
+    @cached_property
     def zero_hash_names(self):
         """BX Plus native table classification, independently checked in tests."""
         if (

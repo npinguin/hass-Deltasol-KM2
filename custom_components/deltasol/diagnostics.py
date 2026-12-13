@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from .configuration import (
     ActorReferences,
     capability_device_key,
-    project_assignments,
 )
 from .const import CONF_VBUS_PASSWORD, DOMAIN
 from .discovery import PERFORMANCE_PERIOD, compare_captures, verified_performance_sample
@@ -21,7 +20,6 @@ from .parameters import (
     find_profile,
     http_field_identity,
     module_source_status,
-    native_reference_sources,
     profile_group_for_device,
     telemetry_parameter_candidates,
     temperature_binding,
@@ -627,33 +625,12 @@ def controller_discovery_summary(runtime, target):
 
     catalog = relay._configuration_catalog() if current else None
     functions = snapshot.native_functions(catalog) if current else {}
-    relationships = {}
-    if functions:
-        admitted, stored = snapshot.native_function_relationships(catalog, functions)
-        sources = native_reference_sources(
-            {
-                relation
-                for rows in (*admitted.values(), *stored.values())
-                for relation in rows
-            },
-            snapshot,
-            catalog,
-            {},
-        )
-        for slot in sorted(admitted.keys() | stored.keys()):
-            if functions[slot].get("identity_conflict"):
-                continue
-            references = stored.get(slot, ())
-            relationships[slot] = project_assignments(
-                admitted.get(slot, ()),
-                {},
-                True,
-                reference_sources=sources,
-                stored=references,
-                reference_quality=snapshot.native_reference_quality(
-                    catalog, references
-                ),
-            )
+    relationships = (
+        snapshot.native_function_relationship_report(catalog, functions) if functions else {}
+    )
+    readable = (
+        snapshot.native_readable_function_settings(catalog, functions) if functions else {}
+    )
 
     return {
         "status": (
@@ -714,6 +691,7 @@ def controller_discovery_summary(runtime, target):
             "value_semantics": "latest_live_selector_observations",
             "functions": functions,
             "relationships": relationships,
+            "read_only_settings": readable,
         },
         "hardware_coverage": {
             "status": registry_status,

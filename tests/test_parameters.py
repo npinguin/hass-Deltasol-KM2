@@ -14169,6 +14169,45 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             selector_total=len(layout),
         )
         functions = snapshot.native_functions(vendor)
+        # Menu-backed exact read-only preference, not a writer contract.
+        name = "Solar_Kol1_TestPreference"
+        preference = catalog.Definition(
+            name, 40001, "unspecified", "Number",
+            {
+                "type_chain": ["Number"],
+                "rpt_storage": "preferences",
+                "menu_refs": [{"menu": "Solar_Kol1"}],
+                "storeFactor": "0.1",
+                "displayFactor": "0.1",
+            },
+        )
+        readable_catalog = catalog.Catalog(
+            source.digest, (*definitions, preference), source
+        )
+        readonly = replace(
+            snapshot,
+            selector_hints={
+                **hints, name: parameters.ParameterObservation(40001, 125, "read")
+            },
+        )
+        plan = dict(parameters.reference_selector_layout(
+            (), readable_catalog, readonly.selector_hints, profile=profile
+        ))
+        self.assertEqual(plan[name], 40001)
+        row = readonly.native_readable_function_settings(
+            readable_catalog, functions
+        )["Solar_Kol1"][name]
+        self.assertEqual(row["value"], 12.5)
+        self.assertEqual(row["quality"], "read")
+        self.assertEqual(row["write_access"], "not_confirmed")
+        self.assertEqual(row["applicability"], "not_confirmed")
+        cached = replace(readonly, cached_selectors=frozenset({name}))
+        self.assertEqual(
+            cached.native_readable_function_settings(
+                readable_catalog, functions
+            )["Solar_Kol1"][name]["quality"],
+            "cached",
+        )
         self.assertEqual(functions["Solar_Kol1"]["status"], "configured")
         self.assertEqual(functions["Solar_Kol1"]["primary_reference"], 0)
         self.assertEqual(functions["Solar_Kol3"]["status"], "unused")

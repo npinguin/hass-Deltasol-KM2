@@ -60,6 +60,7 @@ from .configuration import (
     http_field_identity,
     is_operating_control,
     observed_function_assignments,
+    project_assignments,
 )
 from .const import VBUS_LOAD_LIMITS
 from .vbus import (
@@ -1221,6 +1222,99 @@ class RelayDiscovery:
                 self.profile.additional_function_inventory(catalog, observed)
             )
         return functions
+
+    def native_readable_function_settings(self, catalog, functions):
+        """Native read-only menu values; historical evidence is never current."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
+        writable = {
+            cap.setting.name
+            for cap in self.configuration.values()
+            if cap.controller == self.controller and cap.changeset == self.changeset
+        }
+        result = {}
+        for slot, function in functions.items():
+            if function["status"] != "configured" or function.get("identity_conflict"):
+                continue
+            fields = {
+                **catalog.function_preference_candidates(slot, function["type"]),
+                **catalog.function_preference_candidates(
+                    function.get("native_alias"), None
+                ),
+            }
+            references = {
+                *catalog.function_reference_fields.get(slot, ()),
+                *catalog.function_reference_fields.get(function.get("native_alias"), ()),
+            }
+            identity = {
+                definition.name
+                for definition in catalog.function_inventory_fields.get(slot, {}).values()
+            }
+            if alias := function.get("native_alias"):
+                if activity := catalog.function_activity_field(alias):
+                    identity.add(activity.name)
+            rows = {}
+            for name, definition in sorted(fields.items()):
+                if name in writable or name in references or name in identity:
+                    continue
+                observation = self.selector_hints.get(name)
+                raw = selector_observed_value(self.selector_hints, definition)
+                historical = name in self.cached_selectors
+                decoded = decoded_value(definition, raw)
+                quality = (
+                    "cached" if historical and raw is not None
+                    else "read" if raw is not None and decoded is not None
+                    else "raw_only" if raw is not None
+                    else observation.status if observation is not None
+                    and observation.status != "read"
+                    else "not_confirmed"
+                )
+                rows[name] = {
+                    "value": decoded,
+                    "raw": raw if decoded is None else None,
+                    "unit": definition.metadata.get("unit"),
+                    "quality": quality,
+                    # Menu membership is not proof of a conditional role.
+                    "applicability": "not_confirmed",
+                    "write_access": "not_confirmed",
+                }
+            if rows:
+                result[slot] = rows
+        return result
+
+    def native_function_relationship_report(self, catalog, functions):
+        """Shared native relation evidence, without HA permission-dependent links."""
+        if not functions:
+            return {}
+        admitted, stored = self.native_function_relationships(catalog, functions)
+        sources = native_reference_sources(
+            {
+                relation
+                for rows in (*admitted.values(), *stored.values())
+                for relation in rows
+            },
+            self,
+            catalog,
+            {},
+        )
+        return {
+            slot: project_assignments(
+                admitted.get(slot, ()),
+                {},
+                True,
+                reference_sources=sources,
+                stored=stored.get(slot, ()),
+                reference_quality=self.native_reference_quality(
+                    catalog, stored.get(slot, ())
+                ),
+            )
+            for slot in sorted(admitted.keys() | stored.keys())
+            if not functions[slot].get("identity_conflict")
+        }
 
     def native_reference_observations(self, catalog, functions):
         """Project independent stored references from the same live rotation."""
@@ -3402,7 +3496,9 @@ def native_actor_physical_contracts(profile, name, index):
     }
 
 
-def reference_selector_layout(selectors, catalog, hints, *, profile=None):
+def reference_selector_layout(
+    selectors, catalog, hints, *, profile=None, include_preferences=True
+):
     """Extend the existing bounded turn only for positively typed slots."""
     result = dict(selectors)
     if not isinstance(catalog, Catalog):
@@ -3507,6 +3603,17 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
                         include_exact({field: index})
             elif kind == "weekly_reference" and name in owners and number:
                 include_exact(owners[name].expected)
+    if include_preferences:
+        # Use the same verified bounded read turn, after structural references.
+        # Typed properties have their own existing live configuration read path.
+        typed = {
+            setting.name
+            for setting in profile.settings_for(profile.configuration_changeset, catalog)
+        } if profile else set()
+        for root, kind in sorted(roots.items()):
+            for name, definition in catalog.function_preference_candidates(root, kind).items():
+                if name not in typed:
+                    result.setdefault(name, definition.index)
     return list(result.items())
 
 
@@ -3535,7 +3642,9 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
                 for role in ("type", "number", "activity")
                 if (definition := fields.get(role)) is not None
             )
-        references = reference_selector_layout((), catalog, hints, profile=profile)
+        references = reference_selector_layout(
+            (), catalog, hints, profile=profile, include_preferences=False
+        )
         preferred.update(
             (name, eligible[name])
             for name in (*identities, *(name for name, _ in references))
@@ -6111,7 +6220,22 @@ class RelayParameters:
                     base_selectors, exact_catalog, selector_hints, profile=profile
                 )
                 if selectors:
+                    structural = reference_selector_layout(
+                        base_selectors,
+                        exact_catalog,
+                        selector_hints,
+                        profile=profile,
+                        include_preferences=False,
+                    )
+                    # Finish current structural identity/role recovery before
+                    # the added menu values can consume the initial budget.
                     batch = pending_selector_batch(
+                        structural,
+                        exact_catalog,
+                        selector_hints,
+                        cached_selectors,
+                        profile,
+                    ) or pending_selector_batch(
                         selectors,
                         exact_catalog,
                         selector_hints,
