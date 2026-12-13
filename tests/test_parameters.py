@@ -15572,7 +15572,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             profile,
             0,
         )
-        self.assertEqual(batch, {"structure": 1})
+        self.assertEqual(list(batch.items()), [*structural, *preference[:15]])
+        self.assertEqual(cursor, 0)
         batch, cursor = parameters.selector_read_turn(
             structural,
             [*structural, *preference],
@@ -19955,6 +19956,27 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             )
         self.assertEqual(pending.call_count, 1)
         self.assertEqual(list(batch.items()), [*structural, *preferences[4:19]])
+        self.assertEqual(cursor, 0)
+        # An unfinished structural word has priority, but does not waste the
+        # remaining capacity on already admitted pending preferences.
+        first, cursor = parameters.selector_read_turn(
+            structural,
+            [*structural, *preferences],
+            None,
+            {name: row for name, row in hints.items() if name != "structure"},
+            cached,
+            {},
+            profile,
+            0,
+        )
+        self.assertEqual(list(first.items()), [*structural, *preferences[4:19]])
+        self.assertEqual(cursor, 0)
+        # A full structural cohort cannot be displaced by preferences.
+        full = [(f"structural{n}", n + 1) for n in range(20)]
+        first, cursor = parameters.selector_read_turn(
+            full, [*full, *preferences], None, {}, frozenset(), {}, profile, 0
+        )
+        self.assertEqual(list(first.items()), full[:16])
         self.assertEqual(cursor, 0)
 
     def test_native_global_solar_preferences_independent_of_active_equipment(self):

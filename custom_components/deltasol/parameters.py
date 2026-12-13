@@ -5058,17 +5058,20 @@ def selector_read_turn(
     batch = pending_selector_batch(
         structural, catalog, hints, cached, profile, references=references
     )
-    if batch:
+    structural_pending = bool(batch)
+    if len(batch) >= INITIAL_SELECTORS_PER_REFRESH:
         return batch, cursor
-    if structural:
-        cursor %= len(structural)
-        count = min(SELECTORS_PER_REFRESH, len(structural))
-        batch = dict(
-            structural[(cursor + index) % len(structural)] for index in range(count)
-        )
-        cursor = (cursor + count) % len(structural)
-    else:
-        cursor = 0
+    if not structural_pending:
+        if structural:
+            cursor %= len(structural)
+            count = min(SELECTORS_PER_REFRESH, len(structural))
+            batch = dict(
+                structural[(cursor + index) % len(structural)]
+                for index in range(count)
+            )
+            cursor = (cursor + count) % len(structural)
+        else:
+            cursor = 0
     structural_names = {name for name, _ in structural}
     preferences = [
         (name, index) for name, index in selectors if name not in structural_names
@@ -5079,10 +5082,11 @@ def selector_read_turn(
     pending = {name: index for name, index in preferences if name not in hints}
     pending.update((name, index) for name, index in preferences if name in cached)
     if pending:
-        # Never exceed the existing first-pass budget in the same grant.
+        # Use spare capacity after structural first-pass or ordinary renewal.
+        # Packed words and guard rechecks still fit the same physical budget.
         remaining = max(0, INITIAL_SELECTORS_PER_REFRESH - len(batch))
         batch.update(list(pending.items())[:remaining])
-    elif preferences:
+    elif preferences and not structural_pending:
         # Renew the oldest static values from the same observation timestamps;
         # no second cursor, scheduler or competing parameter owner.
         oldest = sorted(
@@ -7654,7 +7658,7 @@ class RelayParameters:
             batch = {}
             cursor = 0
             selectors = []
-            structural_backlog = False
+            selector_backlog = False
             plan = None
             # A completed capture is historical. Rotate a small number of
             # exact, authorized selectors through normal polling so a native
@@ -7821,10 +7825,10 @@ class RelayParameters:
                         if name in layout
                     }
                     cached_selectors = cached_selectors.intersection(selector_hints)
-                    structural_names = {name for name, _ in plan.structural}
-                    structural_backlog = bool(
-                        structural_names - selector_hints.keys()
-                        or structural_names & cached_selectors
+                    # The whole admitted selector cohort must settle before
+                    # starting another broad property pass from an empty cursor.
+                    selector_backlog = bool(
+                        layout.keys() - selector_hints.keys() or cached_selectors
                     )
                     cursor = cursor % len(selectors) if selectors else 0
             return (
@@ -7839,7 +7843,7 @@ class RelayParameters:
                     for name, stamp in selector_times.items()
                     if name in selector_hints
                 },
-                structural_backlog,
+                selector_backlog,
                 plan,
             )
 
@@ -8083,7 +8087,7 @@ class RelayParameters:
                     selector_total,
                     cached_selectors,
                     selector_times,
-                    structural_backlog,
+                    selector_backlog,
                     selector_plan,
                 ) = read_selectors(session, changeset, contracts)
                 live_names = {
@@ -8192,7 +8196,7 @@ class RelayParameters:
                     scope,
                     hints,
                     new_names,
-                    selector_backlog=structural_backlog,
+                    selector_backlog=selector_backlog,
                 )
                 names.update(rotating)
             selected_names = {
