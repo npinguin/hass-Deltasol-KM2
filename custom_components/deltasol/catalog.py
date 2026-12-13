@@ -755,6 +755,19 @@ class Catalog:
         for name, definition in self.menu_preference_fields.items():
             if name == "Schema" or name.endswith(("_Nr", "Maske")):
                 continue
+            if (
+                name in (
+                    "Heizung_Estrichtrocknung_Phase",
+                    "Heizung_Estrichtrocknung_TVorlaufSoll",
+                )
+                and definition.metadata.get("struct_ref") == "Heizung_Estrichtrocknung"
+                and any(
+                    ref.get("menu") == "Status_Heizung_Estrichtrocknung"
+                    for ref in definition.metadata["menu_refs"]
+                )
+            ):
+                result[name] = definition
+                continue
             root = definition.metadata.get("struct_ref")
             menus = (
                 ("Grundeinstellungen", "Inbetriebnahme", "SDKarte", "Status")
@@ -832,6 +845,29 @@ class Catalog:
         if type(selected) is not int or selected not in (0, 1):
             return selector, None
         child = self.by_name.get(f"{definition.name}_{suffixes[selected]}")
+        # The same exact selected-child encoding also occurs in the native
+        # status menus. Restrict volatile children to the reviewed status
+        # cohort; they are sampled observations, never writable preferences.
+        status_root = metadata.get("struct_ref")
+        status_proxy = (
+            isinstance(status_root, str)
+            and re.fullmatch(
+                r"Heizung_(?:Heizkreis[1-7]_(?:TVorlaufSoll|Kuehlung_Taupunkt_Wert)"
+                r"|RelaisAnforderung[12]_Status_SollTemperatur"
+                r"|Estrichtrocknung_TVorlaufSoll)"
+                r"|Solar_Wf(?:[1-5]_ExtWT|1_Zieltemperatur)_Status_dTZiel",
+                definition.name,
+            )
+            and any(
+                ref.get("menu") == "Status_" + status_root
+                for ref in metadata.get("menu_refs", ())
+            )
+        )
+        allowed_storage = (
+            ("preferences", "persistent", "volatile")
+            if status_proxy
+            else ("preferences", "persistent")
+        )
         if (
             child is None
             or child.name not in self.exact_index_names
@@ -839,7 +875,7 @@ class Catalog:
             or child.index != definition.index + 1 + selected
             or child.metadata.get("compound_ref") != definition.name
             or child.metadata.get("struct_ref") != metadata.get("struct_ref")
-            or child.metadata.get("rpt_storage") not in ("preferences", "persistent")
+            or child.metadata.get("rpt_storage") not in allowed_storage
             or "Number" not in child.metadata.get("type_chain", ())
             or (
                 selector.name == "PressureSelector"
@@ -1585,6 +1621,22 @@ def decoded_value(definition, raw):
         if item.get("label") == "-" and _number(item.get("value")) == value:
             return None
     display = _number(definition.metadata.get("displayFactor", str(factor)))
+    # Exact native relay balances are stored as seconds; the original RPT
+    # descriptor displays hours. Do not truncate to the display increment.
+    if (
+        re.fullmatch(r"Relais_Regler_R[1-5]_Betriebssekunden", definition.name)
+        and "Relais_Vt{0}_Betriebssekunden" in chain
+        and definition.metadata.get("rpt_storage") == "persistent"
+        and definition.metadata.get("unit", "").strip() == "h"
+        and factor == 1
+        and display == 3600
+        and _number(definition.metadata.get("quant")) == 3600
+        and any(
+            ref.get("menu") == "Datenlogger_CSV_BX_Plus"
+            for ref in definition.metadata.get("menu_refs", ())
+        )
+    ):
+        return float(value / 3600) if raw >= 0 else None
     # For corroborated temperature-short types the storage factor is the
     # wire-to-engineering conversion; displayFactor only affects display.
     # Keep unrelated or unknown factor differences undecoded.
