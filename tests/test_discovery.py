@@ -5766,7 +5766,7 @@ class DiscoveryTests(unittest.TestCase):
                     conditions = bx_plus.bx_plus_installation_preference_conditions(parsed, definition)
                     self.assertIsNotNone(conditions, name)
                     if allowed:
-                        self.assertEqual(conditions[0].values, allowed)
+                        self.assertEqual(conditions[0].allowed, allowed)
                         self.assertEqual(conditions[0].index, parsed.by_name[f"Sensor_{prefix}_Type"].index)
                     else:
                         self.assertEqual(conditions, ())
@@ -5775,7 +5775,7 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(
                 bx_plus.bx_plus_installation_preference_conditions(
                     parsed, parsed.menu_preference_fields[name]
-                )[0].values,
+                )[0].allowed,
                 (7,),
             )
         for port in (19, 20):
@@ -5783,7 +5783,7 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(
                 bx_plus.bx_plus_installation_preference_conditions(
                     parsed, parsed.menu_preference_fields[name]
-                )[0].values,
+                )[0].allowed,
                 (1,),
             )
         self.assertIn("Blockierschutz_dtLaufzeit", parsed.controller_preference_fields)
