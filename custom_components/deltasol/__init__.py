@@ -3781,11 +3781,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or not scope
             or not scope.routine
             or scope.objects
-            or result.incomplete
-            or result.failed_objects
+            or ids != self._operating_ids(previous)
             or metrics["faulted"]
+            or metrics["deferred"]
         ):
-            # Never complete a cohort using observations from a failed scope.
+            # Never complete a cohort using a failed or changed operating scope.
+            # Unrelated retained inventory failures are not grant failures.
             self._operating_timing_pending = set(ids)
             self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
             return
@@ -3793,8 +3794,23 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             uid
             for uid in ids
             if (stamp := result.observation_times.get(uid)) is not None
-            and stamp != previous.observation_times.get(uid)
+            and (
+                (prior := previous.observation_times.get(uid)) is None
+                or stamp > prior
+            )
         }
+        selected = {
+            uid
+            for uid, cap in previous.configuration.items()
+            if uid in ids and cap.setting.name in scope.names
+        }
+        if scope.relays:
+            selected.update(previous.capabilities)
+        if selected - renewed:
+            # Partial readback is not a completed operating sample.
+            self._operating_timing_pending = set(ids)
+            self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
+            return
         if not renewed:
             return
         # Count only the completed operating scope. Optional inventory and
@@ -5335,6 +5351,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             "Controller parameter access is unavailable",
                             "availability",
                         )
+                    if (
+                        self.has_priority_control_work()
+                        or self._capture_waiting
+                        or health.get("post_write_recovery", False)
+                    ):
+                        # A new higher-priority demand arrived during P2.
+                        # Keep the existing inventory cursor for a later turn.
+                        scope = RefreshScope(routine=True)
+                        skip_discovery = True
             grant_metrics = {
                 "sessions": 0,
                 "elapsed_seconds": 0.0,
@@ -5488,6 +5513,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and not grant_metrics["deferred"]
                     and not health.get("consecutive_transport_failures", 0)
                 )
+                if (
+                    optional
+                    and scope
+                    and scope.routine
+                    and not fallback_first
+                    and result is not self.data
+                ):
+                    # P1 is visible before P2 even without a split P3 scope.
+                    publish_progress(result)
+                    result = self.data
             if optional and not getattr(self.runtime, "command_only", False):
                 if scope and scope.routine:
                     if not fallback_first:

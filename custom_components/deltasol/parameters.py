@@ -2870,7 +2870,10 @@ class RelayDiscovery:
             cap.setting.name
             for uid, cap in self.configuration.items()
             if (stamp := self.last_observation(uid)[1]) is not None
-            and stamp != previous.last_observation(uid)[1]
+            and (
+                (prior := previous.last_observation(uid)[1]) is None
+                or stamp > prior
+            )
         }
         known = {cap.setting.name for cap in previous.known_settings.values()}
         # An explicit refusal of a never-observed optional property settles

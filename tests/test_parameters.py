@@ -1318,6 +1318,16 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(
             fresh.unresolved_control_reads(previous, ("Target", "Sibling"))
         )
+        older = replace(
+            fresh,
+            observation_times=dict.fromkeys(
+                ("Target", "Sibling"), now - timedelta(seconds=1)
+            ),
+        )
+        self.assertEqual(
+            older.unresolved_control_reads(previous, ("Target", "Sibling")),
+            {"Target", "Sibling"},
+        )
         self.assertFalse(
             replace(partial, changeset=2).unresolved_control_reads(previous, names)
         )
@@ -12585,6 +12595,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timed_mixed_fallback_verified",
             "timed_missing_context",
             "capture_handoff",
+            "capture_arrives_during_p2",
+            "p1_publish_before_p2",
             "post_write_pending",
         ):
             with self.subTest(phase=phase):
@@ -12655,6 +12667,50 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._capture_turn.set()
                     self.assertIs(await refresh(owner), snapshot)
                     owner._async_refresh_missing_measurements.assert_not_awaited()
+                    continue
+                if phase == "capture_arrives_during_p2":
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._last_full_attempt = 0
+                    owner._configuration_hints = Mock(return_value={})
+
+                    async def arrive(_identity, owner=owner):
+                        owner._capture_waiting = True
+
+                    owner._async_refresh_missing_measurements.side_effect = arrive
+                    read = AsyncMock(return_value=snapshot)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), snapshot)
+                    read.assert_not_awaited()
+                    self.assertEqual(owner._last_full_attempt, 0)
+                    self.assertTrue(owner._capture_turn.is_set())
+                    continue
+                if phase == "p1_publish_before_p2":
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._configuration_hints = Mock(return_value={})
+                    baseline = SimpleNamespace(
+                        **{
+                            **vars(snapshot),
+                            "due_scope": Mock(
+                                return_value=parameters.RefreshScope(
+                                    names=frozenset({"operating"})
+                                )
+                            ),
+                        }
+                    )
+                    updated = SimpleNamespace(**vars(baseline))
+                    updated.reconcile = Mock(return_value=updated)
+                    owner.data = baseline
+
+                    async def measure(_identity, owner=owner, updated=updated):
+                        self.assertIs(owner.data, updated)
+                        owner.async_update_listeners.assert_called_once()
+
+                    owner._async_refresh_missing_measurements.side_effect = measure
+                    read = AsyncMock(return_value=updated)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), updated)
+                    self.assertEqual(read.await_count, 1)
+                    owner._async_refresh_missing_measurements.assert_awaited_once()
                     continue
                 if phase.startswith("http_outage"):
                     owner.telemetry.last_update_success = False
@@ -13268,6 +13324,96 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         await command
                     self.assertIs(await task, newer)
                 owner._prioritize_control_recovery.assert_not_called()
+
+    def test_operating_timing_uses_completed_scoped_evidence(self):
+        from math import ceil
+
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_operating_ids",
+            "_operating_timing_key",
+            "_reset_operating_timing",
+            "_observe_operating_timing",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name in names
+        ]
+        namespace = {
+            "ceil": ceil,
+            "is_operating_control": parameters.is_operating_control,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner_type = type(
+            "TimingOwner",
+            (SimpleNamespace,),
+            {name: namespace[name] for name in names},
+        )
+        owner = owner_type(
+            api=SimpleNamespace(
+                parameter_timing=lambda: {"cooldown_seconds": 2},
+            ),
+            _operating_timing_context=None,
+            _operating_timing_pending=set(),
+            _operating_timing_cycles=[],
+            _operating_timing_elapsed=0,
+            _operating_timing_occupied=0,
+        )
+        now = datetime.now(UTC)
+        previous = SimpleNamespace(
+            controller="same",
+            changeset=1,
+            capabilities={"relay": None},
+            configuration={
+                "control": SimpleNamespace(
+                    setting=SimpleNamespace(
+                        name="HC1_Betriebsart", save=True, kind="select"
+                    )
+                )
+            },
+            observation_times=dict.fromkeys(("relay", "control"), now),
+            incomplete=True,
+            failed_objects=(("device", 0x7132),),
+        )
+        scope = parameters.RefreshScope(
+            names=frozenset({"HC1_Betriebsart"}), relays=True, routine=True
+        )
+        metrics = {
+            "sessions": 1,
+            "elapsed_seconds": 3,
+            "occupied_seconds": 2,
+            "spacing_seconds": 2,
+            "faulted": False,
+            "deferred": False,
+        }
+        for kind in ("missing", "older", "deferred", "faulted", "changed", "complete"):
+            with self.subTest(kind=kind):
+                owner._reset_operating_timing()
+                result = SimpleNamespace(**vars(previous))
+                result.observation_times = dict.fromkeys(
+                    ("relay", "control"), now + timedelta(seconds=1)
+                )
+                measured = dict(metrics)
+                if kind == "missing":
+                    result.observation_times["relay"] = now
+                elif kind == "older":
+                    result.observation_times["relay"] = now - timedelta(seconds=1)
+                elif kind in ("deferred", "faulted"):
+                    measured[kind] = True
+                elif kind == "changed":
+                    result.capabilities = {}
+                owner._observe_operating_timing(previous, result, scope, measured)
+                self.assertEqual(
+                    owner._operating_timing_cycles,
+                    [(6, 5)] if kind == "complete" else [],
+                )
 
     async def test_http_only_interruption_is_not_a_failed_bus_grant(self):
         path = (
