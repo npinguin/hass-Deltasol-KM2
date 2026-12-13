@@ -6539,7 +6539,9 @@ class DiscoveryTests(unittest.TestCase):
                 )
             )
             self.assertFalse(
-                plan.matches({**hints, name: replace(hints[name], status="read_refused")})
+                plan.matches(
+                    {**hints, name: replace(hints[name], status="read_refused")}
+                )
             )
         changed = dict(hints)
         changed.pop("Heizung_Heizkreis1_Type")

@@ -1450,9 +1450,7 @@ class RelayDiscovery:
         ):
             return "not_confirmed"
         if self.profile and self.profile.native_installation_preference_conditions:
-            conditions = self.profile.installation_read_conditions(
-                catalog, definition
-            )
+            conditions = self.profile.installation_read_conditions(catalog, definition)
             if conditions is not None:
                 applicable = self.native_conditions_applicable(catalog, conditions)
                 return (
@@ -1718,7 +1716,9 @@ class RelayDiscovery:
                     "Solar_SystemId"
                 )
             ),
-            self.native_preference_contracts(catalog) if contracts is None else contracts,
+            self.native_preference_contracts(catalog)
+            if contracts is None
+            else contracts,
             writable=writable,
         )
 
@@ -4512,10 +4512,7 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
                 and not registry_read
                 and (
                     not profile.native_installation_preference_conditions
-                    or profile.installation_read_conditions(
-                        catalog, definition
-                    )
-                    is None
+                    or profile.installation_read_conditions(catalog, definition) is None
                 )
             ):
                 continue
@@ -4556,10 +4553,7 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
                 continue
             if name not in catalog.menu_preference_fields and (
                 not profile.native_installation_preference_conditions
-                or profile.installation_read_conditions(
-                    catalog, definition
-                )
-                is None
+                or profile.installation_read_conditions(catalog, definition) is None
             ):
                 continue
             result.setdefault(group, {})[name] = (definition, port, False)
