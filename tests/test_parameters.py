@@ -10022,6 +10022,48 @@ class ParameterTests(unittest.TestCase):
             self.assertFalse(recovered.unresolved_control_reads(again, {first.name}))
             self.session.write_verified.assert_not_called()
 
+    def test_scoped_weekly_owner_reads_preserve_exact_coverage_without_catalogue(self):
+        c = parameters_configuration
+        dependency = c.Dependency("Native_Type", 90, (1,))
+        setting = c.Setting(
+            "Native_A", 100, "A", "switch", True, installed_by=dependency
+        )
+        owners = (c.WeeklyOwner("Timer1", 91, ()), c.WeeklyOwner("Timer2", 92, ()))
+        profile = replace(
+            parameters.PROFILES[0], settings=(setting,), weekly_owners=owners
+        )
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {"Native_Type": (90, 1), "Native_A": (100, 0),
+             "Timer1": (91, 0), "Timer2": (92, 0)}
+        )
+        with patch.object(parameters, "PROFILES", (profile,)):
+            snapshot = self.api.discover(telemetry())
+            self.assertFalse(snapshot.selector_hints)
+            for name, count in (("Timer1", 1), ("Timer2", 2), ("Timer1", 2)):
+                with self.subTest(name=name, count=count):
+                    self.session.read_parameter_observations.reset_mock()
+                    prior = snapshot
+                    snapshot = self.api.discover(
+                        telemetry(),
+                        previous=prior,
+                        scope=parameters.RefreshScope(owners=frozenset({name})),
+                    )
+                    self.assertEqual(
+                        snapshot.selector_coverage["attempted"], count
+                    )
+                    self.assertEqual(snapshot.selector_coverage["total"], count + 1)
+                    self.assertEqual(snapshot.selector_coverage["pending"], 1)
+                    self.assertFalse(snapshot.unresolved_weekly_owners(prior, {name}))
+                    self.assertTrue(
+                        any(
+                            name in call.args[1]
+                            for call in self.session.read_parameter_observations.call_args_list
+                        )
+                    )
+                    self.assertNotIn("Native_Type", snapshot.selector_hints)
+            self.session.write_verified.assert_not_called()
+
     def test_scoped_refresh_preserves_other_object_and_timestamp(self):
         setting = parameters_configuration.Setting
         dependency = parameters_configuration.Dependency
@@ -13086,6 +13128,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     partial = phase == "priority_partial"
                     snapshot.incomplete = False
                     snapshot.selector_hints = {}
+                    snapshot.due_scope.return_value = parameters.RefreshScope()
                     snapshot.unresolved_control_reads = Mock(
                         return_value={"target"} if partial else set()
                     )
