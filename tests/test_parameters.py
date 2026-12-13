@@ -17803,7 +17803,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         profile = replace(parameters.PROFILES[0], settings=())
         controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
         # All reviewed masks have a native read owner even without an editor.
-        self.assertEqual(len(profile.native_read_selections), 102)
+        self.assertEqual(len(profile.native_read_selections), 103)
         for root, selection in profile.native_read_selections:
             self.assertEqual(
                 profile.function_selection_contracts[selection.name],
@@ -18220,6 +18220,110 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             False,
         )
         self.assertIsNone(status("Solar_Wf1_ExtWT", name, {}))
+
+    def test_native_controller_solar_relationships_use_exact_current_evidence(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        profile = replace(parameters.PROFILES[0], settings=())
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        holiday = "Solar_Urlaubsfunktion"
+        diagnostic = "Solar_Funktionskontrolle"
+        flow = "Solar_VorlaufSensor_Nr"
+        returned = "Solar_RuecklaufSensor_Nr"
+        actor = holiday + "_Ueberwaermeabfuhr_Relais1_Nr"
+        sensor = holiday + "_Ueberwaermeabfuhr_Sensor1_Nr"
+        mask = diagnostic + "_SpeicherMaximal_SpeicherMaske"
+        excess = holiday + "_Ueberwaermeabfuhr_Aktiviert"
+        maximum = diagnostic + "_SpeicherMaximal_Basis_Aktiviert"
+        specs = (
+            (flow, 3430, "SensorNr", flow.removesuffix("_Nr"), "Solar_Experte", 1),
+            (returned, 3435, "SensorNr", returned.removesuffix("_Nr"), "Solar_Experte", 2),
+            (actor, 6362, "AktorNr", actor.removesuffix("_Nr"), holiday, 1),
+            (sensor, 6370, "SensorNr", sensor.removesuffix("_Nr"), holiday, 3),
+            (mask, 6471, "SpeicherMaske", mask.removesuffix("_SpeicherMaske"), diagnostic, 3),
+            ("Solar_SystemId", 3416, "Number", "Solar", None, 10201),
+            ("Solar_OVorlaufSensor", 3428, "Boolean", "Solar", "Solar_Experte", 1),
+            ("Solar_ORuecklaufSensor", 3433, "Boolean", "Solar", "Solar_Experte", 1),
+            (excess, 6360, "Boolean", holiday, holiday, 1),
+            (maximum, 6465, "Boolean", maximum.removesuffix("_Aktiviert"), diagnostic, 1),
+            ("Solar_Sp1_Sensor1_Nr", 3576, "SensorNr", "Solar_Sp1_Sensor1", None, 4),
+            ("Solar_Sp2_Sensor1_Nr", 3612, "SensorNr", "Solar_Sp2_Sensor1", None, 5),
+            (actor.removesuffix("_Nr") + "_Funktion", 6363, "Number", None, None, 2),
+            ("Aktor1_Funktion", 2660, "Number", None, None, 2),
+            ("Aktor1_RelaisNr", 2661, "Number", None, None, 1),
+            ("Aktor1_AusgangNr", 2662, "Number", None, None, 0),
+        )
+        definitions = tuple(
+            catalogue.Definition(
+                name, index, "preferences", kind,
+                {
+                    "type_chain": [kind],
+                    "rpt_storage": "preferences",
+                    "struct_ref": root,
+                    "menu_refs": [{"menu": menu}] if menu else [],
+                },
+            )
+            for name, index, kind, root, menu, _ in specs
+        )
+        vendor = catalogue.Catalog(source.digest, definitions, source)
+        hints = {
+            name: parameters.ParameterObservation(index, raw, "read")
+            for name, index, _, _, _, raw in specs
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+            selector_hints=hints,
+            output_roles={"controller/R1": (parameters.ParameterObservation(1971, 2, "read"), None)},
+        )
+        fields = {flow, returned, actor, sensor, mask}
+        self.assertEqual(
+            {name for rows in vendor.controller_reference_fields.values() for name in rows},
+            fields,
+        )
+        self.assertFalse(fields & vendor.controller_preference_fields.keys())
+        admitted, stored = snapshot.native_controller_relationships(vendor)
+        self.assertEqual({name for _, name, _ in stored}, fields)
+        self.assertEqual(admitted, {
+            ("sensor_reference", flow, 1), ("sensor_reference", returned, 2),
+            ("sensor_reference", sensor, 3), ("relay_assignment", actor, 1),
+            ("function_reference", mask, 3),
+        })
+        self.assertEqual(snapshot.native_function_targets(vendor, mask, 3), ("Solar_Sp1", "Solar_Sp2"))
+        self.assertEqual(
+            {row["parameter"] for row in snapshot.native_controller_relationship_report(vendor)},
+            fields,
+        )
+        planned = dict(parameters.reference_selector_layout(
+            [], vendor, hints, profile=profile, include_preferences=False
+        ))
+        self.assertTrue(fields <= planned.keys())
+        self.assertTrue({"Aktor1_Funktion", maximum, excess} <= planned.keys())
+        self.assertFalse(fields & dict(parameters.reference_selector_layout(
+            [], vendor, {}, profile=profile, include_preferences=False
+        )).keys())
+        for option, name in (("Solar_OVorlaufSensor", flow), ("Solar_ORuecklaufSensor", returned),
+                             (excess, actor), (excess, sensor), (maximum, mask)):
+            for mode in ("inactive", "missing", "cached", "wrong_index"):
+                with self.subTest(option=option, name=name, mode=mode):
+                    observed = dict(hints)
+                    cached = frozenset()
+                    if mode == "inactive":
+                        observed[option] = replace(observed[option], value=0)
+                    elif mode == "missing":
+                        observed.pop(option)
+                    elif mode == "cached":
+                        cached = frozenset({option})
+                    else:
+                        observed[option] = replace(observed[option], index=999)
+                    current = replace(snapshot, selector_hints=observed, cached_selectors=cached)
+                    current_admitted, current_stored = current.native_controller_relationships(vendor)
+                    self.assertNotIn(name, {field for _, field, _ in current_admitted})
+                    self.assertIn(name, {field for _, field, _ in current_stored})
+        unavailable = replace(snapshot, cached_hardware=frozenset({("output", "controller/R1")}))
+        self.assertNotIn(("relay_assignment", actor, 1), unavailable.native_controller_relationships(vendor)[0])
+        self.assertEqual(snapshot.native_function_targets(vendor, mask, 7), ())
+        wrong = replace(snapshot, controller=replace(controller, address=0x7132))
+        self.assertEqual(wrong.native_controller_relationships(vendor), (set(), set()))
 
     def test_native_global_solar_preferences_independent_of_active_equipment(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
