@@ -1031,11 +1031,19 @@ def register_native_function_entities(entry, async_add_entities):
         return
     telemetry = relay.telemetry
     registered = {}
+    hardware_entities = {}
     last_snapshot = last_catalog = last_structure = last_current = None
+    registry_dirty = True
+
+    @callback
+    def registry_changed(event):
+        nonlocal registry_dirty
+        registry_dirty = True
 
     @callback
     def publish():
         nonlocal last_snapshot, last_catalog, last_structure, last_current
+        nonlocal registry_dirty
         snapshot = relay.data
         inventory = telemetry.observed_inventory
         profile, controller = find_profile(inventory)
@@ -1053,8 +1061,10 @@ def register_native_function_entities(entry, async_add_entities):
             and catalog is last_catalog
             and structure == last_structure
             and current == last_current
+            and not registry_dirty
         ):
             return
+        registry_dirty = False
         last_snapshot, last_catalog = snapshot, catalog
         last_structure, last_current = structure, current
         functions = snapshot.native_functions(catalog) if current else {}
@@ -1116,11 +1126,55 @@ def register_native_function_entities(entry, async_add_entities):
         for uid, entity in registered.items():
             if entity not in new:
                 entity.update_function(*active.get(uid, (None, {}, [])))
+
+        active_hardware = {}
+        if current and profile is not None:
+            readable_hardware = snapshot.native_readable_hardware_settings(
+                catalog, inventory
+            )
+            native_devices = exclusive_entry_devices(dr.async_get(relay.hass), entry.entry_id)
+            for group in profile.groups:
+                if group.key == "controller" or not readable_hardware.get(group.key):
+                    continue
+                physical = find_device(inventory, group.address)
+                if (
+                    physical is None
+                    or physical.serial != controller.serial
+                    or physical.channel != controller.channel
+                ):
+                    continue
+                identifier = (DOMAIN, f"vbus:{physical.native_key}")
+                matches = [
+                    device for device in native_devices
+                    if identifier in device.identifiers
+                ]
+                if len(matches) != 1:
+                    continue
+                uid = f"{physical.serial}_{physical.channel:02X}_{physical.address:04X}_rpt_settings"
+                entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+                row = registry.async_get(entity_id) if entity_id else None
+                if row is not None:
+                    if row.config_entry_id != entry.entry_id or row.platform != DOMAIN:
+                        continue
+                    if row.device_id != matches[0].id:
+                        registry.async_update_entity(row.entity_id, device_id=matches[0].id)
+                active_hardware[uid] = readable_hardware[group.key]
+                if uid not in hardware_entities:
+                    entity = NativeFunctionSensor(uid, identifier, None)
+                    hardware_entities[uid] = entity
+                    entity.update_hardware(active_hardware[uid])
+                    new.append(entity)
+        for uid, entity in hardware_entities.items():
+            if entity not in new:
+                entity.update_hardware(active_hardware.get(uid))
         if new:
             async_add_entities(new)
 
     entry.async_on_unload(relay.async_add_listener(publish))
     entry.async_on_unload(telemetry.async_add_listener(publish))
+    entry.async_on_unload(
+        relay.hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, registry_changed)
+    )
     publish()
 
 
@@ -1129,7 +1183,7 @@ class NativeFunctionSensor(SensorEntity):
 
     _attr_has_entity_name = True
     _attr_should_poll = False
-    _attr_name = "Configured activity"
+    _attr_translation_key = "configured_activity"
     _attr_available = False
 
     def __init__(self, uid, identifier, slot):
@@ -1138,7 +1192,12 @@ class NativeFunctionSensor(SensorEntity):
         self.slot = slot
         self._added = False
         self._attr_native_value = None
-        self._attr_extra_state_attributes = {"native_function_slot": slot}
+        self._attr_extra_state_attributes = (
+            {"native_function_slot": slot} if slot is not None else {}
+        )
+        if slot is None:
+            self._attr_translation_key = "rpt_read_only"
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -1169,7 +1228,18 @@ class NativeFunctionSensor(SensorEntity):
                 attributes["rpt_settings"] = settings
             if relationships:
                 attributes["native_relationships"] = relationships
-        available = function is not None
+        self._publish_inventory(value, attributes, function is not None)
+
+    @callback
+    def update_hardware(self, settings):
+        self._publish_inventory(
+            len(settings) if settings is not None else None,
+            {"rpt_settings": settings} if settings else {},
+            settings is not None,
+        )
+
+    @callback
+    def _publish_inventory(self, value, attributes, available):
         if (
             value == self._attr_native_value
             and attributes == self._attr_extra_state_attributes
@@ -1304,7 +1374,10 @@ class DiscoveryStatusSensor(DiscoverySensor):
     def extra_state_attributes(self):
         capture = self.runtime.capture
         hardware = controller_discovery_summary(self.runtime, self.controller)
-        controller_settings = hardware.get("read_only_controller_settings", {})
+        controller_settings = {
+            **hardware.get("read_only_controller_settings", {}),
+            **hardware.get("read_only_hardware_settings", {}).get("controller", {}),
+        }
         if not capture:
             return {
                 "checkpoint_error": self.runtime.checkpoint_error,

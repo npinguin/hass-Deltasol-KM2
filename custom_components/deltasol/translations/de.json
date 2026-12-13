@@ -154,6 +154,12 @@
       },
       "discovery_progress": {
         "name": "Fortschritt der Konfigurationserkennung"
+      },
+      "configured_activity": {
+        "name": "Konfigurierte Aktivität"
+      },
+      "rpt_read_only": {
+        "name": "Schreibgeschützte Einstellungen"
       }
     },
     "select": {

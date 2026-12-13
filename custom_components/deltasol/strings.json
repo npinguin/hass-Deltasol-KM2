@@ -154,6 +154,12 @@
       },
       "vbus_performance": {
         "name": "VBus Performance Test"
+      },
+      "configured_activity": {
+        "name": "Configured activity"
+      },
+      "rpt_read_only": {
+        "name": "Read-only settings"
       }
     },
     "select": {

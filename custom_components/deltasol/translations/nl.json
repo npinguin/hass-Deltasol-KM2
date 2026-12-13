@@ -154,6 +154,12 @@
       },
       "discovery_progress": {
         "name": "Voortgang configuratiedetectie"
+      },
+      "configured_activity": {
+        "name": "Geconfigureerde activiteit"
+      },
+      "rpt_read_only": {
+        "name": "Alleen-lezen instellingen"
       }
     },
     "select": {

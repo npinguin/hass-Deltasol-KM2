@@ -1274,8 +1274,8 @@ class RelayDiscovery:
                 contracts.setdefault(setting.name, []).append(setting)
         return contracts
 
-    def native_readable_preferences(self, catalog, fields, contracts):
-        """One property projection for controller and functional read-only values."""
+    def native_readable_preferences(self, catalog, fields, contracts, *, input_fields=()):
+        """One property projection for controller, hardware and functional values."""
         writable = {
             cap.setting.name
             for uid, cap in self.configuration.items()
@@ -1294,6 +1294,17 @@ class RelayDiscovery:
             observation = self.selector_hints.get(name)
             raw = selector_observed_value(self.selector_hints, definition)
             historical = name in self.cached_selectors
+            stamp = self.selector_observation_times.get(name)
+            if name in input_fields:
+                # The existing hardware registry owns these observations;
+                # do not schedule or publish a competing parameter read.
+                observation, stamp = self.input_roles.get(name, (None, None))
+                raw = selector_observed_value({name: observation}, definition)
+                historical = (
+                    ("input", name) in self.cached_hardware
+                    or self.input_catalog_digest != catalog.digest
+                    or self.input_catalog_status != "catalog_verified"
+                )
             codec = definition
             value = raw
             source = name
@@ -1306,6 +1317,7 @@ class RelayDiscovery:
                     child_raw = selector_observed_value(self.selector_hints, child)
                     if child_raw is not None:
                         codec, value, source = child, child_raw, child.name
+                        stamp = self.selector_observation_times.get(source)
                         variant_cached = bool(
                             {selector.name, child.name} & self.cached_selectors
                         )
@@ -1351,7 +1363,6 @@ class RelayDiscovery:
                 quality = "layout_mismatch"
             else:
                 quality = observation.status
-            stamp = self.selector_observation_times.get(source)
             labels = {setting.label for setting in variants}
             rows[name] = {
                 "value": decoded,
@@ -1383,6 +1394,41 @@ class RelayDiscovery:
             catalog.controller_preference_fields,
             self.native_preference_contracts(catalog),
         )
+
+    def native_readable_hardware_settings(self, catalog, inventory):
+        """Attach preferences to the observed physical owner, not the gateway."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or self.profile is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
+        groups = {
+            group.key
+            for group in self.profile.groups
+            if (device := find_device(inventory, group.address)) is not None
+            and device.serial == self.controller.serial
+            and device.channel == self.controller.channel
+        }
+        layout = native_hardware_preference_layout(self.profile, catalog, groups)
+        contracts = self.native_preference_contracts(catalog)
+        result = {}
+        for group, fields in layout.items():
+            rows = self.native_readable_preferences(
+                catalog,
+                {name: definition for name, (definition, _, _) in fields.items()},
+                contracts,
+                input_fields={
+                    name for name, (_, _, registry_read) in fields.items()
+                    if registry_read
+                },
+            )
+            for name, row in rows.items():
+                row["native_port"] = fields[name][1]
+            if rows:
+                result[group] = rows
+        return result
 
     def native_readable_function_settings(self, catalog, functions):
         """Native read-only menu values; historical evidence is never current."""
@@ -3705,6 +3751,43 @@ def native_actor_physical_contracts(profile, name, index):
     }
 
 
+def native_hardware_preference_layout(profile, catalog, groups=None):
+    """Reuse exact native input registry ports for physical preference ownership."""
+    if (
+        profile is None
+        or not profile.native_input_registry
+        or not isinstance(catalog, Catalog)
+        or not catalog.input_preference_fields
+    ):
+        return {}
+    groups = {group.key for group in profile.groups} if groups is None else set(groups)
+    inputs = profile.native_input_registry(catalog)
+    targets = {}
+    for slot, _, physical, _, _ in inputs.values():
+        if physical is None or physical[0] not in groups:
+            continue
+        group, port = physical
+        native = slot.rsplit("/", 1)[-1]
+        owner = "Regler" if group == "controller" else "Modul" + group[1:]
+        targets.setdefault((owner, native), set()).add((group, port))
+    result = {}
+    for root, fields in catalog.input_preference_fields.items():
+        matches = targets.get(root, ())
+        if len(matches) != 1:
+            continue
+        group, port = next(iter(matches))
+        for name, definition in fields.items():
+            role = inputs.get(name)
+            registry_read = (
+                role is not None
+                and role[1] == definition.index
+                and role[2] == (group, port)
+                and role[4] is not None
+            )
+            result.setdefault(group, {})[name] = (definition, port, registry_read)
+    return result
+
+
 def native_weekly_read_layout(catalog, slot):
     """Reuse the profile's allocated day indices, not just a Blob name."""
     if not isinstance(catalog, Catalog) or type(slot) is not int or not 1 <= slot <= 50:
@@ -3730,6 +3813,7 @@ def reference_selector_layout(
     profile=None,
     include_preferences=True,
     observed_settings=(),
+    hardware_groups=None,
 ):
     """Extend the existing bounded turn only for positively typed slots."""
     result = dict(selectors)
@@ -3841,6 +3925,14 @@ def reference_selector_layout(
         # Typed properties have their own existing live configuration read path.
         observed_settings = set(observed_settings)
         candidates = dict(catalog.controller_preference_fields)
+        for fields in native_hardware_preference_layout(
+            profile, catalog, hardware_groups
+        ).values():
+            candidates.update({
+                name: definition
+                for name, (definition, _, registry_read) in fields.items()
+                if not registry_read
+            })
         for root, kind in sorted(roots.items()):
             candidates.update(catalog.function_preference_candidates(root, kind))
         for name, definition in candidates.items():
@@ -6524,6 +6616,7 @@ class RelayParameters:
             batch = {}
             cursor = 0
             selectors = []
+            structural_backlog = False
             # A completed capture is historical. Rotate a small number of
             # exact, authorized selectors through normal polling so a native
             # installer change is discovered without a new 12,812-item scan.
@@ -6537,6 +6630,12 @@ class RelayParameters:
                     else None
                 )
                 base_selectors = selector_layout(profile, contracts, exact_catalog)
+                hardware_groups = {
+                    group.key
+                    for group in profile.groups
+                    if (device := physical_owners.get(group.address)) is not None
+                    and device.channel == controller.channel
+                }
                 selectors = base_selectors
                 observed_settings = (
                     {
@@ -6560,6 +6659,7 @@ class RelayParameters:
                         previous.selector_hints,
                         profile=profile,
                         observed_settings=observed_settings,
+                        hardware_groups=hardware_groups,
                     )
                     layout = dict(selectors)
                     selector_hints.update(
@@ -6610,6 +6710,7 @@ class RelayParameters:
                     selector_hints,
                     profile=profile,
                     observed_settings=observed_settings,
+                        hardware_groups=hardware_groups,
                 )
                 if selectors:
                     structural = reference_selector_layout(
@@ -6658,6 +6759,7 @@ class RelayParameters:
                         selector_hints,
                         profile=profile,
                         observed_settings=observed_settings,
+                        hardware_groups=hardware_groups,
                     )
                     layout = dict(selectors)
                     selector_hints = {
@@ -6666,6 +6768,20 @@ class RelayParameters:
                         if name in layout
                     }
                     cached_selectors = cached_selectors.intersection(selector_hints)
+                    structural_names = {
+                        name
+                        for name, _ in reference_selector_layout(
+                            base_selectors,
+                            exact_catalog,
+                            selector_hints,
+                            profile=profile,
+                            include_preferences=False,
+                        )
+                    }
+                    structural_backlog = bool(
+                        structural_names - selector_hints.keys()
+                        or structural_names & cached_selectors
+                    )
                     cursor = cursor % len(selectors) if selectors else 0
             return (
                 selector_hints,
@@ -6679,6 +6795,7 @@ class RelayParameters:
                     for name, stamp in selector_times.items()
                     if name in selector_hints
                 },
+                structural_backlog,
             )
 
         def verify_scoped_layout(session):
@@ -6920,6 +7037,7 @@ class RelayParameters:
                     selector_total,
                     cached_selectors,
                     selector_times,
+                    structural_backlog,
                 ) = read_selectors(session, changeset, contracts)
                 live_names = {
                     cap.setting.name for cap in previous.configuration.values()
@@ -7027,8 +7145,7 @@ class RelayParameters:
                     scope,
                     hints,
                     new_names,
-                    selector_backlog=bool(cached_selectors)
-                    or len(selector_hints) < selector_total,
+                    selector_backlog=structural_backlog,
                 )
                 names.update(rotating)
             selected_names = {
@@ -7212,6 +7329,7 @@ class RelayParameters:
                 total,
                 cached_selectors,
                 selector_times,
+                _,
             ) = read_selectors(session, changeset, contracts)
             effective_hints = {
                 **(configuration_hints or {}),

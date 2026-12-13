@@ -154,6 +154,12 @@
       },
       "discovery_progress": {
         "name": "Progression de la découverte de configuration"
+      },
+      "configured_activity": {
+        "name": "Activité configurée"
+      },
+      "rpt_read_only": {
+        "name": "Paramètres en lecture seule"
       }
     },
     "select": {

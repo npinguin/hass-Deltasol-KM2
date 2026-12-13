@@ -629,6 +629,22 @@ class Catalog:
         return result
 
     @cached_property
+    def input_preference_fields(self):
+        """Exact native input menu memberships, not installed port authority."""
+        result = {}
+        for name, definition in self.menu_preference_fields.items():
+            root = definition.metadata.get("struct_ref", "")
+            match = re.fullmatch(r"Sensor[A-Za-z]*_(Regler|Modul[1-5])_(S[1-9][0-9]*)", root)
+            if match is None or not name.startswith(root + "_"):
+                continue
+            menu = f"EingaengeAusgaenge_Eingaenge_{match[1]}_{match[2]}"
+            if any(
+                ref.get("menu") == menu for ref in definition.metadata["menu_refs"]
+            ):
+                result.setdefault((match[1], match[2]), {})[name] = definition
+        return result
+
+    @cached_property
     def controller_preference_fields(self):
         """The verified menu's non-structural installation preferences."""
         return {

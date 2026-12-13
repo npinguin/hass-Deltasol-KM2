@@ -14279,6 +14279,44 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             [general.name]["raw"],
             60,
         )
+        input_type = catalog.Definition(
+            "Sensor_Modul1_S1_Type", 41000, "unspecified", "Number",
+            {
+                "type_chain": ["Number"],
+                "rpt_storage": "preferences",
+                "struct_ref": "Sensor_Modul1_S1",
+                "menu_refs": [{"menu": "EingaengeAusgaenge_Eingaenge_Modul1_S1"}],
+            },
+        )
+        input_offset = replace(
+            input_type, name="Sensor_Modul1_S1_Offset", index=41001
+        )
+        hardware_catalog = catalog.Catalog(
+            source.digest, (*general_catalog.definitions, input_type, input_offset), source
+        )
+        hardware_profile = replace(
+            profile,
+            native_input_registry=lambda catalog: {
+                input_type.name: ("M1/S1", 41000, ("M1", "input/S1"), "Number", {})
+            },
+        )
+        self.assertEqual(
+            parameters.native_hardware_preference_layout(
+                hardware_profile, hardware_catalog, {"controller"}
+            ),
+            {},
+        )
+        hardware_fields = parameters.native_hardware_preference_layout(
+            hardware_profile, hardware_catalog, {"M1"}
+        )["M1"]
+        self.assertTrue(hardware_fields[input_type.name][2])
+        self.assertFalse(hardware_fields[input_offset.name][2])
+        hardware_plan = dict(parameters.reference_selector_layout(
+            (), hardware_catalog, readonly.selector_hints,
+            profile=hardware_profile, hardware_groups={"M1"},
+        ))
+        self.assertIn(input_offset.name, hardware_plan)
+        self.assertNotIn(input_type.name, hardware_plan)
         settings = readonly.native_readable_function_settings(
             readable_catalog, functions
         )["Solar_Kol1"]

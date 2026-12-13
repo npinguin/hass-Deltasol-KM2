@@ -154,6 +154,12 @@
       },
       "discovery_progress": {
         "name": "Avanzamento del rilevamento configurazione"
+      },
+      "configured_activity": {
+        "name": "Attività configurata"
+      },
+      "rpt_read_only": {
+        "name": "Impostazioni di sola lettura"
       }
     },
     "button": {

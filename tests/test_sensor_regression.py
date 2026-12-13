@@ -2685,6 +2685,16 @@ class ConfigurationPresentationTests(unittest.TestCase):
             sensor._attr_extra_state_attributes, {"native_function_slot": "Anlage_Wf1"}
         )
         self.assertEqual(sensor.async_write_ha_state.call_count, 3)
+        namespace["EntityCategory"] = SimpleNamespace(DIAGNOSTIC="diagnostic")
+        module = namespace["NativeFunctionSensor"]("module", ("deltasol", "module"), None)
+        module.async_write_ha_state = Mock()
+        module.update_hardware({"offset": {"value": 0.1}})
+        self.assertTrue(module._attr_available)
+        self.assertEqual(module._attr_native_value, 1)
+        self.assertNotIn("native_function_slot", module._attr_extra_state_attributes)
+        module.update_hardware(None)
+        self.assertFalse(module._attr_available)
+        module.async_write_ha_state.assert_not_called()
 
     def test_native_meter_reconciliation_is_current_entry_scoped(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")

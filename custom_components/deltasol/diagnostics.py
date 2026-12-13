@@ -690,6 +690,10 @@ def controller_discovery_summary(runtime, target):
         "read_only_controller_settings": (
             snapshot.native_readable_controller_settings(catalog) if current else {}
         ),
+        "read_only_hardware_settings": (
+            snapshot.native_readable_hardware_settings(catalog, inventory)
+            if current else {}
+        ),
         "native_function_inventory": {
             "value_semantics": "latest_live_selector_observations",
             "functions": functions,
