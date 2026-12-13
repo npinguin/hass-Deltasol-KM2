@@ -452,16 +452,6 @@ def current_function_device(coordinator, capability):
     return info, target
 
 
-def configuration_meter_device(coordinator, capability):
-    """HQM control ownership uses exactly the inventory admission decision."""
-    if capability is None:
-        return None
-    slot = capability.setting.native_slot
-    if not slot or slot[1] != "Wmz":
-        return None
-    return current_function_device(coordinator, capability)[1]
-
-
 def native_function_devices(
     hass, entry_id, controller, profile, inventory, functions, configuration
 ):
@@ -655,10 +645,10 @@ class ConfigurationEntity(CoordinatorEntity):
             or row.unique_id != self.unique_id
         ):
             return
-        meter = configuration_meter_device(self.coordinator, self.capability)
+        info, meter = current_function_device(self.coordinator, self.capability)
         if meter is None:
             return
-        self._attr_device_info = DeviceInfo(identifiers=meter.identifiers)
+        self._attr_device_info = info
         if row.device_id != meter.id:
             registry.async_update_entity(row.entity_id, device_id=meter.id)
 
