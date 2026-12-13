@@ -584,7 +584,7 @@ def bx_plus_installation_preference_conditions(catalog, definition):
                     6333 + slot - 1, (topology(slot),),
                 )
                 properties[root + f"TSp{slot}Max"] = (
-                    6345 + 3 * (slot - 1), (topology(slot),),
+                    6345 + 3 * (slot - 1), (topology(slot), cooling),
                 )
         if name in properties:
             index, conditions = properties[name]
@@ -1722,7 +1722,7 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
         if suffix in properties:
             conditions = (
                 (Dependency(slot + "_OZieltemperatur", base + 2 + offset, (1,)),)
-                if kind == "ExtWT" and suffix in ("ZieltemperaturSekundaer", "dTAnstieg")
+                if kind == "ExtWT" and suffix == "ZieltemperaturSekundaer"
                 else ()
             )
             return preference(properties[suffix] + offset, conditions)
