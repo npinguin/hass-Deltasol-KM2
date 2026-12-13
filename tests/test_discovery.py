@@ -6402,22 +6402,31 @@ class DiscoveryTests(unittest.TestCase):
         # review below. Menu membership and an index do not prove applicability.
         # Keep distinct evidence paths, including unresolved variants of a
         # shared field, rather than counting a writable variant as read parity.
-        read_fields = dict(parsed.menu_preference_fields)
-        for groups in (parsed.function_reference_fields, parsed.controller_reference_fields):
-            for fields in groups.values():
-                for name, (_, definition) in fields.items():
-                    if definition.metadata.get("menu_refs"):
-                        read_fields[name] = definition
-        for name, variants in profile.function_selection_contracts.items():
-            definition = parsed.by_name.get(name)
-            if (
-                definition is not None
-                and name in parsed.exact_index_names
-                and definition.index not in parsed.sensitive_indices
-                and definition.metadata.get("menu_refs")
-                and any(selection.index == definition.index for _, _, selection in variants)
-            ):
-                read_fields[name] = definition
+        # Derive the denominator from the exact declared catalogue, not the
+        # implemented owner maps. Otherwise an entirely unclassified stored
+        # reference or scalar silently disappears from the coverage report.
+        read_fields = {
+            name: definition
+            for name, definition in definitions.items()
+            if definition.metadata.get("menu_refs")
+            and not definition.metadata.get("compound_ref")
+            and definition.index not in parsed.sensitive_indices
+            and (
+                (
+                    name in parsed.exact_index_names
+                    and definition.metadata.get("rpt_storage")
+                    in ("preferences", "persistent")
+                )
+                or (
+                    name in parsed.menu_preference_fields
+                    and (
+                        definition.metadata.get("compound_parent_read_candidate")
+                        or definition.metadata.get("compound_child_read_candidate")
+                    )
+                )
+            )
+        }
+        self.assertTrue(parsed.menu_preference_fields.keys() <= read_fields.keys())
 
         paths = {name: set() for name in read_fields}
 
