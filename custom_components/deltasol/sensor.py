@@ -1238,6 +1238,12 @@ def reconcile_native_sensor_owners(registry, entry_devices, entry_id, bindings, 
         registry.async_update_entity(row.entity_id, device_id=target.id)
 
 
+def physical_registry_claim_available(devices, entry_id, identifier):
+    """A free alias or an exclusive same-entry device may be used for registration."""
+    claim = devices.async_get_device(identifiers={identifier})
+    return claim is None or claim.config_entries == {entry_id}
+
+
 def sensor_device_binding(hass, registry, entry_devices, entry_id, uid, source, owner):
     """Preserve the exact registry device link; use logical ownership for new IDs."""
     entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
@@ -1385,7 +1391,9 @@ async def async_setup_entry(
                 for registered in entry_devices
                 if native in registered.identifiers
             ]
-            if len(native_matches) > 1:
+            if len(native_matches) > 1 or not physical_registry_claim_available(
+                devices, config.entry_id, native
+            ):
                 continue
             existing = native_matches[0] if native_matches else None
             legacy_matches = [
@@ -1414,7 +1422,11 @@ async def async_setup_entry(
                         new_identifiers=candidate.identifiers | {native},
                     )
             identifiers = {native}
-            if unique_label and not legacy_matches:
+            if (
+                unique_label
+                and not legacy_matches
+                and physical_registry_claim_available(devices, config.entry_id, legacy)
+            ):
                 identifiers.add(legacy)
             parent = (
                 controller_device
@@ -1474,6 +1486,16 @@ async def async_setup_entry(
                 source,
                 owners.get(key),
             )
+            # Preserve established registry identities, but a new sensor must
+            # never attach this entry to another entry's physical device.
+            if uid not in owned_ids.get(key, ()):
+                effective_identifier = identifier or (
+                    DOMAIN, endpoint.product_details["serial"] + "_" + endpoint.bus_src
+                )
+                if not physical_registry_claim_available(
+                    devices, config.entry_id, effective_identifier
+                ):
+                    continue
             new.append(
                 DeltasolSensor(
                     coordinator,
