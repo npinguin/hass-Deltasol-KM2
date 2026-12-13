@@ -764,6 +764,9 @@ class Catalog:
         for name, definition in self.menu_preference_fields.items():
             if name == "Schema" or name.endswith(("_Nr", "Maske")):
                 continue
+            if bx_plus_technical_read_kind(definition):
+                result[name] = definition
+                continue
             if (
                 name == "Solar_Funktionskontrolle_Neustarts_Neustarts"
                 and definition.index == 6460
@@ -771,8 +774,7 @@ class Catalog:
                 == "Solar_Funktionskontrolle_Neustarts"
                 and definition.metadata.get("rpt_storage") == "persistent"
                 and any(
-                    ref.get("menu") == "Datenlogger_CSV_BX_Plus"
-                    and not ref.get("mask")
+                    ref.get("menu") == "Datenlogger_CSV_BX_Plus" and not ref.get("mask")
                     for ref in definition.metadata["menu_refs"]
                 )
             ):
@@ -1597,6 +1599,71 @@ def native_time_unit(definition):
     ):
         return "s"
     return "min"
+
+
+def bx_plus_technical_read_kind(definition):
+    """Exact stored technical evidence, not an installed role or action."""
+    name = definition.name
+    metadata = definition.metadata
+    chain = metadata.get("type_chain", ())
+    menus = metadata.get("menu_refs", ())
+    humidity = re.fullmatch(
+        r"SensorLuftfeuchtigkeit_Regler_S(17|18|19|20)_(MaximumWert|MinimumWert)",
+        name,
+    )
+    if humidity:
+        root = name.rsplit("_", 1)[0]
+        index = 898 + 5 * (int(humidity[1]) - 17)
+        if (
+            definition.index == index + (humidity[2] == "MinimumWert")
+            and metadata.get("struct_ref") == root
+            and metadata.get("rpt_storage") == "persistent"
+            and f"SensorLuftfeuchtigkeit_Vt{{0}}_{humidity[2]}" in chain
+            and "Percent" in chain
+            and "Number" in chain
+            and any(
+                ref.get("menu") == "Status_MessBilanzwerte_" + root
+                and not ref.get("mask")
+                for ref in menus
+            )
+        ):
+            return "history"
+        return None
+    flags = {
+        "MesseModus_Display": 18220,
+        "MesseModus_HomeTimeout": 18221,
+        "MesseModus_Fehlerunterdrueckung": 18222,
+        "EntwicklerModus_MittelwertbildungAus": 18223,
+        "MesseModus_PrototypeScreen": 18224,
+    }
+    if (
+        name in flags
+        and definition.index == flags[name]
+        and metadata.get("struct_ref") is None
+        and metadata.get("rpt_storage") == "persistent"
+        and "Boolean" in chain
+        and any(
+            ref.get("menu") == "Grundeinstellungen_MesseModus"
+            and ref.get("mask") == "BooleanNop"
+            for ref in menus
+        )
+    ):
+        return "engineering"
+    if (
+        name == "Produktionstest_Storage_Test"
+        and definition.index == 18276
+        and metadata.get("struct_ref") == "Produktionstest"
+        and metadata.get("rpt_storage") == "preferences"
+        and "Produktionstest_Struct_Vt{0}_Storage_Test" in chain
+        and "Number" in chain
+        and any(
+            ref.get("menu") == "Produktionstest"
+            and ref.get("menu_type") == "Produktionsmenu"
+            for ref in menus
+        )
+    ):
+        return "engineering"
+    return None
 
 
 def decoded_value(definition, raw):

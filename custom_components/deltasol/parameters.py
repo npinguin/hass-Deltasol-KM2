@@ -44,6 +44,7 @@ from .catalog import (
     SOLAR_DEDICATED,
     Catalog,
     CatalogError,
+    bx_plus_technical_read_kind,
     decoded_value,
     native_time_unit,
     ordinal_options,
@@ -1641,9 +1642,7 @@ class RelayDiscovery:
             ) or (
                 name in ("Sensor_Regler_S1_MinimumWert", "Sensor_Regler_S1_MaximumWert")
                 and definition.metadata.get("rpt_storage") == "abstract"
-                and any(
-                    ref.get("menu_type") == "SensorBilanzwerte" for ref in menus
-                )
+                and any(ref.get("menu_type") == "SensorBilanzwerte" for ref in menus)
             ):
                 rows[name]["value_kind"] = "history"
             elif (
@@ -1654,6 +1653,11 @@ class RelayDiscovery:
                 )
             ):
                 rows[name]["value_kind"] = "status"
+            technical_kind = bx_plus_technical_read_kind(definition)
+            if technical_kind:
+                rows[name]["value_kind"] = technical_kind
+                rows[name]["technical_only"] = True
+                rows[name]["applicability"] = "not_confirmed"
             if conflict:
                 rows[name]["raw_candidates"] = {name: raw, source: value}
         return rows

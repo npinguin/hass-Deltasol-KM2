@@ -8,7 +8,13 @@ import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from .catalog import CatalogError, explicit_options, is_sensitive, ordinal_options
+from .catalog import (
+    CatalogError,
+    bx_plus_technical_read_kind,
+    explicit_options,
+    is_sensitive,
+    ordinal_options,
+)
 from .configuration import (
     BX_PLUS_SOLAR_SYSTEMS,
     ActorReferences,
@@ -490,6 +496,8 @@ def bx_plus_installation_preference_conditions(catalog, definition):
 
     if catalog.menu_preference_fields.get(name) != definition:
         return None
+    if bx_plus_technical_read_kind(definition):
+        return ()
 
     def menu_matches(menu, index):
         return definition.index == index and any(

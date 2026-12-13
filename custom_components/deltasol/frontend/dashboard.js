@@ -1709,7 +1709,7 @@ class ResolDashboard extends HTMLElement {
     for(const row of ordinary)if(row.function_group&&!row.schedule)groupFor(row.function_group).rows.push(row);
     for(const rel of relations)if(rel.function_group)groupFor(rel.function_group).relations.push(rel);
     const nativeValues=this.readOnlyRows(asset);
-    const sampled=nativeValues.filter(([,item])=>["status","history"].includes(item.value_kind));
+    const sampled=nativeValues.filter(([,item])=>!item.technical_only&&["status","history"].includes(item.value_kind));
     const readOnly=nativeValues.filter(row=>!sampled.includes(row));
     const groupedReadOnly=readOnly.filter(([,item])=>item.applicability==="applicable"&&item.function_group);
     for(const row of groupedReadOnly)groupFor(row[1].function_group).readOnly.push(row);
@@ -1867,7 +1867,7 @@ class ResolDashboard extends HTMLElement {
   readOnlySettings(asset,rows=this.readOnlyRows(asset),wrapped=true){
     if(!rows.length)return "";
     const value=item=>item.value==null?(item.raw!=null?this.formatNumber(item.raw)+" · "+this.t(item.quality):this.t(item.quality)):typeof item.value==="boolean"?this.optionLabel(item.value?"On":"Off"):typeof item.value==="number"?this.formatNumber(item.value):String(item.value);
-    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small>'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small>'+ (["status","history"].includes(item.value_kind)?'<small>'+escape(this.t("last_observed")+": "+(item.observed_at||this.t("not_confirmed")))+'</small>':"")+'</div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
+    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small>'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small>'+ (item.technical_only||["status","history"].includes(item.value_kind)?'<small>'+escape(this.t("last_observed")+": "+(item.observed_at||this.t("not_confirmed")))+'</small>':"")+'</div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
     if(!wrapped)return rows.map(row=>line(row,row[1].applicability!=="applicable")).join("");
     const applicable=rows.filter(([,item])=>item.applicability==="applicable");
     const other=rows.filter(([,item])=>item.applicability!=="applicable");
