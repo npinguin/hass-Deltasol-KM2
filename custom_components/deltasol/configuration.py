@@ -665,15 +665,20 @@ class SolarSelection:
             PeerComparison(target, ti, maximum, mi, "le"),
         )
 
+    def selection_layout(self, *, require_assignments=True):
+        """Read logical topology separately from the writer's assignment guards."""
+        result = {"Solar_SystemId": 3416, self.name: self.index}
+        if require_assignments:
+            result.update(
+                _dependency_layout(dep for group in self.assignments for dep in group)
+            )
+        return result
+
     @property
     def expected(self):
-        return {
-            "Solar_SystemId": 3416,
-            self.name: self.index,
-            **_dependency_layout(dep for group in self.assignments for dep in group),
-        }
+        return self.selection_layout()
 
-    def selected_slots(self, values):
+    def selected_slots(self, values, *, require_assignments=True):
         system = values.get("Solar_SystemId")
         mask = values.get(self.name)
         if type(system) is not int or system not in BX_PLUS_SOLAR_SYSTEMS:
@@ -685,7 +690,7 @@ class SolarSelection:
         selected = []
         for bit, group in enumerate(self.assignments):
             if mask & (1 << bit):
-                if not all(dep.matches(values) for dep in group):
+                if require_assignments and not all(dep.matches(values) for dep in group):
                     return ()
                 selected.append(f"{prefix}{bit + 1}")
         return tuple(selected)

@@ -1332,10 +1332,166 @@ def _arrangement_read_property_conditions(slot, type_value, name, offset, catalo
     return None
 
 
+def _solar_native_read_conditions(slot, type_value, name, catalog):
+    """Reviewed logical Solar selections and menu properties, not writer gates."""
+    if catalog is None:
+        return None
+    suffix = name.removeprefix(slot + "_")
+    definition = catalog.by_name.get(name)
+    if definition is None or definition.index in catalog.sensitive_indices:
+        return None
+
+    def reference(index, conditions=()):
+        if definition.index == index and name in catalog.exact_index_names:
+            return conditions
+        return None
+
+    def preference(index, conditions=()):
+        if (
+            definition.index == index
+            and definition.metadata.get("struct_ref") == slot
+            and catalog.function_preference_fields.get(slot, {}).get(name) == definition
+        ):
+            return conditions
+        return None
+
+    def topology(slot_number, *, stores):
+        systems = tuple(sorted(BX_PLUS_SOLAR_SYSTEMS))
+        return Dependency(
+            "Solar_SystemId",
+            3416,
+            tuple(
+                system for system in systems
+                if ((system // 100) % 100 if stores else system // 10000) >= slot_number
+            ),
+            known_values=(0, 1, *systems),
+        )
+
+    collector = re.fullmatch(r"Solar_Kol([1-3])", slot)
+    if collector:
+        number = int(collector[1])
+        offset = 14 * (number - 1)
+        installed = (topology(number, stores=False),)
+        properties = {
+            "Omin": (3533, installed),
+            "Tmin": (
+                3539, (*installed, Dependency(slot + "_Omin", 3533 + offset, (1,))),
+            ),
+            "Tnot": (3542, installed),
+        }
+        if suffix in properties:
+            index, conditions = properties[suffix]
+            return preference(index + offset, conditions)
+
+    store = re.fullmatch(r"Solar_Sp([1-5])", slot)
+    if store:
+        number = int(store[1])
+        offset = 36 * (number - 1)
+        installed = (topology(number, stores=True),)
+        properties = {
+            "dTein": 3579, "dTaus": 3582, "dTsoll": 3585,
+            "Tsoll": 3588, "Tmax": 3591, "Hmax": 3594, "Anstieg": 3597,
+            "tMin": 3601, "MinDrehzahl": 3602,
+        }
+        if suffix in properties:
+            return preference(properties[suffix] + offset, installed)
+        if suffix == "Vorrang":
+            return preference(
+                3600 + offset, (topology(max(2, number), stores=True),)
+            )
+
+    dedicated = re.fullmatch(
+        r"Solar_Wf([1-9][0-9]*)_(Roehrenkollektor|Bypass|CsBypass|Zieltemperatur|ExtWT)",
+        slot,
+    )
+    if dedicated:
+        number, kind = int(dedicated[1]), dedicated[2]
+        if bx_plus_function_alias("solar_optional", kind, number) != slot:
+            return None
+        base, stride, masks, properties = {
+            "Roehrenkollektor": (
+                3839, 18, {"KollektorMaske": 3839},
+                {"tBeginn": 3840, "tEnde": 3841, "Laufzeit": 3842, "Pausezeit": 3843},
+            ),
+            "Bypass": (
+                3893, 31, {"KollektorMaske": 3893},
+                {"Variante": 3894, "dTein": 3908, "dTaus": 3911},
+            ),
+            "CsBypass": (
+                3986, 0, {"KollektorMaske": 3986},
+                {"Einstrahlung": 3991, "Verzoegerung": 3992},
+            ),
+            "Zieltemperatur": (
+                4344, 0, {}, {"Zieltemperatur": 4344, "Anstieg": 4347},
+            ),
+            "ExtWT": (
+                4089, 49, {"SpeicherMaske": 4089},
+                {
+                    "Nachlaufzeit": 4090, "OZieltemperatur": 4091,
+                    "Mindestlaufzeit": 4092, "ZieltemperaturSekundaer": 4109,
+                    "dTein": 4112, "dTaus": 4115, "dTAnstieg": 4121,
+                },
+            ),
+        }[kind]
+        offset = stride * (number - 1)
+        if suffix in masks:
+            return reference(masks[suffix] + offset)
+        if suffix in properties:
+            conditions = (
+                (Dependency(slot + "_OZieltemperatur", base + 2 + offset, (1,)),)
+                if kind == "ExtWT" and suffix in ("ZieltemperaturSekundaer", "dTAnstieg")
+                else ()
+            )
+            return preference(properties[suffix] + offset, conditions)
+
+    generic = re.fullmatch(r"Solar_Wf([1-9]|1[0-6])", slot)
+    if generic:
+        offset = 120 * (int(generic[1]) - 1)
+        if type_value == 6 and suffix == "NhUnterdrueckung_SpeicherMaske":
+            return reference(4461 + offset)
+        if type_value == 7 and suffix == "Parallelrelais_SpeicherMaske":
+            return reference(4464 + offset)
+        if type_value == 6 and suffix == "NhUnterdrueckung_OSpSoll":
+            return preference(4462 + offset)
+
+    heating = re.fullmatch(r"Heizung_Wf([1-9]|1[0-6])", slot)
+    if heating and type_value == 2:
+        offset = 151 * (int(heating[1]) - 1)
+        enabled = (Dependency(slot + "_OSolarAus", 11282 + offset, (1,)),)
+        if suffix == "SolarAus_SpeicherMaske":
+            return reference(11283 + offset, enabled)
+        if suffix == "OSolarAus":
+            return preference(11282 + offset)
+        if suffix == "SolarAus_OTSoll":
+            return preference(11284 + offset, enabled)
+
+    circuit = re.fullmatch(r"Heizung_Heizkreis([1-7])", slot)
+    if circuit and type_value == 1:
+        offset = 495 * (int(circuit[1]) - 1)
+        heating = (
+            Dependency(slot + "_System", 13697 + offset, (0, 2), known_values=(0, 1, 2)),
+            Dependency(slot + "_ONachheizung", 13705 + offset, (1,)),
+        )
+        enabled = (
+            *heating,
+            Dependency(slot + "_Nachheizung_OSolarAus", 14141 + offset, (1,)),
+        )
+        if suffix == "Nachheizung_SolarAus_SpeicherMaske":
+            return reference(14142 + offset, enabled)
+        if suffix == "Nachheizung_OSolarAus":
+            return preference(14141 + offset, heating)
+        if suffix == "Nachheizung_SolarAus_OTSoll":
+            return preference(14143 + offset, enabled)
+    return None
+
+
 def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
     """Exact read-only role and property applicability, independent of editors."""
     if not isinstance(name, str) or not name.startswith(slot + "_"):
         return None
+    solar = _solar_native_read_conditions(slot, type_value, name, catalog)
+    if solar is not None:
+        return solar
     suffix = name.removeprefix(slot + "_")
     meter = re.fullmatch(r"Wmz([1-7])", slot)
     if meter:

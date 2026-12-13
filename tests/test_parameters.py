@@ -17061,6 +17061,151 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(rows(unresolved)[setting.name]["value"], True)
             self.assertEqual(rows(unresolved)[setting.name]["write_access"], "not_confirmed")
 
+    def test_solar_logical_selection_retains_writer_assignment_guards(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        root = "Heizung_Wf1"
+        mask = root + "_SolarAus_SpeicherMaske"
+        option = root + "_OSolarAus"
+        selection = config.SolarSelection(mask, 11283, stores=True)
+        layout = {"Solar_SystemId": 3416, mask: 11283}
+        self.assertEqual(selection.selection_layout(require_assignments=False), layout)
+        values = {"Solar_SystemId": 10201, mask: 3}
+        self.assertEqual(selection.selected_slots(values), ())
+        self.assertEqual(
+            selection.selected_slots(values, require_assignments=False),
+            ("Solar_Sp1", "Solar_Sp2"),
+        )
+        for invalid in (0, 4, 7, -1):
+            self.assertEqual(
+                selection.selected_slots({**values, mask: invalid}, require_assignments=False),
+                (),
+            )
+        specs = (
+            ("Solar_SystemId", 3416, "Number", "Solar"),
+            (mask, 11283, "Number", root),
+            (option, 11282, "Boolean", root),
+        )
+        vendor = catalog.Catalog(
+            source.digest,
+            tuple(
+                catalog.Definition(
+                    name, index, "preferences", kind,
+                    {"type_chain": [kind], "rpt_storage": "preferences", "struct_ref": owner},
+                )
+                for name, index, kind, owner in specs
+            ),
+            source,
+        )
+        setting = config.Setting(
+            option, 11282, "Solar off", "switch", True,
+            installed_by=config.Dependency(root + "_Type", 11266, (2,)),
+            dependencies=(selection,),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        functions = {
+            root: {"status": "configured", "type_value": 2, "activity_mode": "disabled"},
+            "Solar_Sp1": {"status": "configured", "activity_mode": "disabled"},
+            "Solar_Sp2": {"status": "configured", "activity_mode": "disabled"},
+        }
+        indices = {name: index for name, index, _, _ in specs}
+
+        def snapshot(raw):
+            return parameters.RelayDiscovery(
+                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                selector_hints={
+                    name: parameters.ParameterObservation(indices[name], value, "read")
+                    for name, value in raw.items()
+                },
+            )
+
+        current = snapshot({**values, option: 1})
+        self.assertEqual(
+            current.native_function_targets(vendor, mask, 3, functions=functions),
+            ("Solar_Sp1", "Solar_Sp2"),
+        )
+        for wrong in (
+            snapshot({**values, option: 0}),
+            snapshot(values),
+            snapshot({**values, option: 1, "Solar_SystemId": 10101}),
+            replace(current, cached_selectors=frozenset({mask})),
+            replace(current, cached_selectors=frozenset({option})),
+            replace(current, selector_hints={
+                **current.selector_hints,
+                mask: parameters.ParameterObservation(999, 3, "read"),
+            }),
+        ):
+            self.assertEqual(
+                wrong.native_function_targets(vendor, mask, 3, functions=functions), ()
+            )
+        for incomplete in (
+            {**functions, root: {"status": "configured", "type_value": 3}},
+            {**functions, root: {"status": "configured", "type_value": 2, "identity_conflict": True}},
+            {k: v for k, v in functions.items() if k != "Solar_Sp2"},
+        ):
+            self.assertEqual(
+                current.native_function_targets(vendor, mask, 3, functions=incomplete), ()
+            )
+
+    def test_solar_native_menu_properties_ignore_active_hydraulic_assignments(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = parameters_configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        specs = (
+            ("Solar_SystemId", 3416, "Number", "Solar"),
+            ("Solar_Sp2_Tmax", 3627, "Number", "Solar_Sp2"),
+            ("Solar_Sp2_Vorrang", 3636, "Number", "Solar_Sp2"),
+            ("Solar_Kol1_Omin", 3533, "Boolean", "Solar_Kol1"),
+            ("Solar_Kol1_Tmin", 3539, "Number", "Solar_Kol1"),
+            ("Solar_Wf1_ExtWT_OZieltemperatur", 4091, "Boolean", "Solar_Wf1_ExtWT"),
+            ("Solar_Wf1_ExtWT_ZieltemperaturSekundaer", 4109, "Number", "Solar_Wf1_ExtWT"),
+        )
+        definitions = tuple(
+            catalog.Definition(
+                name, index, "preferences", kind,
+                {
+                    "type_chain": [kind], "rpt_storage": "preferences",
+                    "struct_ref": root, "menu_refs": [{"menu": root}],
+                },
+            )
+            for name, index, kind, root in specs
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        profile = replace(parameters.PROFILES[0], settings=())
+        current = {
+            "Solar_SystemId": 10201,
+            "Solar_Kol1_Omin": 1,
+            "Solar_Wf1_ExtWT_OZieltemperatur": 1,
+        }
+
+        def status(root, name, values=current):
+            snapshot = parameters.RelayDiscovery(
+                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                selector_hints={
+                    field: parameters.ParameterObservation(vendor.by_name[field].index, raw, "read")
+                    for field, raw in values.items()
+                },
+            )
+            return snapshot.native_sensor_role_applicability(
+                vendor, root, {"status": "configured"}, name
+            )
+
+        self.assertIs(status("Solar_Sp2", "Solar_Sp2_Tmax"), True)
+        self.assertIs(status("Solar_Sp2", "Solar_Sp2_Vorrang"), True)
+        self.assertIs(status("Solar_Sp2", "Solar_Sp2_Tmax", {**current, "Solar_SystemId": 10101}), False)
+        self.assertIsNone(status("Solar_Sp2", "Solar_Sp2_Tmax", {**current, "Solar_SystemId": 99999}))
+        self.assertIs(status("Solar_Kol1", "Solar_Kol1_Tmin"), True)
+        self.assertIs(status("Solar_Kol1", "Solar_Kol1_Tmin", {**current, "Solar_Kol1_Omin": 0}), False)
+        name = "Solar_Wf1_ExtWT_ZieltemperaturSekundaer"
+        self.assertIs(status("Solar_Wf1_ExtWT", name), True)
+        self.assertIs(
+            status("Solar_Wf1_ExtWT", name, {**current, "Solar_Wf1_ExtWT_OZieltemperatur": 0}),
+            False,
+        )
+        self.assertIsNone(status("Solar_Wf1_ExtWT", name, {}))
+
     def test_native_global_solar_preferences_independent_of_active_equipment(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

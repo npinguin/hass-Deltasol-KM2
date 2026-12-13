@@ -1953,6 +1953,39 @@ class RelayDiscovery:
         for setting, selection in self.profile.function_selection_contracts.get(
             name, ()
         ):
+            if isinstance(selection, SolarSelection):
+                if functions is None:
+                    functions = self.native_functions(catalog)
+                root = setting.native_slot[0]
+                owners = [
+                    (slot, function)
+                    for slot, function in functions.items()
+                    if function.get("status") == "configured"
+                    and not function.get("identity_conflict")
+                    and root in (slot, function.get("native_alias"))
+                ]
+                if len(owners) != 1:
+                    continue
+                slot, function = owners[0]
+                if (
+                    self.native_sensor_role_applicability(
+                        catalog, slot, function, name
+                    ) is not True
+                ):
+                    continue
+                values = self.native_condition_values(
+                    catalog, selection.selection_layout(require_assignments=False)
+                )
+                if values.get(name) != mask:
+                    continue
+                targets = selection.selected_slots(values, require_assignments=False)
+                if targets and all(
+                    functions.get(target, {}).get("status") == "configured"
+                    and not functions[target].get("identity_conflict")
+                    for target in targets
+                ):
+                    matches.add(targets)
+                continue
             if isinstance(selection, FunctionSelection):
                 if functions is None:
                     functions = self.native_functions(catalog)
@@ -4180,13 +4213,21 @@ def reference_selector_layout(
                         root, native_types.get(root), selection.name, catalog=catalog
                     )
                     if profile.native_reference_conditions
-                    and isinstance(selection, FunctionSelection)
+                    and isinstance(selection, (FunctionSelection, SolarSelection))
                     else None
                 )
                 if conditions is not None:
                     include_exact(selection.selection_layout(require_assignments=False))
                     for dep in conditions:
-                        include_exact({dep.name: dep.index})
+                        include_exact(
+                            dep.expected
+                            if isinstance(dep, (AnyDependencies, PeerComparison))
+                            else {dep.name: dep.index}
+                        )
+                    continue
+                if isinstance(selection, SolarSelection):
+                    # An unreviewed selection is still stored evidence, not an
+                    # independent read mandate for the editor's physical guards.
                     continue
                 raw = selector_observed_value(hints, catalog.by_name.get(setting.name))
                 layout = setting.reference_observation_layout(raw)
