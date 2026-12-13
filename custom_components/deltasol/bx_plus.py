@@ -1458,6 +1458,7 @@ BX_PLUS_READ_SOLAR_SELECTIONS = tuple(
         ("Solar_Wf{}", "Parallelrelais_SpeicherMaske", 4464, 120, 16, True),
         ("Solar_Wf{}", "Ueberwaerme_KollektorMaske", 4478, 120, 16, False),
         ("Solar_Wf{}", "Volumenstromueberwachung_SpeicherMaske", 4488, 120, 16, True),
+        ("Solar_Funktionskontrolle_SpeicherMaximal", "SpeicherMaske", 6471, 0, 1, True),
         ("Heizung_Wf{}", "SolarAus_SpeicherMaske", 11283, 151, 16, True),
         ("Heizung_Heizkreis{}", "Nachheizung_SolarAus_SpeicherMaske", 14142, 495, 7, True),
     )
@@ -1515,6 +1516,35 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
             ),
             known_values=(0, 1, *systems),
         )
+
+    # Global references belong to the controller, not an installed function.
+    controller_fields = {
+        "Solar_VorlaufSensor_Nr": (
+            3430, "Solar_Experte", "SensorNr",
+            (topology(1, stores=False), Dependency("Solar_OVorlaufSensor", 3428, (1,))),
+        ),
+        "Solar_RuecklaufSensor_Nr": (
+            3435, "Solar_Experte", "SensorNr",
+            (topology(1, stores=False), Dependency("Solar_ORuecklaufSensor", 3433, (1,))),
+        ),
+        "Solar_Urlaubsfunktion_Ueberwaermeabfuhr_Relais1_Nr": (
+            6362, "Solar_Urlaubsfunktion", "AktorNr",
+            (topology(1, stores=True), Dependency("Solar_Urlaubsfunktion_Ueberwaermeabfuhr_Aktiviert", 6360, (1,))),
+        ),
+        "Solar_Urlaubsfunktion_Ueberwaermeabfuhr_Sensor1_Nr": (
+            6370, "Solar_Urlaubsfunktion", "SensorNr",
+            (topology(1, stores=True), Dependency("Solar_Urlaubsfunktion_Ueberwaermeabfuhr_Aktiviert", 6360, (1,))),
+        ),
+        "Solar_Funktionskontrolle_SpeicherMaximal_SpeicherMaske": (
+            6471, "Solar_Funktionskontrolle", "SpeicherMaske",
+            (topology(1, stores=True), Dependency("Solar_Funktionskontrolle_SpeicherMaximal_Basis_Aktiviert", 6465, (1,))),
+        ),
+    }
+    if name in controller_fields:
+        if definition.metadata.get("struct_ref") != slot:
+            return None
+        index, menu, native_type, conditions = controller_fields[name]
+        return reference(index, conditions, menu=menu, native_type=native_type)
 
     collector = re.fullmatch(r"Solar_Kol([1-3])", slot)
     if collector:
