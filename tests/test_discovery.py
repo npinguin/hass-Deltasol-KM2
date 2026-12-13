@@ -2672,22 +2672,24 @@ class DiscoveryTests(unittest.TestCase):
             diagnostics.device_inventory({key: endpoint})
         )[0]
         changeset = profile.configuration_changeset
-        catalogue = SimpleNamespace(
-            matches=lambda address, layout: (
-                (address, layout) == (identity.address, changeset)
-            ),
-            by_name={
-                "Sensor_Regler_S1_Wert_C": SimpleNamespace(
-                    index=225,
-                    excluded=None,
-                    metadata={
+        source = catalog.source_for(identity.address, changeset)
+        catalogue = catalog.Catalog(
+            source.digest,
+            (
+                catalog.Definition(
+                    "Sensor_Regler_S1_Wert_C",
+                    225,
+                    "volatile",
+                    "TemperatureCelsiusSensor",
+                    {
                         "rpt_storage": "volatile",
                         "compound_ref": "Sensor_Regler_S1_Wert",
                         "storeFactor": "0.1",
                         "type_chain": ("TemperatureCelsiusSensor",),
                     },
-                )
-            },
+                ),
+            ),
+            source,
         )
         capture = SimpleNamespace(
             controller=identity,

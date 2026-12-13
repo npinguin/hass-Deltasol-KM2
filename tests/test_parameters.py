@@ -1909,6 +1909,21 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(hardware["input_catalog_status"], "catalog_verified")
         self.assertEqual(len(hardware["input_layout"]), 4)
+        # Duplicate native scalar indices cannot establish a typed port or
+        # role even when one name has otherwise correct catalogue metadata.
+        collision = catalogue.Catalog(
+            source.digest,
+            (
+                *definitions,
+                definition("UnrelatedTemperature", 225, "volatile", "Number"),
+                definition("UnrelatedType", 227, "preferences", "Number"),
+            ),
+            source,
+        )
+        collision_layout = profile.native_input_registry(collision)
+        self.assertNotIn("Sensor_Regler_S1_Wert_C", collision_layout)
+        self.assertNotIn("Sensor_Regler_S1_Type", collision_layout)
+        self.assertIn("Sensor_Virtuell_Hk1_Status", collision_layout)
         self.assertEqual(len(hardware["input_roles"]), 3)
         self.assertEqual(len(hardware["output_roles"]), 3)
         self.assertEqual(
@@ -3101,6 +3116,9 @@ class ParameterTests(unittest.TestCase):
         profile, controller = parameters.find_profile(inventory)
         vbus = importlib.import_module(f"{PACKAGE}.vbus")
         session = vbus.VBusSession(Mock())
+        # The mocked wire reads run inside an acquired controller grant.
+        # Without its target, direct reads must repeat the Schema anchor.
+        session._target_address = profile.address
         wire_values = {index: value for index, value in self.values.values()}
 
         def resolve(address, name):
@@ -3112,7 +3130,7 @@ class ParameterTests(unittest.TestCase):
         session.resolve = Mock(side_effect=resolve)
         session.read = Mock(side_effect=read)
 
-        def observe(reasons=None):
+        def observe(reasons=None, catalog=None):
             return parameters._read_settings(
                 session,
                 profile,
@@ -3121,6 +3139,7 @@ class ParameterTests(unittest.TestCase):
                 controller,
                 inventory,
                 reasons=reasons,
+                catalog=catalog,
             )
 
         with session.read_only_lookup_cache():
@@ -3149,6 +3168,55 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(
             [call.args[1] for call in session.read.call_args_list].count(0),
             read_only_changeset_reads,
+        )
+        # Compare the same native wire workload with a verified catalogue.
+        # Only stored registry and output words are eligible for direct
+        # reads; the reciprocal values are still read and compared.
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, cap.changeset)
+        actor_words = {
+            name: index
+            for name, (index, _) in self.values.items()
+            if name.startswith("Aktor71_") or name.endswith("_AktorFunktion")
+        }
+        vendor = catalogue.Catalog(
+            source.digest,
+            tuple(
+                catalogue.Definition(
+                    name,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for name, index in actor_words.items()
+            ),
+            source,
+        )
+        session.resolve.reset_mock()
+        session.read.reset_mock()
+        with session.read_only_lookup_cache():
+            self.assertEqual(observe({})[cap.unique_id], cap)
+        old_lookups = len(session.resolve.call_args_list)
+        old_reads = len(session.read.call_args_list)
+        session.resolve.reset_mock()
+        session.read.reset_mock()
+        with session.read_only_lookup_cache():
+            self.assertEqual(observe({}, vendor)[cap.unique_id], cap)
+        self.assertLess(len(session.resolve.call_args_list), old_lookups)
+        self.assertEqual(len(session.read.call_args_list), old_reads)
+        self.assertFalse(
+            actor_words.keys()
+            & {call.args[1] for call in session.resolve.call_args_list}
+        )
+        # Independent command validation retains dynamic resolution even
+        # when a catalogue is available.
+        session.resolve.reset_mock()
+        session.read.reset_mock()
+        self.assertEqual(observe(catalog=vendor)[cap.unique_id], cap)
+        self.assertIn(
+            "Aktor71_RelaisNr",
+            {call.args[1] for call in session.resolve.call_args_list},
         )
         # Neither an incorrect initial Schema nor a layout change during
         # a later phase can produce a positively observed capability.
@@ -4522,6 +4590,64 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual({cap.setting.owner_relay for cap in observed.values()}, {1})
 
+    def test_read_only_relay_layout_reuses_only_exact_stored_speed_index(self):
+        inventory = parameters.device_inventory(telemetry())
+        profile, _ = parameters.find_profile(inventory)
+        changeset = profile.configuration_changeset
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(profile.address, changeset)
+        vbus = importlib.import_module(f"{PACKAGE}.vbus")
+        session = vbus.VBusSession(Mock())
+        session._target_address = profile.address
+        indices = {"Schema": profile.schema_index, NAME: 2019, SPEED: 2015}
+        values = {0: changeset, profile.schema_index: 0, 2019: 2, 2015: 1}
+        session.resolve = Mock(side_effect=lambda address, name: indices.get(name))
+        session.read = Mock(side_effect=lambda address, index: values[index])
+        vendor = catalogue.Catalog(
+            source.digest,
+            tuple(
+                catalogue.Definition(
+                    name,
+                    indices[name],
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for name in (NAME, SPEED)
+            ),
+            source,
+        )
+        expected = {NAME: 2019, SPEED: 2015}
+        parameters._checked_parameters(
+            session, profile, changeset, {"Schema": profile.schema_index}
+        )
+        session.resolve.reset_mock()
+        session.read.reset_mock()
+        ordinary = parameters._checked_parameters(session, profile, changeset, expected)
+        dynamic_reads = session.read.call_count
+        self.assertEqual(
+            [call.args[1] for call in session.resolve.call_args_list], [NAME, SPEED]
+        )
+        session.resolve.reset_mock()
+        session.read.reset_mock()
+        self.assertEqual(
+            parameters._checked_parameters(
+                session, profile, changeset, expected, catalog=vendor
+            ),
+            ordinary,
+        )
+        self.assertEqual(session.read.call_count, dynamic_reads)
+        self.assertEqual(
+            [call.args[1] for call in session.resolve.call_args_list], [NAME]
+        )
+        # A new grant cannot borrow the previous Schema proof.
+        session._verified_read_schema = None
+        indices["Schema"] += 1
+        with self.assertRaisesRegex(parameters.VBusError, "layout"):
+            parameters._checked_parameters(
+                session, profile, changeset, expected, catalog=vendor
+            )
+
     def test_fixed_relay_dependency_reads_settle_only_verified_inactive_controls(self):
         self.session.read.return_value = 0x2734DABC
         self.activate_modules()
@@ -5091,10 +5217,10 @@ class ParameterTests(unittest.TestCase):
                 for call in self.session.read_parameter_observations.call_args_list
                 for name in call.args[1]
             }
-            self.assertEqual(seeded.cached_selectors, {"Type2", "Type3"})
+            self.assertEqual(seeded.cached_selectors, {"Type3"})
             self.assertFalse(read_names & seeded.cached_selectors)
-            self.assertTrue({"Type0", "Type1", "Type4"} <= read_names)
-            self.assertEqual(seeded.selector_coverage["observed"], 2)
+            self.assertTrue({"Type0", "Type1", "Type2", "Type4"} <= read_names)
+            self.assertEqual(seeded.selector_coverage["observed"], 3)
             self.assertEqual(seeded.selector_coverage["pending"], 0)
             self.assertEqual(
                 {cap.setting.name for cap in seeded.configuration.values()},
@@ -5107,12 +5233,15 @@ class ParameterTests(unittest.TestCase):
                 for call in self.session.read_parameter_observations.call_args_list
                 for name in call.args[1]
             }
-            self.assertIn("Type4", read_names)
-            self.assertFalse(read_names & {"Type0", "Type1", "Type2", "Type3"})
+            # Fill the unused first-pass budget with retained selectors,
+            # without renewing the remaining historical row prematurely.
+            self.assertTrue({"Type0", "Type1", "Type2", "Type4"} <= read_names)
+            self.assertNotIn("Type3", read_names)
             self.assertEqual(len(second.selector_hints), 5)
             self.assertEqual(second.selector_total, 5)
-            self.assertEqual(second.selector_coverage["observed"], 1)
-            self.assertEqual(second.selector_coverage["cached"], 4)
+            self.assertEqual(second.selector_coverage["observed"], 3)
+            self.assertEqual(second.cached_selectors, {"Type3"})
+            self.assertEqual(second.selector_coverage["cached"], 1)
             self.assertEqual(second.selector_coverage["pending"], 0)
             for name in second.cached_selectors:
                 self.assertEqual(
@@ -5126,19 +5255,20 @@ class ParameterTests(unittest.TestCase):
             self.values["Type0"] = (300, 1)
             self.values["Type4"] = (304, 0)
             third = self.api.discover(telemetry(), {}, vendor, second)
-            # Retry earlier unresolved selectors after the initial pass.
-            self.assertEqual(third.selector_coverage["observed"], 5)
-            # Any previously selected setting is independently checked live,
-            # even when its selector is not in the next rotating batch.
-            self.assertEqual(
-                [cap.setting.name for cap in third.configuration.values()],
-                ["Value0"],
-            )
+            # Complete the remaining retained cohort first. The old
+            # positive Value4 hint must not admit a now-inactive setting.
+            self.assertFalse(third.cached_selectors)
+            self.assertNotIn(capability.unique_id, third.configuration)
             with self.assertRaises(parameters.VBusError):
                 self.api.set_configuration(telemetry(), capability, 6, vendor)
-            # Value4 is now absent from the positive hint selection. Only
-            # the fresh exact selector read can classify it as inactive.
+            # Ordinary rotation retries the previously unresolved selector.
+            # The newly enabled Value0 must become live without a capture.
             fourth = self.api.discover(telemetry(), {}, vendor, third).reconcile(second)
+            self.assertEqual(fourth.selector_coverage["observed"], 5)
+            self.assertEqual(
+                [cap.setting.name for cap in fourth.configuration.values()],
+                ["Value0"],
+            )
             self.assertEqual(fourth.property_quality(capability.unique_id), "inactive")
             self.assertNotIn(capability.unique_id, fourth.configuration)
         self.session.write_verified.assert_not_called()
@@ -8493,30 +8623,29 @@ class ParameterTests(unittest.TestCase):
         self.assertIsNone(group(ambiguous, controller, inventory, device))
 
     def test_exact_controller_temperature_binding(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
         key = "00_0010_7112_0100__000_2_0"
         endpoint = SimpleNamespace(
             product_details={"serial": "gateway"}, bus_src="BX Plus", unit="°C"
         )
         controller = parameters.http_field_identity(key, endpoint)[0]
-        row = SimpleNamespace(
-            index=225,
-            excluded=None,
-            metadata={
+        row = catalogue.Definition(
+            "Sensor_Regler_S1_Wert_C",
+            225,
+            "volatile",
+            "TemperatureCelsiusSensor",
+            {
                 "rpt_storage": "volatile",
                 "compound_ref": "Sensor_Regler_S1_Wert",
                 "storeFactor": "0.1",
                 "type_chain": ["TemperatureCelsiusSensor"],
             },
         )
-        catalog = SimpleNamespace(
-            matches=lambda address, changeset: (
-                (address, changeset) == (0x7112, 0x2734DABC)
-            ),
-            by_name={"Sensor_Regler_S1_Wert_C": row},
-        )
+        vendor = catalogue.Catalog(source.digest, (row,), source)
         binding = parameters.temperature_binding
         self.assertEqual(
-            binding(key, endpoint, controller, 0x2734DABC, catalog),
+            binding(key, endpoint, controller, 0x2734DABC, vendor),
             ("Sensor_Regler_S1_Wert_C", 225),
         )
         for other in (
@@ -8524,27 +8653,45 @@ class ParameterTests(unittest.TestCase):
             "00_0010_7112_0100__040_1_0",
             "01_0010_7112_0100__000_2_0",
         ):
-            self.assertIsNone(binding(other, endpoint, controller, 0x2734DABC, catalog))
-        self.assertIsNone(binding(key, endpoint, controller, 0, catalog))
+            self.assertIsNone(binding(other, endpoint, controller, 0x2734DABC, vendor))
+        self.assertIsNone(binding(key, endpoint, controller, 0, vendor))
         # BX Plus terminal S9 uses native S13, not the generic MX S9.
         key9 = "00_0010_7112_0100__016_2_0"
-        catalog.by_name["Sensor_Regler_S9_Wert_C"] = SimpleNamespace(
+        wrong = replace(
+            row,
+            name="Sensor_Regler_S9_Wert_C",
             index=361,
-            excluded=None,
             metadata={**row.metadata, "compound_ref": "Sensor_Regler_S9_Wert"},
         )
-        self.assertIsNone(binding(key9, endpoint, controller, 0x2734DABC, catalog))
-        catalog.by_name["Sensor_Regler_S13_Wert_C"] = SimpleNamespace(
+        vendor = replace(vendor, definitions=(row, wrong))
+        self.assertIsNone(binding(key9, endpoint, controller, 0x2734DABC, vendor))
+        correct = replace(
+            row,
+            name="Sensor_Regler_S13_Wert_C",
             index=429,
-            excluded=None,
             metadata={**row.metadata, "compound_ref": "Sensor_Regler_S13_Wert"},
         )
+        vendor = replace(vendor, definitions=(row, wrong, correct))
         self.assertEqual(
-            binding(key9, endpoint, controller, 0x2734DABC, catalog),
+            binding(key9, endpoint, controller, 0x2734DABC, vendor),
             ("Sensor_Regler_S13_Wert_C", 429),
         )
-        row.metadata["storeFactor"] = "1"
-        self.assertIsNone(binding(key, endpoint, controller, 0x2734DABC, catalog))
+        # An exact typed word must also have a unique, nonsensitive index.
+        for collision in (
+            replace(row, name="UnrelatedTemperature"),
+            replace(row, name="Password", excluded="sensitive"),
+        ):
+            invalid = replace(vendor, definitions=(*vendor.definitions, collision))
+            self.assertIsNone(binding(key, endpoint, controller, 0x2734DABC, invalid))
+            self.assertEqual(
+                binding(key9, endpoint, controller, 0x2734DABC, invalid),
+                ("Sensor_Regler_S13_Wert_C", 429),
+            )
+        invalid = replace(
+            vendor,
+            definitions=(replace(row, metadata={**row.metadata, "storeFactor": "1"}),),
+        )
+        self.assertIsNone(binding(key, endpoint, controller, 0x2734DABC, invalid))
 
     def test_telemetry_device_owner_uses_only_observed_exact_native_owner(self):
         controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "gateway")
@@ -8590,6 +8737,8 @@ class ParameterTests(unittest.TestCase):
         )
 
     def test_exact_module_temperature_binding_requires_live_physical_owner(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
         controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         bind = parameters.temperature_binding
         for module_number, base in ((1, 920), (2, 1022)):
@@ -8604,22 +8753,19 @@ class ParameterTests(unittest.TestCase):
                     parent = f"Sensor_Modul{module_number}_S{sensor_number}_Wert"
                     name = f"{parent}_{suffix}"
                     index = base + 17 * (sensor_number - 1) + offset
-                    row = SimpleNamespace(
-                        index=index,
-                        excluded=None,
-                        metadata={
+                    row = catalogue.Definition(
+                        name,
+                        index,
+                        "volatile",
+                        kind,
+                        {
                             "rpt_storage": "volatile",
                             "compound_ref": parent,
                             "storeFactor": "0.1",
                             "type_chain": [kind],
                         },
                     )
-                    catalog = SimpleNamespace(
-                        matches=lambda address, changeset: (
-                            (address, changeset) == (0x7112, 0x2734DABC)
-                        ),
-                        by_name={name: row},
-                    )
+                    catalog = catalogue.Catalog(source.digest, (row,), source)
                     endpoint = SimpleNamespace(
                         product_details={"serial": "gateway"},
                         bus_src="Aggregate",
@@ -14511,6 +14657,312 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {},
         )
 
+    def test_field_arrangement_identity_during_warm_revalidation(self):
+        from dataclasses import replace
+
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        controller = parameters_configuration.DeviceIdentity(
+            0, 0x7112, "Controller", "gateway"
+        )
+        kinds = (
+            "Frei",
+            "Parallelrelais",
+            "Mischer",
+            "Boilerladung",
+            "Fehlerrelais",
+            "Waermeaustausch",
+            "Feststoffkessel",
+            "ZirkulationDeprecated",
+            "Ruecklaufanhebung",
+            "Funktionsblock",
+        )
+        # Independent native capture of the mixed installed arrangement;
+        # slot 8 is free despite a retained instance number.
+        records = (
+            (6, 1, 1),
+            (9, 1, 1),
+            (1, 1, 1),
+            (1, 2, 1),
+            (9, 2, 1),
+            (9, 3, 2),
+            (9, 4, 1),
+            (0, 5, 2),
+        )
+        definitions = []
+        hints = {}
+        for slot, (kind, number, activity) in enumerate(records, 1):
+            root = f"Anlage_Wf{slot}"
+            index = 6559 + (slot - 1) * 251
+            for suffix, offset, raw, native_type in (
+                ("Type", 0, kind, "Anlage_WfX_Type"),
+                ("Nr", 1, number, "Number"),
+                ("Aktiviert_Modus", 7, activity, "ActivityMode"),
+            ):
+                name = root + "_" + suffix
+                metadata = {
+                    "type_chain": [native_type],
+                    "rpt_storage": "preferences",
+                }
+                if suffix == "Type":
+                    metadata["value_text"] = [{"id": item} for item in kinds]
+                definitions.append(
+                    catalog.Definition(
+                        name, index + offset, "unspecified", native_type, metadata
+                    )
+                )
+                hints[name] = parameters.ParameterObservation(
+                    index + offset, raw, "read"
+                )
+        # Extend the same layout with the field assignment ordinals and
+        # exact native sensor roles. Reciprocal role words are independent
+        # fixture values, not a claim of captured live actuator evidence.
+        words = {}
+
+        def add_word(name, index, value, native_type="Number"):
+            words[name] = (index, value)
+            definitions.append(
+                catalog.Definition(
+                    name,
+                    index,
+                    "unspecified",
+                    native_type,
+                    {"type_chain": [native_type], "rpt_storage": "preferences"},
+                )
+            )
+
+        output_roles = {}
+        for slot, relay in enumerate((1, 2, 3, 4, 16, 15, 17), 1):
+            root = f"Anlage_Wf{slot}"
+            offset = (slot - 1) * 251
+            role = 19 | (slot << 8)
+            add_word(root + "_Relais1_Nr", 6592 + offset, slot, "AktorNr")
+            add_word(root + "_Relais1_Funktion", 6593 + offset, role)
+            base = 2660 + (slot - 1) * 5
+            add_word(f"Aktor{slot}_Funktion", base, role)
+            add_word(f"Aktor{slot}_RelaisNr", base + 1, relay)
+            add_word(f"Aktor{slot}_AusgangNr", base + 2, 0)
+            output_slot = f"controller/R{relay}" if relay < 15 else f"M1/R{relay - 14}"
+            index = 1971 + 14 * (relay - 1) if relay < 15 else 2167 + 14 * (relay - 15)
+            output_roles[output_slot] = (
+                parameters.ParameterObservation(index, role, "read"),
+                None,
+            )
+        for slot, sensor, raw in (
+            (1, 1, 1),
+            (1, 2, 2),
+            (6, 1, 22),
+            (6, 2, 22),
+            (6, 3, 1),
+            (6, 4, 22),
+            (7, 1, 6),
+        ):
+            offset = (slot - 1) * 251
+            add_word(
+                f"Anlage_Wf{slot}_Sensor{sensor}_Nr",
+                6576 + offset + 4 * (sensor - 1),
+                raw,
+                "SensorNr",
+            )
+        for slot, flag, index, value in (
+            (6, "OThermostat1", 6705, 1),
+            (6, "OThermostat2", 6706, 0),
+            (6, "ODifferenz", 6704, 1),
+            (7, "OThermostat1", 6705, 1),
+        ):
+            add_word(
+                f"Anlage_Wf{slot}_Funktionsblock_{flag}",
+                index + (slot - 1) * 251,
+                value,
+            )
+        add_word(
+            "Anlage_Wf6_Aktiviert_SensorSchalter_Nr", 6568 + 5 * 251, 24, "SensorNr"
+        )
+        hints.update(
+            {
+                name: parameters.ParameterObservation(index, value, "read")
+                for name, (index, value) in words.items()
+            }
+        )
+        vendor = catalog.Catalog(source.digest, tuple(definitions), source)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            selector_total=len(hints),
+            cached_selectors=frozenset(hints),
+            output_roles=output_roles,
+            module_flags={
+                "M1": {
+                    "Modul1_Aktiviert": parameters.ParameterObservation(191, 1, "read"),
+                    "Modul1_Vorhanden": parameters.ParameterObservation(193, 1, "read"),
+                }
+            },
+        )
+        expected = (
+            ("Feststoffkessel", 1),
+            ("Funktionsblock", 1),
+            ("Parallelrelais", 1),
+            ("Parallelrelais", 2),
+            ("Funktionsblock", 2),
+            ("Funktionsblock", 3),
+            ("Funktionsblock", 4),
+        )
+        retained = snapshot.native_functions(vendor)
+        for slot, (kind, number) in enumerate(expected, 1):
+            function = retained[f"Anlage_Wf{slot}"]
+            self.assertEqual(function["status"], "unknown")
+            self.assertIsNone(function["type"])
+            self.assertIsNone(function["number"])
+            self.assertIsNone(function["activity_mode"])
+            self.assertEqual(
+                function["retained_identity"], {"type": kind, "number": number}
+            )
+        self.assertNotIn("retained_identity", retained["Anlage_Wf8"])
+        self.assertEqual(snapshot.native_reference_observations(vendor, retained), {})
+        # A newly read changed type must not borrow the old instance number.
+        changed = "Anlage_Wf6_Type"
+        partial = replace(
+            snapshot,
+            selector_hints={
+                **hints,
+                changed: parameters.ParameterObservation(7814, 1, "read"),
+            },
+            cached_selectors=frozenset(hints) - {changed},
+        ).native_functions(vendor)["Anlage_Wf6"]
+        self.assertEqual(partial["type"], "Parallelrelais")
+        self.assertIsNone(partial["number"])
+        self.assertNotIn("retained_identity", partial)
+        current = replace(snapshot, cached_selectors=frozenset())
+        live = current.native_functions(vendor)
+        for slot, (kind, number) in enumerate(expected, 1):
+            function = live[f"Anlage_Wf{slot}"]
+            self.assertEqual((function["type"], function["number"]), (kind, number))
+            self.assertEqual(function["status"], "configured")
+            self.assertNotIn("retained_identity", function)
+        self.assertEqual(live["Anlage_Wf8"]["status"], "unused")
+        self.assertIsNone(live["Anlage_Wf8"]["number"])
+        observations = current.native_reference_observations(vendor, live)
+        verified = current.native_verified_references(vendor, live, observations)
+        for slot, relay in enumerate((1, 2, 3, 4, 16, 15, 17), 1):
+            root = f"Anlage_Wf{slot}"
+            self.assertIn(
+                ("relay_assignment", root + "_Relais1_Nr", relay), verified[root]
+            )
+        for slot, sensor, raw in (
+            (1, 1, 1),
+            (1, 2, 2),
+            (6, 1, 22),
+            (6, 3, 1),
+            (6, 4, 22),
+            (7, 1, 6),
+        ):
+            root = f"Anlage_Wf{slot}"
+            self.assertIn(
+                ("sensor_reference", root + f"_Sensor{sensor}_Nr", raw),
+                verified[root],
+            )
+        self.assertNotIn(
+            ("sensor_reference", "Anlage_Wf6_Sensor2_Nr", 22),
+            verified["Anlage_Wf6"],
+        )
+        self.assertIn(
+            ("sensor_reference", "Anlage_Wf6_Aktiviert_SensorSchalter_Nr", 24),
+            verified["Anlage_Wf6"],
+        )
+        self.assertNotIn("Anlage_Wf8", verified)
+        # A conflicting live instance number withdraws only the two
+        # affected arrangement identities, never a different native type.
+        duplicate = replace(
+            current,
+            selector_hints={
+                **hints,
+                "Anlage_Wf7_Nr": parameters.ParameterObservation(
+                    6560 + 6 * 251, 3, "read"
+                ),
+            },
+        )
+        ambiguous = duplicate.native_functions(vendor)
+        self.assertEqual(
+            {slot for slot, fn in ambiguous.items() if fn.get("identity_conflict")},
+            {"Anlage_Wf6", "Anlage_Wf7"},
+        )
+        self.assertEqual(
+            duplicate.native_verified_references(
+                vendor,
+                ambiguous,
+                duplicate.native_reference_observations(vendor, ambiguous),
+            ),
+            {
+                slot: rows
+                for slot, rows in verified.items()
+                if slot not in {"Anlage_Wf6", "Anlage_Wf7"}
+            },
+        )
+        # The switch and the temperature reference share the generic
+        # SensorNr type; even a real temperature route on M1/S3 cannot
+        # establish the external switch state.
+        module = next(group for group in profile.groups if group.key == "M1")
+        module_key = controller.key_for_address(module.address)
+        mapped = replace(
+            current,
+            input_catalog_status="catalog_verified",
+            input_layout={
+                "Sensor_Modul1_S1_Wert_C": (
+                    "M1/S1",
+                    920,
+                    ("M1", "input/S1"),
+                    "TemperatureCelsiusSensor",
+                    None,
+                ),
+                "Sensor_Modul1_S3_Wert_C": (
+                    "M1/S3",
+                    954,
+                    ("M1", "input/S3"),
+                    "TemperatureCelsiusSensor",
+                    None,
+                ),
+            },
+        )
+        sources = parameters.native_reference_sources(
+            verified["Anlage_Wf6"],
+            mapped,
+            vendor,
+            {
+                f"{module_key}/input/S1/temperature": {
+                    ("module", "sensor.shared_temperature")
+                },
+                f"{module_key}/input/S3/temperature": {
+                    ("module", "sensor.unrelated_temperature")
+                },
+            },
+        )
+        switch = ("sensor_reference", "Anlage_Wf6_Aktiviert_SensorSchalter_Nr", 24)
+        self.assertEqual(sources[switch], {"source_slot": "M1/S3"})
+        for number in (1, 4):
+            source = sources[("sensor_reference", f"Anlage_Wf6_Sensor{number}_Nr", 22)]
+            self.assertEqual(source["source_entity"], "sensor.shared_temperature")
+            self.assertEqual(source["source_port"], "input/S1")
+        # Losing module evidence withdraws only the module assignments.
+        missing = replace(current, module_flags={})
+        renewed = missing.native_verified_references(vendor, live, observations)
+        for slot in (5, 6, 7):
+            self.assertFalse(
+                any(
+                    row[0] == "relay_assignment"
+                    for row in renewed.get(f"Anlage_Wf{slot}", ())
+                )
+            )
+        for slot in (1, 2, 3, 4):
+            self.assertIn(
+                ("relay_assignment", f"Anlage_Wf{slot}_Relais1_Nr", slot),
+                renewed[f"Anlage_Wf{slot}"],
+            )
+
     def test_native_function_block_roles_do_not_require_registered_setting(self):
         from dataclasses import replace
 
@@ -15394,16 +15846,22 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertFalse(first.keys() & second.keys())
         self.assertEqual(first.keys() | second.keys(), retained_names)
-        # With a single missing selector, remaining space can restore the
-        # known positive installed roles, but not the historical free slot.
+        # With a single missing selector, restore the preferred installed
+        # roles first, then use otherwise empty slots for ordinary history.
         self.assertEqual(
             list(
                 parameters.pending_selector_batch(
                     [*layout, extra[0]], vendor, hints, cached, profile
                 ).items()
             ),
-            [*layout[1:], extra[0]],
+            [*layout[1:], extra[0], layout[0]],
         )
+        mixed = parameters.pending_selector_batch(
+            all_layout, vendor, retained, retained_names - {extra[0][0]}, profile
+        )
+        # An already observed, current row never gets renewed in this turn.
+        self.assertNotIn(extra[0][0], mixed)
+        self.assertEqual(len(mixed), parameters.INITIAL_SELECTORS_PER_REFRESH)
         self.assertEqual(
             parameters.pending_selector_batch(
                 layout, vendor, hints, frozenset({definitions[0].name}), profile
@@ -15795,6 +16253,355 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ),
             {},
         )
+
+    def test_reference_relay_sibling_does_not_hide_verified_target(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Anlage_Wf1"
+        prefix = root + "_Funktionsblock_"
+        first, second = (prefix + f"Bezugsrelais{n}_Nr" for n in (1, 2))
+        words = {
+            root + "_Relais1_Nr": (6592, 2),
+            root + "_Relais1_Funktion": (6593, 275),
+            "Aktor2_Funktion": (2665, 275),
+            "Aktor2_RelaisNr": (2666, 2),
+            "Aktor2_AusgangNr": (2667, 0),
+            prefix + "OBezugsrelais": (6735, 1),
+            first: (6737, 257),
+            second: (6738, 271),
+            **{prefix + f"Bezugsrelais{n}_Nr": (6736 + n, 0) for n in range(3, 6)},
+        }
+        vendor = catalog.Catalog(
+            source.digest,
+            tuple(
+                catalog.Definition(
+                    name,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for name, (index, _) in words.items()
+            ),
+            source,
+        )
+
+        def observation(index, value):
+            return parameters.ParameterObservation(index, value, "read")
+
+        hints = {
+            name: observation(index, value) for name, (index, value) in words.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=config.DeviceIdentity(0, 0x7112, "Controller", "gateway"),
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            output_roles={
+                "controller/R1": (observation(1971, 2), None),
+                "controller/R2": (observation(1985, 275), None),
+            },
+        )
+        functions = {root: {"status": "configured", "type_value": 9}}
+        local = ("output_reference", first, 257)
+        remote = ("output_reference", second, 271)
+        stored = {root: {local, remote}}
+        self.assertEqual(
+            snapshot.native_verified_references(vendor, functions, stored),
+            {root: {local}},
+        )
+        # Independent controls retain the original all-target actor check.
+        references = tuple(
+            (prefix + f"Bezugsrelais{n}_Nr", 6736 + n) for n in range(1, 6)
+        )
+        self.assertEqual(
+            snapshot.native_actor_outputs(
+                vendor, root + "_Relais1_Nr", 2, references=references
+            ),
+            (),
+        )
+        supported = replace(
+            snapshot,
+            output_roles={
+                **snapshot.output_roles,
+                "M1/R1": (observation(2167, 2), None),
+            },
+            module_flags={
+                "M1": {
+                    "Modul1_Aktiviert": observation(191, 1),
+                    "Modul1_Vorhanden": observation(193, 1),
+                }
+            },
+        )
+        self.assertEqual(
+            supported.native_verified_references(vendor, functions, stored),
+            stored,
+        )
+        for invalid in (
+            replace(snapshot, cached_selectors=frozenset({second})),
+            replace(
+                snapshot,
+                selector_hints={**hints, second: observation(6738, 1)},
+            ),
+            replace(
+                snapshot,
+                selector_hints={**hints, second: observation(6738, 258)},
+            ),
+            replace(
+                snapshot,
+                selector_hints={**hints, second: observation(6738, 768)},
+            ),
+        ):
+            self.assertEqual(
+                invalid.native_verified_references(vendor, functions, stored), {}
+            )
+
+    def test_reviewed_arrangement_output_roles_follow_exact_option(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        controller = parameters_configuration.DeviceIdentity(
+            0, 0x7112, "Controller", "gateway"
+        )
+        profile = parameters.PROFILES[0]
+        for slot in (1, 16):
+            root = f"Anlage_Wf{slot}"
+            offset = 251 * (slot - 1)
+            flag = root + "_Feststoffkessel_OMischer"
+            for kind, relay in (
+                (1, 1),
+                (2, 1),
+                (2, 2),
+                (3, 1),
+                (5, 1),
+                (6, 1),
+                (6, 2),
+                (6, 3),
+                (8, 1),
+                (9, 1),
+                (11, 1),
+                (11, 2),
+            ):
+                with self.subTest(slot=slot, kind=kind, relay=relay):
+                    name = root + f"_Relais{relay}_Nr"
+                    index = 6592 + offset + 8 * (relay - 1)
+                    words = {
+                        name: (index, 1),
+                        name.removesuffix("_Nr") + "_Funktion": (index + 1, 2),
+                        "Aktor1_Funktion": (2660, 2),
+                        "Aktor1_RelaisNr": (2661, 1),
+                        "Aktor1_AusgangNr": (2662, 0),
+                        flag: (6685 + offset, 1),
+                    }
+                    vendor = catalogue.Catalog(
+                        source.digest,
+                        tuple(
+                            catalogue.Definition(
+                                field,
+                                position,
+                                "unspecified",
+                                "Number",
+                                {
+                                    "type_chain": ["Number"],
+                                    "rpt_storage": "preferences",
+                                },
+                            )
+                            for field, (position, _) in words.items()
+                        ),
+                        source,
+                    )
+                    hints = {
+                        field: parameters.ParameterObservation(position, value, "read")
+                        for field, (position, value) in words.items()
+                    }
+                    snapshot = parameters.RelayDiscovery(
+                        profile,
+                        {},
+                        {},
+                        controller=controller,
+                        changeset=0x2734DABC,
+                        selector_hints=hints,
+                        output_roles={
+                            "controller/R1": (
+                                parameters.ParameterObservation(1971, 2, "read"),
+                                None,
+                            )
+                        },
+                    )
+                    fn = {root: {"status": "configured", "type_value": kind}}
+                    stored = {root: {("actor_reference", name, 1)}}
+                    self.assertIs(
+                        snapshot.native_sensor_role_applicability(
+                            vendor, root, fn[root], name
+                        ),
+                        True,
+                    )
+                    self.assertEqual(
+                        snapshot.native_verified_references(vendor, fn, stored),
+                        {root: {("relay_assignment", name, 1)}},
+                    )
+                    if kind == 6 and relay > 1:
+                        for disabled in (
+                            replace(snapshot, cached_selectors=frozenset({flag})),
+                            replace(
+                                snapshot,
+                                selector_hints={
+                                    **hints,
+                                    flag: parameters.ParameterObservation(
+                                        6685 + offset, 0, "read"
+                                    ),
+                                },
+                            ),
+                        ):
+                            self.assertEqual(
+                                disabled.native_verified_references(vendor, fn, stored),
+                                {},
+                            )
+
+    def test_native_shared_demand_actor_requires_matching_physical_ordinal(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        root = "Heizung_RelaisAnforderung1"
+        name = root + "_ARelais1_Nr"
+        physical = root + "_Relais1_Nr"
+        words = {
+            name: (10737, 1),
+            root + "_ARelais1_Funktion": (10738, 2),
+            physical: (10735, 1),
+            root + "_ORelais1": (10734, 1),
+            "Aktor1_Funktion": (2660, 2),
+            "Aktor1_RelaisNr": (2661, 1),
+            "Aktor1_AusgangNr": (2662, 0),
+        }
+        vendor = catalogue.Catalog(
+            source.digest,
+            tuple(
+                catalogue.Definition(
+                    field,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for field, (index, _) in words.items()
+            ),
+            source,
+        )
+        hints = {
+            field: parameters.ParameterObservation(index, raw, "read")
+            for field, (index, raw) in words.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=parameters_configuration.DeviceIdentity(
+                0, 0x7112, "Controller", "gateway"
+            ),
+            changeset=0x2734DABC,
+            selector_hints=hints,
+            output_roles={
+                "controller/R1": (
+                    parameters.ParameterObservation(1971, 2, "read"),
+                    None,
+                )
+            },
+        )
+        functions = {root: {"status": "configured", "type_value": 1}}
+        stored = {root: {("actor_reference", name, 1)}}
+        self.assertEqual(
+            snapshot.native_verified_references(vendor, functions, stored),
+            {root: {("relay_assignment", name, 1)}},
+        )
+        for invalid in (
+            replace(snapshot, cached_selectors=frozenset({physical})),
+            replace(
+                snapshot,
+                selector_hints={
+                    **hints,
+                    physical: parameters.ParameterObservation(10735, 2, "read"),
+                },
+            ),
+            replace(
+                snapshot,
+                selector_hints={
+                    key: row for key, row in hints.items() if key != physical
+                },
+            ),
+        ):
+            self.assertEqual(
+                invalid.native_verified_references(vendor, functions, stored), {}
+            )
+
+    def test_heating_mixer_roles_require_current_distinct_actor_pair(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        root = "Heizung_Heizkreis1"
+        words = {
+            root + "_System": (13697, 0),
+            root + "_Relais1_Nr": (13764, 1),
+            root + "_Relais2_Nr": (13772, 2),
+            root + "_Relais3_Nr": (13780, 3),
+        }
+        vendor = catalogue.Catalog(
+            source.digest,
+            tuple(
+                catalogue.Definition(
+                    field,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"type_chain": ["Number"], "rpt_storage": "preferences"},
+                )
+                for field, (index, _) in words.items()
+            ),
+            source,
+        )
+        hints = {
+            field: parameters.ParameterObservation(index, raw, "read")
+            for field, (index, raw) in words.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=parameters_configuration.DeviceIdentity(
+                0, 0x7112, "Controller", "gateway"
+            ),
+            changeset=0x2734DABC,
+            selector_hints=hints,
+        )
+        function = {"status": "configured", "type_value": 1}
+        for field, index in (
+            (root + "_Relais2_Nr", 13772),
+            (root + "_Relais3_Nr", 13780),
+        ):
+            self.assertIs(
+                snapshot.native_sensor_role_applicability(
+                    vendor, root, function, field
+                ),
+                True,
+            )
+            for changed in (0, 1):
+                invalid = replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        field: parameters.ParameterObservation(index, changed, "read"),
+                    },
+                )
+                self.assertIs(
+                    invalid.native_sensor_role_applicability(
+                        vendor, root, function, field
+                    ),
+                    False,
+                )
+            cached = replace(snapshot, cached_selectors=frozenset({field}))
+            self.assertIsNone(
+                cached.native_sensor_role_applicability(vendor, root, function, field)
+            )
 
     def test_optional_heating_actor_requires_current_enable_flag(self):
         from dataclasses import replace
@@ -16364,6 +17171,70 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             },
         )
         self.assertEqual(inactive.native_actor_outputs(vendor, name, 1), ())
+
+        # BX Plus cannot resolve the volatile presence lookup on this
+        # changeset. Use the same exact current registration evidence as
+        # relay discovery, not a fictional positive presence observation.
+        group = next(group for group in module.profile.groups if group.key == "M1")
+        device = config.DeviceIdentity(0, group.address, "EM1", "gateway")
+        cap = parameters.RelayCapability(
+            group,
+            1,
+            group.indices[0],
+            0x2734DABC,
+            controller,
+            device,
+            False,
+            2,
+            "activation_and_observed_module",
+        )
+        supported = replace(
+            module,
+            capabilities={cap.unique_id: cap},
+            group_status={"M1": "supported"},
+            module_flags={
+                "M1": {
+                    "Modul1_Aktiviert": observation(191, 1),
+                    "Modul1_Vorhanden": parameters.ParameterObservation(
+                        None, None, "not_resolved"
+                    ),
+                }
+            },
+        )
+        self.assertEqual(
+            supported.native_actor_outputs(vendor, name, 1), (("relay", 15),)
+        )
+        for invalid in (
+            replace(supported, capabilities={}),
+            replace(supported, group_status={"M1": "registration_unknown"}),
+            replace(supported, unverified_bindings=frozenset({cap.unique_id})),
+            replace(supported, capabilities={cap.unique_id: replace(cap, number=2)}),
+            replace(
+                supported,
+                capabilities={
+                    cap.unique_id: replace(
+                        cap, device=replace(device, serial="foreign")
+                    )
+                },
+            ),
+            *(
+                replace(
+                    supported,
+                    module_flags={
+                        "M1": {
+                            **supported.module_flags["M1"],
+                            "Modul1_Vorhanden": presence,
+                        }
+                    },
+                )
+                for presence in (
+                    observation(193, 0),
+                    parameters.ParameterObservation(193, None, "read_refused"),
+                    parameters.ParameterObservation(194, None, "not_resolved"),
+                )
+            ),
+        ):
+            self.assertEqual(invalid.native_actor_outputs(vendor, name, 1), ())
 
 
 class AssignmentProjectionTests(unittest.TestCase):

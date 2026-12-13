@@ -183,6 +183,19 @@ class DashboardTests(unittest.TestCase):
                 ),
                 expected,
             )
+        # An independently applicable primary actor is a required output
+        # role, unlike an unclassified raw actor reference.
+        snapshot.profile.native_function_presentation.return_value = {
+            "function_role": "function_assigned_output"
+        }
+        self.assertEqual(
+            scoped(evidence, {"permitted"}, False, True, snapshot, None, "slot", {}),
+            {permitted, required, output, actor},
+        )
+        self.assertEqual(
+            scoped(evidence, {"permitted"}, False, False, snapshot, None, "slot", {}),
+            {permitted},
+        )
         projected = configuration.project_assignments(
             (), {}, False, stored={required, output}
         )
@@ -559,9 +572,9 @@ class DashboardTests(unittest.TestCase):
         slot = "Anlage_Wf6"
         fn = {"type": "Funktionsblock", "family": "arrangement", "status": "configured"}
         for suffix, expected in (
-            ("Sensor1_Nr", "function_thermostat_1"),
-            ("Funktionsblock_TTh1Ein", "function_thermostat_1"),
-            ("Sensor2_Nr", "function_thermostat_2"),
+            ("Sensor1_Nr", "function_thermostat_a"),
+            ("Funktionsblock_TTh1Ein", "function_thermostat_a"),
+            ("Sensor2_Nr", "function_thermostat_b"),
             ("Sensor3_Nr", "function_differential"),
             ("Sensor4_Nr", "function_differential"),
             ("Funktionsblock_dTSoll", "function_differential"),
@@ -581,8 +594,25 @@ class DashboardTests(unittest.TestCase):
             False,
             presentation=lambda name: group(slot, fn, name),
         )
-        self.assertEqual(relations[0]["function_group"], "function_thermostat_1")
+        self.assertEqual(relations[0]["function_group"], "function_thermostat_a")
+        self.assertEqual(relations[0]["function_role"], "function_thermostat_sensor")
         self.assertNotIn("parameter", relations[0])
+        for suffix, role in (
+            ("Sensor3_Nr", "function_differential_source"),
+            ("Sensor4_Nr", "function_differential_sink"),
+            ("Relais1_Nr", "function_assigned_output"),
+            ("Funktionsblock_Bezugsrelais1_Nr", "function_reference_relay"),
+        ):
+            self.assertEqual(group(slot, fn, f"{slot}_{suffix}")["function_role"], role)
+        parallel = {**fn, "type": "Parallelrelais"}
+        self.assertEqual(
+            group(slot, parallel, slot + "_Relais1_Nr")["function_role"],
+            "function_assigned_output",
+        )
+        self.assertEqual(
+            group(slot, parallel, slot + "_Bezugsrelais1_Nr")["function_role"],
+            "function_reference_relay",
+        )
 
     def test_native_arrangement_role_and_threshold_groups(self):
         group = bx_plus.bx_plus_function_presentation
@@ -598,10 +628,28 @@ class DashboardTests(unittest.TestCase):
             ("Ruecklaufanhebung", "Ruecklaufanhebung_TSommerAus", "function_target"),
             ("RLBeimischung", "RLBeimischung_Mischerstellzeit", "function_mixer"),
             ("Funktionsblock", "SensorVolumenstrom1_Nr", "function_flow"),
+            ("Mischer", "Relais1_Nr", "function_mixer"),
+            ("Mischer", "Relais2_Nr", "function_mixer"),
+            ("RLBeimischung", "Relais1_Nr", "function_mixer"),
+            ("RLBeimischung", "Relais2_Nr", "function_mixer"),
+            ("Feststoffkessel", "Relais2_Nr", "function_mixer"),
+            ("Feststoffkessel", "Relais3_Nr", "function_mixer"),
         ):
             fn = {"type": kind, "family": "arrangement", "status": "configured"}
             self.assertEqual(
                 group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
+            )
+
+        for kind, role in (
+            ("Boilerladung", "function_pump"),
+            ("Waermeaustausch", "function_pump"),
+            ("Ruecklaufanhebung", "function_assigned_output"),
+            ("Mischer", "function_assigned_output"),
+            ("RLBeimischung", "function_assigned_output"),
+        ):
+            fn = {"type": kind, "family": "arrangement", "status": "configured"}
+            self.assertEqual(
+                group(slot, fn, slot + "_Relais1_Nr")["function_role"], role
             )
 
     def test_native_heating_circuit_reuses_existing_function_blocks(self):
@@ -758,6 +806,90 @@ class DashboardTests(unittest.TestCase):
                 group(slot, fn, f"{slot}_{flag}"),
                 {"function_group": "function_conditions"},
             )
+
+    def test_native_heating_and_solar_output_roles_are_recognizable(self):
+        group = bx_plus.bx_plus_function_presentation
+        for family, kind, slot, suffix, role in (
+            (
+                "heating_circuit",
+                "Heizkreis",
+                "Heizung_Heizkreis1",
+                "Relais1_Nr",
+                "function_pump",
+            ),
+            (
+                "heating_circuit",
+                "Heizkreis",
+                "Heizung_Heizkreis1",
+                "Relais2_Nr",
+                "function_assigned_output",
+            ),
+            (
+                "heating_circuit",
+                "Heizkreis",
+                "Heizung_Heizkreis1",
+                "Kuehlung_Relais1_Nr",
+                "function_assigned_output",
+            ),
+            (
+                "heating_optional",
+                "ThBwErwaermung",
+                "Heizung_Wf1",
+                "NhRelais1_Nr",
+                "function_assigned_output",
+            ),
+            (
+                "heating_optional",
+                "ThBwErwaermung",
+                "Heizung_Wf1",
+                "Relais2_Nr",
+                "function_pump",
+            ),
+            (
+                "heating_optional",
+                "BwVorerwaermung",
+                "Heizung_Wf1",
+                "Relais1_Nr",
+                "function_pump",
+            ),
+            (
+                "heating_optional",
+                "Zirkulation",
+                "Heizung_Wf1",
+                "Relais1_Nr",
+                "function_pump",
+            ),
+            (
+                "heating_shared",
+                "heating_pump",
+                "Heizung_RelaisPumpe1",
+                "Relais1_Nr",
+                "function_pump",
+            ),
+            (
+                "heating_shared",
+                "heating_demand",
+                "Heizung_RelaisAnforderung1",
+                "ARelais1_Nr",
+                "function_assigned_output",
+            ),
+            (
+                "solar_optional",
+                "Parallelrelais",
+                "Solar_Wf1",
+                "Relais1_Nr",
+                "function_assigned_output",
+            ),
+            (
+                "heat_meter",
+                "Meter",
+                "Wmz1",
+                "Bezugsrelais1_Nr",
+                "function_reference_relay",
+            ),
+        ):
+            fn = {"type": kind, "family": family, "status": "configured"}
+            self.assertEqual(group(slot, fn, f"{slot}_{suffix}")["function_role"], role)
 
     def test_encoded_output_reference_has_one_relation_and_preserves_conflicts(self):
         project = configuration.project_assignments
@@ -1469,6 +1601,20 @@ class DashboardTests(unittest.TestCase):
                     None,
                     None,
                 ),
+                "SensorVolumenstrom_Regler_S13_Wert_LpH": (
+                    "controller/S13",
+                    582,
+                    ("controller", "input/S9"),
+                    None,
+                    None,
+                ),
+                "SensorDruck_Regler_S20_Wert_Bar": (
+                    "controller/S20",
+                    722,
+                    ("controller", "input/S12"),
+                    None,
+                    None,
+                ),
             },
         )
         catalog = SimpleNamespace(
@@ -1481,6 +1627,7 @@ class DashboardTests(unittest.TestCase):
                 "switch": SimpleNamespace(
                     metadata={"type_chain": ["SensorSchalterNr"]}
                 ),
+                "pressure": SimpleNamespace(metadata={"type_chain": ["SensorDruckNr"]}),
             },
         )
         observations = (
@@ -1490,11 +1637,15 @@ class DashboardTests(unittest.TestCase):
             ("sensor_reference", "temperature", 52),
             ("analog_assignment", "actor", 1),
             ("output_reference", "encoded", 0x128),
+            ("sensor_reference", "pressure", 20),
+            ("sensor_reference", "flow", 22),
         )
         sources = {
             "gateway/00/6651/input/S1/temperature": {("module", "sensor.temp")},
             "gateway/00/7112/input/S9/flow": {("controller", "sensor.flow")},
             "gateway/00/7112/output/A/signal": {("controller", "sensor.pwm")},
+            "gateway/00/7112/input/S12/pressure": {("controller", "sensor.pressure")},
+            "gateway/00/6651/input/S1/flow": {("module", "sensor.unproven_flow")},
         }
         result = project(observations, snapshot, catalog, sources)
         self.assertEqual(result[observations[0]]["source_entity"], "sensor.temp")
@@ -1503,6 +1654,8 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(result[observations[3]], {"source_slot": "virtual/Hk1"})
         self.assertEqual(result[observations[4]]["source_entity"], "sensor.pwm")
         self.assertEqual(result[observations[5]], {"source_slot": "virtual/R1"})
+        self.assertEqual(result[observations[6]], {"source_slot": "controller/S20"})
+        self.assertEqual(result[observations[7]], {"source_slot": "M1/S1"})
         relay = ("relay_dependency", "relay", 15)
         relay_source = "gateway/00/6651/output/R1/actual_speed"
         sources[relay_source] = {("module", "sensor.speed")}

@@ -340,13 +340,7 @@ jobs:
       needs.reuse.outputs.source_verified == 'true') &&
       github.event.action != 'converted_to_draft' &&
       ((github.event_name == 'pull_request' &&
-      (!github.event.pull_request.draft ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'work' &&
-      github.event.pull_request.base.ref == 'dev' &&
-      startsWith(github.event.pull_request.title, 'release: DeltaSol ') &&
-      endsWith(github.event.pull_request.title, ' TEST') &&
-      !endsWith(github.event.pull_request.title, ' BASIC TEST')))) ||
+      !github.event.pull_request.draft) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
       startsWith(github.event.head_commit.message, 'release:')))
     needs: [reuse, source-lint, validate-hassfest, validate-hacs, test-and-lint]

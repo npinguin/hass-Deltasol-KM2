@@ -704,6 +704,24 @@ test("linked native schedule is reachable inline without installation Settings",
   assert.ok(!p.settingsView().includes('data-edit'));
 });
 
+test("engineering entry and projection updates do not fetch the complete report until requested",async()=>{
+  const p=model(true,true);p.render=()=>{};p.scheduleRender=()=>{};
+  const calls=[];
+  p._hass.callWS=async request=>{calls.push(request.type);return {configuration_discovery:{parameters:{Schema:{status:"read"}}}};};
+  p.selectTab("engineering");
+  p.applyProjection(JSON.parse(JSON.stringify(p.installations)));
+  assert.deepEqual(calls,[]);
+  assert.ok(p.engineeringView().includes(p.t("report_load")));
+  assert.ok(!p.engineeringView().includes('id="inventory"'));
+  assert.ok(p.configurationCapture().includes("data-backup-download"));
+  await p.engineering();
+  assert.deepEqual(calls,["deltasol/dashboard/engineering"]);
+  assert.ok(p.engineeringView().includes('id="inventory"'));
+  assert.equal(p.report.configuration_discovery.parameters.Schema.status,"read");
+  p.applyProjection(JSON.parse(JSON.stringify(p.installations)));
+  assert.equal(calls.length,1);
+});
+
 test("stale engineering response cannot replace a newer authorized request",async()=>{
   const p=model(true,true);p.tab="engineering";p.render=()=>{};const requests=[];p._hass.callWS=()=>new Promise(resolve=>requests.push(resolve));const first=p.engineering(),second=p.engineering();requests[1]({newer:true});await second;requests[0]({older:true});await first;assert.equal(p.report.newer,true);assert.equal(p.report.older,undefined);
 });
@@ -736,6 +754,29 @@ test("older Engineering failure cannot mark a newer report as failed",async()=>{
   rejectOld(Error("old request"));await old;
   assert.equal(p.report.newer,true);
   assert.ok(!p.engineeringRequest.failed);
+});
+
+test("Engineering report requests cannot survive loss of projection or reconnect",async()=>{
+  const p=model(true,true);p.tab="engineering";p.render=()=>{};p.isConnected=true;
+  const connection={};
+  p._hass.connection=connection;
+  p.connectProjection=()=>{};p.loadNativeLabels=()=>{};p.loadBrand=()=>{};
+  let resolveOld;
+  p._hass.callWS=()=>new Promise(resolve=>{resolveOld=resolve;});
+  const old=p.engineering();
+  p.hass={...p._hass,connected:false};
+  assert.equal(p.engineeringRequest,null);
+  assert.ok(p.engineeringView().includes("data-report-refresh disabled"));
+  p.hass={...p._hass,connected:true,connection:{}};
+  p.applyProjection(p.installations);
+  assert.equal(p.report,undefined);
+  assert.equal(p.engineeringRequest,null);
+  p._hass.callWS=async()=>({current:true});
+  await p.engineering();
+  resolveOld({old:true});await old;
+  assert.equal(p.report.current,true);
+  assert.equal(p.report.old,undefined);
+  assert.equal(p.engineeringRequest.complete,true);
 });
 
 test("native projection updates invalidate reviewed values and permission changes even while editing",()=>{
@@ -1122,9 +1163,26 @@ test("administrator configuration snapshot and native SET comparison use the rea
     await panel.backup(new Blob([Uint8Array.of(0,1,255)]));
     assert.equal(calls[1].native_set,"AAH/");
     assert.equal(downloads[1],"resol-set-comparison.json");
+    let resolveOld;
+    panel._hass.callWS=()=>new Promise(resolve=>{resolveOld=resolve;});
+    const oldBackup=panel.backup();
+    panel._hass.callWS=async()=>{throw Error("projection lost");};
+    await panel.load();
+    assert.equal(panel.backupRequest,null);
+    assert.ok(panel.configurationCapture().includes("data-backup-download disabled"));
+    panel.applyProjection(panel.installations);
+    resolveOld({observed_words:5,required_words:8214});
+    await oldBackup;
+    assert.equal(downloads.length,2);
+    panel._hass.callWS=async message=>{
+      calls.push(message);
+      return {observed_words:5,required_words:8214};
+    };
+    await panel.backup();
+    assert.equal(downloads.length,3);
     panel.installations[0].engineering=false;
     await panel.backup();
-    assert.equal(calls.length,2);
+    assert.equal(calls.length,3);
   }finally{Object.assign(scope,old);}
 });
 
@@ -1278,7 +1336,8 @@ test("Diagnostics opens the retained protocol status instead of Engineering",()=
   p.selectTab("diagnostics");
   assert.deepEqual(calls,[["status",true]]);
   p.selectTab("engineering");
-  assert.deepEqual(calls,[["status",true],"engineering"]);
+  assert.deepEqual(calls,[["status",true]]);
+  assert.ok(p.engineeringView().includes("data-report-refresh"));
 });
 
 test("network cards expose native identity and owner, hide only confirmed inactive",()=>{
@@ -1372,6 +1431,24 @@ test("native device rename is scoped and only updates through HA registry",async
   assert.ok(p.objectDetail(own,logical).includes('data-edit="text.week"'));
 });
 
+
+test("retained native identity is recognizable without claiming current allocation",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";
+  asset.name="RESOL Arrangement function 6";
+  asset.renamed=false;
+  asset.native_function={type:null,number:null,slot:6,status:"unknown",activity_mode:null,retained_identity:{type:"Funktionsblock",number:3}};
+  assert.equal(p.objectTitle(asset),"Function block 3 · "+p.t("last_known"));
+  assert.equal(asset.native_function.status,"unknown");
+  asset.renamed=true;asset.name="User named function";
+  assert.equal(p.objectTitle(asset),"User named function");
+  assert.ok(p.identity(asset).includes("Function block 3"));
+  asset.renamed=false;delete asset.native_function.retained_identity;
+  assert.ok(p.objectTitle(asset).includes(p.t("not_confirmed")));
+  assert.ok(!p.objectTitle(asset).includes("Arrangement function 6"));
+  asset.native_function={type:"Funktionsblock",number:3,slot:6,status:"configured",activity_mode:"switch_controlled"};
+  assert.equal(p.objectTitle(asset),"Function block 3");
+});
 
 test("native function type uses native instance number rather than allocation slot",()=>{
   const p=model(true,true),asset=p.current().objects[0];
@@ -1582,7 +1659,7 @@ test("free native slots stay out of both operational views even when inactive ob
 
 
 test("registry cleanup previews and applies only selected same-entry reviewed visibility",async()=>{
-  const p=model(true,true);p._hass.language="en";p.render=()=>{};
+  const p=model(true,true);p.tab="engineering";p._hass.language="en";p.render=()=>{};
   const calls=[];
   const rows=[{entity_id:"sensor.command",unique_id:"command",name:"Command",action:"hide",reason:"transport_only"},{entity_id:"sensor.protected",unique_id:"protected",name:"Protected",action:null,reason:"protected"}];
   p._hass.callWS=async request=>{calls.push(request);return {candidates:rows};};
@@ -1601,22 +1678,49 @@ test("registry cleanup previews and applies only selected same-entry reviewed vi
 });
 
 
+test("registry cleanup discards reviewed selections and late responses after reconnect",async()=>{
+  const p=model(true,true);p.tab="engineering";p.render=()=>{};p.isConnected=true;
+  p._hass.connection={};
+  p.connectProjection=()=>{};p.loadNativeLabels=()=>{};p.loadBrand=()=>{};
+  let resolveOld;
+  p._hass.callWS=()=>new Promise(resolve=>{resolveOld=resolve;});
+  const old=p.reviewRegistryCleanup("preview");
+  p.hass={...p._hass,connected:false};
+  assert.equal(p.registryCleanup,null);
+  assert.ok(p.registryCleanupView().includes('data-registry-cleanup="preview" disabled'));
+  p.hass={...p._hass,connected:true,connection:{}};
+  p.applyProjection(p.installations);
+  const calls=[];
+  const row={entity_id:"sensor.current",unique_id:"current",name:"Current",action:"hide",reason:"transport_only"};
+  p._hass.callWS=async request=>{calls.push(request);return {candidates:[row]};};
+  await p.reviewRegistryCleanup("hide");assert.equal(calls.length,0);
+  await p.reviewRegistryCleanup("preview");
+  resolveOld({candidates:[{entity_id:"sensor.old"}]});await old;
+  assert.equal(p.registryCleanup.rows[0].entity_id,"sensor.current");
+  p.registryCleanup.selected.add(row.entity_id);
+  p.selectTab("overview");
+  assert.equal(p.registryCleanup,null);
+  p.selectTab("engineering");
+  await p.reviewRegistryCleanup("hide");assert.equal(calls.length,1);
+});
+
 test("native function groups co-locate each sensor role and its settings without duplicating controls",()=>{
   const p=model(true,true);p._hass.language="en";p.tab="devices";
   const asset={id:"wf6",name:"Function block 3",category:"logical",physical_owner:"device",network_status:"active",capabilities:[],relations:[]};
-  const setting={entity_id:"number.thermostat",name:"Switch-on threshold",kind:"number",depth:"settings",section:"overview",control:true,function_group:"function_thermostat_1"};
+  const setting={entity_id:"number.thermostat",name:"Switch-on threshold",kind:"number",depth:"settings",section:"overview",control:true,function_group:"function_thermostat_a"};
   asset.capabilities.push(setting);p._hass.states[setting.entity_id]={state:"55",attributes:{unit_of_measurement:"°C",min:0,max:100,step:1}};
   const source={id:"em1",name:"EM1",category:"physical",capabilities:[{entity_id:"sensor.shared_input",name:"EM1 S1",kind:"sensor",depth:"status",section:"overview"}]};
   p.current().objects.push(asset,source);p.object=asset.id;
   p._hass.states["sensor.shared_input"]={state:"51.8",attributes:{unit_of_measurement:"°C"}};
   const input={kind:"sensor_reference",number:22,source_object:source.id,source_entity:"sensor.shared_input",resolution:"linked"};
-  asset.relations=[{...input,function_group:"function_thermostat_1",function_role:"function_sensor_1"},{...input,function_group:"function_differential",function_role:"function_sensor_4"}];
+  asset.relations=[{...input,function_group:"function_thermostat_a",function_role:"function_thermostat_sensor"},{...input,function_group:"function_differential",function_role:"function_differential_sink"},{kind:"actor_reference",number:null,resolution:"unresolved",function_role:"function_assigned_output",function_applicable:true}];
   const html=p.objectDetail(asset);
-  assert.ok(html.includes("<h4>Thermostat 1</h4>"));
+  assert.ok(html.includes("<h4>Thermostat a</h4>"));
+  assert.ok(html.includes("Assigned output"));
   assert.ok(html.includes("<h4>Differential temperature</h4>"));
   assert.equal(html.split("51.8 °C").length-1,2);
-  assert.ok(html.includes("Sensor 1 · EM1 S1"));
-  assert.ok(html.includes("Sensor 4 · EM1 S1"));
+  assert.ok(html.includes("Thermostat sensor · EM1 S1"));
+  assert.ok(html.includes("Differential sink · EM1 S1"));
   assert.equal(html.split('data-input="number.thermostat"').length-1,1);
   assert.ok(!html.includes(p.t("unconfirmed")));
 });

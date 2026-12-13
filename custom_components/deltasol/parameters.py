@@ -49,6 +49,7 @@ from .configuration import (
     ConfigurationCapability,
     DeviceIdentity,
     FunctionSelection,
+    PeerComparison,
     Setting,
     SolarSelection,
     WeeklyOwner,
@@ -1099,8 +1100,10 @@ class RelayDiscovery:
         ):
             return {}
 
-        def observed(definition):
-            if definition is None or definition.name in self.cached_selectors:
+        def observed(definition, *, retained=False):
+            if definition is None or (
+                (definition.name in self.cached_selectors) != retained
+            ):
                 return None
             row = self.selector_hints.get(definition.name)
             if (
@@ -1146,6 +1149,40 @@ class RelayDiscovery:
                     else None
                 ),
             }
+            # Keep only an exact, wholly historical identity pair for the
+            # display. Never combine a newly read type with its old number,
+            # or admit activity, links or writes from the retained identity.
+            if status == "unknown":
+                retained_type = ordinal_options(selector).get(
+                    observed(fields.get("type"), retained=True)
+                )
+                retained_number = observed(fields.get("number"), retained=True)
+                if (
+                    retained_type not in (None, "Frei")
+                    and retained_number is not None
+                    and 1 <= retained_number <= 127
+                ):
+                    functions[name]["retained_identity"] = {
+                        "type": retained_type,
+                        "number": retained_number,
+                    }
+        # Arrangement instance numbers are scoped by the native function
+        # type, not the registration slot. Two current equal identities
+        # cannot establish distinct native relationships. Keep slot evidence
+        # for Engineering and leave the underlying native entities intact.
+        identities = {}
+        for function in functions.values():
+            if (
+                function["family"] == "arrangement"
+                and function["status"] == "configured"
+                and function["number"] is not None
+            ):
+                key = (function["type"], function["number"])
+                identities.setdefault(key, []).append(function)
+        for matches in identities.values():
+            if len(matches) > 1:
+                for function in matches:
+                    function["identity_conflict"] = True
         if self.profile and self.profile.native_function_alias:
             aliases = {}
             for function in functions.values():
@@ -1381,18 +1418,24 @@ class RelayDiscovery:
                         else None
                     )
                     continue
-                definition = catalog.by_name.get(dep.name)
-                raw = (
-                    selector_observed_value(self.selector_hints, definition)
-                    if dep.name not in self.cached_selectors
-                    and definition is not None
-                    and definition.index == dep.index
-                    and dep.name in catalog.exact_index_names
-                    and dep.index not in catalog.sensitive_indices
-                    else None
+                expected = (
+                    dep.expected
+                    if isinstance(dep, PeerComparison)
+                    else {dep.name: dep.index}
                 )
+                values = {
+                    name: selector_observed_value(self.selector_hints, definition)
+                    for name, index in expected.items()
+                    if name not in self.cached_selectors
+                    and (definition := catalog.by_name.get(name)) is not None
+                    and definition.index == index
+                    and name in catalog.exact_index_names
+                    and index not in catalog.sensitive_indices
+                }
                 results.append(
-                    dep.matches({dep.name: raw}) if type(raw) is int else None
+                    dep.matches(values)
+                    if all(type(values.get(name)) is int for name in expected)
+                    else None
                 )
             if False in results:
                 return False
@@ -1734,14 +1777,35 @@ class RelayDiscovery:
             or selector_observed_value(self.selector_hints, definition) != number
         ):
             return False
-        return bool(
-            self.native_actor_outputs(
-                catalog,
-                reference.name,
-                selector_observed_value(self.selector_hints, actor),
-                references=reference.references,
-            )
+        # A reference relay is a distinct read-only role. Require the
+        # complete current ordinal list (including zero entries) to reject
+        # duplicates and self references, but prove physical role evidence
+        # only for this target. The full actor contract still owns writes.
+        targets = set()
+        for reference_name, index in reference.references:
+            row = catalog.by_name.get(reference_name)
+            if (
+                row is None
+                or row.index != index
+                or reference_name not in catalog.exact_index_names
+                or index in catalog.sensitive_indices
+                or reference_name in self.cached_selectors
+            ):
+                return False
+            raw = selector_observed_value(self.selector_hints, row)
+            if raw == 0:
+                continue
+            target = ActorReferences.decode_reference(raw, definition=row)
+            if target is None or target in targets:
+                return False
+            targets.add(target)
+        outputs = self.native_actor_outputs(
+            catalog,
+            reference.name,
+            selector_observed_value(self.selector_hints, actor),
+            references=((name, definition.index),),
         )
+        return bool(outputs) and targets.isdisjoint(outputs)
 
     def native_output_role_values(self, output):
         """Current assigned output role and exact module registration evidence."""
@@ -1778,6 +1842,41 @@ class RelayDiscovery:
                 and type(row.value) is int
             ):
                 values[flag] = row.value
+        if ActorReferences.output_role(output, values) is not None:
+            return values
+        # The exact-profile registration exception already used by relay
+        # discovery also applies to independent read-only assignment proof.
+        # Never substitute retained capabilities or a failed presence read.
+        if len(layout) > 1:
+            for cap in self.capabilities.values():
+                group = cap.group
+                if (
+                    group not in self.profile.groups
+                    or group.key != slot.split("/")[0]
+                    or len(group.flags) != 2
+                    or cap.controller != self.controller
+                    or cap.changeset != self.changeset
+                    or cap.unique_id in self.unverified_bindings
+                    or self.group_status.get(group.key) != "supported"
+                    or not 1 <= cap.number <= len(group.indices)
+                    or cap.index != group.indices[cap.number - 1]
+                    or group.parameter(cap.number, "AktorFunktion") != role_name
+                    or cap.registration_source != "activation_and_observed_module"
+                    or any(name not in flags for name, _ in group.flags)
+                ):
+                    continue
+                _, registration, _ = _group_registration(
+                    self.profile,
+                    self.changeset,
+                    group,
+                    self.controller,
+                    cap.device,
+                    flags,
+                )
+                if registration == "activation_and_observed_module":
+                    presence = group.flags[1][0]
+                    values[presence + "#verified"] = 1
+                    break
         return values if ActorReferences.output_role(output, values) is not None else {}
 
     def native_actor_outputs(self, catalog, name, number, *, references=()):
@@ -1797,7 +1896,12 @@ class RelayDiscovery:
             or definition.index in catalog.sensitive_indices
         ):
             return ()
-        reference = ActorReferences(name, definition.index, references)
+        physical = native_actor_physical_contracts(self.profile, name, definition.index)
+        if len(physical) > 1:
+            return ()
+        reference = ActorReferences(
+            name, definition.index, references, next(iter(physical), None)
+        )
         layout = {**reference.expected, **reference.actor_layout(number)}
         values = {}
         for key, index in layout.items():
@@ -1825,7 +1929,12 @@ class RelayDiscovery:
             if not evidence:
                 return ()
             values.update(evidence)
-        return outputs if reference.matches(values) else ()
+        if not reference.matches(values):
+            return ()
+        if reference.physical:
+            kind, field, _ = reference.physical
+            return ((kind, values[field]),)
+        return outputs
 
     @property
     def known_relays(self):
@@ -3107,9 +3216,22 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
     # Reuse the hardware owner's exact catalogue layout. Native reference
     # numbers are not physical terminals, nor interchangeable measurement kinds.
     ports = {}
-    for slot, _, physical, _, _ in snapshot.input_layout.values():
-        if physical is not None:
-            ports.setdefault(slot, set()).add(physical)
+    for name, (slot, _, physical, _, _) in snapshot.input_layout.items():
+        if physical is None:
+            continue
+        measurement = (
+            "temperature"
+            if name.endswith(("_Wert_C", "_Wert_F"))
+            else "flow"
+            if name.endswith(("_Wert_LpH", "_Wert_GpH"))
+            else "pressure"
+            if name.endswith(("_Wert_Bar", "_Wert_Psi"))
+            else "irradiance"
+            if name.startswith("SensorEinstrahlung_") and name.endswith("_Wert")
+            else None
+        )
+        if measurement is not None:
+            ports.setdefault((slot, measurement), set()).add(physical)
     addresses = {group.key: group.address for group in profile.groups}
     outputs = profile.native_output_registry() if profile.native_output_registry else {}
     result = {}
@@ -3132,14 +3254,30 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
                 "SensorDruckNr": "pressure",
                 "SensorEinstrahlungNr": "irradiance",
             }.get(chain[-1] if chain else None)
+            # SensorNr also carries switch references in native function
+            # menus. A temperature packet on the same input is not proof of
+            # switch state. Keep the native slot without inventing a source.
+            if name.endswith(
+                (
+                    "_SensorSchalter_Nr",
+                    "_SensorSchalter1_Nr",
+                    "_SensorBetriebsartenschalter1_Nr",
+                    "_ExtSchalter_Sensor1_Nr",
+                    "_Fernzugriff_SensorBAS_Nr",
+                )
+            ):
+                measurement = None
             if measurement == "irradiance":
                 slot = slot.replace("controller/", "controller/irradiance/")
             record["source_slot"] = slot
-            physical = ports.get(slot, set())
+            physical = ports.get((slot, measurement), set())
             if (
                 snapshot.input_catalog_status == "catalog_verified"
                 and len(physical) == 1
-                and measurement
+                # The exact BX Plus CSV repeats native S19 for the S12
+                # pressure route. Do not select either native pressure
+                # source while this conflict remains unresolved.
+                and not (measurement == "pressure" and slot == "controller/S20")
             ):
                 group, port = next(iter(physical))
                 if group in addresses:
@@ -3254,6 +3392,16 @@ def selector_observed_value(hints, definition):
     return None
 
 
+def native_actor_physical_contracts(profile, name, index):
+    """Reuse existing exact actor/physical ordinal dependencies for discovery."""
+    return {
+        reference.physical
+        for setting in profile.dependent_settings(profile.configuration_changeset, name)
+        for reference in setting.actor_references()
+        if reference.name == name and reference.index == index and reference.physical
+    }
+
+
 def reference_selector_layout(selectors, catalog, hints, *, profile=None):
     """Extend the existing bounded turn only for positively typed slots."""
     result = dict(selectors)
@@ -3345,13 +3493,18 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
                     for dep in conditions:
                         include_exact(
                             dep.expected
-                            if isinstance(dep, AnyDependencies)
+                            if isinstance(dep, (AnyDependencies, PeerComparison))
                             else {dep.name: dep.index}
                         )
             number = selector_observed_value(hints, definition)
             if kind == "actor_reference" and ActorReferences.actor_layout(number):
                 reference = ActorReferences(name, definition.index, ())
                 include_exact({**reference.expected, **reference.actor_layout(number)})
+                if profile:
+                    for _, field, index in sorted(
+                        native_actor_physical_contracts(profile, name, definition.index)
+                    ):
+                        include_exact({field: index})
             elif kind == "weekly_reference" and name in owners and number:
                 include_exact(owners[name].expected)
     return list(result.items())
@@ -3401,7 +3554,17 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
         warm_count = min(len(recover), max(limit // 2, limit - len(missing)))
         first = {name: index for name, index in preferred.items() if name in missing}
         first.update(missing)
-        return dict([*recover[:warm_count], *list(first.items())[: limit - warm_count]])
+        selected = dict(
+            [*recover[:warm_count], *list(first.items())[: limit - warm_count]]
+        )
+        # Only after first-pass coverage and preferred history have used
+        # their share may ordinary retained evidence fill unused capacity.
+        # This is not additional recovery priority or a larger grant.
+        for name, index in retained.items():
+            if len(selected) >= limit:
+                break
+            selected.setdefault(name, index)
+        return selected
     preferred.update(retained)
     return dict(list(preferred.items())[:limit])
 
@@ -3890,16 +4053,20 @@ def _observed_values(observed, expected):
     }
 
 
-def _checked_parameters(session, profile, changeset, expected, *, schema=None):
-    """Resolve dynamically and verify the reference layout."""
+def _checked_parameters(
+    session, profile, changeset, expected, *, schema=None, catalog=None
+):
+    """Verify strict live values; reuse only proven stored relay layout."""
     if schema is not None:
         expected = {"Schema": schema, **expected}
-    found = session.read_parameter_observations(
-        profile.address,
-        expected,
+    found = _read_operational_observations(
+        session,
+        profile,
         changeset,
+        expected,
+        catalog,
+        exclude=tuple(name for name in expected if not name.endswith("_ODrehzahl")),
         strict=True,
-        expected=expected,
         **({"schema": schema} if schema is not None else {}),
     )
     if any(
@@ -3960,6 +4127,7 @@ def _read_actor_dependencies(
     inventory,
     *,
     schema,
+    catalog=None,
 ):
     """Resolve only referenced registry records and physical output evidence."""
     dependencies = {
@@ -3974,11 +4142,17 @@ def _read_actor_dependencies(
     def read(expected):
         if not expected:
             return {}
-        return session.read_parameter_observations(
-            profile.address,
-            expected,
+        # Read-only discovery can reuse the exact stored index proof, but
+        # volatile registration names and independent actions still resolve.
+        return _read_operational_observations(
+            session,
+            profile,
             changeset,
-            expected=expected,
+            expected,
+            catalog,
+            exclude={
+                name for flags in profile.module_registry.values() for name, _ in flags
+            },
             schema=schema,
         )
 
@@ -4026,7 +4200,14 @@ def _read_actor_dependencies(
         if not numbers:
             continue
         _, relays = _read_group(
-            session, profile, changeset, group, controller, device, numbers
+            session,
+            profile,
+            changeset,
+            group,
+            controller,
+            device,
+            numbers,
+            catalog=catalog,
         )
         if any(
             cap.group == group
@@ -4120,6 +4301,9 @@ def _read_settings(
                     controller,
                     device,
                     numbers,
+                    catalog=(
+                        catalog if reasons is not None and requested is None else None
+                    ),
                 )
             relays = relay_reads[key]
             relay = next(
@@ -4256,6 +4440,7 @@ def _read_settings(
         controller,
         inventory,
         schema=followup_schema,
+        catalog=catalog if reasons is not None and requested is None else None,
     )
     # Resolve the native pool only after observing the owner's exact reference.
     # A read-only refresh needs allocation/initialization; actual enable or
@@ -4673,6 +4858,7 @@ def _read_group(
     module_flags=None,
     *,
     verify_schema=False,
+    catalog=None,
 ):
     """Read presence and registration before any module relay parameters."""
     flags = dict(group.flags)
@@ -4706,6 +4892,7 @@ def _read_group(
         changeset,
         _relay_parameters(group, numbers),
         schema=schema if not flags else None,
+        catalog=None if verify_schema else catalog,
     )
     return _group_capabilities(
         group, controller, device, numbers, changeset, values, source
@@ -5830,7 +6017,18 @@ class RelayParameters:
             # All groups share this same read-only grant and controller layout.
             # Group registration and every exact mode/role still read live.
             values = (
-                _checked_parameters(session, profile, changeset, expected)
+                _checked_parameters(
+                    session,
+                    profile,
+                    changeset,
+                    expected,
+                    catalog=(
+                        catalog
+                        if not session.post_write_recovery
+                        and not (scope and scope.control_recovery)
+                        else None
+                    ),
+                )
                 if expected
                 else {}
             )

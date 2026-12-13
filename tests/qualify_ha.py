@@ -2403,11 +2403,13 @@ async def qualify_native_browser(
                             "if(!card?.open)return false;"
                             f"const expected={json.dumps(readings)};"
                             "const roles=[...card.querySelectorAll('.function-role-reading')];"
-                            "return expected.every(([id,role,value,unit,name])=>{"
+                            "return expected.every(([id,role,value,unit,name,group])=>{"
                             "const matches=roles.filter(r=>{"
                             "const b=r.querySelector('[data-inspect]');"
                             "return b?.dataset.inspect===id&&"
-                            "b.getAttribute('aria-label').includes(p.t(role));});"
+                            "b.getAttribute('aria-label').includes(p.t(role))&&"
+                            "r.closest('.function-condition')?.querySelector('h4')"
+                            "?.textContent===p.t(group);});"
                             "if(matches.length!==1)return false;"
                             "const row=matches[0];"
                             "const reading=row.querySelector('[data-live-value]');"
@@ -2667,6 +2669,18 @@ async def qualify_native_browser(
                     await panel(
                         "p.shadowRoot.querySelector('[data-tab=engineering]').click();"
                         "return true;"
+                    )
+                    await ready(
+                        "return p.tab==='engineering' && "
+                        "!!p.shadowRoot.querySelector('[data-report-refresh]');"
+                    )
+                    assert await panel(
+                        "return !p.engineeringRequest && "
+                        "(!!p.report || !p.shadowRoot.querySelector('#inventory'));"
+                    )
+                    await panel(
+                        "if(!p.report)p.shadowRoot.querySelector("
+                        "'[data-report-refresh]').click();return true;"
                     )
                     await ready("return !!p?.report && p.tab==='engineering';")
                     assert await panel(
@@ -8424,6 +8438,19 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 assert parallel[0]["number"] == 257, parallel
                 assert parallel[0]["source_slot"] == "controller/R1", parallel
                 assert parallel[0]["resolution"] == "native_reference_only", parallel
+                # The primary actor is a separate native relationship from
+                # the encoded reference relay. Use the independent peer's
+                # reciprocal actor and output evidence, not its raw actor ID.
+                for slot, output in (("Anlage_Wf5", 3), ("Anlage_Wf9", 2)):
+                    (assigned,) = [
+                        row
+                        for row in native["relationships"][slot]
+                        if row["parameter"] == slot + "_Relais1_Nr"
+                    ]
+                    assert assigned["kind"] == "relay_assignment", assigned
+                    assert assigned["number"] == output, assigned
+                    assert assigned["source_slot"] == f"controller/R{output}", assigned
+                    assert assigned["resolution"] == "native_reference_only", assigned
                 # Native diagnostics identify the exact port without leaking
                 # registry targets. Only the permission-filtered app links it.
                 if dashboard.enabled(entry) and entry.options.get("show_engineering"):
@@ -8481,6 +8508,28 @@ async def representative_refresh(hass, entry, registry, directory, button):
                         parallel_relation["source_object"]
                         == registry.async_get(sensor).device_id
                     )
+                    for slot, output in (("Anlage_Wf5", 3), ("Anlage_Wf9", 2)):
+                        (asset,) = [
+                            obj
+                            for obj in view["objects"]
+                            if obj.get("native_slot") == slot
+                        ]
+                        (assigned,) = [
+                            row
+                            for row in asset["relations"]
+                            if row["parameter"] == slot + "_Relais1_Nr"
+                        ]
+                        assert assigned["kind"] == "relay_assignment", assigned
+                        assert (
+                            assigned["function_role"] == "function_assigned_output"
+                        ), assigned
+                        assert assigned["resolution"] == "linked", assigned
+                        assert assigned["source_slot"] == f"controller/R{output}"
+                        assert assigned["source_output_number"] == output, assigned
+                        assert (
+                            assigned["source_object"]
+                            == registry.async_get(sensor).device_id
+                        ), assigned
                     # Real HA read-only authorization must not expose raw
                     # native evidence or turn a relation into a control.
                     reader = await hass.auth.async_create_user(
@@ -8593,14 +8642,33 @@ async def representative_refresh(hass, entry, registry, directory, button):
                                 )
                                 assert relation.get("function_role"), relation
                                 if slot in ("Anlage_Wf2", "Anlage_Wf5"):
-                                    role = (
-                                        ("function_heat_source", "function_heat_sink")[
-                                            number - 1
-                                        ]
-                                        if slot == "Anlage_Wf2"
-                                        else f"function_sensor_{number}"
-                                    )
+                                    if slot == "Anlage_Wf2":
+                                        role = (
+                                            "function_heat_source",
+                                            "function_heat_sink",
+                                        )[number - 1]
+                                        group = "function_differential"
+                                    else:
+                                        role, group = (
+                                            (
+                                                "function_thermostat_sensor",
+                                                "function_thermostat_a",
+                                            ),
+                                            (
+                                                "function_thermostat_sensor",
+                                                "function_thermostat_b",
+                                            ),
+                                            (
+                                                "function_differential_source",
+                                                "function_differential",
+                                            ),
+                                            (
+                                                "function_differential_sink",
+                                                "function_differential",
+                                            ),
+                                        )[number - 1]
                                     assert relation["function_role"] == role, relation
+                                    assert relation["function_group"] == group, relation
                                     browser_readings.setdefault(slot, []).append(
                                         [
                                             source,
@@ -8610,6 +8678,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                                             "Owner shared temperature"
                                             if reference_number == 22
                                             else None,
+                                            group,
                                         ]
                                     )
                         shared = registry.async_get_entity_id(
