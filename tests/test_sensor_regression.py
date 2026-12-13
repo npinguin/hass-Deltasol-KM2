@@ -1253,6 +1253,92 @@ class TelemetryContinuityTests(unittest.TestCase):
         result["reload_succeeded"] = False
         self.assertEqual(readback(registry, device_registry, plan, result)["status"], "incomplete")
 
+    def test_native_rebuild_expectations_use_current_native_snapshot(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        method = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "expected_native_registrations"
+        )
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        module = configuration.DeviceIdentity(1, 0x6651, "EM", "gateway")
+        profile = SimpleNamespace(
+            groups=(
+                SimpleNamespace(key="controller", address=controller.address),
+                SimpleNamespace(key="M1", address=module.address),
+            )
+        )
+        device = SimpleNamespace(id="controller")
+        registry = object()
+        functions = {"Anlage_Wf1": {"status": "configured"}}
+        native_plan = Mock(return_value={"Anlage_Wf1": ({}, None)})
+        local_owner = Mock(return_value=(device, ("deltasol", "controller")))
+        admitted = SimpleNamespace(setting=SimpleNamespace(kind="number"))
+        unverified = SimpleNamespace(setting=SimpleNamespace(kind="switch"))
+        relay_cap = object()
+        snapshot = SimpleNamespace(
+            controller=controller, profile=profile,
+            configuration={"admitted": admitted, "unverified": unverified},
+            capabilities={"relay": relay_cap},
+            unverified_bindings={"unverified"},
+            command_binding=lambda uid: {
+                "admitted": admitted, "unverified": unverified, "relay": relay_cap
+            }.get(uid),
+            native_functions=lambda catalog: functions,
+            native_readable_hardware_settings=lambda catalog, inventory: {
+                "controller": {"display": {}}, "M1": {"input": {}}
+            },
+        )
+        relay = SimpleNamespace(
+            data=snapshot, last_update_success=True,
+            telemetry=SimpleNamespace(last_update_success=True),
+            _configuration_catalog=lambda: "catalog",
+        )
+        entry = SimpleNamespace(
+            entry_id="entry",
+            runtime_data=SimpleNamespace(vbus_coordinator=relay),
+        )
+        namespace = {
+            "dr": SimpleNamespace(async_get=lambda hass: registry),
+            "exclusive_entry_devices": lambda registry, entry_id: [device],
+            "native_function_device_plan": native_plan,
+            "native_read_only_owner": local_owner,
+            "find_device": lambda inventory, address: next(
+                (item for item in inventory if item.address == address), None
+            ),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            namespace,
+        )
+        resolve = namespace["expected_native_registrations"]
+        inventory = (controller, module)
+        self.assertEqual(
+            resolve(None, entry, profile, controller, inventory),
+            {
+                ("number", "admitted"), ("select", "relay"),
+                ("sensor", "gateway_00_7112_function_Anlage_Wf1_inventory"),
+                ("sensor", "gateway_00_7112_rpt_settings"),
+            },
+        )
+        native_plan.assert_called_once_with(
+            registry, {"controller"}, controller, profile, inventory, functions
+        )
+        local_owner.assert_called_once_with(registry, {"controller"}, controller)
+        native_plan.return_value = {}
+        local_owner.return_value = None
+        self.assertEqual(
+            resolve(None, entry, profile, controller, inventory),
+            {("number", "admitted"), ("select", "relay")},
+        )
+        relay.last_update_success = False
+        self.assertFalse(resolve(None, entry, profile, controller, inventory))
+        relay.last_update_success = True
+        relay.telemetry.last_update_success = False
+        self.assertFalse(resolve(None, entry, profile, controller, inventory))
+        relay.telemetry.last_update_success = True
+        self.assertFalse(resolve(None, entry, profile, module, inventory))
+
     def test_canonical_presentation_preserves_and_reverses_native_aliases(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         names = {
