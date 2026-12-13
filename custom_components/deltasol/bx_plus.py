@@ -1485,6 +1485,248 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
     return None
 
 
+def _heating_native_read_conditions(slot, type_value, name, catalog):
+    """Reviewed heating properties and configured timer roles, not editor guards."""
+    if catalog is None:
+        return None
+    suffix = name.removeprefix(slot + "_")
+    definition = catalog.by_name.get(name)
+    if definition is None or definition.index in catalog.sensitive_indices:
+        return None
+
+    def dep(field, index, allowed=(1,), known_values=None):
+        return Dependency(slot + "_" + field, index + offset, allowed, known_values)
+
+    def preference(index, conditions=(), *, menu=None):
+        root = definition.metadata.get("struct_ref")
+        if (
+            definition.index == index + offset
+            and isinstance(root, str)
+            and (root == slot or root.startswith(slot + "_"))
+            and catalog.function_preference_fields.get(slot, {}).get(name) == definition
+            and (
+                menu is None
+                or any(
+                    row.get("menu") == menu
+                    for row in definition.metadata.get("menu_refs", ())
+                )
+            )
+        ):
+            return conditions
+        return None
+
+    def reference(index, conditions):
+        if definition.index == index + offset and name in catalog.exact_index_names:
+            return conditions
+        return None
+
+    optional = re.fullmatch(r"Heizung_Wf([1-9]|1[0-6])", slot)
+    if optional:
+        offset = 151 * (int(optional[1]) - 1)
+        if type_value == 2:
+            kind = "ThBwErwaermung"
+            pump = dep(kind + "_OLadepumpe", 11375)
+            overrun = dep(kind + "_ONachlaufzeit", 11376)
+            mode = dep(kind + "_Modus", 11378, (0, 1), (0, 1))
+            groups = {
+                "OUrlaubAus": (11281, ()),
+                "OSchaltuhr": (11288, ()),
+                "OBetriebsartenschalterAus": (11287, ()),
+                kind + "_OLadepumpe": (11375, ()),
+                kind + "_ONachlaufzeit": (11376, (pump,)),
+                kind + "_Nachlaufzeit": (11377, (pump, overrun)),
+                kind + "_Modus": (11378, ()),
+                kind + "_TEin": (11379, (mode,)),
+                kind + "_TAus": (11382, (mode,)),
+                kind + "_OManuelleAufheizung": (11387, ()),
+            }
+            if suffix == "SchaltuhrNr":
+                return reference(11346, (dep("OSchaltuhr", 11288),))
+        elif type_value == 3:
+            kind = "BwVorerwaermung"
+            differential = dep(kind + "_ODifferenz", 11398)
+            groups = {
+                kind + "_OVentil": (11388, ()),
+                kind + "_TMax": (11389, ()),
+                kind + "_Startdrehzahl": (11392, ()),
+                kind + "_Schrittweite": (11393, ()),
+                kind + "_dTMax": (11394, ()),
+                kind + "_dtVerzoegerung": (11397, ()),
+                kind + "_ODifferenz": (11398, ()),
+                kind + "_dTEin": (11399, (differential,)),
+                kind + "_dTAus": (11402, (differential,)),
+            }
+        elif type_value == 4:
+            kind = "Zirkulation"
+            thermal = dep(kind + "_Variante", 11405, (0, 2), (0, 1, 2, 3, 4))
+            demand = dep(kind + "_Variante", 11405, (3, 4), (0, 1, 2, 3, 4))
+            groups = {
+                kind + "_Variante": (11405, ()),
+                kind + "_dtLaufzeit": (11406, (demand,)),
+                kind + "_dtPausenzeit": (11407, (demand,)),
+                kind + "_TEin": (11408, (thermal,)),
+                kind + "_TAus": (11411, (thermal,)),
+                kind + "_dtVerzoegerung": (11414, (demand,)),
+            }
+            if suffix == "SchaltuhrNr":
+                return reference(
+                    11346, (dep(kind + "_Variante", 11405, (1, 2, 4), (0, 1, 2, 3, 4)),)
+                )
+        else:
+            return None
+        if suffix in groups:
+            index, conditions = groups[suffix]
+            return preference(index, conditions, menu=slot + "_" + kind)
+        return None
+
+    circuit = re.fullmatch(r"Heizung_Heizkreis([1-7])", slot)
+    if circuit and type_value == 1:
+        number = int(circuit[1])
+        offset = 495 * (number - 1)
+        heating = (dep("System", 13697, (0, 2), (0, 1, 2)),)
+        cooling = (dep("System", 13697, (1, 2), (0, 1, 2)),)
+        independent = (dep("Kopplung", 14039, (0,), (0, 1)),) if number != 1 else ()
+        regulation = (*heating, dep("Heizsystem", 13978, (1, 2, 3)))
+        timer = (
+            *heating, *independent, dep("Heizsystem", 13978, (1, 2, 3, 5)),
+            dep("OSchaltuhr", 13703),
+        )
+        limit = (*heating, dep("OHeizgrenze", 13739))
+        day_night = (*limit, dep("Heizgrenze", 13740, (1,), (0, 1)))
+        supplementary = (*heating, dep("ONachheizung", 13705))
+        thermostat = (
+            *supplementary, dep("Nachheizung_Modus", 13706, (0, 1), (0, 1, 2)),
+        )
+        cooling_timer = (*cooling, dep("Kuehlung_OTimer", 14098))
+        energy = (*heating, dep("OEnergiesparbetrieb", 14158))
+        groups = {
+            "System": (13697, ()),
+            "OSchaltuhr": (13703, (*heating, *independent, dep("Heizsystem", 13978, (1, 2, 3, 5)))),
+            "ModusSchaltuhr": (13704, timer),
+            "ONachheizung": (13705, heating),
+            "Nachheizung_Modus": (13706, supplementary),
+            "Nachheizung_OFruehstart": (13714, thermostat),
+            "Nachheizung_tFruehstart": (13715, (*thermostat, dep("Nachheizung_OFruehstart", 13714))),
+            "Nachheizung_OBlockierung": (13716, thermostat),
+            "Nachheizung_tBlockierung": (13717, (*thermostat, dep("Nachheizung_OBlockierung", 13716))),
+            "dTTageskorrektur": (13727, regulation),
+            "dTNachtkorrektur": (
+                13730, (*regulation, *timer, dep("ModusSchaltuhr", 13704, (0,), (0, 1))),
+            ),
+            "TVorlaufMax": (13733, heating),
+            "OHeizgrenze": (13739, heating),
+            "Heizgrenze": (13740, limit),
+            "TSommerTag": (13741, (*limit, dep("Heizgrenze", 13740, (0, 1), (0, 1)))),
+            "TSommerNacht": (13744, day_night),
+            "tSommerTagEin": (13700, day_night),
+            "tSommerTagAus": (13701, day_night),
+            "Nachheizung_dTEin": (13747, thermostat),
+            "Nachheizung_dTAus": (13750, thermostat),
+            "TVorlaufMin": (13814, heating),
+            "Heizsystem": (13978, heating),
+            "Heizsystem_Raum_TStart": (13991, (*heating, dep("Heizsystem", 13978, (4,)))),
+            "Betriebsart": (14014, independent),
+            "TVorlaufVorgabe": (14022, (*heating, dep("Heizsystem", 13978, (2,)))),
+            "Kuehlung_Modus": (14066, cooling),
+            "Kuehlung_Aussen_TAussen": (
+                14072, (*cooling, dep("Kuehlung_Modus", 14066, (0, 2), (0, 1, 2))),
+            ),
+            "Kuehlung_Kuehlsystem": (14075, cooling),
+            "Kuehlung_Kuehlsystem_TVorlauf": (
+                14076, (*cooling, dep("Kuehlung_Kuehlsystem", 14075, (0,), (0, 1))),
+            ),
+            "Kuehlung_OTimer": (14098, cooling),
+            "Kuehlung_Timer_tEin": (14099, cooling_timer),
+            "Kuehlung_Timer_tAus": (14100, cooling_timer),
+            "OEnergiesparbetrieb": (14158, heating),
+            "Energiesparbetrieb_dTAus": (14163, energy),
+            "Energiesparbetrieb_dtPause": (14166, energy),
+            "Energiesparbetrieb_dtLaufzeit": (14167, energy),
+            "Heizsystem_Raumeinfluss_Faktor": (14174, (*heating, dep("Heizsystem", 13978, (5,)))),
+            "Heizsystem_Raumeinfluss_Abweichung": (
+                14175, (*heating, dep("Heizsystem", 13978, (4, 5))),
+            ),
+            "OUrlaub": (14176, independent),
+        }
+        for field, index in (
+            ("TAussen1", 13979), ("TVorlauf1", 13982),
+            ("TAussen2", 13985), ("TVorlauf2", 13988),
+        ):
+            groups["Heizsystem_Gerade_" + field] = (
+                index, (*heating, dep("Heizsystem", 13978, (3,))),
+            )
+        for field, index in (
+            ("TAussen1", 14080), ("TVorlauf1", 14083),
+            ("TAussen2", 14086), ("TVorlauf2", 14089),
+        ):
+            groups["Kuehlung_Kuehlsystem_" + field] = (
+                index, (*cooling, dep("Kuehlung_Kuehlsystem", 14075, (1,), (0, 1))),
+            )
+        if suffix == "SchaltuhrNr":
+            return reference(13817, timer)
+        if suffix in groups:
+            index, conditions = groups[suffix]
+            return preference(index, conditions)
+        room = re.fullmatch(r"Raumthermostat([1-5])_(.+)", suffix)
+        if room:
+            prefix = "Raumthermostat" + room[1] + "_"
+            base = 13819 + 32 * (int(room[1]) - 1)
+            installed = (*heating, dep(prefix + "Option", base))
+            sensor = (*installed, dep(prefix + "Typ", base + 4, (0,), (0, 1)))
+            switch = (*installed, dep(prefix + "Typ", base + 4, (1,), (0, 1)))
+            scheduled = (*sensor, dep(prefix + "OSchaltuhr", base + 2))
+            if room[2] == "Sensor1_Nr":
+                return reference(base + 15, sensor)
+            if room[2] == "SensorSchalter1_Nr":
+                return reference(base + 19, switch)
+            if room[2] == "SchaltuhrNr":
+                return reference(base + 30, scheduled)
+            room_fields = {
+                "Option": (base, heating),
+                "Aktiviert": (base + 1, installed),
+                "OSchaltuhr": (base + 2, sensor),
+                "Typ": (base + 4, installed),
+                "TRaum": (base + 5, sensor),
+                "dTRaum": (base + 8, sensor),
+                "dTAbsenkung": (base + 11, scheduled),
+            }
+            if room[2] in room_fields:
+                index, conditions = room_fields[room[2]]
+                return preference(index, conditions)
+        return None
+
+    demand = re.fullmatch(r"Heizung_RelaisAnforderung([12])", slot)
+    if demand and type_value == 1:
+        offset = 221 * (int(demand[1]) - 1)
+        output = (dep("OAusgang1", 10744),)
+        feedback = (*output, dep("Ausgang_OVorlauf", 10773))
+        groups = {
+            "ORelais1": (10734, ()),
+            "OAusgang1": (10744, ()),
+            "Ausgang_dTSollVorlauf": (10770, output),
+            "Ausgang_OVorlauf": (10773, output),
+            "Ausgang_Vorlauf_dTHysterese": (10778, feedback),
+            "Ausgang_Vorlauf_dVKorrektur": (10781, feedback),
+            "Ausgang_Vorlauf_dtIntervall": (10782, feedback),
+            "OMindestlaufzeit": (10798, ()),
+            "Mindestlaufzeit_tMin": (10799, (dep("OMindestlaufzeit", 10798),)),
+        }
+        if suffix in groups:
+            index, conditions = groups[suffix]
+            return preference(index, conditions)
+    pump = re.fullmatch(r"Heizung_RelaisPumpe([12])", slot)
+    if pump and type_value == 2:
+        offset = 29 * (int(pump[1]) - 1)
+        for phase, index in (("Anlauf", 11178), ("Nachlauf", 11183)):
+            if suffix == phase + "_Modus":
+                return preference(index)
+            if suffix == phase + "_T" + phase:
+                return preference(index + 1, (dep(phase + "_Modus", index, (1,), (0, 1, 2)),))
+            if suffix == phase + "_dt" + phase:
+                return preference(index + 4, (dep(phase + "_Modus", index, (2,), (0, 1, 2)),))
+    return None
+
+
 def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
     """Exact read-only role and property applicability, independent of editors."""
     if not isinstance(name, str) or not name.startswith(slot + "_"):
@@ -1492,6 +1734,9 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
     solar = _solar_native_read_conditions(slot, type_value, name, catalog)
     if solar is not None:
         return solar
+    heating = _heating_native_read_conditions(slot, type_value, name, catalog)
+    if heating is not None:
+        return heating
     suffix = name.removeprefix(slot + "_")
     meter = re.fullmatch(r"Wmz([1-7])", slot)
     if meter:
@@ -1741,7 +1986,6 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
             return (
                 heating_mode,
                 Dependency(prefix + "_Option", base, (1,)),
-                Dependency(prefix + "_Aktiviert", base + 1, (1,)),
                 Dependency(
                     prefix + "_Typ", base + 4, (0 if room[2] == "Sensor1_Nr" else 1,)
                 ),

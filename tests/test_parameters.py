@@ -17061,6 +17061,98 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(rows(unresolved)[setting.name]["value"], True)
             self.assertEqual(rows(unresolved)[setting.name]["write_access"], "not_confirmed")
 
+    def test_native_heating_properties_and_timer_roles_follow_selected_options(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = parameters_configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        root = "Heizung_Wf16"
+        off = 151 * 15
+        circuit = "Heizung_Heizkreis7"
+        co = 495 * 6
+        room = circuit + "_Raumthermostat5"
+        rb = 13819 + co + 32 * 4
+        specs = (
+            (root + "_ThBwErwaermung_OLadepumpe", 11375 + off, "Boolean", root, root + "_ThBwErwaermung"),
+            (root + "_ThBwErwaermung_ONachlaufzeit", 11376 + off, "Boolean", root, root + "_ThBwErwaermung"),
+            (root + "_ThBwErwaermung_Nachlaufzeit", 11377 + off, "Number", root, root + "_ThBwErwaermung"),
+            (root + "_Zirkulation_Variante", 11405 + off, "Number", root, root + "_Zirkulation"),
+            (root + "_Zirkulation_dtLaufzeit", 11406 + off, "Number", root, root + "_Zirkulation"),
+            (root + "_SchaltuhrNr", 11346 + off, "WochenschaltuhrNr", root, root + "_Zirkulation"),
+            (circuit + "_System", 13697 + co, "Number", circuit, circuit),
+            (circuit + "_Kuehlung_Modus", 14066 + co, "Number", circuit, circuit),
+            (circuit + "_Kuehlung_Aussen_TAussen", 14072 + co, "Number", circuit, circuit),
+            (room + "_Option", rb, "Boolean", circuit, room),
+            (room + "_Aktiviert", rb + 1, "Number", circuit, room),
+            (room + "_OSchaltuhr", rb + 2, "Boolean", circuit, room),
+            (room + "_Typ", rb + 4, "Number", circuit, room),
+            (room + "_TRaum", rb + 5, "Number", circuit, room),
+            (room + "_Sensor1_Nr", rb + 15, "SensorNr", circuit, room),
+            (room + "_SchaltuhrNr", rb + 30, "WochenschaltuhrNr", circuit, room),
+            (circuit + "_Kopplung", 14039 + co, "Boolean", circuit, circuit),
+            (circuit + "_Betriebsart", 14014 + co, "Number", circuit, "Status_" + circuit),
+        )
+        vendor = catalog.Catalog(
+            source.digest,
+            tuple(
+                catalog.Definition(
+                    name, index, "preferences", kind,
+                    {
+                        "type_chain": [kind], "rpt_storage": "preferences",
+                        "struct_ref": owner, "menu_refs": [{"menu": menu}],
+                    },
+                )
+                for name, index, kind, owner, menu in specs
+            ),
+            source,
+        )
+        profile = replace(parameters.PROFILES[0], settings=())
+        current = {
+            root + "_ThBwErwaermung_OLadepumpe": 1,
+            root + "_ThBwErwaermung_ONachlaufzeit": 1,
+            root + "_Zirkulation_Variante": 4,
+            circuit + "_System": 2,
+            circuit + "_Kuehlung_Modus": 2,
+            room + "_Option": 1,
+            room + "_Aktiviert": 0,
+            room + "_OSchaltuhr": 1,
+            room + "_Typ": 0,
+            circuit + "_Kopplung": 0,
+        }
+
+        def status(slot, kind, name, values=current):
+            snapshot = parameters.RelayDiscovery(
+                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                selector_hints={
+                    field: parameters.ParameterObservation(vendor.by_name[field].index, raw, "read")
+                    for field, raw in values.items()
+                },
+            )
+            return snapshot.native_sensor_role_applicability(
+                vendor, slot, {"status": "configured", "type_value": kind}, name
+            )
+
+        cases = (
+            (root, 2, root + "_ThBwErwaermung_Nachlaufzeit", root + "_ThBwErwaermung_OLadepumpe", 0),
+            (root, 4, root + "_Zirkulation_dtLaufzeit", root + "_Zirkulation_Variante", 0),
+            (root, 4, root + "_SchaltuhrNr", root + "_Zirkulation_Variante", 3),
+            (circuit, 1, circuit + "_Kuehlung_Aussen_TAussen", circuit + "_System", 0),
+            (circuit, 1, room + "_TRaum", room + "_Typ", 1),
+            (circuit, 1, room + "_Sensor1_Nr", room + "_Option", 0),
+            (circuit, 1, room + "_SchaltuhrNr", room + "_OSchaltuhr", 0),
+            (circuit, 1, circuit + "_Betriebsart", circuit + "_Kopplung", 1),
+        )
+        for slot, kind, name, condition, inactive in cases:
+            with self.subTest(name=name):
+                self.assertIs(status(slot, kind, name), True)
+                self.assertIs(status(slot, kind, name, {**current, condition: inactive}), False)
+                self.assertIsNone(status(slot, kind, name, {
+                    field: value for field, value in current.items() if field != condition
+                }))
+        self.assertIsNone(status(root, 3, root + "_ThBwErwaermung_Nachlaufzeit"))
+        self.assertIsNone(status(root, 4, root + "_Zirkulation_dtLaufzeit", {
+            **current, root + "_Zirkulation_Variante": 99,
+        }))
+
     def test_solar_logical_selection_retains_writer_assignment_guards(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

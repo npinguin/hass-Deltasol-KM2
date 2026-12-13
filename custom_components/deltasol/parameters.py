@@ -4239,7 +4239,10 @@ def reference_selector_layout(
         ).items():
             result.setdefault(name, definition.index)
             if (
-                kind in ("sensor_reference", "output_reference", "actor_reference")
+                kind in (
+                    "sensor_reference", "output_reference", "actor_reference",
+                    "weekly_reference",
+                )
                 and profile
                 and profile.native_reference_conditions
             ):
