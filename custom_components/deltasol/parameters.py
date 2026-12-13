@@ -1629,6 +1629,20 @@ class RelayDiscovery:
                 ),
                 "write_access": "not_confirmed",
             }
+            # Status menu values are observed measurements rather than
+            # configuration. Keep the existing read-only owner and quality.
+            menus = definition.metadata.get("menu_refs", ())
+            if (
+                name.endswith(("_Betriebssekunden", "_Brennerstarts"))
+                and definition.metadata.get("rpt_storage") == "persistent"
+            ):
+                rows[name]["value_kind"] = "history"
+            elif menus and all(
+                ref.get("menu", "").startswith("Status_") for ref in menus
+            ) and (
+                definition.metadata.get("rpt_storage") in ("abstract", "persistent")
+            ):
+                rows[name]["value_kind"] = "status"
             if conflict:
                 rows[name]["raw_candidates"] = {name: raw, source: value}
         return rows
