@@ -648,17 +648,9 @@ def dashboard_aggregate_device(routes, profile, controller, inventory, visible_t
     return visible_native_device(controller, visible_targets)
 
 
-def project_native_inventory(
-    objects,
-    functions,
-    profile,
-    controller,
-    inventory,
-    visible_targets,
-    admin,
-):
+def project_native_inventory(objects, functions, controller, visible_targets):
     """Enrich only existing permission-filtered native registry assets."""
-    if not functions or controller is None or profile is None:
+    if not functions or controller is None:
         return
     physical = visible_native_device(controller, visible_targets)
     if physical is None or objects.get(physical.id, {}).get("category") != "physical":
@@ -1521,15 +1513,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
             asset.pop("native_present", None)
             inherit_object_section(asset)
-        project_native_inventory(
-            objects,
-            native_functions,
-            profile,
-            controller,
-            telemetry.observed_inventory,
-            visible_targets,
-            user.is_admin,
-        )
+        project_native_inventory(objects, native_functions, controller, visible_targets)
         stored_assignments = {}
         if conflicting_slots:
             physical = visible_native_device(controller, visible_targets)

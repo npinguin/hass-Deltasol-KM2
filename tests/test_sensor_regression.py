@@ -2292,6 +2292,139 @@ class TelemetryNamingTests(unittest.TestCase):
 
 
 class ConfigurationPresentationTests(unittest.TestCase):
+    def test_native_function_device_registration_and_legacy_control_ownership(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "native_function_devices"
+        )
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        parent = SimpleNamespace(
+            id="controller",
+            identifiers={("deltasol", "vbus:gateway/00/7112")},
+            via_device_id=None,
+        )
+        devices = [parent]
+        foreign = SimpleNamespace(
+            id="foreign",
+            identifiers={("deltasol", "gateway_00_7112_function_Anlage_Wf5")},
+            via_device_id=None,
+        )
+
+        def lookup(*, identifiers):
+            return next(
+                (
+                    device
+                    for device in [*devices, foreign]
+                    if identifiers & device.identifiers
+                ),
+                None,
+            )
+
+        def create(**kwargs):
+            self.assertEqual(kwargs["config_entry_id"], "entry")
+            self.assertIn(kwargs["via_device"], parent.identifiers)
+            target = SimpleNamespace(
+                id=f"new{len(devices)}",
+                identifiers=kwargs["identifiers"],
+                via_device_id=parent.id,
+            )
+            devices.append(target)
+            return target
+
+        registry = SimpleNamespace(
+            async_get_device=Mock(side_effect=lookup),
+            async_get_or_create=Mock(side_effect=create),
+            async_update_device=Mock(),
+        )
+        entry = SimpleNamespace(
+            entity_id="number.threshold",
+            unique_id="threshold",
+            config_entry_id="entry",
+            platform="deltasol",
+            device_id=parent.id,
+        )
+
+        def update(entity_id, *, device_id):
+            self.assertEqual(entity_id, entry.entity_id)
+            entry.device_id = device_id
+
+        entities = SimpleNamespace(
+            async_get_entity_id=Mock(return_value=entry.entity_id),
+            async_get=Mock(return_value=entry),
+            async_update_entity=Mock(side_effect=update),
+        )
+        namespace = {
+            "DOMAIN": "deltasol",
+            "dr": SimpleNamespace(
+                async_get=lambda hass: registry,
+                async_entries_for_config_entry=lambda registry, entry_id: list(devices),
+            ),
+            "er": SimpleNamespace(async_get=lambda hass: entities),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        mapper = namespace["native_function_devices"]
+        fn = {
+            "slot": 1,
+            "family": "arrangement",
+            "type": "Funktionsblock",
+            "number": 1,
+            "type_index": 6559,
+            "type_value": 9,
+            "status": "configured",
+            "activity_mode": "switch_controlled",
+        }
+        functions = {
+            "Anlage_Wf1": fn,
+            "Anlage_Wf2": {**fn, "slot": 2, "number": 2},
+            "Anlage_Wf3": {**fn, "status": "unused"},
+            "Anlage_Wf4": {**fn, "identity_conflict": True},
+            "Anlage_Wf5": {**fn, "slot": 5, "number": 5},
+            "Anlage_Wf6": {**fn, "number": None},
+        }
+        setting = SimpleNamespace(
+            native_slot=("Anlage_Wf1", "Anlage_Wf", 1),
+            weekly_slot=None,
+            kind="number",
+            installed_by=configuration.Dependency("Anlage_Wf1_Type", 6559, (9,)),
+        )
+        cap = SimpleNamespace(setting=setting, controller=controller)
+        config = {entry.unique_id: cap}
+        profile = parameters.PROFILES[0]
+        result = mapper(
+            None, "entry", controller, profile, (controller,), functions, config
+        )
+        self.assertEqual(set(result), {"Anlage_Wf1", "Anlage_Wf2"})
+        self.assertEqual(registry.async_get_or_create.call_count, 2)
+        self.assertEqual(entry.device_id, result["Anlage_Wf1"].id)
+        entities.async_update_entity.assert_called_once_with(
+            entry.entity_id, device_id=result["Anlage_Wf1"].id
+        )
+        # The second function has no setting at all and still has a native device.
+        self.assertNotEqual(result["Anlage_Wf1"].id, result["Anlage_Wf2"].id)
+        again = mapper(
+            None, "entry", controller, profile, (controller,), functions, config
+        )
+        self.assertEqual(again, result)
+        self.assertEqual(registry.async_get_or_create.call_count, 2)
+        entities.async_update_entity.assert_called_once()
+        # A foreign row or a mismatched native type cannot be relocated.
+        entry.device_id = parent.id
+        entry.config_entry_id = "foreign"
+        mapper(None, "entry", controller, profile, (controller,), functions, config)
+        self.assertEqual(entry.device_id, parent.id)
+        entry.config_entry_id = "entry"
+        setting.installed_by = configuration.Dependency("Anlage_Wf1_Type", 6559, (2,))
+        mapper(None, "entry", controller, profile, (controller,), functions, config)
+        self.assertEqual(entry.device_id, parent.id)
+        entities.async_update_entity.assert_called_once()
+
     def test_native_meter_reconciliation_is_current_entry_scoped(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
