@@ -8211,16 +8211,23 @@ async def representative_refresh(hass, entry, registry, directory, button):
             started = time.monotonic()
             # Measure the actual native refresh, including the failing case.
             # Inclusive stage times can overlap; do not sum them as CPU time.
-            from custom_components.deltasol import parameters
+            from custom_components.deltasol import parameters, sensor
 
             calls = Counter()
             elapsed = Counter()
+            notifications = Counter()
 
             def measured(owner, name):
                 original = getattr(owner, name)
 
                 def run(*args, **kwargs):
                     tick = time.perf_counter()
+                    if owner is relay and name == "async_update_listeners":
+                        notifications[
+                            "deferred"
+                            if relay.defer_inventory_projection
+                            else "full"
+                        ] += 1
                     try:
                         return original(*args, **kwargs)
                     finally:
@@ -8229,8 +8236,21 @@ async def representative_refresh(hass, entry, registry, directory, button):
 
                 return run
 
+            original_job = parameters.run_parameter_job
+
+            async def measured_job(*args, **kwargs):
+                tick = time.perf_counter()
+                try:
+                    return await original_job(*args, **kwargs)
+                finally:
+                    calls["run_parameter_job"] += 1
+                    elapsed["run_parameter_job"] += time.perf_counter() - tick
+
             try:
                 with ExitStack() as stack:
+                    stack.enter_context(
+                        patch.object(parameters, "run_parameter_job", measured_job)
+                    )
                     for owner, names in (
                         (
                             parameters,
@@ -8250,6 +8270,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
                                 "native_preference_contracts",
                             ),
                         ),
+                        (relay, ("async_update_listeners",)),
+                        (sensor, ("controller_discovery_summary",)),
+                        (sensor.NativeFunctionSensor, ("_publish_inventory",)),
                     ):
                         for name in names:
                             stack.enter_context(
@@ -8273,6 +8296,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             "selectors": relay.data.selector_coverage,
                             "controls": len(relay.data.configuration),
                             "grants": Peer.sessions - before,
+                            "notifications": dict(notifications),
                         },
                         sort_keys=True,
                     ),
