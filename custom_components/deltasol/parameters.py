@@ -19,6 +19,7 @@ from threading import RLock
 from time import monotonic, sleep
 
 from .bx_plus import (
+    BX_PLUS_READ_SOLAR_SELECTIONS,
     SETTINGS,
     WEEKLY_OWNERS,
     bx_plus_additional_function_inventory,
@@ -145,6 +146,7 @@ class ControllerProfile:
     native_reference_conditions: Callable | None = None
     native_consumed_output_reference: Callable | None = None
     native_installation_preference_conditions: Callable | None = None
+    native_read_selections: tuple[tuple[str, SolarSelection], ...] = ()
 
     @property
     def module_registry(self):
@@ -165,7 +167,7 @@ class ControllerProfile:
 
     @cached_property
     def function_selection_contracts(self):
-        """Existing exact profile predicates for shared native function masks."""
+        """One exact native selection inventory, independent of write admission."""
         result = {}
         for setting in self.settings:
             if not setting.native_slot:
@@ -173,8 +175,11 @@ class ControllerProfile:
             for selection in setting.reference_dependencies():
                 if isinstance(selection, (FunctionSelection, SolarSelection)):
                     variants = result.setdefault(selection.name, [])
-                    if (setting, selection) not in variants:
-                        variants.append((setting, selection))
+                    row = (setting.native_slot[0], setting, selection)
+                    if row not in variants:
+                        variants.append(row)
+        for root, selection in self.native_read_selections:
+            result.setdefault(selection.name, []).append((root, None, selection))
         return {name: tuple(variants) for name, variants in result.items()}
 
     @cached_property
@@ -305,6 +310,7 @@ PROFILES = (
         native_function_alias=bx_plus_function_alias,
         native_function_presentation=bx_plus_function_presentation,
         native_reference_conditions=bx_plus_reference_conditions,
+        native_read_selections=BX_PLUS_READ_SOLAR_SELECTIONS,
         native_consumed_output_reference=bx_plus_consumed_output_reference,
         native_installation_preference_conditions=bx_plus_installation_preference_conditions,
         additional_module_flags=(
@@ -1820,8 +1826,8 @@ class RelayDiscovery:
             for name, variants in self.profile.function_selection_contracts.items():
                 matching = [
                     selection
-                    for setting, selection in variants
-                    if setting.native_slot[0] in (slot, alias)
+                    for root, _, selection in variants
+                    if root in (slot, alias)
                     and (
                         not isinstance(selection, SolarSelection)
                         or self.native_role_conditions(catalog, slot, function, name)
@@ -1932,7 +1938,7 @@ class RelayDiscovery:
                             else selection.slots
                         )
                     )
-                    for _, selection in (
+                    for _, _, selection in (
                         self.profile.function_selection_contracts.get(name, ())
                         if self.profile
                         else ()
@@ -1955,13 +1961,12 @@ class RelayDiscovery:
         ):
             return ()
         matches = set()
-        for setting, selection in self.profile.function_selection_contracts.get(
+        for root, setting, selection in self.profile.function_selection_contracts.get(
             name, ()
         ):
             if isinstance(selection, SolarSelection):
                 if functions is None:
                     functions = self.native_functions(catalog)
-                root = setting.native_slot[0]
                 owners = [
                     (slot, function)
                     for slot, function in functions.items()
@@ -4220,10 +4225,9 @@ def reference_selector_layout(
     owners = {owner.name: owner for owner in profile.weekly_owners} if profile else {}
     if profile:
         for variants in profile.function_selection_contracts.values():
-            for setting, selection in variants:
-                if setting.native_slot[0] not in roots:
+            for root, setting, selection in variants:
+                if root not in roots:
                     continue
-                root = setting.native_slot[0]
                 conditions = (
                     profile.native_reference_conditions(
                         root, native_types.get(root), selection.name, catalog=catalog
