@@ -2295,12 +2295,18 @@ class ConfigurationPresentationTests(unittest.TestCase):
     def test_native_function_device_registration_and_legacy_control_ownership(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        method = next(
+        methods = [
             node
             for node in tree.body
             if isinstance(node, ast.FunctionDef)
-            and node.name == "native_function_devices"
-        )
+            and node.name in (
+                "native_setting_root",
+                "current_function_matches",
+                "logical_function_device_info",
+                "current_logical_device_info",
+                "native_function_devices",
+            )
+        ]
         controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         parent = SimpleNamespace(
             id="controller",
@@ -2359,6 +2365,8 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         namespace = {
             "DOMAIN": "deltasol",
+            "DeviceInfo": dict,
+            "find_profile": lambda inventory: (parameters.PROFILES[0], controller),
             "dr": SimpleNamespace(
                 async_get=lambda hass: registry,
                 async_entries_for_config_entry=lambda registry, entry_id: list(devices),
@@ -2366,7 +2374,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             "er": SimpleNamespace(async_get=lambda hass: entities),
         }
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
         )
         mapper = namespace["native_function_devices"]
@@ -2394,7 +2402,9 @@ class ConfigurationPresentationTests(unittest.TestCase):
             kind="number",
             installed_by=configuration.Dependency("Anlage_Wf1_Type", 6559, (9,)),
         )
-        cap = SimpleNamespace(setting=setting, controller=controller)
+        cap = SimpleNamespace(
+            setting=setting, controller=controller, unique_id=entry.unique_id
+        )
         config = {entry.unique_id: cap}
         profile = parameters.PROFILES[0]
         result = mapper(
@@ -2414,6 +2424,29 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertEqual(again, result)
         self.assertEqual(registry.async_get_or_create.call_count, 2)
         entities.async_update_entity.assert_called_once()
+        # A control registering later must reuse that same native owner.
+        owner = SimpleNamespace(
+            hass=None,
+            last_update_success=True,
+            telemetry=SimpleNamespace(
+                entry_id="entry",
+                last_update_success=True,
+                observed_inventory=(controller,),
+            ),
+            data=SimpleNamespace(
+                controller=controller,
+                configuration=config,
+                native_functions=lambda catalog: functions,
+            ),
+            _configuration_catalog=lambda: None,
+        )
+        self.assertEqual(
+            namespace["current_logical_device_info"](owner, cap),
+            {"identifiers": result["Anlage_Wf1"].identifiers},
+        )
+        owner.last_update_success = False
+        self.assertIsNone(namespace["current_logical_device_info"](owner, cap))
+        owner.last_update_success = True
         # A foreign row or a mismatched native type cannot be relocated.
         entry.device_id = parent.id
         entry.config_entry_id = "foreign"

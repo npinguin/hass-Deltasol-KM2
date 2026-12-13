@@ -138,6 +138,109 @@ def configuration_meter_device(coordinator, capability):
     return native_meter_device(setting, capability, profile, inventory, targets)
 
 
+def native_setting_root(setting):
+    """The native logical slot of a property, not its command destination."""
+    if setting.weekly_slot is not None:
+        return f"Wsu{setting.weekly_slot}"
+    return setting.native_slot[0] if setting.native_slot else None
+
+
+def current_function_matches(setting, slot, function):
+    """Require the same positive native identity for publication and migration."""
+    return (
+        function["status"] == "configured"
+        and not function.get("identity_conflict")
+        and function.get("type") is not None
+        and function.get("number") is not None
+        and (
+            not setting.native_slot
+            or setting.installed_by.name != slot + "_Type"
+            or (
+                setting.installed_by.index == function.get("type_index")
+                and setting.installed_by.matches(
+                    {setting.installed_by.name: function.get("type_value")}
+                )
+            )
+        )
+    )
+
+
+def logical_function_device_info(registry, local, controller, slot, function):
+    """One exact native registry identity for inventory and configuration entities."""
+    prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+    if function["family"] == "weekly":
+        identifiers = ((DOMAIN, f"{prefix}_weekly_{function['slot']}"),)
+        name = f"RESOL Weekly program {function['number']}"
+    else:
+        alias = function.get("native_alias")
+        identifiers = tuple(
+            (DOMAIN, f"{prefix}_function_{root}")
+            for root in dict.fromkeys((alias or slot, slot))
+        )
+        name = f"RESOL {function['type']} {function['number']}"
+    matches = {
+        device.id: device
+        for identifier in identifiers
+        if (device := registry.async_get_device(identifiers={identifier}))
+    }
+    if len(matches) > 1 or any(key not in local for key in matches):
+        return None, None
+    target = next(iter(matches.values()), None)
+    if target is not None:
+        identifier = next(item for item in identifiers if item in target.identifiers)
+        return DeviceInfo(identifiers={identifier}), target
+    return (
+        DeviceInfo(
+            identifiers={identifiers[0]},
+            name=name,
+            manufacturer="RESOL",
+            model="Native controller function",
+        ),
+        None,
+    )
+
+
+def current_logical_device_info(coordinator, capability):
+    """Use the same identity even when a native control registers first."""
+    setting = capability.setting
+    root = native_setting_root(setting)
+    if root is None or (setting.native_slot and setting.native_slot[1] == "Wmz"):
+        return None
+    snapshot = coordinator.data
+    telemetry = coordinator.telemetry
+    if (
+        snapshot is None
+        or not coordinator.last_update_success
+        or not telemetry.last_update_success
+        or snapshot.configuration.get(capability.unique_id) != capability
+    ):
+        return None
+    _, controller = find_profile(telemetry.observed_inventory)
+    if (
+        controller is None
+        or controller != capability.controller
+        or snapshot.controller != controller
+    ):
+        return None
+    functions = snapshot.native_functions(coordinator._configuration_catalog())
+    matches = [
+        (slot, function)
+        for slot, function in functions.items()
+        if root in (slot, function.get("native_alias"))
+        and current_function_matches(setting, slot, function)
+    ]
+    if len(matches) != 1:
+        return None
+    slot, function = matches[0]
+    registry = dr.async_get(coordinator.hass)
+    local = {
+        device.id
+        for device in dr.async_entries_for_config_entry(registry, telemetry.entry_id)
+    }
+    info, _ = logical_function_device_info(registry, local, controller, slot, function)
+    return info
+
+
 def native_function_devices(
     hass, entry_id, controller, profile, inventory, functions, configuration
 ):
@@ -169,7 +272,6 @@ def native_function_devices(
     )
     if parent is None:
         return {}
-    prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
     result = {}
     for slot, function in functions.items():
         if (
@@ -211,31 +313,15 @@ def native_function_devices(
             if target is not None and target.id != parent.id:
                 result[slot] = target
             continue
-        if function["family"] == "weekly":
-            identifiers = ((DOMAIN, f"{prefix}_weekly_{function['slot']}"),)
-            name = f"RESOL Weekly program {function['number']}"
-        else:
-            alias = function.get("native_alias")
-            identifiers = tuple(
-                (DOMAIN, f"{prefix}_function_{root}")
-                for root in dict.fromkeys((alias or slot, slot))
-            )
-            name = f"RESOL {function['type']} {function['number']}"
-        matches = {
-            device.id: device
-            for identifier in identifiers
-            if (device := registry.async_get_device(identifiers={identifier}))
-        }
-        if len(matches) > 1 or any(key not in local for key in matches):
+        info, target = logical_function_device_info(
+            registry, local, controller, slot, function
+        )
+        if info is None:
             continue
-        target = next(iter(matches.values()), None)
         if target is None:
             target = registry.async_get_or_create(
                 config_entry_id=entry_id,
-                identifiers={identifiers[0]},
-                name=name,
-                manufacturer="RESOL",
-                model="Native controller function",
+                **info,
                 via_device=next(
                     identifier
                     for identifier in (
@@ -262,28 +348,12 @@ def native_function_devices(
     entities = er.async_get(hass)
     for uid, cap in configuration.items():
         setting = cap.setting
-        root = (
-            f"Wsu{setting.weekly_slot}"
-            if setting.weekly_slot is not None
-            else setting.native_slot[0]
-            if setting.native_slot
-            else None
-        )
-        candidates = roots.get(root, ())
+        candidates = roots.get(native_setting_root(setting), ())
         if len(candidates) != 1 or cap.controller != controller:
             continue
         slot, owner = candidates[0]
         function = functions[slot]
-        if (
-            setting.native_slot
-            and setting.installed_by.name == slot + "_Type"
-            and (
-                setting.installed_by.index != function.get("type_index")
-                or not setting.installed_by.matches(
-                    {setting.installed_by.name: function.get("type_value")}
-                )
-            )
-        ):
+        if not current_function_matches(setting, slot, function):
             continue
         entity_id = entities.async_get_entity_id(setting.kind, DOMAIN, uid)
         row = entities.async_get(entity_id) if entity_id else None
@@ -382,15 +452,17 @@ class ConfigurationEntity(CoordinatorEntity):
         else:
             self._attr_name = self.setting.label
         meter = configuration_meter_device(coordinator, capability)
+        logical = current_logical_device_info(coordinator, capability)
         self._attr_device_info = (
             DeviceInfo(identifiers=meter.identifiers)
             if meter is not None
-            else configuration_device_info(coordinator.hass, capability)
+            else logical or configuration_device_info(coordinator.hass, capability)
         )
         controller = capability.controller
         self._parent_identifier = (
             physical_identifier(coordinator.hass, controller)
-            if self.setting.object_key(controller.address)[0] != "device"
+            if logical is not None
+            or self.setting.object_key(controller.address)[0] != "device"
             else None
         )
 
