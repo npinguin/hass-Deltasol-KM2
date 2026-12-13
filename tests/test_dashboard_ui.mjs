@@ -173,7 +173,13 @@ test("native sensor and switch readbacks remain live during another edit",()=>{
   const sw={entity_id:"binary_sensor.input",depth:"status",kind:"binary_sensor",section:"inputs"};
   asset.capabilities.push(sw);
   const nodes=[sensor,sw].map(row=>({dataset:{liveValue:row.entity_id},textContent:""}));
-  p.shadowRoot={querySelectorAll:()=>nodes};
+  const focus={value:"Manual",matches:()=>true};
+  let renders=0;
+  p.shadowRoot={querySelectorAll:()=>nodes,activeElement:focus};
+  p.isConnected=true;p.loaded=true;p.projectionSubscription={};
+  p.connectProjection=()=>{};p.loadNativeLabels=()=>{};p.loadBrand=()=>{};
+  p.render=()=>{renders++;};p.scheduleRender=()=>{renders++;};
+  const advance=(row,state)=>{p.hass={...p._hass,states:{...p._hass.states,[row.entity_id]:state}};};
   p._hass.states[sensor.entity_id]={state:"unavailable",attributes:{}};
   p._hass.states[sw.entity_id]={state:"off",attributes:{}};
   assert.ok(p.detail(sensor,false).includes('data-live-value="sensor.temperature"'));
@@ -182,18 +188,18 @@ test("native sensor and switch readbacks remain live during another edit",()=>{
   p.updateObservationLabels();
   assert.equal(nodes[0].textContent,p.t("unavailable"));
   assert.equal(nodes[1].textContent,p.t("off"));
-  p._hass.states[sensor.entity_id]={state:"42",attributes:{unit_of_measurement:"°C"}};
-  p._hass.states[sw.entity_id]={state:"on",attributes:{}};
-  p.updateObservationLabels();
+  advance(sensor,{state:"42",attributes:{unit_of_measurement:"°C"}});
+  advance(sw,{state:"on",attributes:{}});
   assert.equal(nodes[0].textContent,"42 °C");
   assert.equal(nodes[1].textContent,p.t("on"));
-  p._hass.states[sw.entity_id]={state:"unavailable",attributes:{observation_quality:"inactive"}};
-  p.updateObservationLabels();
+  advance(sw,{state:"unavailable",attributes:{observation_quality:"inactive"}});
   assert.equal(nodes[1].textContent,p.t("inactive"));
-  p._hass.states[sw.entity_id]={state:"unknown",attributes:{}};
-  p.updateObservationLabels();
+  advance(sw,{state:"unknown",attributes:{}});
   assert.equal(nodes[1].textContent,p.t("unknown"));
   assert.equal(p.control(sw),"");
+  assert.equal(p.shadowRoot.activeElement,focus);
+  assert.equal(focus.value,"Manual");
+  assert.equal(renders,0);
 });
 
 test("live updates preserve navigation while a relay action is pending",async()=>{
