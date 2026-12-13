@@ -18960,6 +18960,101 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 },
             )
 
+    def test_typed_native_input_terminal_references_do_not_invent_measurements(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = parameters.PROFILES[0]
+        field = "Sensor_Regler_S13_Type"
+        ref_specs = (
+            ("Wmz1_Impulszaehler_Sensor1_Nr", 17379, "SensorVolumenstromImpulsNr", 7),
+            ("Heizung_Heizkreis1_Fernzugriff_SensorBAS_Nr", 14047, "SensorBetriebsartenschalterNr", 4),
+            ("Heizung_Heizkreis1_Fernzugriff_SensorFV_Nr", 14051, "SensorFernverstellerNr", 5),
+            ("Anlage_Wf1_Aktiviert_SensorSchalter_Nr", 6568, "SensorSchalterNr", 6),
+        )
+        labels = ("kein", "KTY", "Pt500", "Pt1000", "BAS", "RTA", "Schalter", "Impuls", "FW7")
+        definition = catalog.Definition(field, 431, "preferences", "SensorType", {
+            "type_chain": ["Sensor_Vt{0}_Type"],
+            "rpt_storage": "preferences",
+            "value_text": [{"value": None, "id": label} for label in labels],
+        })
+        definitions = (definition, *(
+            catalog.Definition(name, index, "preferences", kind, {
+                "type_chain": [kind], "rpt_storage": "preferences",
+            })
+            for name, index, kind, _ in ref_specs
+        ))
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        stamp = datetime.now(UTC)
+        current = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller, changeset=0x2734DABC,
+            input_catalog_status="catalog_verified",
+            input_catalog_digest=vendor.digest,
+            input_layout={
+                field: ("controller/S13", 431, ("controller", "input/S9"), "SensorType",
+                        dict(enumerate(labels))),
+                "Sensor_Regler_S13_Wert_C": (
+                    "controller/S13", 429, ("controller", "input/S9"),
+                    "TemperatureCelsiusSensor", None,
+                ),
+                "SensorVolumenstrom_Regler_S13_Wert_LpH": (
+                    "controller/S13", 582, ("controller", "input/S9"),
+                    "FlowSensorLiterPerHour", None,
+                ),
+            },
+        )
+        references = tuple(("sensor_reference", name, 13) for name, _, _, _ in ref_specs)
+        key = controller.key_for_address(controller.address)
+        entities = {
+            f"{key}/input/S9/{measurement}": {("controller", f"sensor.native_{measurement}")}
+            for measurement in ("temperature", "flow", "resistance", "switch_state")
+        }
+        def mapped(snapshot):
+            return parameters.native_reference_sources(
+                references, snapshot, vendor, entities,
+            )
+
+        for raw in (*range(9), 99, None):
+            state = replace(current, input_roles={
+                field: (parameters.ParameterObservation(431, raw, "read"), stamp)
+            } if raw is not None else {})
+            for reference, (_, _, _, mode) in zip(references, ref_specs):
+                expected = {"source_slot": "controller/S13"}
+                if raw == mode:
+                    expected["source_port"] = "input/S9"
+                    if mode == 6:
+                        expected.update({
+                            "source_object": "controller",
+                            "source_entity": "sensor.native_switch_state",
+                        })
+                self.assertEqual(mapped(state)[reference], expected)
+        pulse = replace(current, input_roles={
+            field: (parameters.ParameterObservation(431, 7, "read"), stamp)
+        })
+        for uncertain in (
+            replace(pulse, cached_hardware=frozenset({("input", field)})),
+            replace(pulse, input_catalog_digest="foreign"),
+            replace(pulse, input_roles={
+                field: (parameters.ParameterObservation(432, 7, "read"), stamp),
+            }),
+        ):
+            self.assertEqual(mapped(uncertain)[references[0]], {"source_slot": "controller/S13"})
+        # The common mode enum cannot create a pulse-capable terminal on S1.
+        unsupported_field = "Sensor_Regler_S1_Type"
+        unsupported = replace(definition, name=unsupported_field, index=227)
+        unsupported_catalog = replace(vendor, definitions=(unsupported, *definitions[1:]))
+        self.assertEqual(
+            profile.native_sensor_sources(
+                ((references[0][1], 1),), unsupported_catalog,
+                {unsupported_field: (
+                    "controller/S1", 227, ("controller", "input/S1"),
+                    "SensorType", dict(enumerate(labels)),
+                )}, lambda expected: {unsupported_field: 7},
+            )[(references[0][1], 1)],
+            ("controller/S1", None, None),
+        )
+
     def test_read_only_pressure_proxy_uses_selected_stored_child_not_parent(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration
