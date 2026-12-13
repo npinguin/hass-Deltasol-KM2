@@ -5746,6 +5746,45 @@ class DiscoveryTests(unittest.TestCase):
             offset = (meter - 1) * 133
             fields = parsed.function_preference_candidates(slot, "Wmz")
             impulse = parsed.function_preference_candidates(slot, "Impulszaehler")
+            # The original CSV menus have 18 persistent heat/volume fields
+            # per HQM. The independent impulse status menu has five counters.
+            # Exercise both selected-type inventories and their read predicates.
+            periods = ("", "Heute", "Gestern", "Woche", "Vorwoche",
+                       "Monat", "Vormonat", "Jahr", "Vorjahr")
+            heat_history = {
+                f"{slot}_{quantity}{period}_{unit}"
+                for period in periods
+                for quantity, unit in (("Wert", "Wh"), ("Volumen", "L"))
+            }
+            pulse_history = {
+                f"{slot}_Impulszaehler_Zaehlerstand{period}"
+                for period in ("", "Heute", "Woche", "Monat", "Jahr")
+            }
+            csv_history = {
+                name for name, row in parsed.function_preference_fields[slot].items()
+                if any(
+                    ref.get("menu") == "Datenlogger_CSV_BX_Plus"
+                    and ref.get("mask") == slot + "_Wmz_Vorhanden"
+                    for ref in row.metadata["menu_refs"]
+                )
+            }
+            self.assertEqual(csv_history, heat_history)
+            self.assertTrue(heat_history <= fields.keys())
+            self.assertTrue(pulse_history <= impulse.keys())
+            self.assertFalse(heat_history & impulse.keys())
+            self.assertFalse(pulse_history & fields.keys())
+            for selected, history in ((1, heat_history), (2, pulse_history)):
+                for name in history:
+                    self.assertEqual(
+                        bx_plus.bx_plus_reference_conditions(
+                            slot, selected, name, catalog=parsed
+                        ), (), name,
+                    )
+                    self.assertIsNone(
+                        bx_plus.bx_plus_reference_conditions(
+                            slot, 3 - selected, name, catalog=parsed
+                        ), name,
+                    )
             parent = fields[slot + "_Durchfluss"]
             self.assertTrue(parent.metadata["compound_child_read_candidate"])
             for ordinal, suffix in enumerate(("LpMin", "GpMin")):
