@@ -5712,12 +5712,16 @@ class DiscoveryTests(unittest.TestCase):
             mask = parsed.by_name[root + "_RLBeimischung_HeizkreisInternMaske"]
             self.assertEqual(mask.index, 6783 + offset)
             self.assertIn("HeizkreisMaske", mask.metadata["type_chain"])
-            conditions = bx_plus.bx_plus_reference_conditions(root, 11, mask.name, catalog=parsed)
+            conditions = bx_plus.bx_plus_reference_conditions(
+                root, 11, mask.name, catalog=parsed
+            )
             self.assertEqual(conditions[0].index, 6782 + offset)
             timer = parsed.by_name[root + "_SchaltuhrNr"]
             self.assertEqual(timer.index, 6620 + offset)
             for ordinal in (3, 5, 9):
-                conditions = bx_plus.bx_plus_reference_conditions(root, ordinal, timer.name, catalog=parsed)
+                conditions = bx_plus.bx_plus_reference_conditions(
+                    root, ordinal, timer.name, catalog=parsed
+                )
                 self.assertEqual(conditions[0].index, 6574 + offset)
         self.assertIn("Blockierschutz_dtLaufzeit", parsed.controller_preference_fields)
         self.assertIn("Solar_Pendelpause", parsed.controller_preference_fields)

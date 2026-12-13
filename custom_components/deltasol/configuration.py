@@ -520,10 +520,12 @@ class FunctionSelection:
             if self.heating:
                 result[root + "_System"] = base + 13
                 if require_assignments:
-                    result.update({
-                        root + "_Sensor1_Nr": base + 112,
-                        root + "_Relais1_Nr": base + 80,
-                    })
+                    result.update(
+                        {
+                            root + "_Sensor1_Nr": base + 112,
+                            root + "_Relais1_Nr": base + 80,
+                        }
+                    )
         return result
 
     def selected_slots(self, values, *, require_assignments=True):

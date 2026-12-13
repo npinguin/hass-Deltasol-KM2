@@ -15915,8 +15915,29 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         definitions = tuple(
             catalog.Definition(
                 field, index, "preferences", "Number",
-                {"type_chain": ["HeizkreisMaske", "InstanzMaske"]
-                 if field == name else ["Number"], "rpt_storage": "preferences"},
+                {
+                    "type_chain": ["HeizkreisMaske", "InstanzMaske"]
+                    if field == name
+                    else ["Number"],
+                    "rpt_storage": "preferences",
+                    **(
+                        {
+                            "type_chain": ["Anlage_WfX_Type"],
+                            "value_text": [
+                                {"id": kind}
+                                for kind in (
+                                    "Frei", "Parallelrelais", "Mischer", "Boilerladung",
+                                    "Fehlerrelais", "Waermeaustausch", "Feststoffkessel",
+                                    "ZirkulationDeprecated", "Ruecklaufanhebung",
+                                    "Funktionsblock", "Strahlungsschalter", "RLBeimischung",
+                                    "Volumenstromueberwachung",
+                                )
+                            ],
+                        }
+                        if field == root + "_Type"
+                        else {}
+                    ),
+                },
             )
             for field, index in layout.items()
         )
@@ -15942,7 +15963,18 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "type_value": 11, "activity_mode": "disabled",
         }}
         current = snapshot(raw)
+        self.assertEqual(current.native_functions(vendor)[root]["type_value"], 11)
         self.assertEqual(selection.selected_slots(raw), ())
+        self.assertEqual(
+            current.native_function_targets(vendor, name, 1),
+            ("Heizung_Heizkreis1",),
+        )
+        self.assertEqual(
+            parameters.native_reference_sources(
+                (("function_reference", name, 1),), current, vendor, {}
+            )[("function_reference", name, 1)]["source_slots"],
+            ["Heizung_Heizkreis1"],
+        )
         self.assertEqual(
             current.native_function_targets(vendor, name, 1, functions=fn),
             ("Heizung_Heizkreis1",),
@@ -15997,7 +16029,20 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             definitions = (
                 catalog.Definition(
                     slot + "_Type", 6559 + offset, "preferences", "Anlage_WfX_Type",
-                    {"type_chain": ["Anlage_WfX_Type"], "rpt_storage": "preferences"},
+                    {
+                        "type_chain": ["Anlage_WfX_Type"],
+                        "rpt_storage": "preferences",
+                        "value_text": [
+                            {"id": kind}
+                            for kind in (
+                                "Frei", "Parallelrelais", "Mischer", "Boilerladung",
+                                "Fehlerrelais", "Waermeaustausch", "Feststoffkessel",
+                                "ZirkulationDeprecated", "Ruecklaufanhebung",
+                                "Funktionsblock", "Strahlungsschalter", "RLBeimischung",
+                                "Volumenstromueberwachung",
+                            )
+                        ],
+                    },
                 ),
                 catalog.Definition(
                     ref_name, 6616 + offset, "preferences", "RelaisOderAusgangAlleNr",
@@ -16019,6 +16064,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 return parameters.ParameterObservation(index, value, "read")
 
             hints = {
+                slot + "_Type": observation(6559 + offset, 12),
                 ref_name: observation(6616 + offset, 513),
                 sensor_name: observation(6793 + offset, 13),
             }
@@ -16030,8 +16076,11 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             reference = ("output_reference", ref_name, 513)
             sensor = ("sensor_reference", sensor_name, 13)
             stored = {slot: {reference, sensor}}
+            live = snapshot.native_functions(vendor)
+            self.assertEqual(live[slot]["type_value"], 12)
+            self.assertEqual(snapshot.native_reference_observations(vendor, live), stored)
             self.assertEqual(
-                snapshot.native_verified_references(vendor, {slot: function}, stored),
+                snapshot.native_verified_references(vendor, live, stored),
                 stored,
             )
             for invalid in (

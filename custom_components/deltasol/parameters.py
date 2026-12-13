@@ -1949,7 +1949,8 @@ class RelayDiscovery:
                         catalog, slot, function, name
                     ) is True:
                         values = self.native_condition_values(
-                            catalog, selection.selection_layout(require_assignments=False)
+                            catalog,
+                            selection.selection_layout(require_assignments=False),
                         )
                         if values.get(name) == mask and (
                             targets := selection.selected_slots(
@@ -2138,8 +2139,9 @@ class RelayDiscovery:
                     values = self._weekly_selector_values(catalog, owner.expected)
                     conditions = self.native_role_conditions(catalog, slot, function, name)
                     applicable = (
-                        self.native_sensor_role_applicability(catalog, slot, function, name)
-                        is True
+                        self.native_sensor_role_applicability(
+                            catalog, slot, function, name
+                        ) is True
                         if conditions is not None
                         else owner.active(values)
                     )
