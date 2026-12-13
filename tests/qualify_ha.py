@@ -7174,9 +7174,8 @@ async def native_dashboard_hqm_owner(hass, registry, entry):
 
     # Exact predecessor qualification uses the original published contract.
     native_owner = hasattr(configuration_entity, "native_meter_device")
-    if (
-        not (native_owner or hasattr(dashboard, "dashboard_meter_device"))
-        or not dashboard.enabled(entry)
+    if not native_owner and (
+        not hasattr(dashboard, "dashboard_meter_device") or not dashboard.enabled(entry)
     ):
         return
     activity = registry.async_get_entity_id(
@@ -7200,6 +7199,8 @@ async def native_dashboard_hqm_owner(hass, registry, entry):
     assert controller_id != meter_id
     if native_owner:
         assert activity_device == meter_id
+    if not dashboard.enabled(entry):
+        return
     user = await hass.auth.async_create_user(
         "HQM ownership qualification", group_ids=[GROUP_ID_ADMIN]
     )

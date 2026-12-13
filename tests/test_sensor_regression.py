@@ -2292,6 +2292,120 @@ class TelemetryNamingTests(unittest.TestCase):
 
 
 class ConfigurationPresentationTests(unittest.TestCase):
+    def test_native_meter_reconciliation_is_current_entry_scoped(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        methods = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("native_meter_device", "configuration_meter_device")
+        ]
+        entity = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "ConfigurationEntity"
+        )
+        methods.extend(
+            node
+            for node in entity.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_reconcile_meter_owner"
+        )
+        profile = parameters.PROFILES[0]
+        setting = next(
+            setting
+            for setting in profile.settings
+            if setting.name == "Wmz1_Aktiviert_Modus"
+        )
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        meter = configuration.DeviceIdentity(0, 0x7131, "HQM", "gateway")
+        target = SimpleNamespace(
+            id="meter",
+            identifiers={("deltasol", "vbus:gateway/00/7131")},
+        )
+        capability = SimpleNamespace(
+            setting=setting,
+            unique_id="activity",
+            controller=controller,
+            device=controller,
+        )
+        row = SimpleNamespace(
+            entity_id="select.activity",
+            unique_id="activity",
+            platform="deltasol",
+            config_entry_id="entry",
+            device_id="controller",
+        )
+
+        def update(entity_id, *, device_id):
+            self.assertEqual(entity_id, row.entity_id)
+            row.device_id = device_id
+
+        registry = SimpleNamespace(
+            async_get=Mock(return_value=row),
+            async_update_entity=Mock(side_effect=update),
+        )
+        devices = Mock(return_value=[target])
+        namespace = {
+            "DOMAIN": "deltasol",
+            "callback": lambda fn: fn,
+            "DeviceInfo": dict,
+            "find_profile": lambda inventory: (profile, controller),
+            "er": SimpleNamespace(async_get=lambda hass: registry),
+            "dr": SimpleNamespace(
+                async_get=lambda hass: "registry",
+                async_entries_for_config_entry=devices,
+            ),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = SimpleNamespace(
+            hass=None,
+            last_update_success=True,
+            telemetry=SimpleNamespace(
+                entry_id="entry", last_update_success=True, observed_inventory=(meter,)
+            ),
+            data=SimpleNamespace(
+                controller=controller, configuration={"activity": capability}
+            ),
+        )
+        control = SimpleNamespace(
+            hass=None,
+            coordinator=owner,
+            setting=setting,
+            entity_id=row.entity_id,
+            unique_id=row.unique_id,
+            capability=capability,
+        )
+        reconcile = namespace["_reconcile_meter_owner"]
+        owner.last_update_success = False
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        owner.last_update_success = True
+        row.config_entry_id = "foreign"
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        row.config_entry_id = "entry"
+        devices.return_value = [
+            target,
+            SimpleNamespace(id="duplicate", identifiers=target.identifiers),
+        ]
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        devices.return_value = [target]
+        reconcile(control)
+        devices.assert_called_with("registry", "entry")
+        registry.async_update_entity.assert_called_once_with(
+            "select.activity", device_id="meter"
+        )
+        self.assertEqual(control._attr_device_info["identifiers"], target.identifiers)
+        self.assertIs(capability.device, controller)
+        reconcile(control)
+        registry.async_update_entity.assert_called_once()
+
     def test_daily_names_are_consistent_across_native_languages(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))

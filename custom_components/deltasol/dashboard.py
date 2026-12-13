@@ -1292,7 +1292,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             on_controller = dashboard_device_matches(
                 device, getattr(binding, "controller", None)
             )
-            if on_controller:
+            if on_controller or (kind and kind[0] == "meter" and binding is None):
                 # A legacy registry association does not redefine hardware.
                 # Move only positively configured function rows below.
                 kind = None
