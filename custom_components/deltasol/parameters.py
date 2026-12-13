@@ -1433,11 +1433,9 @@ class RelayDiscovery:
             elif (
                 setting.installed_by is None or setting.installed_by.matches(values)
             ) and all(dep.matches(values) for dep in setting.dependencies):
-                results.append(True)
+                return "applicable"
             else:
                 results.append(None)
-        if True in results:
-            return "applicable"
         if results and all(result is False for result in results):
             return "inactive"
         return "not_confirmed"
@@ -1479,7 +1477,14 @@ class RelayDiscovery:
         }
 
     def native_readable_preferences(
-        self, catalog, fields, contracts, *, input_fields=(), writable=None
+        self,
+        catalog,
+        fields,
+        contracts,
+        *,
+        input_fields=(),
+        writable=None,
+        defer_applicability=False,
     ):
         """One property projection for controller, hardware and functional values."""
         if writable is None:
@@ -1611,9 +1616,6 @@ class RelayDiscovery:
                 "observed_at": stamp.isoformat() if stamp else None,
                 "source_parameter": source,
                 "label": next(iter(labels)) if len(labels) == 1 else name,
-                "applicability": self.native_preference_applicability(
-                    catalog, definition, variants
-                ),
                 "write_access": "not_confirmed",
             }
             # Status menu values are observed measurements rather than
@@ -1644,6 +1646,10 @@ class RelayDiscovery:
                 rows[name]["value_kind"] = technical_kind
                 rows[name]["technical_only"] = True
                 rows[name]["applicability"] = "not_confirmed"
+            elif not defer_applicability:
+                rows[name]["applicability"] = self.native_preference_applicability(
+                    catalog, definition, variants
+                )
             if conflict:
                 rows[name]["raw_candidates"] = {name: raw, source: value}
         return rows
@@ -1871,6 +1877,7 @@ class RelayDiscovery:
                 },
                 contracts,
                 writable=writable,
+                defer_applicability=True,
             )
             if function["family"] == "weekly":
                 rows.update(
@@ -1881,11 +1888,11 @@ class RelayDiscovery:
             for name, row in rows.items():
                 row.update(
                     self.native_function_property_presentation(
-                        catalog, slot, function, name
+                        None, slot, function, name
                     )
                 )
-                # The profile's reviewed read-only option conditions own
-                # applicability, not the editor's activation/write guards.
+                # The native read predicate takes precedence. Do not evaluate
+                # the generic editor-based fallback only to overwrite it.
                 conditions = self.native_role_conditions(catalog, slot, function, name)
                 definition = fields.get(name)
                 conditional_kind = (
@@ -1897,6 +1904,12 @@ class RelayDiscovery:
                     row["value_kind"] = conditional_kind
                     row["applicability"] = "not_confirmed"
                 if conditions is not None:
+                    if self.profile.native_function_presentation:
+                        applicable = self.native_conditions_applicable(
+                            catalog, conditions
+                        )
+                        if applicable is not None:
+                            row["function_applicable"] = applicable
                     applicable = row.get("function_applicable")
                     row["applicability"] = (
                         "applicable"
@@ -1904,6 +1917,16 @@ class RelayDiscovery:
                         else "inactive"
                         if applicable is False
                         else "not_confirmed"
+                    )
+                elif "applicability" not in row:
+                    row["applicability"] = self.native_preference_applicability(
+                        catalog,
+                        definition,
+                        tuple(
+                            setting
+                            for setting in contracts.get(name, ())
+                            if setting.index == definition.index
+                        ),
                     )
             if rows:
                 result[slot] = rows
@@ -4472,6 +4495,7 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
     layout = catalog.bound_profile(profile, profile._bind_catalog).hardware_preferences
     if groups is None:
         return layout
+    groups = set(groups)
     return {group: fields for group, fields in layout.items() if group in groups}
 
 

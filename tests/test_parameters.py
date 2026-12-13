@@ -15358,9 +15358,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
 
         def input_registry(bound_catalog):
             input_registry_calls.append(bound_catalog)
-            return {
-                input_type.name: ("M1/S1", 41000, ("M1", "input/S1"), "Number", {})
-            }
+            return {input_type.name: ("M1/S1", 41000, ("M1", "input/S1"), "Number", {})}
 
         hardware_profile = replace(profile, native_input_registry=input_registry)
         self.assertEqual(
@@ -16575,7 +16573,16 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     vendor, {root: function}
                 )[root][name]
 
-            self.assertEqual(row(snapshot)["applicability"], "applicable")
+            with patch.object(
+                parameters.RelayDiscovery,
+                "native_preference_applicability",
+                autospec=True,
+                side_effect=parameters.RelayDiscovery.native_preference_applicability,
+            ) as fallback:
+                self.assertEqual(row(snapshot)["applicability"], "applicable")
+                self.assertNotIn(
+                    name, [call.args[2].name for call in fallback.call_args_list]
+                )
             self.assertEqual(row(snapshot)["value"], 5)
             self.assertEqual(row(snapshot)["write_access"], "not_confirmed")
             disabled = replace(

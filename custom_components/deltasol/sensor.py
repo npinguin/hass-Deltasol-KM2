@@ -1718,8 +1718,10 @@ def register_native_function_entities(entry, async_add_entities):
             else {}
         )
         readable = (
-            snapshot.native_readable_function_settings(catalog, functions)
-            if functions
+            snapshot.native_readable_function_settings(
+                catalog, {slot: functions[slot] for slot in owners}
+            )
+            if owners
             else {}
         )
         relationships = (
