@@ -1377,11 +1377,39 @@ def _known_display_scaling(chain, factor, display):
     )
 
 
+def _time_bound(text):
+    """RPT Time metadata uses native minutes or hours:minutes literals."""
+    if isinstance(text, str) and (match := re.fullmatch(r"([0-9]+):([0-5][0-9])", text)):
+        return int(match[1]) * 60 + int(match[2])
+    number = _number(text)
+    if number is not None and number == number.to_integral_value() and number >= 0:
+        return int(number)
+    return None
+
+
 def decoded_value(definition, raw):
-    """Decode verified numeric scaling, booleans and enum mappings."""
+    """Decode verified numeric scaling, time, booleans and enum mappings."""
     chain = definition.metadata.get("type_chain", [])
     if type(raw) is not int:
         return None
+    if "Time" in chain and chain[-1] == "Time":
+        # RPT TypeInfo.parseTimeValue uses base 60; exact BX Plus Time
+        # preferences store minutes. Display quantization is not storage.
+        metadata = definition.metadata
+        minimum = _time_bound(metadata.get("minimum"))
+        maximum = _time_bound(metadata.get("maximum"))
+        if (
+            metadata.get("unresolved_base")
+            or metadata.get("value_text")
+            or _number(metadata.get("storeFactor", "1")) != 1
+            or _number(metadata.get("displayFactor", "1")) != 1
+            or minimum is None
+            or maximum is None
+            or not minimum <= raw <= maximum
+            or ("DayTime" in chain and not 0 <= raw < 1440)
+        ):
+            return None
+        return raw
     if "Boolean" in chain:
         return bool(raw) if raw in (0, 1) else None
     if "Handbetrieb" in chain:

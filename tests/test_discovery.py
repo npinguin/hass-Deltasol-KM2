@@ -4045,6 +4045,42 @@ class DiscoveryTests(unittest.TestCase):
         definition.metadata["value_text"].append({"value": None, "label": "Unknown"})
         self.assertEqual(catalog.explicit_options(definition), {})
 
+    def test_rpt_native_time_preferences_decode_stored_minutes(self):
+        for chain, minimum, maximum, raw in (
+            (["Time"], "1", "1439", 65),
+            (["DayTime", "Time"], "00:00", "23:45", 720),
+            (["Time"], "1:00", "15:00", 180),
+        ):
+            definition = catalog.Definition(
+                "NativeTime",
+                41000,
+                "unspecified",
+                chain[0],
+                {
+                    "type_chain": chain,
+                    "minimum": minimum,
+                    "maximum": maximum,
+                    "quant": "01:00",
+                    "rpt_storage": "preferences",
+                },
+            )
+            self.assertEqual(catalog.decoded_value(definition, raw), raw)
+            self.assertIsNone(catalog.decoded_value(definition, -1))
+            self.assertIsNone(catalog.decoded_value(definition, 1440))
+            for invalid in (
+                {"minimum": "unresolved"},
+                {"maximum": "23:99"},
+                {"storeFactor": "0.1"},
+                {"displayFactor": "0.1"},
+                {"unresolved_base": "Unknown"},
+            ):
+                self.assertIsNone(
+                    catalog.decoded_value(
+                        replace(definition, metadata={**definition.metadata, **invalid}),
+                        raw,
+                    )
+                )
+
     def test_catalog_source_and_verified_download(self):
         source = catalog.source_for(0x7112, 0x2734DABC)
         with self.assertRaises(catalog.CatalogError):
