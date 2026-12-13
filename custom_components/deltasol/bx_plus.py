@@ -908,8 +908,114 @@ def _weekly_owners():
 WEEKLY_OWNERS = tuple(_weekly_owners())
 
 
+# Exact RPT menu property groups, independent of editor admission.
+# Each tuple is (option name/index or None, ((property suffix, index), ...)).
+# The current installed Type selects the family; the native option selects
+# its subordinate preferences. UserLevel and Indented1 are not predicates.
+_ARRANGEMENT_READ_PROPERTIES = {
+    1: (
+        "Parallelrelais",
+        (
+            (None, (
+                ("Parallelrelais_ONachlauf", 6621),
+                ("Parallelrelais_OVerzoegerung", 6623),
+            )),
+            (("Parallelrelais_ONachlauf", 6621), (
+                ("Parallelrelais_dtNachlauf", 6622),
+            )),
+            (("Parallelrelais_OVerzoegerung", 6623), (
+                ("Parallelrelais_dtVerzoegerung", 6624),
+            )),
+        ),
+    ),
+    6: (
+        "Feststoffkessel",
+        (
+            (None, (
+                ("Feststoffkessel_dTEin", 6663),
+                ("Feststoffkessel_dTAus", 6666),
+                ("Feststoffkessel_dTSoll", 6669),
+                ("Feststoffkessel_TMax", 6672),
+                ("Feststoffkessel_TMin", 6675),
+                ("Feststoffkessel_Anstieg", 6678),
+                ("Feststoffkessel_OZieltemperatur", 6681),
+                ("Feststoffkessel_OMischer", 6685),
+            )),
+            (("Feststoffkessel_OZieltemperatur", 6681), (
+                ("Feststoffkessel_Zieltemperatur_TZiel", 6682),
+            )),
+            (("Feststoffkessel_OMischer", 6685), (
+                ("Feststoffkessel_Mischer_dTAuf", 6686),
+                ("Feststoffkessel_Mischer_dTZu", 6689),
+                ("Feststoffkessel_Mischer_dtIntervall", 6692),
+            )),
+        ),
+    ),
+    9: (
+        "Funktionsblock",
+        (
+            (None, (
+                ("Funktionsblock_OThermostat1", 6705),
+                ("Funktionsblock_OThermostat2", 6706),
+                ("Funktionsblock_ODifferenz", 6704),
+                ("OSchaltuhr", 6574),
+                ("Funktionsblock_OBezugsrelais", 6735),
+                ("Funktionsblock_OVolumenstrom", 6747),
+                ("Funktionsblock_OMindestausschaltzeit", 6743),
+            )),
+            (("Funktionsblock_OThermostat1", 6705), (
+                ("Funktionsblock_TTh1Ein", 6716),
+                ("Funktionsblock_TTh1Aus", 6719),
+            )),
+            (("Funktionsblock_OThermostat2", 6706), (
+                ("Funktionsblock_TTh2Ein", 6722),
+                ("Funktionsblock_TTh2Aus", 6725),
+            )),
+            (("Funktionsblock_ODifferenz", 6704), (
+                ("Funktionsblock_dTEin", 6707),
+                ("Funktionsblock_dTAus", 6710),
+                ("Funktionsblock_dTSoll", 6713),
+                ("Funktionsblock_Anstieg", 6732),
+            )),
+            (("Funktionsblock_OBezugsrelais", 6735), (
+                ("Funktionsblock_Bezugsrelais_Modus", 6736),
+            )),
+            (("Funktionsblock_OVolumenstrom", 6747), (
+                ("Funktionsblock_VolumenstromEin", 6748),
+                ("Funktionsblock_VolumenstromAus", 6751),
+            )),
+            (("Funktionsblock_OMindestausschaltzeit", 6743), (
+                ("Funktionsblock_dtMindestausschaltzeit", 6744),
+            )),
+        ),
+    ),
+}
+
+
+def _arrangement_read_property_conditions(slot, type_value, name, offset, catalog):
+    """Match reviewed properties to their exact installed RPT menu and index."""
+    if catalog is None or type_value not in _ARRANGEMENT_READ_PROPERTIES:
+        return None
+    kind, groups = _ARRANGEMENT_READ_PROPERTIES[type_value]
+    definition = catalog.menu_preference_fields.get(name)
+    if definition is None or not any(
+        ref.get("menu") == f"{slot}_{kind}"
+        for ref in definition.metadata.get("menu_refs", ())
+    ):
+        return None
+    suffix = name.removeprefix(slot + "_")
+    for option, properties in groups:
+        if (suffix, definition.index - offset) not in properties:
+            continue
+        if option is None:
+            return ()
+        flag, index = option
+        return (Dependency(f"{slot}_{flag}", index + offset, (1,)),)
+    return None
+
+
 def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
-    """Exact read-only role applicability, independent of editable settings."""
+    """Exact read-only role and property applicability, independent of editors."""
     if not isinstance(name, str) or not name.startswith(slot + "_"):
         return None
     suffix = name.removeprefix(slot + "_")
@@ -1218,6 +1324,11 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
     if not match:
         return None
     offset = (int(match[1]) - 1) * 251
+    properties = _arrangement_read_property_conditions(
+        slot, type_value, name, offset, catalog
+    )
+    if properties is not None:
+        return properties
     if suffix == "Aktiviert_SensorSchalter_Nr":
         return (Dependency(slot + "_Aktiviert_Modus", 6566 + offset, (2,)),)
     if type_value in (1, 2, 3, 5, 6, 8, 9, 11) and suffix == "Relais1_Nr":

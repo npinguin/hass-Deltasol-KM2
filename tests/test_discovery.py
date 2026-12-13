@@ -5646,6 +5646,35 @@ class DiscoveryTests(unittest.TestCase):
                     catalog.decoded_value(child, 123),
                     1.23 if ordinal == 0 else 12.3,
                 )
+        # The independent vendor menus account for all stored scalar/proxy
+        # properties of these selected arrangement function families.
+        for slot in range(1, 17):
+            root = f"Anlage_Wf{slot}"
+            for kind, ordinal, count in (
+                ("Parallelrelais", 1, 4),
+                ("Feststoffkessel", 6, 12),
+                ("Funktionsblock", 9, 19),
+            ):
+                rows = {
+                    name: row
+                    for name, row in parsed.function_preference_candidates(
+                        root, kind
+                    ).items()
+                    if any(
+                        ref.get("menu") == f"{root}_{kind}"
+                        for ref in row.metadata["menu_refs"]
+                    )
+                    and name not in parsed.function_reference_fields.get(root, {})
+                    and name != root + "_Aktiviert_Modus"
+                }
+                self.assertEqual(len(rows), count, (root, kind, sorted(rows)))
+                for name in rows:
+                    self.assertIsNotNone(
+                        bx_plus.bx_plus_reference_conditions(
+                            root, ordinal, name, catalog=parsed
+                        ),
+                        name,
+                    )
         self.assertIn("Blockierschutz_dtLaufzeit", parsed.controller_preference_fields)
         self.assertIn("Solar_Pendelpause", parsed.controller_preference_fields)
         switch_type = definitions["Sensor_Modul1_S3_Type"]

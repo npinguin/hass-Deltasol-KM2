@@ -1685,6 +1685,15 @@ class RelayDiscovery:
                         catalog, slot, function, name
                     )
                 )
+                # The profile's reviewed read-only option conditions own
+                # applicability, not the editor's activation/write guards.
+                if self.native_role_conditions(catalog, slot, function, name) is not None:
+                    applicable = row.get("function_applicable")
+                    row["applicability"] = (
+                        "applicable" if applicable is True
+                        else "inactive" if applicable is False
+                        else "not_confirmed"
+                    )
             if rows:
                 result[slot] = rows
         return result
@@ -4156,8 +4165,17 @@ def reference_selector_layout(
                     owned_preferences.add(name)
                 else:
                     candidates[name] = definition
+        read_conditions = {}
         for root, kind in sorted(roots.items()):
-            candidates.update(catalog.function_preference_candidates(root, kind))
+            fields = catalog.function_preference_candidates(root, kind)
+            candidates.update(fields)
+            if profile and profile.native_reference_conditions:
+                for name in fields:
+                    conditions = profile.native_reference_conditions(
+                        root, native_types.get(root), name, catalog=catalog
+                    )
+                    if conditions is not None:
+                        read_conditions[name] = conditions
         for name, definition in candidates.items():
             if name in owned_preferences:
                 continue
@@ -4171,7 +4189,18 @@ def reference_selector_layout(
                 _, child = catalog.preference_variant(definition, selected)
                 if child is not None:
                     include_exact({child.name: child.index})
-            if profile:
+            if name in read_conditions:
+                for dep in read_conditions[name]:
+                    expected = (
+                        dep.expected
+                        if isinstance(dep, (AnyDependencies, PeerComparison))
+                        else {dep.name: dep.index}
+                    )
+                    include_exact({
+                        field: index for field, index in expected.items()
+                        if field not in owned_preferences
+                    })
+            elif profile:
                 for setting in profile.dependent_settings(
                     profile.configuration_changeset, name
                 ):

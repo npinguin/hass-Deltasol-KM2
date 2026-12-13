@@ -15363,6 +15363,75 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 renewed[f"Anlage_Wf{slot}"],
             )
 
+    def test_arrangement_read_preferences_follow_native_options_not_editor_guards(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Anlage_Wf6"
+        offset = 5 * 251
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        profile = replace(parameters.PROFILES[0], settings=(), weekly_owners=())
+        for kind, ordinal, field, index, option, option_index in (
+            ("Parallelrelais", 1, "Parallelrelais_dtNachlauf", 6622,
+             "Parallelrelais_ONachlauf", 6621),
+            ("Feststoffkessel", 6, "Feststoffkessel_Mischer_dtIntervall", 6692,
+             "Feststoffkessel_OMischer", 6685),
+            ("Funktionsblock", 9, "Funktionsblock_dtMindestausschaltzeit", 6744,
+             "Funktionsblock_OMindestausschaltzeit", 6743),
+        ):
+            name, flag = f"{root}_{field}", f"{root}_{option}"
+            definition = catalog.Definition(
+                name, index + offset, "preferences", "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences",
+                 "menu_refs": [{"menu": f"{root}_{kind}", "mask": "Indented1"}]},
+            )
+            condition = catalog.Definition(
+                flag, option_index + offset, "preferences", "Boolean",
+                {"type_chain": ["Boolean"], "rpt_storage": "preferences"},
+            )
+            vendor = catalog.Catalog(source.digest, (definition, condition), source)
+            function = {
+                "status": "configured", "type": kind, "type_value": ordinal,
+                "family": "arrangement", "activity_mode": "disabled",
+            }
+            hints = {
+                name: parameters.ParameterObservation(definition.index, 5, "read"),
+                flag: parameters.ParameterObservation(condition.index, 1, "read"),
+            }
+            snapshot = parameters.RelayDiscovery(
+                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                selector_hints=hints,
+            )
+
+            def row(state):
+                return state.native_readable_function_settings(
+                    vendor, {root: function}
+                )[root][name]
+
+            self.assertEqual(row(snapshot)["applicability"], "applicable")
+            self.assertEqual(row(snapshot)["value"], 5)
+            self.assertEqual(row(snapshot)["write_access"], "not_confirmed")
+            disabled = replace(snapshot, selector_hints={
+                **hints,
+                flag: parameters.ParameterObservation(condition.index, 0, "read"),
+            })
+            self.assertEqual(row(disabled)["applicability"], "inactive")
+            self.assertEqual(row(disabled)["value"], 5)
+            for unknown in (
+                replace(snapshot, cached_selectors=frozenset({flag})),
+                replace(snapshot, selector_hints={name: hints[name]}),
+                replace(snapshot, selector_hints={
+                    **hints,
+                    flag: parameters.ParameterObservation(condition.index + 1, 1, "read"),
+                }),
+            ):
+                self.assertEqual(row(unknown)["applicability"], "not_confirmed")
+            self.assertIsNone(bx_plus.bx_plus_reference_conditions(
+                root, ordinal, name, catalog=replace(
+                    vendor, definitions=(replace(definition, index=definition.index + 1), condition)
+                ),
+            ))
+
     def test_native_function_block_roles_do_not_require_registered_setting(self):
         from dataclasses import replace
 
