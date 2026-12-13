@@ -16760,7 +16760,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         ):
             self.assertEqual(
                 mapped(foreign),
-                {switch: {"source_slot": "M1/S3"}, temperature: {"source_slot": "M1/S3"}},
+                {
+                    switch: {"source_slot": "M1/S3"},
+                    temperature: {"source_slot": "M1/S3"},
+                },
             )
 
     def test_read_only_pressure_proxy_uses_selected_stored_child_not_parent(self):

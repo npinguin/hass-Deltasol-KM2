@@ -1471,6 +1471,7 @@ class DashboardTests(unittest.TestCase):
             controller=controller,
             changeset=0x2734DABC,
             input_catalog_status="catalog_verified",
+            input_catalog_digest="verified-fixture",
             input_layout={
                 "Sensor_Regler_S13_Wert_C": (
                     "controller/S13",
@@ -1504,6 +1505,7 @@ class DashboardTests(unittest.TestCase):
         )
         catalog = SimpleNamespace(
             matches=lambda *_: True,
+            digest="verified-fixture",
             by_name={
                 "temperature": SimpleNamespace(metadata={"type_chain": ["SensorNr"]}),
                 "flow": SimpleNamespace(
