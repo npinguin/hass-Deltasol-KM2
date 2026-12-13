@@ -2487,22 +2487,71 @@ async def qualify_native_browser(
                         "p.shadowRoot.querySelector('[data-tab=overview]').click();"
                         "return true;"
                     )
-                    assert await panel(
-                        "const asset=p.current().objects.find(a=>"
-                        f"a.capabilities.some(row=>row.entity_id==={target}));"
-                        "if(!asset)return false;"
+                    # Ownership, navigation and content are separate contracts.
+                    # Sparse native objects must not acquire empty detail groups.
+                    owners = await panel(
+                        "return p.current().objects.filter(a=>"
+                        f"a.capabilities.some(row=>row.entity_id==={target}))"
+                        ".map(a=>({id:a.id,status:a.network_status,category:a.category}));"
+                    )
+                    assert len(owners) == 1, (entity_id, "native ownership", owners)
+                    owner = owners[0]
+                    owner_id = json.dumps(owner["id"])
+                    opened = await panel(
+                        f"const asset=p.current().objects.find(a=>a.id==={owner_id});"
+                        "if(!asset)return {reason:'owner withdrawn'};"
                         "const show=asset.network_status==='inactive'?'#show-inactive':"
                         "asset.network_status==='unresolved'?'#show-unresolved':null;"
                         "const filter=show&&p.shadowRoot.querySelector(show);"
                         "if(filter&&!filter.checked)filter.click();"
                         "const button=[...p.shadowRoot.querySelectorAll('[data-open-object]')]"
                         ".find(node=>node.dataset.openObject===asset.id);"
-                        "if(!button)return false;button.click();"
+                        "if(!button)return {reason:'network link missing'};"
+                        "button.click();"
+                        "return {tab:p.tab,object:p.object};"
+                    )
+                    assert opened == {"tab": "devices", "object": owner["id"]}, (
+                        entity_id, owner, opened
+                    )
+                    card = await panel(
                         "const card=[...p.shadowRoot.querySelectorAll('[data-device-card]')]"
-                        ".find(node=>node.dataset.deviceCard===asset.id);"
-                        "return !!card?.open&&p.tab==='devices'&&"
-                        "card.querySelectorAll('.object-group').length===5;"
-                    ), f"Exact network object did not open for {entity_id}"
+                        f".find(node=>node.dataset.deviceCard==={owner_id});"
+                        "return {open:!!card?.open,groups:card?"
+                        "[...card.querySelectorAll('.object-group')].map(node=>"
+                        "JSON.parse(node.dataset.disclosure||'null')):[]};"
+                    )
+                    assert card["open"], (entity_id, owner, card)
+                    sections = [
+                        "measurements",
+                        "outputs_operation",
+                        "configuration",
+                        "relations",
+                        "technical_information",
+                    ]
+                    groups = card["groups"]
+                    assert all(
+                        group
+                        and len(group) == 3
+                        and group[:2] == ["object-section", owner["id"]]
+                        and group[2] in sections
+                        for group in groups
+                    ), (entity_id, owner, card)
+                    keys = [group[2] for group in groups]
+                    assert keys and keys[-1] == "technical_information", (
+                        entity_id, owner, card
+                    )
+                    assert keys == [key for key in sections if key in keys], (
+                        entity_id, owner, card
+                    )
+                    # Check the exact native entity in its own card, not an
+                    # incidental duplicate elsewhere on the page.
+                    assert await panel(
+                        "const card=[...p.shadowRoot.querySelectorAll('[data-device-card]')]"
+                        f".find(node=>node.dataset.deviceCard==={owner_id});"
+                        "return !!card&&[...card.querySelectorAll('[data-inspect],[data-input]')]"
+                        f".some(node=>node.dataset.inspect==={target}"
+                        f"||node.dataset.input==={target});"
+                    ), (entity_id, owner, card)
 
                 if network_view:
                     assert await panel(

@@ -1040,6 +1040,22 @@ test("all physical and logical kinds share complete foldable sections without gu
   assert.ok(!p.devicesView().includes('data-input="number.limit"'));
 });
 
+test("sparse native object cards keep only applicable sections and exact measurements",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";p.tab="devices";p.object=asset.id;
+  asset.capabilities=[{entity_id:"sensor.hqm_power",depth:"status",section:"energy",kind:"sensor",role:"power"}];
+  p._hass.states["sensor.hqm_power"]={state:"1000",attributes:{unit_of_measurement:"W"}};
+  for(const kind of [null,"meter"]){
+    asset.object_kind=kind;asset.category=kind?"logical":"physical";
+    const html=p.devicesView();
+    assert.deepEqual([...html.matchAll(/<details class="object-group [^"]*".*?<summary>(.*?)<\/summary>/g)].map(match=>match[1]),
+      [p.t("measurements"),p.t("technical_information")]);
+    assert.equal((html.match(/data-inspect="sensor.hqm_power"/g)||[]).length,1);
+    assert.ok(html.includes("1000 W"));
+    assert.ok(!html.includes("data-input="));
+  }
+});
+
 test("native meter, solar and controller preferences localize without changing their native identity",()=>{
   const p=model(true,true);
   assert.equal(p.capabilityLabel({native_label:"HQM 2 alternative display unit"}),"Warmtemeter 2 · Alternatieve weergave-eenheid");

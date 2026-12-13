@@ -5745,9 +5745,24 @@ class DiscoveryTests(unittest.TestCase):
             if definition is not None and setting.index == definition.index:
                 record(setting.name, "typed_setting")
 
-        for fields in parsed.function_inventory_fields.values():
-            for definition in fields.values():
-                record(definition.name, "structural_identity")
+        # Count actual native acquisition owners, including registry-only
+        # slots that cannot establish a physical device. A readable registry
+        # word is not proof of an applicable HA property or a write binding.
+        def record_exact(name, index, path):
+            definition = read_fields.get(name)
+            if definition is not None and definition.index == index:
+                record(name, path)
+
+        for name, index in parameters.selector_layout(profile, bound, parsed):
+            record_exact(name, index, "structural_identity")
+        for flags in profile.module_registry.values():
+            for name, index in flags:
+                record_exact(name, index, "native_module_registry")
+        for name, row in profile.native_input_registry(parsed).items():
+            if row[4] is not None:
+                record_exact(name, row[1], "native_input_registry")
+        for name, index, _, _ in profile.native_output_registry().values():
+            record_exact(name, index, "native_output_registry")
 
         for name, definition in parsed.controller_preference_fields.items():
             if (
