@@ -16807,6 +16807,16 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {"source_slot": "M1/S3", "source_port": "input/S3"},
         )
         self.assertEqual(mapped(snapshot)[temperature], {"source_slot": "M1/S3"})
+        # A profile without the exact BX Plus source contract retains native
+        # reference identity but must not inherit physical switch/temperature rules.
+        no_source_contract = replace(profile, native_sensor_sources=None)
+        self.assertEqual(
+            mapped(replace(snapshot, profile=no_source_contract)),
+            {
+                switch: {"source_slot": "M1/S3"},
+                temperature: {"source_slot": "M1/S3"},
+            },
+        )
         for uncertain in (
             replace(snapshot, cached_hardware=frozenset({("input", field)})),
             replace(snapshot, input_catalog_digest=None),

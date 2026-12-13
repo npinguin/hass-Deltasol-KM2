@@ -1636,6 +1636,15 @@ class DashboardTests(unittest.TestCase):
             project(observations, snapshot, catalog, {})[observations[1]],
         )
         self.assertEqual(project(observations, snapshot, None, sources), {})
+        # The generic mapper consumes the explicit profile result, never
+        # reuses a BX Plus exception or input name pattern on its own.
+        from dataclasses import replace
+
+        snapshot.profile = replace(profile, native_sensor_sources=None)
+        unsupported = project(observations, snapshot, catalog, sources)
+        self.assertEqual(unsupported[observations[0]], {"source_slot": "M1/S1"})
+        self.assertEqual(unsupported[observations[1]], {"source_slot": "controller/S13"})
+        self.assertEqual(unsupported[observations[4]]["source_entity"], "sensor.pwm")
 
     def test_shared_function_mask_links_all_unique_controller_local_targets(self):
         project = self.ns["function_reference_sources"]

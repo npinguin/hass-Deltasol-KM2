@@ -29,6 +29,7 @@ from .bx_plus import (
     bx_plus_output_registry,
     bx_plus_reference_conditions,
     bx_plus_sensor_reference_slot,
+    bx_plus_sensor_reference_sources,
     bx_plus_telemetry_binding,
     bx_plus_telemetry_parameter_candidates,
     bx_plus_telemetry_route_role,
@@ -132,6 +133,7 @@ class ControllerProfile:
     native_output_registry: Callable | None = None
     native_input_registry: Callable | None = None
     native_sensor_reference: Callable | None = None
+    native_sensor_sources: Callable | None = None
     native_input_definition_count: int | None = None
     native_input_read_count: int | None = None
     additional_function_inventory: Callable | None = None
@@ -290,6 +292,7 @@ PROFILES = (
         native_output_registry=bx_plus_output_registry,
         native_input_registry=bx_plus_input_registry,
         native_sensor_reference=bx_plus_sensor_reference_slot,
+        native_sensor_sources=bx_plus_sensor_reference_sources,
         # Exact descriptor/menu verification, not physical port counts.
         native_input_definition_count=279,
         native_input_read_count=134,
@@ -3752,47 +3755,27 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
         or not catalog.matches(controller.address, snapshot.changeset)
     ):
         return {}
-    # Reuse the hardware owner's exact catalogue layout. Native reference
-    # numbers are not physical terminals, nor interchangeable measurement kinds.
-    ports = {}
-    switch_ports = {}
-    # Native switch types describe the physical terminal even when no
-    # authoritative live switch-state entity has yet been established.
-    # Never use a temperature or resistance observation as its state.
+    # A profile owns native input types, namespaces and physical route
+    # semantics. Only the exact compatible input layout is eligible.
+    observations = tuple(observations)
     input_layout_verified = (
         snapshot.input_catalog_status == "catalog_verified"
         and snapshot.input_catalog_digest == catalog.digest
     )
-    if input_layout_verified:
-        for name, (slot, index, physical, _, _) in snapshot.input_layout.items():
-            definition = catalog.by_name.get(name)
-            if (
-                physical is None
-                or definition is None
-                or not name.startswith("Sensor_")
-                or not name.endswith("_Type")
-                or "Sensor_Vt{0}_Type" not in definition.metadata.get("type_chain", ())
-                or ordinal_options(definition).get(6) != "Schalter"
-                or snapshot.native_condition_values(catalog, {name: index}).get(name) != 6
-            ):
-                continue
-            switch_ports.setdefault(slot, set()).add(physical)
-    for name, (slot, _, physical, _, _) in snapshot.input_layout.items():
-        if physical is None:
-            continue
-        measurement = (
-            "temperature"
-            if name.endswith(("_Wert_C", "_Wert_F"))
-            else "flow"
-            if name.endswith(("_Wert_LpH", "_Wert_GpH"))
-            else "pressure"
-            if name.endswith(("_Wert_Bar", "_Wert_Psi"))
-            else "irradiance"
-            if name.startswith("SensorEinstrahlung_") and name.endswith("_Wert")
-            else None
+    sensor_sources = (
+        profile.native_sensor_sources(
+            (
+                (name, number)
+                for kind, name, number in observations
+                if kind == "sensor_reference" and type(number) is int
+            ),
+            catalog,
+            snapshot.input_layout if input_layout_verified else {},
+            lambda expected: snapshot.native_condition_values(catalog, expected),
         )
-        if measurement is not None:
-            ports.setdefault((slot, measurement), set()).add(physical)
+        if profile.native_sensor_sources
+        else {}
+    )
     addresses = {group.key: group.address for group in profile.groups}
     outputs = profile.native_output_registry() if profile.native_output_registry else {}
     result = {}
@@ -3806,58 +3789,20 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
             slot = profile.native_sensor_reference(number)
             if slot is None:
                 continue
-            definition = catalog.by_name.get(name)
-            chain = definition.metadata.get("type_chain", ()) if definition else ()
-            measurement = {
-                "SensorNr": "temperature",
-                "SensorVolumenstromNr": "flow",
-                "SensorDurchflussNr": "flow",
-                "SensorDruckNr": "pressure",
-                "SensorEinstrahlungNr": "irradiance",
-            }.get(chain[-1] if chain else None)
-            # SensorNr also carries switch references in native function
-            # menus. A temperature packet on the same input is not proof of
-            # switch state. Keep the native slot without inventing a source.
-            switch_role = (
-                "SensorSchalterNr" in chain
-                or name.endswith(("_SensorSchalter_Nr", "_SensorSchalter1_Nr", "_ExtSchalter_Sensor1_Nr"))
+            slot, physical, measurement = sensor_sources.get(
+                (name, number), (slot, None, None)
             )
-            if switch_role or name.endswith(
-                ("_SensorBetriebsartenschalter1_Nr", "_Fernzugriff_SensorBAS_Nr")
-            ) or "SensorBetriebsartenschalterNr" in chain:
-                measurement = None
-            if measurement == "irradiance":
-                slot = slot.replace("controller/", "controller/irradiance/")
             record["source_slot"] = slot
-            physical = (
-                switch_ports.get(slot, set()) if switch_role
-                else ports.get((slot, measurement), set())
-            )
-            if measurement == "temperature" and slot in switch_ports:
-                # A positively observed switch mode disproves a temperature
-                # source on that terminal; retain the stored reference only.
-                physical = set()
-            if (
-                input_layout_verified
-                and len(physical) == 1
-                # The exact BX Plus CSV repeats native S19 for the S12
-                # pressure route. Do not select either native pressure
-                # source while this conflict remains unresolved.
-                and not (measurement == "pressure" and slot == "controller/S20")
-            ):
-                group, port = next(iter(physical))
+            identity = None
+            if input_layout_verified and physical is not None:
+                group, port = physical
                 if group in addresses:
                     record["source_port"] = port
-                    identity = (
-                        f"{controller.key_for_address(addresses[group])}/"
-                        f"{port}/{measurement}"
-                        if measurement is not None
-                        else None
-                    )
-                else:
-                    identity = None
-            else:
-                identity = None
+                    if measurement is not None:
+                        identity = (
+                            f"{controller.key_for_address(addresses[group])}/"
+                            f"{port}/{measurement}"
+                        )
         elif kind == "function_reference":
             slots = snapshot.native_function_targets(catalog, name, number)
             if not slots:

@@ -291,6 +291,82 @@ def bx_plus_sensor_reference_slot(number):
     return f"virtual/Fv{number - 58}"
 
 
+def bx_plus_sensor_reference_sources(references, catalog, layout, condition_values):
+    """Resolve BX Plus sensor roles from its exact admitted native input layout.
+
+    The caller supplies only the compatible catalogue layout; current switch
+    mode is independent of the existence of a temperature packet.
+    """
+    ports = {}
+    switch_ports = {}
+    for name, (slot, index, physical, _, _) in layout.items():
+        if physical is None:
+            continue
+        definition = catalog.by_name.get(name)
+        if (
+            definition is not None
+            and name.startswith("Sensor_")
+            and name.endswith("_Type")
+            and "Sensor_Vt{0}_Type" in definition.metadata.get("type_chain", ())
+            and ordinal_options(definition).get(6) == "Schalter"
+            and condition_values({name: index}).get(name) == 6
+        ):
+            switch_ports.setdefault(slot, set()).add(physical)
+        measurement = (
+            "temperature"
+            if name.endswith(("_Wert_C", "_Wert_F"))
+            else "flow"
+            if name.endswith(("_Wert_LpH", "_Wert_GpH"))
+            else "pressure"
+            if name.endswith(("_Wert_Bar", "_Wert_Psi"))
+            else "irradiance"
+            if name.startswith("SensorEinstrahlung_") and name.endswith("_Wert")
+            else None
+        )
+        if measurement is not None:
+            ports.setdefault((slot, measurement), set()).add(physical)
+    result = {}
+    for name, number in references:
+        slot = bx_plus_sensor_reference_slot(number)
+        if slot is None:
+            continue
+        definition = catalog.by_name.get(name)
+        chain = definition.metadata.get("type_chain", ()) if definition else ()
+        measurement = {
+            "SensorNr": "temperature",
+            "SensorVolumenstromNr": "flow",
+            "SensorDurchflussNr": "flow",
+            "SensorDruckNr": "pressure",
+            "SensorEinstrahlungNr": "irradiance",
+        }.get(chain[-1] if chain else None)
+        switch_role = (
+            "SensorSchalterNr" in chain
+            or name.endswith((
+                "_SensorSchalter_Nr", "_SensorSchalter1_Nr", "_ExtSchalter_Sensor1_Nr"
+            ))
+        )
+        if switch_role or name.endswith(
+            ("_SensorBetriebsartenschalter1_Nr", "_Fernzugriff_SensorBAS_Nr")
+        ) or "SensorBetriebsartenschalterNr" in chain:
+            measurement = None
+        if measurement == "irradiance":
+            slot = slot.replace("controller/", "controller/irradiance/")
+        physical = (
+            switch_ports.get(slot, set()) if switch_role
+            else ports.get((slot, measurement), set())
+        )
+        if measurement == "temperature" and slot in switch_ports:
+            physical = set()
+        # The exact BX Plus CSV repeats native S19 for the S12 pressure
+        # route. This ambiguity belongs to this profile, not to other devices.
+        if measurement == "pressure" and slot == "controller/S20":
+            physical = set()
+        result[name, number] = (
+            slot, next(iter(physical)) if len(physical) == 1 else None, measurement
+        )
+    return result
+
+
 def bx_plus_input_registry(catalog):
     """Exact 2.08 input references, separate from installed hardware."""
     layout = {}
