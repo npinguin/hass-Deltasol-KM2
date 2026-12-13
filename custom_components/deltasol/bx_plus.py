@@ -457,6 +457,42 @@ def bx_plus_installation_preference_conditions(catalog, definition):
     if name in blocking and menu_matches("Grundeinstellungen_Blockierschutz", blocking[name]):
         return ()
 
+    sd_logging = {
+        "SDKarte_Logging_Intervall": 18234,
+        "SDKarte_Logging_Methode": 18235,
+    }
+    if name in sd_logging and menu_matches("SDKarte", sd_logging[name]):
+        return (
+            _SD_CARD_PRESENT,
+            Dependency("SDKarte_Status_KarteVoll", 18231, (0,), (0, 1)),
+        )
+
+    drying = "Heizung_Estrichtrocknung"
+    drying_fields = {
+        "dtAnstiegszeit": 17217,
+        "dtHaltezeit": 17218,
+        "TStart": 17219,
+        "TMax": 17222,
+        "dTAnstieg": 17225,
+    }
+    if definition.metadata.get("struct_ref") == drying:
+        index = drying_fields.get(name.removeprefix(drying + "_"))
+        if index is not None and menu_matches(drying, index):
+            return ()
+
+    pump = "Anlage_WTUmwaelzpumpe"
+    pump_fields = {
+        "SollDrehzahl": (10646, ()),
+        "ONachlauf": (10647, ()),
+        "Nachlaufzeit": (10648, (Dependency(pump + "_ONachlauf", 10647, (1,)),)),
+        "ORuhemodus": (10650, ()),
+        "RuhemodusDauer": (10651, (Dependency(pump + "_ORuhemodus", 10650, (1,)),)),
+    }
+    if definition.metadata.get("struct_ref") == pump:
+        field = pump_fields.get(name.removeprefix(pump + "_"))
+        if field is not None and menu_matches(pump, field[0]):
+            return (RangeDependency(pump + "_Relais_Nr", 10614, 1, 100), *field[1])
+
     # Read-only global Solar conditions use the configured scheme and options,
     # not the writer's additional active equipment and peer-limit guards.
     structure = definition.metadata.get("struct_ref")
@@ -2256,6 +2292,37 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
 def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
     """Exact read-only role and property applicability, independent of editors."""
     if not isinstance(name, str) or not name.startswith(slot + "_"):
+        return None
+    # These are configured controller-wide references, not proof of
+    # a running screed program or the computed pump menu-availability flag.
+    global_references = {
+        "Heizung_Estrichtrocknung": (
+            "HeizkreisMaske", 17216, "HeizkreisEstrichtrocknungMaske",
+            "Heizung_Estrichtrocknung", (),
+        ),
+        "Anlage_WTUmwaelzpumpe_Relais": (
+            "Nr", 10614, "AktorNr", "Anlage_WTUmwaelzpumpe",
+            (RangeDependency("Anlage_WTUmwaelzpumpe_Relais_Nr", 10614, 1, 100),),
+        ),
+    }
+    if slot in global_references:
+        suffix, index, native_type, menu, conditions = global_references[slot]
+        definition = catalog.by_name.get(name) if catalog is not None else None
+        if (
+            name == slot + "_" + suffix
+            and definition is not None
+            and definition.index == index
+            and name in catalog.exact_index_names
+            and index not in catalog.sensitive_indices
+            and definition.metadata.get("struct_ref") == slot
+            and definition.metadata.get("rpt_storage") == "preferences"
+            and native_type in definition.metadata.get("type_chain", ())
+            and any(
+                ref.get("menu") == menu
+                for ref in definition.metadata.get("menu_refs", ())
+            )
+        ):
+            return conditions
         return None
     solar = _solar_native_read_conditions(slot, type_value, name, catalog)
     if solar is not None:
