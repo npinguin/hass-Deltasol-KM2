@@ -2522,6 +2522,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             in (
                 "exclusive_entry_devices",
                 "native_setting_root",
+                "native_read_only_owner",
                 "native_function_publishable",
                 "current_function_matches",
                 "logical_function_device_info",
@@ -2776,7 +2777,8 @@ class ConfigurationPresentationTests(unittest.TestCase):
         entities.async_update_entity.assert_called_once()
 
     def test_native_read_only_owner_requires_unique_exclusive_physical_alias(self):
-        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         method = next(
             node for node in tree.body
             if isinstance(node, ast.FunctionDef) and node.name == "native_read_only_owner"

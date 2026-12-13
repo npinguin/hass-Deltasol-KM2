@@ -214,6 +214,23 @@ def exclusive_entry_devices(registry, entry_id):
     ]
 
 
+def native_read_only_owner(registry, local, physical):
+    """Use one unambiguous existing physical HA owner, including legacy aliases."""
+    native = (DOMAIN, f"vbus:{physical.native_key}")
+    legacy = (DOMAIN, f"{physical.serial}_{physical.source}")
+    matches = {
+        device.id: device
+        for identifier in (native, legacy)
+        if (device := registry.async_get_device(identifiers={identifier}))
+    }
+    if len(matches) != 1:
+        return None
+    device = next(iter(matches.values()))
+    if device.id not in local:
+        return None
+    return device, native if native in device.identifiers else legacy
+
+
 def native_setting_root(setting):
     """The native logical slot of a property, not its command destination."""
     if setting.weekly_slot is not None:
@@ -292,19 +309,53 @@ def logical_function_device_info(registry, local, controller, slot, function):
     )
 
 
-def native_function_device_plan(registry, local, controller, profile, functions):
-    """Resolve all current claims before reusing or creating a logical HA owner."""
+def native_function_device_plan(
+    registry, local, controller, profile, inventory, functions
+):
+    """Resolve current native owners without creating or changing registry rows."""
+    parent = native_read_only_owner(registry, local, controller)
+    if parent is None:
+        return {}
     candidates = {}
     claims = {}
     for slot, function in functions.items():
-        if (
-            function["family"] == "heat_meter"
-            or not native_function_publishable(profile, function)
-        ):
+        if not native_function_publishable(profile, function):
             continue
-        info, target, identities = logical_function_device_info(
-            registry, local, controller, slot, function
-        )
+        if function["family"] == "heat_meter":
+            selector = slot + "_Type"
+            addresses = {
+                setting.owner_address
+                for setting in profile.settings
+                if setting.owner_address is not None
+                and setting.native_slot
+                and setting.native_slot[0] == slot
+                and setting.installed_by is not None
+                and setting.installed_by.name == selector
+                and setting.installed_by.index == function.get("type_index")
+                and setting.installed_by.matches({selector: function.get("type_value")})
+            }
+            meters = [
+                native
+                for native in inventory
+                if len(addresses) == 1
+                and native.address in addresses
+                and native.serial == controller.serial
+                and native.channel == controller.channel
+            ]
+            if len(meters) != 1:
+                continue
+            meter = native_read_only_owner(registry, local, meters[0])
+            if meter is None:
+                continue
+            target, identifier = meter
+            info = DeviceInfo(identifiers={identifier})
+            identities = {("device", target.id), ("identifier", identifier)}
+        else:
+            info, target, identities = logical_function_device_info(
+                registry, local, controller, slot, function
+            )
+        if target is not None and target.id == parent[0].id:
+            info = None
         # Even an internally ambiguous or foreign slot claim may compete
         # with another slot. Do not lose that evidence by discarding it early.
         for identity in identities:
@@ -363,7 +414,7 @@ def current_logical_device_info(coordinator, capability):
         device.id for device in exclusive_entry_devices(registry, telemetry.entry_id)
     }
     plan = native_function_device_plan(
-        registry, local, controller, profile, functions
+        registry, local, controller, profile, telemetry.observed_inventory, functions
     )
     return plan.get(slot, (None, None))[0]
 
@@ -377,82 +428,26 @@ def native_function_devices(
     device. A conflicting identity never creates or claims a device.
     """
     registry = dr.async_get(hass)
-    entry_devices = exclusive_entry_devices(registry, entry_id)
-    local = {device.id for device in entry_devices}
-    targets = {}
-    for device in entry_devices:
-        for identifier in device.identifiers:
-            if identifier[0] == DOMAIN:
-                targets.setdefault(identifier, {})[device.id] = device
-
-    def unique_target(identifiers):
-        matches = {}
-        for identifier in identifiers:
-            matches.update(targets.get(identifier, {}))
-        return next(iter(matches.values())) if len(matches) == 1 else None
-
-    parent = unique_target(
-        (
-            (DOMAIN, f"vbus:{controller.native_key}"),
-            (DOMAIN, f"{controller.serial}_{controller.source}"),
-        )
-    )
-    if parent is None:
+    local = {
+        device.id for device in exclusive_entry_devices(registry, entry_id)
+    }
+    parent_owner = native_read_only_owner(registry, local, controller)
+    if parent_owner is None:
         return {}
+    parent, parent_identifier = parent_owner
     result = {}
     plan = native_function_device_plan(
-        registry, local, controller, profile, functions
+        registry, local, controller, profile, inventory, functions
     )
-    for slot, function in functions.items():
-        if not native_function_publishable(profile, function):
-            continue
-        if function["family"] == "heat_meter":
-            selector = slot + "_Type"
-            addresses = {
-                setting.owner_address
-                for setting in profile.settings
-                if setting.owner_address is not None
-                and setting.native_slot
-                and setting.native_slot[0] == slot
-                and setting.installed_by.name == selector
-                and setting.installed_by.index == function.get("type_index")
-                and setting.installed_by.matches({selector: function.get("type_value")})
-            }
-            meters = [
-                native
-                for native in inventory
-                if len(addresses) == 1
-                and native.address in addresses
-                and native.serial == controller.serial
-                and native.channel == controller.channel
-            ]
-            if len(meters) != 1:
-                continue
-            meter = meters[0]
-            target = unique_target(
-                (
-                    (DOMAIN, f"vbus:{meter.native_key}"),
-                    (DOMAIN, f"{meter.serial}_{meter.source}"),
-                )
-            )
-            if target is not None and target.id != parent.id:
-                result[slot] = target
-            continue
-        info, target = plan.get(slot, (None, None))
-        if info is None:
+    for slot, (info, target) in plan.items():
+        if functions[slot]["family"] == "heat_meter":
+            result[slot] = target
             continue
         if target is None:
             target = registry.async_get_or_create(
                 config_entry_id=entry_id,
                 **info,
-                via_device=next(
-                    identifier
-                    for identifier in (
-                        (DOMAIN, f"vbus:{controller.native_key}"),
-                        (DOMAIN, f"{controller.serial}_{controller.source}"),
-                    )
-                    if identifier in parent.identifiers
-                ),
+                via_device=parent_identifier,
             )
         elif target.id == parent.id:
             continue

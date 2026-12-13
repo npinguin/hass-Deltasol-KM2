@@ -41,6 +41,7 @@ from . import (
 from .configuration_entity import (
     exclusive_entry_devices,
     native_function_devices,
+    native_read_only_owner,
     obsolete_native_registrations,
 )
 from .const import DOMAIN
@@ -1133,23 +1134,6 @@ async def async_setup_entry(
     config.async_on_unload(coordinator.async_add_listener(discover_entities))
     discover_entities()
     register_native_function_entities(config, async_add_entities)
-
-
-def native_read_only_owner(registry, local, physical):
-    """Use one unambiguous existing physical HA owner, including legacy aliases."""
-    native = (DOMAIN, f"vbus:{physical.native_key}")
-    legacy = (DOMAIN, f"{physical.serial}_{physical.source}")
-    matches = {
-        device.id: device
-        for identifier in (native, legacy)
-        if (device := registry.async_get_device(identifiers={identifier}))
-    }
-    if len(matches) != 1:
-        return None
-    device = next(iter(matches.values()))
-    if device.id not in local:
-        return None
-    return device, native if native in device.identifiers else legacy
 
 
 def register_native_function_entities(entry, async_add_entities):

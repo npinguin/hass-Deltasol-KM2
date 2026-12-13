@@ -56,7 +56,11 @@ from .configuration import (
     parse_weekly_day,
     project_assignments,
 )
-from .configuration_entity import configuration_name
+from .configuration_entity import (
+    configuration_name,
+    exclusive_entry_devices,
+    native_function_device_plan,
+)
 from .const import (
     CONF_DASHBOARD,
     CONF_ENGINEERING,
@@ -597,18 +601,21 @@ def dashboard_route_category(device, routes, profile, controller, inventory):
     return next(iter(categories)) if len(categories) == 1 else None
 
 
-def project_native_inventory(objects, functions, controller, visible_targets):
-    """Enrich only existing permission-filtered native registry assets."""
+def project_native_inventory(
+    objects, functions, controller, visible_targets, native_owners
+):
+    """Present admitted native owners, never select one from the visible subset."""
     if not functions or controller is None:
         return
     physical = visible_native_device(controller, visible_targets)
     if physical is None or objects.get(physical.id, {}).get("category") != "physical":
         return
     prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
-    # Resolve all visible claims before changing any object. A legacy HA device
-    # can carry multiple slot aliases; iteration order is not native identity.
+    # Visible historical identities are not independent ownership evidence.
     claims = {}
     matches = {}
+    conflicts = set()
+    rejected = set()
     for slot, function in functions.items():
         native_slots = {slot}
         if function.get("native_alias"):
@@ -642,25 +649,53 @@ def project_native_inventory(objects, functions, controller, visible_targets):
             key for key in candidates
             if objects[key].get("physical_owner") in (None, physical.id)
         }
+        if function["status"] == "configured":
+            owner = native_owners.get(slot)
+            if owner is None or function.get("identity_conflict"):
+                conflicts.update(native_slots)
+                rejected.update(candidates)
+                continue
+            # The full native registry was checked before applying ACL.
+            # A hidden owner cannot make a readable legacy alias authoritative.
+            rejected.update(candidates - {owner})
+            candidates = {
+                owner
+                for key in (owner,)
+                if key in objects
+                and objects[key]["category"] == "logical"
+                and objects[key].get("physical_owner") in (None, physical.id)
+            }
         for key in candidates:
             claims.setdefault(key, set()).add(slot)
         if len(candidates) == 1 and not function.get("identity_conflict"):
             matches[slot] = next(iter(candidates))
 
-    conflicts = {
-        slot for slots in claims.values() if len(slots) > 1 for slot in slots
-    }
+    # A current admitted owner takes precedence over a historical/free slot.
+    # Multiple current owners for one device must never be projected.
     for key, slots in claims.items():
-        if len(slots) > 1:
-            asset = objects[key]
-            asset["network_status"] = "unresolved"
-            asset.pop("native_function", None)
-            asset.pop("object_number", None)
+        current = {
+            slot for slot in slots if functions[slot]["status"] == "configured"
+        }
+        selected = current or slots
+        if len(selected) != 1:
+            conflicts.update(selected)
+            rejected.add(key)
+        for slot in slots - selected:
+            matches.pop(slot, None)
+    for key in rejected:
+        asset = objects[key]
+        asset["network_status"] = "unresolved"
+        asset["_native_owner_conflict"] = True
+        asset.pop("native_function", None)
+        asset.pop("object_number", None)
     for slot, key in matches.items():
         if slot in conflicts:
             continue
         function = functions[slot]
         asset = objects[key]
+        if key in rejected and function["status"] != "configured":
+            continue
+        asset.pop("_native_owner_conflict", None)
         asset["category"] = "logical"
         asset["physical_owner"] = physical.id
         asset["native_serial"] = None
@@ -1472,24 +1507,41 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
             asset.pop("native_present", None)
             inherit_object_section(asset)
+        native_owners = {}
+        if native_functions and profile is not None and controller is not None:
+            plan = native_function_device_plan(
+                devices,
+                {
+                    device.id
+                    for device in exclusive_entry_devices(devices, entry.entry_id)
+                },
+                controller,
+                profile,
+                telemetry.observed_inventory,
+                native_functions,
+            )
+            native_owners = {
+                slot: target.id
+                for slot, (_, target) in plan.items()
+                if target is not None
+            }
         conflicting_slots.update(
             project_native_inventory(
-                objects, native_functions, controller, visible_targets
+                objects, native_functions, controller, visible_targets, native_owners
             ) or ()
         )
         stored_assignments = {}
-        if conflicting_slots:
-            physical = visible_native_device(controller, visible_targets)
-            if physical is not None:
-                for asset in objects.values():
-                    if (
-                        asset.get("physical_owner") == physical.id
-                        and asset.get("native_slot") in conflicting_slots
-                    ):
-                        asset["network_status"] = "unresolved"
-                        reconcile_native_relationships(
-                            asset, assignments, retained_assignments, (), False
-                        )
+        physical = visible_native_device(controller, visible_targets) if controller else None
+        for asset in objects.values():
+            if asset.pop("_native_owner_conflict", False) or (
+                physical is not None
+                and asset.get("physical_owner") == physical.id
+                and asset.get("native_slot") in conflicting_slots
+            ):
+                asset["network_status"] = "unresolved"
+                reconcile_native_relationships(
+                    asset, assignments, retained_assignments, (), False
+                )
         if native_functions and (user.is_admin or assignments):
             physical = visible_native_device(controller, visible_targets)
             if physical is not None:

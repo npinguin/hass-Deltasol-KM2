@@ -337,9 +337,9 @@ class DashboardTests(unittest.TestCase):
             },
         }
         objects = {"controller": {"id": "controller", "category": "physical"}}
-        project(objects, functions, controller, visible)
+        project(objects, functions, controller, visible, {})
         self.assertEqual(len(objects), 1)
-        project(objects, functions, controller, visible)
+        project(objects, functions, controller, visible, {})
         self.assertEqual(len(objects), 1)
         objects["existing"] = {
             "id": "existing",
@@ -349,7 +349,7 @@ class DashboardTests(unittest.TestCase):
             "name": "Custom name",
             "capabilities": [{"entity_id": "number.setting"}],
         }
-        project(objects, functions, controller, visible)
+        project(objects, functions, controller, visible, {"Anlage_Wf1": "existing"})
         self.assertEqual(len(objects), 2)
         self.assertEqual(objects["existing"]["name"], "Custom name")
         self.assertEqual(objects["existing"]["object_number"], 3)
@@ -363,13 +363,13 @@ class DashboardTests(unittest.TestCase):
             "name": "Different controller",
             "capabilities": [],
         }
-        project(objects, functions, controller, visible)
+        project(objects, functions, controller, visible, {"Anlage_Wf1": "existing"})
         self.assertNotIn("native_function", objects["foreign"])
         self.assertEqual(
             objects["existing"]["native_function"], functions["Anlage_Wf1"]
         )
         functions["Anlage_Wf1"]["number"] = None
-        project(objects, functions, controller, visible)
+        project(objects, functions, controller, visible, {"Anlage_Wf1": "existing"})
         self.assertIsNone(objects["existing"]["object_number"])
         self.assertEqual(objects["existing"]["native_slot"], "Anlage_Wf1")
 
@@ -407,10 +407,43 @@ class DashboardTests(unittest.TestCase):
                     "capabilities": [control],
                 },
             }
-            self.assertEqual(project(objects, order, controller, visible), set(functions))
+            self.assertEqual(
+                project(objects, order, controller, visible, {}), set(functions)
+            )
             self.assertEqual(objects["shared"]["network_status"], "unresolved")
             self.assertNotIn("native_function", objects["shared"])
             self.assertEqual(objects["shared"]["capabilities"], [control])
+
+    def test_hidden_native_owner_does_not_authorize_visible_legacy_alias(self):
+        project = self.ns["project_native_inventory"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        physical = SimpleNamespace(id="controller")
+        visible = {
+            ("deltasol", "vbus:" + controller.native_key): {"controller": physical}
+        }
+        control = {"entity_id": "number.threshold", "control": True}
+        objects = {
+            "controller": {"id": "controller", "category": "physical"},
+            "legacy": {
+                "id": "legacy", "category": "logical",
+                "physical_owner": "controller", "native_slot": "Anlage_Wf1",
+                "capabilities": [control],
+            },
+        }
+        function = {
+            "type": "Funktionsblock", "family": "arrangement",
+            "slot": 1, "number": 1, "status": "configured",
+            "activity_mode": "enabled",
+        }
+        functions = {"Anlage_Wf1": function}
+        project(objects, functions, controller, visible, {"Anlage_Wf1": "hidden"})
+        self.assertNotIn("native_function", objects["legacy"])
+        self.assertTrue(objects["legacy"]["_native_owner_conflict"])
+        self.assertEqual(objects["legacy"]["capabilities"], [control])
+        # A visible admitted owner, not a local guess, permits projection.
+        project(objects, functions, controller, visible, {"Anlage_Wf1": "legacy"})
+        self.assertEqual(objects["legacy"]["native_function"], function)
+        self.assertNotIn("_native_owner_conflict", objects["legacy"])
 
     def test_function_projection_never_relocates_native_controls(self):
         project = self.ns["project_native_inventory"]
@@ -445,7 +478,7 @@ class DashboardTests(unittest.TestCase):
                 "capabilities": [{"entity_id": "sensor.configured_activity"}],
             },
         }
-        project(objects, {root: function}, controller, visible)
+        project(objects, {root: function}, controller, visible, {root: "function"})
         self.assertEqual(objects["controller"]["capabilities"], [sensor, relay])
         self.assertEqual(
             objects["function"]["capabilities"],
@@ -455,7 +488,7 @@ class DashboardTests(unittest.TestCase):
         # Native mapper, not the dashboard, can move the registered control.
         objects["controller"]["capabilities"].remove(relay)
         objects["function"]["capabilities"].append(relay)
-        project(objects, {root: function}, controller, visible)
+        project(objects, {root: function}, controller, visible, {root: "function"})
         self.assertEqual(objects["controller"]["capabilities"], [sensor])
         self.assertIs(objects["function"]["capabilities"][-1], relay)
         self.assertEqual(set(objects), {"controller", "function"})
@@ -489,7 +522,7 @@ class DashboardTests(unittest.TestCase):
                 "activity_mode": "enabled",
             }
         }
-        project(objects, functions, controller, visible)
+        project(objects, functions, controller, visible, {"Solar_Wf4": "bypass"})
         self.assertEqual(set(objects), {"controller", "bypass"})
         self.assertEqual(objects["bypass"]["name"], "Custom bypass")
         self.assertEqual(objects["bypass"]["native_slot"], "Solar_Wf4")
@@ -526,13 +559,13 @@ class DashboardTests(unittest.TestCase):
                 "initialized": True,
             }
         }
-        project(objects, functions, controller, visible)
+        project(objects, functions, controller, visible, {"Wsu1": "week"})
         self.assertEqual(set(objects), {"controller", "week"})
         self.assertEqual(objects["week"]["name"], "Custom week")
         self.assertEqual(objects["week"]["native_slot"], "Wsu1")
         self.assertEqual(objects["week"]["object_kind"], "weekly_program")
         objects.pop("week")
-        project(objects, functions, controller, visible)
+        project(objects, functions, controller, visible, {"Wsu1": "week"})
         self.assertEqual(set(objects), {"controller"})
 
     def test_rpt_function_group_uses_native_type_and_role_not_display_name(self):
