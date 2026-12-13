@@ -892,8 +892,14 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "register_configuration_entities"
         )
+        registry = SimpleNamespace(
+            async_get_entity_id=Mock(return_value=None),
+            async_get=Mock(return_value=None),
+        )
         namespace = {
             "callback": lambda fn: fn,
+            "DOMAIN": "deltasol",
+            "er": SimpleNamespace(async_get=lambda hass: registry),
             "obsolete_native_registrations": lambda coordinator: (set(), set()),
         }
         exec(  # noqa: S102
@@ -905,10 +911,15 @@ class TelemetryContinuityTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 capability = SimpleNamespace(setting=SimpleNamespace(kind=kind))
                 owner = SimpleNamespace(
-                    data=SimpleNamespace(known_settings={"uid": capability}),
+                    data=SimpleNamespace(
+                        known_settings={"uid": capability},
+                        configuration={"uid": capability},
+                    ),
+                    hass=None,
                     async_add_listener=Mock(),
                 )
                 entry = SimpleNamespace(
+                    entry_id="entry",
                     runtime_data=SimpleNamespace(vbus_coordinator=owner),
                     async_on_unload=Mock(),
                 )
@@ -924,6 +935,26 @@ class TelemetryContinuityTests(unittest.TestCase):
                 entry.async_on_unload.assert_called_once_with(
                     owner.async_add_listener.return_value
                 )
+        # Reset must not recreate checkpoint-only registrations before the
+        # corresponding live capability is discovered again.
+        owner.data.configuration = {}
+        add.reset_mock()
+        factory.reset_mock()
+        register(entry, add, kind, factory)
+        add.assert_not_called()
+        factory.assert_not_called()
+        listener = owner.async_add_listener.call_args.args[0]
+        registry.async_get_entity_id.return_value = f"{kind}.existing"
+        registry.async_get.return_value = SimpleNamespace(
+            config_entry_id="other", platform="deltasol", unique_id="uid"
+        )
+        owner.data.configuration = {"uid": capability}
+        listener()
+        add.assert_not_called()
+        owner.data.configuration = {}
+        registry.async_get.return_value.config_entry_id = "entry"
+        listener()
+        add.assert_called_once_with([entity])
         # HTTP-only entries retain the same telemetry and no parameter owner.
         entry.runtime_data.vbus_coordinator = None
         add.reset_mock()

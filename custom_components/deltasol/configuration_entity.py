@@ -106,14 +106,24 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
         if not candidates:
             return
         obsolete, _ = obsolete_native_registrations(coordinator)
-        registry = er.async_get(coordinator.hass) if obsolete else None
+        registry = er.async_get(coordinator.hass)
         new = []
         for uid, capability in candidates:
-            if (kind, uid) in obsolete and registry is not None:
-                entity_id = registry.async_get_entity_id(kind, DOMAIN, uid)
-                row = registry.async_get(entity_id) if entity_id else None
-                if row is None or row.config_entry_id != entry.entry_id:
-                    continue
+            entity_id = registry.async_get_entity_id(kind, DOMAIN, uid)
+            row = registry.async_get(entity_id) if entity_id else None
+            if row is not None and (
+                row.config_entry_id != entry.entry_id
+                or row.platform != DOMAIN
+                or row.unique_id != uid
+            ):
+                continue
+            # A retained checkpoint can restore an existing identity, but
+            # cannot resurrect a deleted registration before live discovery.
+            if row is None and (
+                uid not in coordinator.data.configuration
+                or (kind, uid) in obsolete
+            ):
+                continue
             new.append(entity_type(coordinator, capability))
         registered.update(entity.unique_id for entity in new)
         if new:

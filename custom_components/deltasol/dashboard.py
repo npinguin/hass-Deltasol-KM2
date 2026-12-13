@@ -1539,26 +1539,18 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         for asset in objects.values():
             function = asset.get("native_function")
             presentation = None
-            if profile and profile.native_function_presentation and function:
+            if snapshot is not None and function:
 
                 def presentation(
                     name,
-                    asset=asset,
+                    slot=asset.get("native_slot"),
                     function=function,
-                    profile=profile,
-                    parameter_current=parameter_current,
-                    catalog=catalog,
+                    catalog=catalog if parameter_current else None,
                     snapshot=snapshot,
                 ):
-                    slot = asset.get("native_slot")
-                    result = profile.native_function_presentation(slot, function, name)
-                    if parameter_current and catalog is not None and name:
-                        applicable = snapshot.native_sensor_role_applicability(
-                            catalog, slot, function, name
-                        )
-                        if applicable is not None:
-                            result["function_applicable"] = applicable
-                    return result
+                    return snapshot.native_function_property_presentation(
+                        catalog, slot, function, name
+                    )
 
                 for row in asset["capabilities"]:
                     row.update(presentation(parameter_names.get(row["entity_id"])))

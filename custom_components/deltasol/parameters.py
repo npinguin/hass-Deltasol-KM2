@@ -1525,6 +1525,19 @@ class RelayDiscovery:
             }
         return result
 
+    def native_function_property_presentation(self, catalog, slot, function, name):
+        """One native classification for function properties and relationships."""
+        if not self.profile or not self.profile.native_function_presentation:
+            return {}
+        result = self.profile.native_function_presentation(slot, function, name)
+        if catalog is not None and name:
+            applicable = self.native_sensor_role_applicability(
+                catalog, slot, function, name
+            )
+            if applicable is not None:
+                result["function_applicable"] = applicable
+        return result
+
     def native_function_relationship_report(self, catalog, functions):
         """Shared native relation evidence, without HA permission-dependent links."""
         if not functions:
@@ -1549,6 +1562,11 @@ class RelayDiscovery:
                 stored=stored.get(slot, ()),
                 reference_quality=self.native_reference_quality(
                     catalog, stored.get(slot, ())
+                ),
+                presentation=lambda name, slot=slot: (
+                    self.native_function_property_presentation(
+                        catalog, slot, functions[slot], name
+                    )
                 ),
             )
             for slot in sorted(admitted.keys() | stored.keys())
