@@ -329,6 +329,7 @@ def registry_reset_plan(
                 "references": sorted(set(consumers or ())),
                 "reference_check_complete": consumers is not None,
             })
+    removed_device_ids = {item["device_id"] for item in remove_devices}
     plan = {
         "entry_id": entry_id,
         "controller": controller.native_key,
@@ -337,6 +338,28 @@ def registry_reset_plan(
         "remove_devices": remove_devices,
         "protected_devices": protected_devices,
         "retained_count": len(rows) - len(remove),
+        # Include the exact retained identities in the reviewed plan. Native
+        # owner reconciliation may move entities, but must not replace IDs.
+        "retained_entities": [
+            {
+                key: value
+                for key, value in registry_reset_metadata(row).items()
+                if key in (
+                    "entity_id", "unique_id", "name", "icon", "area_id", "labels"
+                )
+            }
+            for row in sorted(rows, key=lambda row: row.entity_id)
+            if row.entity_id not in removing
+        ],
+        "retained_devices": [
+            {
+                key: value
+                for key, value in registry_reset_device_metadata(device).items()
+                if key in ("device_id", "identifiers", "name_by_user", "area_id", "labels")
+            }
+            for device in sorted(devices, key=lambda device: device.id)
+            if device.id not in removed_device_ids
+        ],
     }
     plan["review"] = sha256(
         json.dumps(plan, sort_keys=True, default=str).encode()
@@ -483,6 +506,88 @@ def apply_registry_reset(
     }
 
 
+def registry_reset_readback(registry, device_registry, plan, result):
+    """Observe retained and removed registry identities after the native reload.
+
+    This is registry readback, not a proof of future discovery convergence,
+    restored Recorder history, external references or controller acceptance.
+    """
+    entry_id = plan["entry_id"]
+    missing_entities = []
+    reappeared_entities = []
+    for item in plan["retained_entities"]:
+        row = registry.async_get(item["entity_id"])
+        if (
+            row is None
+            or row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or any(
+                registry_reset_metadata(row).get(key) != value
+                for key, value in item.items()
+            )
+        ):
+            missing_entities.append(item["entity_id"])
+    removed = set(result["removed"])
+    for item in plan["remove"]:
+        if item["entity_id"] not in removed:
+            continue
+        kind = item["entity_id"].partition(".")[0]
+        if (
+            registry.async_get(item["entity_id"]) is not None
+            or registry.async_get_entity_id(kind, DOMAIN, item["unique_id"]) is not None
+        ):
+            reappeared_entities.append(item["entity_id"])
+
+    missing_devices = []
+    reappeared_devices = []
+    for item in plan["retained_devices"]:
+        device = device_registry.async_get(item["device_id"])
+        if device is None:
+            missing_devices.append(item["device_id"])
+            continue
+        actual = registry_reset_device_metadata(device)
+        if (
+            not {tuple(value) for value in item["identifiers"]} <= device.identifiers
+            or any(
+                actual.get(key) != value
+                for key, value in item.items()
+                if key not in ("device_id", "identifiers")
+            )
+        ):
+            missing_devices.append(item["device_id"])
+    removed_devices = set(result["removed_devices"])
+    for item in plan["remove_devices"]:
+        if item["device_id"] not in removed_devices:
+            continue
+        if (
+            device_registry.async_get(item["device_id"]) is not None
+            or any(
+                device_registry.async_get_device(identifiers={tuple(identifier)})
+                is not None
+                for identifier in item["identifiers"]
+            )
+        ):
+            reappeared_devices.append(item["device_id"])
+    return {
+        "status": (
+            "incomplete"
+            if (
+                not result.get("reload_succeeded")
+                or result.get("failure")
+                or missing_entities
+                or reappeared_entities
+                or missing_devices
+                or reappeared_devices
+            )
+            else "observed"
+        ),
+        "retained_entities_changed": missing_entities,
+        "removed_entities_reappeared": reappeared_entities,
+        "retained_devices_changed": missing_devices,
+        "removed_devices_reappeared": reappeared_devices,
+    }
+
+
 async def async_reset_registry(hass, entry, plan, review):
     """Rebuild through the existing native entry lifecycle, never a controller reset."""
     runtime = entry.runtime_data
@@ -507,6 +612,9 @@ async def async_reset_registry(hass, entry, plan, review):
         except (HomeAssistantError, ValueError) as error:
             result["reload_succeeded"] = False
             result["failure"] = str(error)
+        result["registry_readback"] = registry_reset_readback(
+            registry, dr.async_get(hass), plan, result
+        )
         return result
     finally:
         runtime.registry_reset_in_progress = False

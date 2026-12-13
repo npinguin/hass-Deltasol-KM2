@@ -62,6 +62,18 @@ test("native RPT read-only settings share function groups and never merge foreig
   assert.ok(!p.objectDetail(asset).includes("Verified threshold"));
 });
 
+test("registry reset distinguishes reload from native identity readback",()=>{
+  const p=model(true,true);
+  p._hass.language="en";
+  const result={removed:["sensor.obsolete"],removed_devices:[],reload_succeeded:true,registry_readback:{status:"incomplete",retained_entities_changed:["sensor.retained"],removed_entities_reappeared:["sensor.obsolete"]}};
+  const html=p.registryResetView({resetResult:result},false);
+  assert.ok(html.includes(p.t("reset_reload_ok")));
+  assert.ok(html.includes(p.t("reset_readback_incomplete")));
+  assert.ok(html.includes("sensor.retained"));
+  assert.ok(html.includes("sensor.obsolete"));
+  assert.ok(!html.includes(p.t("reset_readback_observed")));
+});
+
 test("live unsupported relay mode offers Auto only, never on unavailable evidence",async()=>{
   const p=model(true,true),row=p.row("select.heating");
   p._hass.language="en";

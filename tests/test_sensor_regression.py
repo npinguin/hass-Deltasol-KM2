@@ -1082,6 +1082,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "registry_reset_device_metadata",
             "registry_reset_plan",
             "apply_registry_reset",
+            "registry_reset_readback",
         }
         namespace = {
             "DOMAIN": "deltasol",
@@ -1174,6 +1175,34 @@ class TelemetryContinuityTests(unittest.TestCase):
             {command.entity_id, alias.entity_id, freed.entity_id},
         )
         self.assertIsNone(result["failure"])
+        retained = [
+            row for row in rows
+            if row.entity_id not in result["removed"]
+        ]
+        registry.async_get = lambda eid: next(
+            (row for row in retained if row.entity_id == eid), None
+        )
+        registry.async_get_entity_id = lambda kind, platform, uid: next(
+            (
+                row.entity_id for row in retained
+                if row.unique_id == uid and row.platform == platform
+            ),
+            None,
+        )
+        device_registry = SimpleNamespace(async_get=lambda _: None)
+        result["reload_succeeded"] = True
+        readback = namespace["registry_reset_readback"]
+        self.assertEqual(readback(registry, device_registry, plan, result)["status"], "observed")
+        retained.append(row(command.unique_id, entity_id="sensor.recreated_command"))
+        primary.name = "Changed unexpectedly"
+        evidence = readback(registry, device_registry, plan, result)
+        self.assertEqual(evidence["status"], "incomplete")
+        self.assertEqual(evidence["removed_entities_reappeared"], [command.entity_id])
+        self.assertEqual(evidence["retained_entities_changed"], [primary.entity_id])
+        retained.pop()
+        primary.name = None
+        result["reload_succeeded"] = False
+        self.assertEqual(readback(registry, device_registry, plan, result)["status"], "incomplete")
 
     def test_canonical_presentation_preserves_and_reverses_native_aliases(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
