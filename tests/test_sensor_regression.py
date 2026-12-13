@@ -2013,6 +2013,21 @@ class TelemetryContinuityTests(unittest.TestCase):
         row.config_entry_id = "foreign"
         reconcile(registry, [old, target], "entry", bindings, {"uid"})
         registry.async_update_entity.assert_not_called()
+        row.config_entry_id = "entry"
+        row.device_id = "foreign-device"
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_not_called()
+        row.device_id = None
+        reconcile(registry, [old, target, duplicate], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_not_called()
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_called_once_with(
+            row.entity_id, device_id="native"
+        )
+        registry.async_update_entity.reset_mock()
+        row.device_id = "native"
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_not_called()
 
     def test_physical_registry_claims_are_entry_scoped(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
