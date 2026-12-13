@@ -1186,24 +1186,30 @@ class TelemetryContinuityTests(unittest.TestCase):
         primary = row("direct")
         alias = row(
             "aggregate",
-            options={"deltasol": {"canonical_alias_of": "direct"}},
+            options={"deltasol": {"canonical_alias_of": "direct", "canonical_hidden": True}},
             hidden_by="integration",
+        )
+        unhidden = row(
+            "unhidden",
+            options={"deltasol": {"canonical_alias_of": "direct", "canonical_hidden": True}},
         )
         foreign = row("serial_command", config_entry_id="other")
         freed = row("released")
         customized = row(
             "customized", options={"deltasol": {"user_option": "keep"}}
         )
-        rows = [command, protected, primary, alias, foreign, freed, customized]
+        rows = [command, protected, primary, alias, unhidden, foreign, freed, customized]
         endpoint = SimpleNamespace(product_details={"serial": "serial"})
-        current = dict.fromkeys(("command", "used", "direct", "aggregate"), endpoint)
+        current = dict.fromkeys(("command", "used", "direct", "aggregate", "unhidden"), endpoint)
         profile = SimpleNamespace(
             telemetry_binding=lambda key, endpoint, controller: (
                 (0x6651, "command/R1/1/speed") if key in ("command", "used") else None
             )
         )
         controller = SimpleNamespace(native_key="serial/00/7112")
-        groups = dict.fromkeys(("direct", "aggregate"), ("direct", "aggregate"))
+        groups = dict.fromkeys(
+            ("direct", "aggregate", "unhidden"), ("direct", "aggregate", "unhidden")
+        )
         consumers = {protected.entity_id: ["automation.uses"]}
 
         def references(entity_id):
@@ -1230,7 +1236,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         self.assertEqual(
             {item["entity_id"] for item in plan["protected"]},
-            {protected.entity_id, customized.entity_id},
+            {protected.entity_id, customized.entity_id, unhidden.entity_id},
         )
         registry = SimpleNamespace(
             async_get=lambda eid: next((row for row in rows if row.entity_id == eid), None),
@@ -1294,6 +1300,8 @@ class TelemetryContinuityTests(unittest.TestCase):
         ))
         rebuilt = readback(registry, device_registry, plan, result)
         self.assertEqual(rebuilt["status"], "observed")
+        unhidden.options["deltasol"].pop("canonical_hidden")
+        self.assertEqual(readback(registry, device_registry, plan, result)["status"], "observed")
         observe = namespace["registry_reset_readback"]
         for status in ("discovery_pending", "controller_unverified", "catalogue_unverified"):
             evidence = observe(
