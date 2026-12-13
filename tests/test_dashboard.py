@@ -64,6 +64,7 @@ class DashboardTests(unittest.TestCase):
             "visible_native_device",
             "weekly_reference_sources",
             "function_reference_sources",
+            "controller_reference_owner_readable",
             "project_native_inventory",
             "reconcile_native_relationships",
             "scoped_native_reference_evidence",
@@ -1670,6 +1671,65 @@ class DashboardTests(unittest.TestCase):
         for invalid in (
             targets[:1],
             [targets[0], {**targets[1], "physical_owner": "other"}],
+            [*targets, {**targets[1], "id": "duplicate"}],
+        ):
+            self.assertEqual(project(asset, invalid, (relation,), evidence), {})
+
+    def test_controller_relationship_source_requires_actual_native_entity_acl(self):
+        check = self.ns["controller_reference_owner_readable"]
+        controller = SimpleNamespace(serial="gateway", channel=0, address=0x7112)
+        uid = "gateway_00_7112_rpt_settings"
+        row = SimpleNamespace(
+            platform="deltasol", config_entry_id="entry", unique_id=uid,
+            device_id="controller", disabled_by=None, hidden_by=None,
+        )
+        state = SimpleNamespace(state="2", attributes={"native_relationships": [{"kind": "sensor_reference"}]})
+        registry = SimpleNamespace(
+            async_get_entity_id=MagicMock(return_value="sensor.controller_settings"),
+            async_get=MagicMock(return_value=row),
+        )
+        hass = SimpleNamespace(states=SimpleNamespace(get=MagicMock(return_value=state)))
+        user = SimpleNamespace(
+            is_admin=True, permissions=SimpleNamespace(check_entity=MagicMock(return_value=True))
+        )
+        self.assertTrue(check(hass, registry, "entry", controller, "controller", user))
+        registry.async_get_entity_id.assert_called_once_with("sensor", "deltasol", uid)
+        for field, value in (
+            ("platform", "foreign"), ("config_entry_id", "foreign"),
+            ("unique_id", "other"), ("device_id", "other"),
+            ("disabled_by", "user"), ("hidden_by", "user"),
+        ):
+            previous = getattr(row, field)
+            setattr(row, field, value)
+            self.assertFalse(check(hass, registry, "entry", controller, "controller", user))
+            setattr(row, field, previous)
+        user.permissions.check_entity.return_value = False
+        self.assertFalse(check(hass, registry, "entry", controller, "controller", user))
+        user.permissions.check_entity.return_value = True
+        user.is_admin = False
+        self.assertFalse(check(hass, registry, "entry", controller, "controller", user))
+        user.is_admin = True
+        state.state = "unavailable"
+        self.assertFalse(check(hass, registry, "entry", controller, "controller", user))
+        state.state = "2"
+        state.attributes = {}
+        self.assertFalse(check(hass, registry, "entry", controller, "controller", user))
+
+    def test_physical_controller_mask_links_only_same_controller_stores(self):
+        project = self.ns["function_reference_sources"]
+        relation = ("function_reference", "Solar_Funktionskontrolle_SpeicherMaximal_SpeicherMaske", 3)
+        asset = {"id": "controller", "category": "physical", "physical_owner": None}
+        targets = [
+            {"id": f"store{n}", "native_slot": f"Solar_Sp{n}",
+             "physical_owner": "controller", "native_function": {"status": "configured"}}
+            for n in (1, 2)
+        ]
+        evidence = {relation: {"source_slots": ["Solar_Sp1", "Solar_Sp2"]}}
+        self.assertEqual(project(asset, targets, (relation,), evidence)[relation]["source_objects"],
+                         ["store1", "store2"])
+        for invalid in (
+            targets[:1],
+            [targets[0], {**targets[1], "physical_owner": "foreign"}],
             [*targets, {**targets[1], "id": "duplicate"}],
         ):
             self.assertEqual(project(asset, invalid, (relation,), evidence), {})
