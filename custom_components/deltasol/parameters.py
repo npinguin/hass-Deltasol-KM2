@@ -4363,8 +4363,19 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
         for name, definition in catalog.structured_preference_fields.get(
             root, {}
         ).items():
-            if name != role_name and name not in relay_fields:
-                result.setdefault(group, {})[name] = (definition, port, False)
+            if name == role_name or name in relay_fields:
+                continue
+            if (
+                name not in catalog.menu_preference_fields
+                and (
+                    not profile.native_installation_preference_conditions
+                    or profile.native_installation_preference_conditions(
+                        catalog, definition
+                    ) is None
+                )
+            ):
+                continue
+            result.setdefault(group, {})[name] = (definition, port, False)
     return result
 
 
