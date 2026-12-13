@@ -5358,6 +5358,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self.async_update_listeners()
 
         try:
+            def inventory_admission(health=None):
+                nonlocal optional_preempted
+                if health is None:
+                    health = self.api.parameter_transport_health() or {}
+                allowed = not (
+                    self.has_priority_control_work()
+                    or self._capture_waiting
+                    or health.get("consecutive_transport_failures", 0)
+                    or health.get("post_write_recovery", False)
+                )
+                if not allowed:
+                    optional_preempted = True
+                return allowed
+
             if fallback_first:
                 # Routine inventory work must not delay a missing measurement.
                 # Keep the normal scope and foreground recovery unchanged.
@@ -5372,16 +5386,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             "Controller parameter access is unavailable",
                             "availability",
                         )
-                    if (
-                        self.has_priority_control_work()
-                        or self._capture_waiting
-                        or health.get("post_write_recovery", False)
-                    ):
+                    if not inventory_admission(health):
                         # A new higher-priority demand arrived during P2.
                         # Keep the existing inventory cursor for a later turn.
                         scope = RefreshScope(routine=True)
                         skip_discovery = True
-                        optional_preempted = True
             grant_metrics = {
                 "sessions": 0,
                 "elapsed_seconds": 0.0,
@@ -5390,19 +5399,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "faulted": False,
                 "deferred": False,
             }
-
-            def inventory_admission():
-                nonlocal optional_preempted
-                health = self.api.parameter_transport_health() or {}
-                allowed = not (
-                    self.has_priority_control_work()
-                    or self._capture_waiting
-                    or health.get("consecutive_transport_failures", 0)
-                    or health.get("post_write_recovery", False)
-                )
-                if not allowed:
-                    optional_preempted = True
-                return allowed
 
             async def read_scope(active_scope, baseline, *, inventory_only=False):
                 return await refresh_relay_modes(
@@ -5575,13 +5571,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 "Controller parameter access is unavailable",
                                 "availability",
                             )
-                        if (
-                            self.has_priority_control_work()
-                            or self._capture_waiting
-                            or health.get("post_write_recovery", False)
-                        ):
+                        if not inventory_admission(health):
                             optional_scope = None
-                            optional_preempted = True
                     if optional_scope:
                         scope = optional_scope
                         result = await read_scope(
