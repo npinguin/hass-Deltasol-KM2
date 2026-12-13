@@ -2523,16 +2523,33 @@ class DiscoveryTests(unittest.TestCase):
             "Solar_Urlaubsfunktion_Kuehlung", 6329,
             "Solar_Urlaubsfunktion", "Solar_Urlaubsfunktion",
         )
+        expert = preference(
+            "Solar_Losreissimpuls", 3438, "Solar", "Solar_Experte"
+        )
+        diagnosis = preference(
+            "Solar_Funktionskontrolle_dTZuHoch_Basis_Aktiviert", 6405,
+            "Solar_Funktionskontrolle_dTZuHoch_Basis", "Solar_Funktionskontrolle",
+        )
+        hidden = preference(
+            "Solar_Funktionskontrolle_Unterbrechung_Basis_Aktiviert", 6383,
+            "Solar_Funktionskontrolle_Unterbrechung_Basis", "Solar_Funktionskontrolle",
+        )
+        store_mask = preference(
+            "Solar_Funktionskontrolle_SpeicherMaximal_SpeicherMaske", 6471,
+            "Solar_Funktionskontrolle_SpeicherMaximal", "Solar_Funktionskontrolle",
+        )
         wrong = preference("Solar_Fake", 40000, "Solar", "OtherMenu")
         assignment = preference(
             "Solar_VorlaufSensor_Nr", 3430, "Solar", "Solar_Experte"
         )
         vendor = catalog.Catalog(
-            source.digest, (exercise, solar, holiday, wrong, assignment), source
+            source.digest,
+            (exercise, solar, holiday, expert, diagnosis, hidden, store_mask, wrong, assignment),
+            source,
         )
         self.assertEqual(
             set(vendor.controller_preference_fields),
-            {exercise.name, solar.name, holiday.name},
+            {exercise.name, solar.name, holiday.name, expert.name, diagnosis.name},
         )
         for absent in (None, 0, False):
             self.assertEqual(
