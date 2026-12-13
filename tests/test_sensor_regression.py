@@ -3244,6 +3244,15 @@ class ConfigurationPresentationTests(unittest.TestCase):
         mapper(None, "entry", controller, profile, (controller,), functions, config)
         self.assertEqual(entry.device_id, parent.id)
         entities.async_update_entity.assert_called_once()
+        setting.installed_by = configuration.Dependency("Anlage_Wf1_Type", 6559, (9,))
+        for device_id in ("foreign", result["Anlage_Wf2"].id):
+            entry.device_id = device_id
+            mapper(None, "entry", controller, profile, (controller,), functions, config)
+            self.assertEqual(entry.device_id, device_id)
+        entry.device_id = None
+        mapper(None, "entry", controller, profile, (controller,), functions, config)
+        self.assertEqual(entry.device_id, result["Anlage_Wf1"].id)
+        self.assertEqual(entities.async_update_entity.call_count, 2)
 
     def test_native_switch_registration_uses_existing_owner_and_retains_identity(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
@@ -3302,6 +3311,18 @@ class ConfigurationPresentationTests(unittest.TestCase):
         local_owner.return_value = None
         self.assertEqual(resolve(), ({}, {uid}))
         local_owner.return_value = (owner, ("deltasol", "owner"))
+        registry.async_get.return_value.device_id = None
+        self.assertIn(uid, resolve()[0])
+        evidence.update(configured=False, status="inactive", value=None)
+        self.assertEqual(resolve(), ({}, {uid}))
+        evidence.update(configured=True, status="read", value=True)
+        registry.async_get.return_value.device_id = "foreign"
+        self.assertEqual(resolve(), ({}, {uid}))
+        other = SimpleNamespace(id="other")
+        namespace["exclusive_entry_devices"] = lambda *_: [owner, other]
+        registry.async_get.return_value.device_id = other.id
+        self.assertEqual(resolve(), ({}, {uid}))
+        registry.async_get.return_value.device_id = owner.id
         snapshot.native_switch_observations = lambda *_: {
             "first": evidence, "second": {**evidence}
         }
@@ -3662,6 +3683,15 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertIs(capability.device, controller)
         reconcile(control)
         registry.async_update_entity.assert_called_once()
+        registry.async_update_entity.reset_mock()
+        row.device_id = "foreign-device"
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        row.device_id = None
+        reconcile(control)
+        registry.async_update_entity.assert_called_once_with(
+            "select.activity", device_id="meter"
+        )
 
     def test_daily_names_are_consistent_across_native_languages(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
