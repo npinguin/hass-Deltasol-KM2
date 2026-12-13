@@ -13082,7 +13082,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     read = AsyncMock(side_effect=read_static)
                     namespace["refresh_relay_modes"] = read
                     self.assertIs(await refresh(owner), baseline)
-                    self.assertEqual(order, ["P1", "P2", "P3"] if mixed else ["P2", "P3"])
+                    self.assertEqual(
+                        order, ["P1", "P2", "P3"] if mixed else ["P2", "P3"]
+                    )
                     if mixed:
                         owner._observe_operating_timing.assert_called_once()
                         self.assertEqual(
