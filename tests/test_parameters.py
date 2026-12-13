@@ -12866,6 +12866,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             has_priority_control_work = namespace["has_priority_control_work"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
 
+            def _notify_progress(self, _previous):
+                # This ordering fixture observes the immediate control callback;
+                # the concrete read-only deferral is tested separately.
+                self.async_update_listeners()
+
         class TelemetryOwner(SimpleNamespace):
             withdraw_parameter_fallbacks = namespace["withdraw_parameter_fallbacks"]
 
