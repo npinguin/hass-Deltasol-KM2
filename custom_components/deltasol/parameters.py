@@ -964,6 +964,8 @@ class RefreshScope:
     monitoring_disabled: frozenset[str] = frozenset()
     routine: bool = False
     control_recovery: bool = False
+    # Subset of due names selected by static age, not operational urgency.
+    static_names: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -3722,14 +3724,21 @@ class RelayDiscovery:
                 :OPERATING_NAMES_PER_REFRESH
             ]
         )
-        if static:
-            names.add(min(static, key=lambda name: (static[name], name)))
+        static_names = (
+            frozenset({min(static, key=lambda name: (static[name], name))})
+            if static
+            else frozenset()
+        )
         relays = any(
             (stamp := self.observation_times.get(uid, self.observed_at)) is None
             or now - stamp >= interval - lead
             for uid in self.capabilities
         )
-        return RefreshScope(names=frozenset(names), relays=relays)
+        return RefreshScope(
+            names=frozenset(names) | static_names,
+            relays=relays,
+            static_names=static_names,
+        )
 
     def invalidate_configuration(self, names, *, inactive=()):
         """Withdraw affected observations; positive disproof also revokes binding."""
@@ -5276,8 +5285,8 @@ def routine_settings_batch(
         settings = tuple(
             setting for setting in settings if setting.name in scope.names & live_names
         )
-    elif scope.rotate_inventory and scope.names:
-        return None
+    # A stable selector turn with named static demand can use the same
+    # bounded dependency-complete grant as its selected rotation properties.
 
     if scope.relays and scope.names:
         combined = bounded_batch(settings, SETTINGS_PER_GRANT)
@@ -7913,7 +7922,7 @@ class RelayParameters:
             candidates.update(known_names)
             rotation_stable = (
                 scope.rotate_inventory
-                and (scope.relays or (not scope.names and bool(fresh)))
+                and (scope.relays or bool(fresh))
                 and selectors_unchanged
                 and not invalidated
                 and not (new_names & scope.names)

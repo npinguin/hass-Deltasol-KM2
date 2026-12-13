@@ -5289,19 +5289,24 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         )
                     )
 
-            # A due control must not wait for optional selector planning.
-            # Keep grant packing within the admitted P1 and P3 scopes.
-            fallback_first = bool(
-                scope and scope.routine and not (scope.names or due.relays)
-            )
+            # Static age alone is not operational urgency. Keep one oldest
+            # static demand in the existing P3 rotation, deduplicated against
+            # the selected inventory properties. Explicit restoration/retry
+            # still takes precedence, regardless of the property's kind.
+            fallback_first = False
             if scope and scope.routine:
+                static_names = due.static_names - resumed - retry_names
+                priority_names = scope.names - static_names
+                fallback_first = not (priority_names or due.relays)
                 if not fallback_first and (
-                    scope.rotate_inventory
+                    static_names
+                    or scope.rotate_inventory
                     or scope.hardware_only
                     or (scope.objects and not retry_names)
                 ):
                     optional_scope = RefreshScope(
                         objects=scope.objects if not retry_names else frozenset(),
+                        names=static_names,
                         relays=scope.relays and not due.relays,
                         rotate_inventory=scope.rotate_inventory,
                         hardware_only=scope.hardware_only,
@@ -5310,7 +5315,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     )
                     scope = RefreshScope(
                         objects=scope.objects if retry_names else frozenset(),
-                        names=scope.names,
+                        names=priority_names,
                         relays=due.relays,
                         monitoring_disabled=scope.monitoring_disabled,
                         routine=True,
@@ -5543,11 +5548,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             lead=self._operational_refresh_lead(),
                             excluded_names=disabled,
                         )
-                        if due.names or due.relays:
+                        operating_names = due.names - due.static_names
+                        if operating_names or due.relays:
                             publish_progress(result)
                             result = self.data
                             fair_scope = RefreshScope(
-                                names=due.names,
+                                names=operating_names,
                                 relays=due.relays,
                                 monitoring_disabled=disabled,
                                 routine=True,

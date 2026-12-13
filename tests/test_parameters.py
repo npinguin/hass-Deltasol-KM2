@@ -1453,14 +1453,17 @@ class ParameterTests(unittest.TestCase):
         first = snapshot.due_scope(now, interval, static_interval)
         self.assertFalse(first.relays)
         self.assertEqual(first.names, frozenset(names[:6] + ["Display"]))
+        self.assertEqual(first.static_names, {"Display"})
         snapshot.observation_times.update(dict.fromkeys(first.names, now))
         second = snapshot.due_scope(now + interval, interval, static_interval)
         self.assertTrue(second.relays)
         self.assertEqual(second.names, frozenset(names[:6] + ["Logging"]))
+        self.assertEqual(second.static_names, {"Logging"})
         recent = snapshot.due_scope(
             now + timedelta(seconds=1), interval, static_interval
         )
         self.assertEqual(recent.names, frozenset({"Logging"}))
+        self.assertEqual(recent.static_names, recent.names)
         self.assertFalse(recent.relays)
 
     def test_operational_deadline_uses_oldest_actual_read_not_scan_completion(self):
@@ -1509,6 +1512,7 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertTrue(combined.relays)
         self.assertEqual(combined.names, frozenset({"HC1_Betriebsart"}))
+        self.assertFalse(combined.static_names)
         snapshot.observation_times["relay"] = None
         self.assertEqual(snapshot.operational_deadline(now, interval), 0)
         self.assertEqual(
@@ -12848,6 +12852,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "operating_deadline_during_p2",
             "operating_deadline_during_p3",
             "p1_publish_before_p2",
+            "static_only",
+            "mixed_static",
+            "mixed_static_rotation",
             "post_write_pending",
         ):
             with self.subTest(phase=phase):
@@ -12926,6 +12933,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     "operating_deadline_during_p2",
                     "operating_deadline_during_p3",
                     "p1_publish_before_p2",
+                    "static_only",
+                    "mixed_static",
+                    "mixed_static_rotation",
                 ):
                     # Each new boundary case starts with its own clean cohort;
                     # prior timing scenarios mutate their shared fixture.
@@ -13034,6 +13044,56 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIs(await refresh(owner), baseline)
                     read.assert_awaited_once()
                     self.assertEqual(baseline.inventory_cursor, "remaining")
+                    continue
+                if phase in ("static_only", "mixed_static", "mixed_static_rotation"):
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._configuration_hints = Mock(return_value={})
+                    mixed = phase != "static_only"
+                    rotate = phase == "mixed_static_rotation"
+                    if rotate:
+                        owner._last_full_attempt = 0
+                        baseline.inventory_cursor = "remaining"
+                    operating = {"operating"} if mixed else set()
+                    baseline.due_scope.return_value = parameters.RefreshScope(
+                        names=frozenset(operating | {"static"}),
+                        static_names=frozenset({"static"}),
+                    )
+                    order = []
+
+                    async def measure(*_, order=order):
+                        order.append("P2")
+
+                    async def read_static(
+                        *_, order=order, baseline=baseline, rotate=rotate, **kwargs
+                    ):
+                        selected = kwargs["scope"]
+                        if selected.names == {"operating"}:
+                            self.assertFalse(selected.rotate_inventory)
+                            self.assertNotIn("admission", kwargs)
+                            order.append("P1")
+                        else:
+                            self.assertEqual(selected.names, {"static"})
+                            self.assertEqual(selected.rotate_inventory, rotate)
+                            self.assertTrue(kwargs["admission"]())
+                            order.append("P3")
+                        return baseline
+
+                    owner._async_refresh_missing_measurements.side_effect = measure
+                    read = AsyncMock(side_effect=read_static)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), baseline)
+                    self.assertEqual(order, ["P1", "P2", "P3"] if mixed else ["P2", "P3"])
+                    if mixed:
+                        owner._observe_operating_timing.assert_called_once()
+                        self.assertEqual(
+                            owner._observe_operating_timing.call_args.args[2].names,
+                            {"operating"},
+                        )
+                    else:
+                        owner._observe_operating_timing.assert_not_called()
+                    if rotate:
+                        self.assertEqual(baseline.inventory_cursor, "remaining")
+                        self.assertEqual(owner._last_full_attempt, 0)
                     continue
                 if phase == "p1_publish_before_p2":
                     health.return_value = {"consecutive_transport_failures": 0}
