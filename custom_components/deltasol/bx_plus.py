@@ -1491,6 +1491,19 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
         # The original menu groups both mixer actors and the fourth sensor
         # below OMischer, separately from target-temperature Sensor3.
         return (Dependency(slot + "_Feststoffkessel_OMischer", 6685 + offset, (1,)),)
+    if type_value in (3, 5, 9) and suffix == "SchaltuhrNr":
+        return (Dependency(slot + "_OSchaltuhr", 6574 + offset, (1,)),)
+    if type_value == 11 and suffix == "RLBeimischung_HeizkreisInternMaske":
+        definition = catalog.by_name.get(name) if catalog is not None else None
+        if (
+            definition is not None
+            and definition.index == 6783 + offset
+            and name in catalog.exact_index_names
+            and "HeizkreisMaske" in definition.metadata.get("type_chain", ())
+        ):
+            return (
+                Dependency(slot + "_RLBeimischung_OHeizkreisIntern", 6782 + offset, (1,)),
+            )
     if type_value in (1, 12) and suffix == "Bezugsrelais1_Nr":
         return ()
     if type_value == 12 and suffix == "Volumenstromueberwachung_Sensor1_Nr":

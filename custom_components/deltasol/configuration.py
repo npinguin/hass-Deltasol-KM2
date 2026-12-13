@@ -510,20 +510,23 @@ class FunctionSelection:
 
     @property
     def expected(self):
+        return self.selection_layout()
+
+    def selection_layout(self, *, require_assignments=True):
+        """Keep logical selection identity separate from writer I/O guards."""
         result = {self.name: self.index}
         for root, base in self.slots:
             result.update({root + "_Type": base, root + "_Nr": base + 1})
             if self.heating:
-                result.update(
-                    {
-                        root + "_System": base + 13,
+                result[root + "_System"] = base + 13
+                if require_assignments:
+                    result.update({
                         root + "_Sensor1_Nr": base + 112,
                         root + "_Relais1_Nr": base + 80,
-                    }
-                )
+                    })
         return result
 
-    def selected_slots(self, values):
+    def selected_slots(self, values, *, require_assignments=True):
         """Resolve every selected native instance, or none on ambiguity."""
         mask = values.get(self.name)
         if type(mask) is not int or not 0 < mask < (1 << len(self.slots)):
@@ -546,10 +549,11 @@ class FunctionSelection:
                 # Runtime indexes the internal circuit registry directly.
                 if nr != slot or values.get(root + "_System") not in (0, 2):
                     return ()
-                for field, maximum in (("Sensor1_Nr", 65), ("Relais1_Nr", 100)):
-                    assigned = values.get(root + "_" + field)
-                    if type(assigned) is not int or not 1 <= assigned <= maximum:
-                        return ()
+                if require_assignments:
+                    for field, maximum in (("Sensor1_Nr", 65), ("Relais1_Nr", 100)):
+                        assigned = values.get(root + "_" + field)
+                        if type(assigned) is not int or not 1 <= assigned <= maximum:
+                            return ()
             available |= bit
             if mask & bit:
                 selected.append(root)

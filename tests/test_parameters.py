@@ -15894,6 +15894,94 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         )
                     )
 
+    def test_arrangement_configured_links_do_not_require_active_writer(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        root = "Anlage_Wf1"
+        name = root + "_RLBeimischung_HeizkreisInternMaske"
+        option = root + "_RLBeimischung_OHeizkreisIntern"
+        selection = config.FunctionSelection(name, 6783, heating=True)
+        setting = config.Setting(
+            option, 6782, "Internal circuit", "switch", True,
+            installed_by=config.Dependency(root + "_Type", 6559, (11,)),
+            dependencies=(config.Dependency(root + "_Aktiviert_Modus", 6566, (1, 2)),),
+            requested_conditions=(config.RequestedCondition(1, (selection,)),),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        layout = {**selection.expected, **setting.expected}
+        layout.update({root + "_SchaltuhrNr": 6620, root + "_OSchaltuhr": 6574})
+        definitions = tuple(
+            catalog.Definition(
+                field, index, "preferences", "Number",
+                {"type_chain": ["HeizkreisMaske", "InstanzMaske"]
+                 if field == name else ["Number"], "rpt_storage": "preferences"},
+            )
+            for field, index in layout.items()
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        raw = {field: 0 for field in layout}
+        raw.update({
+            name: 1, option: 1, root + "_Type": 11,
+            "Heizung_Heizkreis1_Type": 1, "Heizung_Heizkreis1_Nr": 1,
+            "Heizung_Heizkreis1_System": 0,
+            root + "_SchaltuhrNr": 1, root + "_OSchaltuhr": 1,
+        })
+        def snapshot(values):
+            return parameters.RelayDiscovery(
+                profile, {}, {}, controller=controller, changeset=0x2734DABC,
+                selector_hints={
+                    field: parameters.ParameterObservation(index, values[field], "read")
+                    for field, index in layout.items()
+                },
+            )
+
+        fn = {root: {
+            "family": "arrangement", "status": "configured", "type": "RLBeimischung",
+            "type_value": 11, "activity_mode": "disabled",
+        }}
+        current = snapshot(raw)
+        self.assertEqual(selection.selected_slots(raw), ())
+        self.assertEqual(
+            current.native_function_targets(vendor, name, 1, functions=fn),
+            ("Heizung_Heizkreis1",),
+        )
+        for field, value in ((option, 0), ("Heizung_Heizkreis1_Nr", 2),
+                             ("Heizung_Heizkreis1_System", 1)):
+            self.assertEqual(
+                snapshot({**raw, field: value}).native_function_targets(
+                    vendor, name, 1, functions=fn
+                ),
+                (),
+            )
+        self.assertEqual(
+            replace(current, cached_selectors=frozenset({option}))
+            .native_function_targets(vendor, name, 1, functions=fn),
+            (),
+        )
+        timer = ("weekly_reference", root + "_SchaltuhrNr", 1)
+        for ordinal, kind in ((3, "Boilerladung"), (5, "Waermeaustausch"), (9, "Funktionsblock")):
+            functions = {
+                root: {**fn[root], "type_value": ordinal, "type": kind},
+                "Wsu1": {"status": "configured", "initialized": True},
+            }
+            timer_snapshot = snapshot({**raw, root + "_Type": ordinal})
+            self.assertEqual(
+                timer_snapshot.native_verified_references(
+                    vendor, functions, {root: {timer}}
+                ),
+                {root: {timer}},
+            )
+            for invalid in (
+                snapshot({**raw, root + "_Type": ordinal, root + "_OSchaltuhr": 0}),
+                replace(timer_snapshot, cached_selectors=frozenset({root + "_OSchaltuhr"})),
+            ):
+                self.assertEqual(
+                    invalid.native_verified_references(vendor, functions, {root: {timer}}),
+                    {},
+                )
+
     def test_native_arrangement_flow_monitor_consumes_reference_without_actor(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

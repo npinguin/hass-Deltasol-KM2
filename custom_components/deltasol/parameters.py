@@ -1925,7 +1925,7 @@ class RelayDiscovery:
                 result[name] = "invalid_value"
         return result
 
-    def native_function_targets(self, catalog, name, mask):
+    def native_function_targets(self, catalog, name, mask, *, functions=None):
         """Resolve existing reviewed function-selection predicates read-only."""
         if (
             not self.profile
@@ -1938,6 +1938,26 @@ class RelayDiscovery:
         for setting, selection in self.profile.function_selection_contracts.get(
             name, ()
         ):
+            if isinstance(selection, FunctionSelection):
+                if functions is None:
+                    functions = self.native_functions(catalog)
+                slot = setting.native_slot[0]
+                function = functions.get(slot, {})
+                conditions = self.native_role_conditions(catalog, slot, function, name)
+                if conditions is not None:
+                    if self.native_sensor_role_applicability(
+                        catalog, slot, function, name
+                    ) is True:
+                        values = self.native_condition_values(
+                            catalog, selection.selection_layout(require_assignments=False)
+                        )
+                        if values.get(name) == mask and (
+                            targets := selection.selected_slots(
+                                values, require_assignments=False
+                            )
+                        ):
+                            matches.add(targets)
+                    continue
             values = self.native_setting_condition_values(
                 catalog, setting, requested=True
             )
@@ -2080,7 +2100,9 @@ class RelayDiscovery:
                 ):
                     result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "function_reference":
-                    if self.native_function_targets(catalog, name, number):
+                    if self.native_function_targets(
+                        catalog, name, number, functions=functions
+                    ):
                         result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "output_reference":
                     if self.native_output_reference_verified(
@@ -2114,7 +2136,14 @@ class RelayDiscovery:
                         continue
                     owner = owners[name]
                     values = self._weekly_selector_values(catalog, owner.expected)
-                    if values.get(name) == number and owner.active(values):
+                    conditions = self.native_role_conditions(catalog, slot, function, name)
+                    applicable = (
+                        self.native_sensor_role_applicability(catalog, slot, function, name)
+                        is True
+                        if conditions is not None
+                        else owner.active(values)
+                    )
+                    if values.get(name) == number and applicable:
                         result.setdefault(slot, set()).add((kind, name, number))
         return result
 
@@ -4108,6 +4137,20 @@ def reference_selector_layout(
                 include_exact(
                     {setting.name: setting.index, selection.name: selection.index}
                 )
+                root = setting.native_slot[0]
+                conditions = (
+                    profile.native_reference_conditions(
+                        root, native_types.get(root), selection.name, catalog=catalog
+                    )
+                    if profile.native_reference_conditions
+                    and isinstance(selection, FunctionSelection)
+                    else None
+                )
+                if conditions is not None:
+                    include_exact(selection.selection_layout(require_assignments=False))
+                    for dep in conditions:
+                        include_exact({dep.name: dep.index})
+                    continue
                 raw = selector_observed_value(hints, catalog.by_name.get(setting.name))
                 layout = setting.reference_observation_layout(raw)
                 if selection.name in layout:
