@@ -6127,6 +6127,101 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(rows[pulse.name]["native_applicability"], "not_confirmed")
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_relay_balances_and_unmapped_native_slots(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        layout = parameters.native_hardware_preference_layout(
+            profile, parsed, {"controller"}
+        )["controller"]
+        plan = dict(
+            parameters.reference_selector_layout(
+                (), parsed, {}, profile=profile, hardware_groups={"controller"}
+            )
+        )
+        hints = {}
+        for number in range(1, 6):
+            name = f"Relais_Regler_R{number}_Betriebssekunden"
+            row = parsed.by_name[name]
+            index = 1978 + 14 * (number - 1)
+            self.assertEqual(row.index, index)
+            self.assertEqual(row.metadata["rpt_storage"], "persistent")
+            self.assertEqual(layout[name], (row, f"output/R{number}", False))
+            self.assertEqual(
+                profile.native_installation_preference_conditions(parsed, row), ()
+            )
+            self.assertEqual(plan[name], index)
+            hints[name] = vbus.ParameterObservation(index, 3600, "read")
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        )
+        settings = state.native_readable_hardware_settings(parsed, (controller,))[
+            "controller"
+        ]
+        for name in hints:
+            definition = parsed.by_name[name]
+            row = settings[name]
+            decoded = catalog.decoded_value(definition, 3600)
+            self.assertIsNotNone(decoded, definition.metadata)
+            self.assertEqual(row["value"], decoded)
+            self.assertEqual(row["quality"], "read")
+            self.assertEqual(row["applicability"], "applicable")
+            self.assertEqual(row["write_access"], "not_confirmed")
+
+        # Native R6-14 and EM3-5 are real descriptor identities, but
+        # not installed BX Plus physical relay owners.
+        unsupported = {
+            f"Relais_Regler_R{number}_{suffix}"
+            for number in range(6, 15)
+            for suffix in ("Handbetrieb", "Betriebssekunden")
+        } | {
+            f"Relais_Modul{module}_R{number}_Handbetrieb"
+            for module in (3, 4, 5)
+            for number in range(1, 6)
+        }
+        self.assertEqual(len(unsupported), 33)
+        for name in unsupported:
+            definition = parsed.by_name[name]
+            self.assertNotIn(name, layout)
+            self.assertNotIn(name, plan)
+            self.assertEqual(
+                diagnostics.menu_parameter_reason(profile, definition),
+                "unsupported_native_topology_slot",
+            )
+        for name in (
+            "Solar_Funktionskontrolle_Unterbrechung_Basis_Aktiviert",
+            "Solar_Funktionskontrolle_Kurzschluss_Basis_Aktiviert",
+            "Anlage_WTUmwaelzpumpe_Aktiviert_Modus",
+        ):
+            definition = parsed.by_name[name]
+            self.assertTrue(
+                all(
+                    ref.get("mask") == "Never"
+                    for ref in definition.metadata["menu_refs"]
+                )
+            )
+            self.assertEqual(
+                diagnostics.menu_parameter_reason(profile, definition),
+                "native_menu_permanently_hidden",
+            )
+        for name in (
+            "Solar_Sp5_Vorrang",
+            "Solar_Sp5_Aktiviert_SensorSchalter_Nr",
+            "Solar_Urlaubsfunktion_Vorrang5",
+            "Solar_Urlaubsfunktion_TSp5Max",
+        ):
+            self.assertEqual(
+                diagnostics.menu_parameter_reason(profile, parsed.by_name[name]),
+                "unsupported_native_topology_slot",
+            )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_vendor_archive(self):
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
         self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
