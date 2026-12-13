@@ -2693,6 +2693,41 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertEqual(entry.device_id, parent.id)
         entities.async_update_entity.assert_called_once()
 
+    def test_native_read_only_owner_requires_unique_exclusive_physical_alias(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        method = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "native_read_only_owner"
+        )
+        namespace = {"DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            namespace,
+        )
+        resolve = namespace["native_read_only_owner"]
+        physical = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        native = ("deltasol", f"vbus:{physical.native_key}")
+        legacy = ("deltasol", f"{physical.serial}_{physical.source}")
+        owner = SimpleNamespace(id="local", identifiers={legacy})
+        devices = [owner]
+        registry = SimpleNamespace(
+            async_get_device=lambda *, identifiers: next(
+                (device for device in devices if identifiers & device.identifiers),
+                None,
+            )
+        )
+        self.assertEqual(resolve(registry, {"local"}, physical), (owner, legacy))
+        owner.identifiers.add(native)
+        self.assertEqual(resolve(registry, {"local"}, physical), (owner, native))
+        self.assertIsNone(resolve(registry, set(), physical))
+        owner.identifiers.remove(legacy)
+        foreign = SimpleNamespace(id="foreign", identifiers={legacy})
+        devices.append(foreign)
+        self.assertIsNone(resolve(registry, {"local"}, physical))
+        self.assertIsNone(resolve(registry, {"local", "foreign"}, physical))
+        devices.clear()
+        self.assertIsNone(resolve(registry, {"local"}, physical))
+
     def test_native_function_sensor_keeps_configuration_and_runtime_distinct(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         entity = next(

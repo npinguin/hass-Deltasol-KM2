@@ -14279,6 +14279,16 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             [general.name]["raw"],
             60,
         )
+        self.assertEqual(
+            general_snapshot.native_readable_hardware_settings(
+                general_catalog, (controller,)
+            )["controller"][general.name]["raw"],
+            60,
+        )
+        self.assertEqual(
+            general_snapshot.native_readable_hardware_settings(general_catalog, ()),
+            {},
+        )
         input_type = catalog.Definition(
             "Sensor_Modul1_S1_Type", 41000, "unspecified", "Number",
             {
@@ -14311,6 +14321,55 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )["M1"]
         self.assertTrue(hardware_fields[input_type.name][2])
         self.assertFalse(hardware_fields[input_offset.name][2])
+        # Exact identity of the input layout matters even for read-only
+        # configuration. A foreign catalogue must not supply a cached value.
+        role_layout = hardware_profile.native_input_registry(hardware_catalog)
+        input_snapshot = replace(
+            general_snapshot,
+            profile=hardware_profile,
+            input_layout=role_layout,
+            input_catalog_status="catalog_verified",
+            input_catalog_digest=hardware_catalog.digest,
+            input_roles={
+                input_type.name: (
+                    parameters.ParameterObservation(41000, 2, "read"), None
+                )
+            },
+        )
+
+        def input_row(state):
+            return state.native_readable_preferences(
+                hardware_catalog,
+                {input_type.name: input_type},
+                {},
+                input_fields={input_type.name},
+            )[input_type.name]
+
+        self.assertEqual(input_row(input_snapshot)["quality"], "read")
+        self.assertEqual(input_row(input_snapshot)["value"], 2)
+        retained = replace(
+            input_snapshot,
+            cached_hardware=frozenset({("input", input_type.name)}),
+        )
+        self.assertEqual(input_row(retained)["quality"], "cached")
+        for incompatible in (
+            replace(input_snapshot, input_catalog_digest=None),
+            replace(input_snapshot, input_catalog_digest="foreign"),
+            replace(input_snapshot, input_catalog_status="not_confirmed"),
+            replace(input_snapshot, input_layout={}),
+            replace(
+                input_snapshot,
+                input_layout={
+                    input_type.name: (
+                        "M1/S1", 41001, ("M1", "input/S1"), "Number", {}
+                    )
+                },
+            ),
+        ):
+            row = input_row(incompatible)
+            self.assertEqual(row["quality"], "not_confirmed")
+            self.assertIsNone(row["value"])
+            self.assertIsNone(row["raw"])
         hardware_plan = dict(parameters.reference_selector_layout(
             (), hardware_catalog, readonly.selector_hints,
             profile=hardware_profile, hardware_groups={"M1"},

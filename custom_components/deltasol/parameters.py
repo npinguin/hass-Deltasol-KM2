@@ -1449,13 +1449,19 @@ class RelayDiscovery:
             if name in input_fields:
                 # The existing hardware registry owns these observations;
                 # do not schedule or publish a competing parameter read.
-                observation, stamp = self.input_roles.get(name, (None, None))
-                raw = selector_observed_value({name: observation}, definition)
-                historical = (
-                    ("input", name) in self.cached_hardware
-                    or self.input_catalog_digest != catalog.digest
-                    or self.input_catalog_status != "catalog_verified"
+                layout = self.input_layout.get(name)
+                exact_layout = (
+                    self.input_catalog_status == "catalog_verified"
+                    and self.input_catalog_digest == catalog.digest
+                    and layout is not None
+                    and layout[1] == definition.index
                 )
+                observation, stamp = (
+                    self.input_roles.get(name, (None, None))
+                    if exact_layout else (None, None)
+                )
+                raw = selector_observed_value({name: observation}, definition)
+                historical = ("input", name) in self.cached_hardware
             codec = definition
             value = raw
             source = name
@@ -1592,7 +1598,14 @@ class RelayDiscovery:
         }
         layout = native_hardware_preference_layout(self.profile, catalog, groups)
         contracts = self.native_preference_contracts(catalog)
+        # The controller's global preferences and local I/O share one native
+        # physical owner. Keep global settings even when there are no I/O
+        # preference structures; never publish them on the gateway or a module.
         result = {}
+        if "controller" in groups:
+            rows = self.native_readable_controller_settings(catalog)
+            if rows:
+                result["controller"] = rows
         for group, fields in layout.items():
             rows = self.native_readable_preferences(
                 catalog,
@@ -1606,7 +1619,7 @@ class RelayDiscovery:
             for name, row in rows.items():
                 row["native_port"] = fields[name][1]
             if rows:
-                result[group] = rows
+                result.setdefault(group, {}).update(rows)
         return result
 
     def native_readable_function_settings(self, catalog, functions):

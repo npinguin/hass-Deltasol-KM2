@@ -1135,6 +1135,23 @@ async def async_setup_entry(
     register_native_function_entities(config, async_add_entities)
 
 
+def native_read_only_owner(registry, local, physical):
+    """Use one unambiguous existing physical HA owner, including legacy aliases."""
+    native = (DOMAIN, f"vbus:{physical.native_key}")
+    legacy = (DOMAIN, f"{physical.serial}_{physical.source}")
+    matches = {
+        device.id: device
+        for identifier in (native, legacy)
+        if (device := registry.async_get_device(identifiers={identifier}))
+    }
+    if len(matches) != 1:
+        return None
+    device = next(iter(matches.values()))
+    if device.id not in local:
+        return None
+    return device, native if native in device.identifiers else legacy
+
+
 def register_native_function_entities(entry, async_add_entities):
     """Project the existing parameter snapshot through the native HA lifecycle."""
     relay = entry.runtime_data.vbus_coordinator
@@ -1243,9 +1260,13 @@ def register_native_function_entities(entry, async_add_entities):
             readable_hardware = snapshot.native_readable_hardware_settings(
                 catalog, inventory
             )
-            native_devices = exclusive_entry_devices(dr.async_get(relay.hass), entry.entry_id)
+            device_registry = dr.async_get(relay.hass)
+            local = {
+                device.id
+                for device in exclusive_entry_devices(device_registry, entry.entry_id)
+            }
             for group in profile.groups:
-                if group.key == "controller" or not readable_hardware.get(group.key):
+                if not readable_hardware.get(group.key):
                     continue
                 physical = find_device(inventory, group.address)
                 if (
@@ -1254,23 +1275,32 @@ def register_native_function_entities(entry, async_add_entities):
                     or physical.channel != controller.channel
                 ):
                     continue
-                identifier = (DOMAIN, f"vbus:{physical.native_key}")
-                matches = [
-                    device for device in native_devices
-                    if identifier in device.identifiers
-                ]
-                if len(matches) != 1:
+                target = native_read_only_owner(device_registry, local, physical)
+                if target is None:
                     continue
-                uid = f"{physical.serial}_{physical.channel:02X}_{physical.address:04X}_rpt_settings"
+                owner, identifier = target
+                uid = (
+                    f"{physical.serial}_{physical.channel:02X}_"
+                    f"{physical.address:04X}_rpt_settings"
+                )
                 entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
                 row = registry.async_get(entity_id) if entity_id else None
                 if row is not None:
-                    if row.config_entry_id != entry.entry_id or row.platform != DOMAIN:
+                    if (
+                        row.config_entry_id != entry.entry_id
+                        or row.platform != DOMAIN
+                        or row.unique_id != uid
+                        or row.device_id not in local
+                    ):
                         continue
-                    if row.device_id != matches[0].id:
-                        registry.async_update_entity(row.entity_id, device_id=matches[0].id)
+                    if row.device_id != owner.id:
+                        registry.async_update_entity(row.entity_id, device_id=owner.id)
                 active_hardware[uid] = readable_hardware[group.key]
-                if uid not in hardware_entities:
+                if uid in hardware_entities:
+                    hardware_entities[uid]._attr_device_info = DeviceInfo(
+                        identifiers={identifier}
+                    )
+                else:
                     entity = NativeFunctionSensor(uid, identifier, None)
                     hardware_entities[uid] = entity
                     entity.update_hardware(active_hardware[uid])
