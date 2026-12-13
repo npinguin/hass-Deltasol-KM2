@@ -374,8 +374,33 @@ def controller_discovery_summary(runtime, target):
             historical = ("input", name) in snapshot.cached_hardware
             if historical:
                 status = "historical"
+            state_word = name.startswith("SensorSchalter_") and name.endswith("_Wert")
+            if input_catalog_status != "catalog_verified":
+                historical = historical or evidence is not None
+                if historical:
+                    status = "historical"
+            if state_word and not historical:
+                selector = name.replace("SensorSchalter_", "Sensor_", 1).removesuffix("_Wert") + "_Type"
+                selector_layout = snapshot.input_layout.get(selector)
+                type_row, _ = snapshot.input_roles.get(selector, (None, None))
+                mode_status, mode = read_evidence(
+                    type_row, selector_layout[1] if selector_layout else None, 0, 8
+                )
+                if (
+                    input_catalog_status != "catalog_verified"
+                    or selector_layout is None
+                    or selector_layout[2] != physical
+                    or physical is None
+                    or source_status.get(physical[0]) != "source_observed"
+                    or ("input", selector) in snapshot.cached_hardware
+                    or mode_status != "read"
+                ):
+                    status = "not_confirmed"
+                elif mode != 6:
+                    status = "inactive"
             decoded = (
-                options.get(raw) if options is not None and not historical else None
+                options.get(raw) if options is not None and not historical and status == "read"
+                else None
             )
             entry["definitions"][name] = {
                 "index": index,
@@ -395,6 +420,10 @@ def controller_discovery_summary(runtime, target):
                 ),
                 "availability_status": (
                     decoded if name.endswith("_Moeglich") else None
+                ),
+                **(
+                    {"switch_state_status": status, "switch_state": decoded}
+                    if state_word else {}
                 ),
                 "observed_at": stamp.isoformat() if stamp else None,
                 "evidence": (
@@ -452,8 +481,15 @@ def controller_discovery_summary(runtime, target):
             if record["physical_group"] == group.key:
                 port = ports.get(record["physical_port"])
                 if port is not None:
-                    port["native_input_slot"] = slot
+                    port.setdefault("native_input_slots", []).append(slot)
         for port in ports.values():
+            slots = port.get("native_input_slots", [])
+            if len(slots) == 1:
+                port["native_input_slot"] = slots[0]
+            elif slots:
+                # A specialized and ordinary native namespace may share a
+                # terminal. Do not silently choose the last one iterated.
+                port["native_input_slots"] = sorted(slots)
             port["observation_status"] = (
                 "source_unavailable"
                 if source != "source_observed"
@@ -560,8 +596,27 @@ def controller_discovery_summary(runtime, target):
     )
     verified_input = exact_layout and input_catalog_status == "catalog_verified"
     input_layout = snapshot.input_layout if verified_input else {}
+    extra_names = {
+        name for name in input_layout
+        if (
+            name.startswith("SensorSchalter_") and name.endswith("_Wert")
+            or name.startswith((
+                "SensorVolumenstrom_", "SensorDruck_", "SensorEinstrahlung_",
+                "SensorGrundfosDigital_",
+            )) and name.endswith("_Moeglich")
+        )
+    }
+    extra_reads = sum(input_layout[name][4] is not None for name in extra_names)
+    expected_reads = (
+        profile.native_input_read_count + extra_reads
+        if profile.native_input_read_count is not None else None
+    )
+    expected_definitions = (
+        profile.native_input_definition_count + len(extra_names)
+        if profile.native_input_definition_count is not None else None
+    )
     input_coverage = coverage(
-        profile.native_input_read_count,
+        expected_reads,
         (
             (definition["status"], definition["observed_at"])
             for entry in input_registry.values()
@@ -570,8 +625,9 @@ def controller_discovery_summary(runtime, target):
         ),
     )
     input_coverage.update(
-        definitions_expected=profile.native_input_definition_count,
+        definitions_expected=expected_definitions,
         definitions_verified=len(input_layout),
+        additional_state_availability_candidates=len(extra_names),
         read_candidates_verified=sum(
             row[4] is not None for row in input_layout.values()
         ),

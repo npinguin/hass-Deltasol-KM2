@@ -3859,6 +3859,8 @@ def read_hardware_registry(
     for slot in selected_outputs:
         name, index, _, _ = outputs[slot]
         result["output_roles"][slot] = checked(name, index, 0, 0xFFFF)
+    previous_input_roles = dict(result["input_roles"])
+    previously_cached = result["cached_hardware"]
     for name in selected_inputs:
         lower, upper = (0, 1) if name.endswith("_Moeglich") else (-(2**31), 2**31 - 1)
         result["input_roles"][name] = checked(name, inputs[name], lower, upper)
@@ -3866,6 +3868,18 @@ def read_hardware_registry(
         [("input", name) for name in selected_inputs],
         [("output", slot) for slot in selected_outputs],
     )
+    # A new or changed type observation cannot make an earlier State word
+    # current. Renew it through the same bounded hardware turn.
+    for name in selected_inputs:
+        if not name.startswith("Sensor_") or not name.endswith("_Type"):
+            continue
+        state = name.replace("Sensor_", "SensorSchalter_", 1).removesuffix("_Type") + "_Wert"
+        if state not in inputs or state in selected_inputs or state not in result["input_roles"]:
+            continue
+        old, _ = previous_input_roles.get(name, (None, None))
+        current, _ = result["input_roles"][name]
+        if old != current or ("input", name) in previously_cached:
+            result["cached_hardware"] = result["cached_hardware"].union({("input", state)})
     return result
 
 

@@ -1854,6 +1854,72 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(unresolved.module_flags["M1"]["Modul1_Vorhanden"].value, 1)
         self.session.write_verified.assert_not_called()
 
+    def test_switch_state_uses_exact_registry_and_renews_after_mode_change(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.CATALOG_SOURCES[0]
+        profile = parameters.PROFILES[0]
+        root = "Sensor_Modul1_S3"
+        switch = "SensorSchalter_Modul1_S3"
+        type_name, state, invert = root + "_Type", switch + "_Wert", switch + "_Invertiert"
+        menu = "EingaengeAusgaenge_Eingaenge_Modul1_S3"
+        def definition(name, index, kind, owner, storage="preferences", **metadata):
+            return catalogue.Definition(
+                name, index, storage, kind,
+                {"rpt_storage": storage, "struct_ref": owner,
+                 "type_chain": [kind], **metadata},
+            )
+        definitions = (
+            definition(type_name, 956, "Sensor_Vt{0}_Type", root,
+                       value_text=[{"id": label} for label in (
+                           "kein", "KTY", "Pt500", "Pt1000", "BAS",
+                           "RTA", "Schalter", "Impuls", "FW7",
+                       )]),
+            definition(root + "_Wert_C", 954, "TemperatureCelsiusSensor", root,
+                       "volatile", compound_ref=root + "_Wert", storeFactor="0.1"),
+            definition(invert, 1436, "Boolean", switch,
+                       menu_refs=[{"menu": menu}]),
+            definition(state, 1435, "State", switch, "volatile"),
+        )
+        vendor = catalogue.Catalog(source.digest, definitions, source)
+        layout = profile.native_input_registry(vendor)
+        self.assertEqual(layout[state][:3], ("M1/S3", 1435, ("M1", "input/S3")))
+        self.assertEqual(layout[state][4], {})
+        for wrong in (
+            replace(definitions[-1], index=1434),
+            replace(definitions[-1], metadata={**definitions[-1].metadata,
+                                                "type_chain": ["Number"]}),
+            replace(definitions[2], index=1440),
+        ):
+            malformed = catalogue.Catalog(
+                source.digest,
+                tuple(wrong if d.name == wrong.name else d for d in definitions),
+                source,
+            )
+            self.assertNotIn(state, profile.native_input_registry(malformed))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({type_name: (956, 6), state: (1435, 1)})
+        hardware = parameters.read_hardware_registry(
+            self.session, profile, profile.configuration_changeset, vendor,
+        )
+        self.assertEqual(hardware["input_roles"][state][0].value, 1)
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        snapshot = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+            **hardware,
+        )
+        # Exercise a mode-only turn: the previously read state must be
+        # retained as historical, not reinterpreted for the new mode.
+        snapshot = replace(snapshot, input_roles={
+            state: snapshot.input_roles[state],
+        }, input_cursor=0)
+        self.values[type_name] = (956, 3)
+        changed = parameters.read_hardware_registry(
+            self.session, profile, profile.configuration_changeset, vendor, snapshot,
+        )
+        self.assertIn(("input", state), changed["cached_hardware"])
+        self.assertEqual(changed["input_roles"][state][0].value, 1)
+        self.session.write_verified.assert_not_called()
+
     def test_native_input_registry_uses_catalogue_and_shared_read_budget(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.CATALOG_SOURCES[0]

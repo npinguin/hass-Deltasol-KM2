@@ -621,6 +621,31 @@ def bx_plus_input_registry(catalog):
                     options,
                 )
 
+    # The original M1/S3 State word (1435) immediately precedes its
+    # reviewed inversion preference (1436). Admit other instances only
+    # where the same exact type, inversion and volatile State descriptors
+    # corroborate the reviewed per-port inversion layout.
+    for name, (slot, index, physical, _, options) in tuple(layout.items()):
+        match = re.fullmatch(r"Sensor_(Regler|Modul[1-5])_S([1-9][0-9]*)_Type", name)
+        if not match or not options or options.get(6) != "Schalter":
+            continue
+        owner, number = match[1], int(match[2])
+        root = f"SensorSchalter_{owner}_S{number}"
+        inversion = catalog.by_name.get(root + "_Invertiert")
+        state = catalog.by_name.get(root + "_Wert")
+        if (
+            inversion is None or state is None
+            or inversion.name not in catalog.exact_index_names
+            or inversion.index in catalog.sensitive_indices
+            or "Boolean" not in inversion.metadata.get("type_chain", ())
+            or inversion.metadata.get("struct_ref") != root
+            or inversion.metadata.get("rpt_storage") != "preferences"
+            or bx_plus_installation_preference_conditions(catalog, inversion)
+            != (Dependency(name, index, (6,)),)
+        ):
+            continue
+        add(root, slot, physical, inversion.index - 1, "Wert", "volatile", "State", {})
+
     # Specialized physical input families in the exact BX Plus menu.
     # Declare measurements but do not grant them active fallback authority.
     native = "SensorEinstrahlung_Regler_S16"
@@ -680,6 +705,23 @@ def bx_plus_input_registry(catalog):
                 storage,
                 f"SensorGrundfosDigital_Vt{{0}}_{suffix}",
                 options,
+            )
+    # Native capability bits have the same meaning as the already-reviewed
+    # ordinary input Moeglich word. Only admit exact compatible descriptors
+    # belonging to a specialized structure already identified above.
+    for name, (slot, _, physical, _, _) in tuple(layout.items()):
+        definition = catalog.by_name[name]
+        root = definition.metadata.get("struct_ref")
+        if not isinstance(root, str) or not root.startswith((
+            "SensorVolumenstrom_", "SensorDruck_", "SensorEinstrahlung_",
+            "SensorGrundfosDigital_",
+        )):
+            continue
+        possible = catalog.by_name.get(root + "_Moeglich")
+        if possible is not None:
+            add(
+                root, slot, physical, possible.index, "Moeglich", "volatile",
+                "Boolean", {0: "not_possible", 1: "possible"},
             )
     return layout
 
