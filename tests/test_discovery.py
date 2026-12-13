@@ -5912,6 +5912,25 @@ class DiscoveryTests(unittest.TestCase):
                         unresolved_variants.add(variant)
 
         self.assertFalse(unresolved_variants & other_menu_variants)
+        # Independently exercise the actual existing configured-function
+        # acquisition path; its unverified vendor mask remains unresolved.
+        cases, hints, expected = self.exact_conditional_status_fixture(parsed, profile)
+        plan = dict(
+            parameters.reference_selector_layout((), parsed, hints, profile=profile)
+        )
+        conditional_acquisitions = set()
+        for slot, (name, index, _) in cases.items():
+            source = expected[name]
+            self.assertIn((slot, 1, name), unresolved_variants)
+            self.assertEqual(plan[name], index)
+            self.assertEqual(plan[source.name], source.index)
+            record_exact(name, index, "conditional_acquisition_unconfirmed_mask")
+            conditional_acquisitions.add(name)
+        self.assertEqual(len(conditional_acquisitions), 9)
+        print(
+            "Read acquisitions with unverified menu masks:",
+            sorted(conditional_acquisitions),
+        )
         # Native identities, typed settings and read predicates are evidence
         # of an implemented owner, not a proof of every vendor-computed mask.
         # Preserve unresolved rows explicitly even when a write binding exists.
@@ -6348,12 +6367,7 @@ class DiscoveryTests(unittest.TestCase):
             catalog.bx_plus_other_hardware_menu(parsed.by_name["Sensor_Regler_S13_Wert"])
         )
 
-    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
-    def test_exact_conditional_status_acquisition_without_mask_equivalence(self):
-        parameters = importlib.import_module(f"{PACKAGE}.parameters")
-        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
-        profile = parameters.PROFILES[0]
-        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+    def exact_conditional_status_fixture(self, parsed, profile):
         cases = {}
         values = {"TemperatureHysteresisSelector": 0}
         for number in range(1, 8):
@@ -6392,6 +6406,15 @@ class DiscoveryTests(unittest.TestCase):
             name: vbus.ParameterObservation(parsed.by_name[name].index, raw, "read")
             for name, raw in values.items()
         }
+        return cases, hints, expected
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_conditional_status_acquisition_without_mask_equivalence(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        cases, hints, expected = self.exact_conditional_status_fixture(parsed, profile)
         plan = dict(
             parameters.reference_selector_layout((), parsed, hints, profile=profile)
         )
