@@ -4589,6 +4589,13 @@ def reference_selector_layout(
         # exact scalar words. They are still available to read predicates.
         # Do not suppress structural references or proxy selector reads.
         owned_preferences = set(observed_settings)
+        if profile:
+            owned_preferences.update(
+                name
+                for group in profile.groups
+                if hardware_groups is None or group.key in hardware_groups
+                for name in _relay_parameters(group, range(1, len(group.indices) + 1))
+            )
         for fields in native_hardware_preference_layout(
             profile, catalog, hardware_groups
         ).values():
