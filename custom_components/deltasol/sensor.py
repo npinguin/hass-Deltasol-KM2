@@ -585,6 +585,53 @@ def expected_native_registrations(
     return expected
 
 
+def unresolved_native_sensor_owners(
+    hass, entry_id, current, inventory, profile, controller, planned
+):
+    """Read back current physical owner links using the existing discovery evidence."""
+    owned_ids = {key: set() for key in current}
+    for uid, key in planned.items():
+        if key in current and not module_command_field(
+            profile, controller, key, current[key]
+        ):
+            owned_ids[key].add(uid)
+    owners = {
+        key: telemetry_device_owner(key, endpoint, inventory, profile, controller)
+        for key, endpoint in current.items()
+    }
+    bindings = physical_registry_bindings(
+        entry_id, current, owners, owned_ids, inventory, profile, controller
+    )
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    local = {device.id for device in exclusive_entry_devices(devices, entry_id)}
+    unresolved = set()
+    for (kind, uid), candidates in bindings.items():
+        if kind != "sensor" or uid not in planned:
+            continue
+        entity_id = registry.async_get_entity_id(kind, DOMAIN, uid)
+        row = registry.async_get(entity_id) if entity_id else None
+        if row is None:
+            continue  # Missing entities are already part of pending rebuild.
+        target = (
+            devices.async_get_device(
+                identifiers={(DOMAIN, f"vbus:{next(iter(candidates)).native_key}")}
+            )
+            if len(candidates) == 1
+            else None
+        )
+        if (
+            target is None
+            or target.id not in local
+            or row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or row.unique_id != uid
+            or row.device_id != target.id
+        ):
+            unresolved.add((kind, uid))
+    return unresolved
+
+
 def native_registry_rebuild_cohort(hass, entry, controller_key):
     """Reuse the current registration cohort and coordinator convergence evidence."""
     runtime = getattr(entry, "runtime_data", None)
@@ -603,7 +650,9 @@ def native_registry_rebuild_cohort(hass, entry, controller_key):
         telemetry.equivalent_sensor_identity_groups,
         telemetry.unobserved_module_keys, profile, controller,
     )
-    unresolved = set()
+    unresolved = unresolved_native_sensor_owners(
+        hass, entry.entry_id, current, inventory, profile, controller, planned
+    )
     expected = expected_native_registrations(
         hass, entry, profile, controller, inventory, unresolved=unresolved
     )
