@@ -6167,9 +6167,11 @@ class DiscoveryTests(unittest.TestCase):
         for name in hints:
             definition = parsed.by_name[name]
             row = settings[name]
-            decoded = catalog.decoded_value(definition, 3600)
-            self.assertIsNotNone(decoded, definition.metadata)
-            self.assertEqual(row["value"], decoded)
+            self.assertEqual(catalog.decoded_value(definition, 3600), 1.0)
+            self.assertEqual(catalog.decoded_value(definition, 5400), 1.5)
+            self.assertIsNone(catalog.decoded_value(definition, -1))
+            self.assertEqual(row["value"], 1.0)
+            self.assertEqual(row["value_kind"], "history")
             self.assertEqual(row["quality"], "read")
             self.assertEqual(row["applicability"], "applicable")
             self.assertEqual(row["write_access"], "not_confirmed")
@@ -6219,6 +6221,136 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(
                 diagnostics.menu_parameter_reason(profile, parsed.by_name[name]),
                 "unsupported_native_topology_slot",
+            )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_native_status_targets_use_selected_unit_and_owner(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        unit = parsed.by_name["TemperatureHysteresisSelector"]
+        cases = []
+        values = {unit.name: 0, "Solar_SystemId": 10201}
+        for number in range(1, 8):
+            slot = f"Heizung_Heizkreis{number}"
+            values[slot + "_Type"] = 1
+            values[slot + "_System"] = 2
+            values[slot + "_Kuehlung_Taupunkt_Modus"] = 2
+            cases.extend(
+                (
+                    (slot, slot, 1, "TVorlaufSoll", 13811 + 495 * (number - 1)),
+                    (
+                        slot,
+                        slot,
+                        1,
+                        "Kuehlung_Taupunkt_Wert",
+                        14102 + 495 * (number - 1),
+                    ),
+                )
+            )
+        for number in range(1, 6):
+            slot = f"Solar_Wf{number}"
+            root = f"Solar_Wf{number}_ExtWT"
+            values.update(
+                {slot + "_Type": 9, slot + "_Nr": number, root + "_OZieltemperatur": 1}
+            )
+            cases.append((slot, root, 9, "Status_dTZiel", 4133 + 49 * (number - 1)))
+        values.update({"Solar_Wf6_Type": 4, "Solar_Wf6_Nr": 1})
+        cases.append(
+            ("Solar_Wf6", "Solar_Wf1_Zieltemperatur", 4, "Status_dTZiel", 4352)
+        )
+        self.assertEqual(len(cases), 20)
+        drying = (
+            "Heizung_Estrichtrocknung_TVorlaufSoll",
+            "Heizung_Estrichtrocknung_Phase",
+        )
+        fields = {}
+        for slot, root, ordinal, suffix, index in cases:
+            name = root + "_" + suffix
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertIn(name, parsed.function_preference_fields[root])
+            self.assertIsNotNone(
+                profile.native_reference_conditions(root, ordinal, name, catalog=parsed),
+                name,
+            )
+            fields[name] = row
+        for name, index in zip(drying, (17206, 17211), strict=True):
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(parsed.controller_preference_fields[name], row)
+            self.assertEqual(
+                profile.native_installation_preference_conditions(parsed, row), ()
+            )
+            fields[name] = row
+        for name, row in fields.items():
+            if name.endswith("_Phase"):
+                continue
+            for selected in (0, 1):
+                selector, child = parsed.preference_variant(row, selected)
+                self.assertEqual(selector, unit, name)
+                self.assertIsNotNone(child, name)
+                self.assertEqual(child.index, row.index + 1 + selected)
+                self.assertIsNotNone(catalog.decoded_value(child, 100), child.metadata)
+                if selected == 0:
+                    values[child.name] = 100
+        hints = {
+            name: vbus.ParameterObservation(parsed.by_name[name].index, raw, "read")
+            for name, raw in values.items()
+        }
+        layout = dict(
+            parameters.reference_selector_layout((), parsed, hints, profile=profile)
+        )
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        )
+        functions = state.native_functions(parsed)
+        settings = state.native_readable_function_settings(parsed, functions)
+        controller_rows = state.native_readable_controller_settings(parsed)
+        for slot, root, ordinal, suffix, index in cases:
+            name = root + "_" + suffix
+            row = settings[slot][name]
+            self.assertEqual(row["applicability"], "applicable", name)
+            self.assertEqual(row["value_kind"], "status")
+            self.assertEqual(row["quality"], "read", name)
+            self.assertEqual(row["write_access"], "not_confirmed")
+            self.assertIn(name, layout)
+            self.assertEqual(layout[row["source_parameter"]], index + 1)
+        self.assertEqual(controller_rows[drying[0]]["value_kind"], "status")
+        self.assertEqual(controller_rows[drying[0]]["quality"], "read")
+        self.assertEqual(controller_rows[drying[1]]["value_kind"], "status")
+        self.assertEqual(controller_rows[drying[1]]["quality"], "not_confirmed")
+        self.assertIn(drying[1], layout)
+        # Withdraw option applicability without guessing the sampled value.
+        for name, raw, expected in (
+            ("Heizung_Heizkreis1_Kuehlung_Taupunkt_Modus", 0, "inactive"),
+            ("Solar_Wf1_ExtWT_OZieltemperatur", 0, "inactive"),
+            ("Solar_Wf1_ExtWT_OZieltemperatur", None, "not_confirmed"),
+        ):
+            changed = dict(hints)
+            if raw is None:
+                changed.pop(name)
+            else:
+                changed[name] = vbus.ParameterObservation(
+                    parsed.by_name[name].index, raw, "read"
+                )
+            updated = replace(state, selector_hints=changed)
+            projected = updated.native_readable_function_settings(
+                parsed, updated.native_functions(parsed)
+            )
+            target = (
+                ("Heizung_Heizkreis1", "Heizung_Heizkreis1_Kuehlung_Taupunkt_Wert")
+                if name.startswith("Heizung")
+                else ("Solar_Wf1", "Solar_Wf1_ExtWT_Status_dTZiel")
+            )
+            self.assertEqual(
+                projected[target[0]][target[1]]["applicability"], expected
             )
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
