@@ -1892,6 +1892,83 @@ class RelayDiscovery:
                 result["function_applicable"] = applicable
         return result
 
+    def native_controller_relationships(self, catalog):
+        """Current global references on the existing physical controller."""
+        admitted, stored = set(), set()
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return admitted, stored
+        contracts = controller_reference_contracts(self.profile, catalog)
+        for fields in contracts.values():
+            values = self.native_condition_values(
+                catalog,
+                {name: definition.index for name, (_, definition, _) in fields.items()},
+            )
+            for name, (kind, _, conditions) in fields.items():
+                number = values.get(name)
+                stored.add((kind, name, number))
+                if (
+                    type(number) is not int
+                    or number <= 0
+                    or self.native_conditions_applicable(catalog, conditions) is not True
+                ):
+                    continue
+                if kind == "sensor_reference":
+                    if (
+                        self.profile.native_sensor_reference
+                        and self.profile.native_sensor_reference(number)
+                    ):
+                        admitted.add((kind, name, number))
+                elif kind == "actor_reference":
+                    admitted.update(
+                        (output_kind + "_assignment", name, output)
+                        for output_kind, output in self.native_actor_outputs(
+                            catalog, name, number
+                        )
+                    )
+                elif kind == "function_reference":
+                    if self.native_function_targets(catalog, name, number):
+                        admitted.add((kind, name, number))
+        return admitted, stored
+
+    def native_controller_reference_presentation(self, catalog, name):
+        """Apply the same reviewed role conditions to the controller relation view."""
+        for root, fields in controller_reference_contracts(self.profile, catalog).items():
+            if name not in fields:
+                continue
+            result = (
+                self.profile.native_function_presentation(root, None, name)
+                if self.profile.native_function_presentation
+                else {}
+            )
+            applicable = self.native_conditions_applicable(catalog, fields[name][2])
+            if applicable is not None:
+                result["function_applicable"] = applicable
+            return result
+        return {}
+
+    def native_controller_relationship_report(self, catalog):
+        """Native physical-controller evidence without permission-specific links."""
+        admitted, stored = self.native_controller_relationships(catalog)
+        if not stored:
+            return []
+        return project_assignments(
+            admitted,
+            {},
+            True,
+            reference_sources=native_reference_sources(
+                admitted | stored, self, catalog, {}
+            ),
+            stored=stored,
+            reference_quality=self.native_reference_quality(catalog, stored),
+            presentation=lambda name: self.native_controller_reference_presentation(
+                catalog, name
+            ),
+        )
+
     def native_function_relationship_report(self, catalog, functions):
         """Shared native relation evidence, without HA permission-dependent links."""
         if not functions:
@@ -2079,22 +2156,33 @@ class RelayDiscovery:
             if isinstance(selection, SolarSelection):
                 if functions is None:
                     functions = self.native_functions(catalog)
-                owners = [
-                    (slot, function)
-                    for slot, function in functions.items()
-                    if function.get("status") == "configured"
-                    and not function.get("identity_conflict")
-                    and root in (slot, function.get("native_alias"))
-                ]
-                if len(owners) != 1:
-                    continue
-                slot, function = owners[0]
-                if (
-                    self.native_sensor_role_applicability(
-                        catalog, slot, function, name
-                    ) is not True
-                ):
-                    continue
+                global_reference = controller_reference_contracts(
+                    self.profile, catalog
+                ).get(root, {}).get(name)
+                if global_reference is not None:
+                    _, definition, conditions = global_reference
+                    if (
+                        definition.index != selection.index
+                        or self.native_conditions_applicable(catalog, conditions) is not True
+                    ):
+                        continue
+                else:
+                    owners = [
+                        (slot, function)
+                        for slot, function in functions.items()
+                        if function.get("status") == "configured"
+                        and not function.get("identity_conflict")
+                        and root in (slot, function.get("native_alias"))
+                    ]
+                    if len(owners) != 1:
+                        continue
+                    slot, function = owners[0]
+                    if (
+                        self.native_sensor_role_applicability(
+                            catalog, slot, function, name
+                        ) is not True
+                    ):
+                        continue
                 values = self.native_condition_values(
                     catalog, selection.selection_layout(require_assignments=False)
                 )
@@ -4297,6 +4385,21 @@ def native_weekly_read_layout(catalog, slot):
     }
 
 
+def controller_reference_contracts(profile, catalog):
+    """Reuse exact profile predicates for controller-owned RPT relationships."""
+    if not profile or not profile.native_reference_conditions:
+        return {}
+    result = {}
+    for root, fields in catalog.controller_reference_fields.items():
+        for name, (kind, definition) in fields.items():
+            conditions = profile.native_reference_conditions(
+                root, None, name, catalog=catalog
+            )
+            if conditions is not None:
+                result.setdefault(root, {})[name] = (kind, definition, conditions)
+    return result
+
+
 def reference_selector_layout(
     selectors,
     catalog,
@@ -4365,11 +4468,23 @@ def reference_selector_layout(
             ):
                 result.setdefault(name, index)
 
+    solar = catalog.by_name.get("Solar_SystemId")
+    solar_system = (
+        selector_observed_value(hints, solar)
+        if solar is not None and solar.index == 3416
+        and solar.name in catalog.exact_index_names
+        else None
+    )
+    controller_refs = (
+        controller_reference_contracts(profile, catalog)
+        if type(solar_system) is int and solar_system != 0
+        else {}
+    )
     owners = {owner.name: owner for owner in profile.weekly_owners} if profile else {}
     if profile:
         for variants in profile.function_selection_contracts.values():
             for root, setting, selection in variants:
-                if root not in roots:
+                if root not in roots and root not in controller_refs:
                     continue
                 conditions = (
                     profile.native_reference_conditions(
@@ -4406,10 +4521,15 @@ def reference_selector_layout(
                 layout = setting.reference_observation_layout(raw)
                 if selection.name in layout:
                     include_exact(layout)
-    for root in sorted(roots):
-        for name, (kind, definition) in catalog.applicable_function_references(
-            root, roots[root]
-        ).items():
+    for root in sorted(roots.keys() | controller_refs.keys()):
+        fields = {
+            **catalog.applicable_function_references(root, roots.get(root)),
+            **{
+                name: (kind, definition)
+                for name, (kind, definition, _) in controller_refs.get(root, {}).items()
+            },
+        }
+        for name, (kind, definition) in fields.items():
             result.setdefault(name, definition.index)
             if (
                 kind in (
