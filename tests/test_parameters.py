@@ -18208,8 +18208,16 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ("Solar_Sp2_Vorrang", 3636, "Number", "Solar_Sp2"),
             ("Solar_Kol1_Omin", 3533, "Boolean", "Solar_Kol1"),
             ("Solar_Kol1_Tmin", 3539, "Number", "Solar_Kol1"),
-            ("Solar_Wf1_ExtWT_OZieltemperatur", 4091, "Boolean", "Solar_Wf1_ExtWT"),
-            ("Solar_Wf1_ExtWT_ZieltemperaturSekundaer", 4109, "Number", "Solar_Wf1_ExtWT"),
+            *(
+                (f"Solar_Wf{slot}_ExtWT_{field}", index + 49 * (slot - 1), kind,
+                 f"Solar_Wf{slot}_ExtWT")
+                for slot in range(1, 6)
+                for field, index, kind in (
+                    ("OZieltemperatur", 4091, "Boolean"),
+                    ("ZieltemperaturSekundaer", 4109, "Number"),
+                    ("dTAnstieg", 4121, "Number"),
+                )
+            ),
         )
         definitions = tuple(
             catalog.Definition(
@@ -18249,13 +18257,16 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertIsNone(status("Solar_Sp2", "Solar_Sp2_Tmax", {**current, "Solar_SystemId": 99999}))
         self.assertIs(status("Solar_Kol1", "Solar_Kol1_Tmin"), True)
         self.assertIs(status("Solar_Kol1", "Solar_Kol1_Tmin", {**current, "Solar_Kol1_Omin": 0}), False)
-        name = "Solar_Wf1_ExtWT_ZieltemperaturSekundaer"
-        self.assertIs(status("Solar_Wf1_ExtWT", name), True)
-        self.assertIs(
-            status("Solar_Wf1_ExtWT", name, {**current, "Solar_Wf1_ExtWT_OZieltemperatur": 0}),
-            False,
-        )
-        self.assertIsNone(status("Solar_Wf1_ExtWT", name, {}))
+        for slot in range(1, 6):
+            root = f"Solar_Wf{slot}_ExtWT"
+            flag = root + "_OZieltemperatur"
+            target = root + "_ZieltemperaturSekundaer"
+            rise = root + "_dTAnstieg"
+            for raw, expected in ((0, False), (1, True), (9, None), (None, None)):
+                with self.subTest(slot=slot, raw=raw):
+                    values = {} if raw is None else {flag: raw}
+                    self.assertIs(status(root, target, values), expected)
+                    self.assertIs(status(root, rise, values), True)
 
     def test_all_native_collector_protection_preferences_use_exact_menu(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
@@ -18571,7 +18582,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             (holiday + "_Vorrang2", 6334, "Number", holiday),
             (holiday + "_Speicherkuehlung_Aktiviert", 6338, "Boolean", holiday),
             (holiday + "_Speicherkuehlung_dTEin", 6339, "Number", holiday),
-            (holiday + "_TSp2Max", 6348, "Number", holiday),
+            *((holiday + f"_TSp{slot}Max", 6345 + 3 * (slot - 1), "Number", holiday)
+              for slot in range(1, 5)),
             (holiday + "_Ueberwaermeabfuhr_Aktiviert", 6360, "Boolean", holiday),
             (holiday + "_Ueberwaermeabfuhr_TEin", 6373, "Number", holiday),
             (holiday + "_Ueberwaermeabfuhr_TAus", 6376, "Number", holiday),
@@ -18619,7 +18631,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             return state.native_preference_applicability(vendor, vendor.by_name[name], ())
 
         state = snapshot(current)
-        reviewed = [name for name, _, _, menu in specs if menu]
+        reviewed = [name for name, _, _, menu in specs
+                    if menu and name not in (holiday + "_TSp3Max", holiday + "_TSp4Max")]
         for name in reviewed:
             with self.subTest(name=name):
                 self.assertEqual(applicability(state, name), "applicable")
@@ -18640,6 +18653,22 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             with self.subTest(selector=selector, target=target):
                 self.assertEqual(applicability(snapshot({**current, selector: value}), target), "inactive")
                 self.assertEqual(applicability(snapshot({k: v for k, v in current.items() if k != selector}), target), "not_confirmed")
+        for slot in range(1, 5):
+            target = holiday + f"_TSp{slot}Max"
+            flag = holiday + "_Speicherkuehlung_Aktiviert"
+            for system in (10101, 10201, 10301, 10401):
+                for raw in (0, 1, 9, None):
+                    values = {**current, "Solar_SystemId": system}
+                    if raw is None:
+                        values.pop(flag)
+                    else:
+                        values[flag] = raw
+                    expected = (
+                        "inactive" if slot > (system // 100) % 100 or raw == 0
+                        else "applicable" if raw == 1 else "not_confirmed"
+                    )
+                    with self.subTest(slot=slot, system=system, raw=raw):
+                        self.assertEqual(applicability(snapshot(values), target), expected)
         for selector, invalid, target in (
             ("Solar_SystemId", 99999, "Solar_Pendelpause"),
             ("Solar_Beladungstyp", 9, "Solar_Pendelpause"),
