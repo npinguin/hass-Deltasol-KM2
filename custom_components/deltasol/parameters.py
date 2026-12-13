@@ -7774,13 +7774,24 @@ class RelayParameters:
                     profile=profile,
                 )
                 selector_hints.update(observed)
-                if not selector_total:
-                    selector_total = len(
-                        selector_layout(
-                            profile, profile.settings_for(changeset, catalog), catalog
-                        )
-                    )
-                selector_total = max(selector_total, len(selector_hints))
+                planned_selectors = reference_selector_layout(
+                    selector_layout(
+                        profile, profile.settings_for(changeset, catalog), catalog
+                    ),
+                    catalog,
+                    selector_hints,
+                    profile=profile,
+                    observed_settings=previous.native_observed_setting_names(catalog),
+                    hardware_groups={
+                        group.key
+                        for group in profile.groups
+                        if (device := physical_owners.get(group.address)) is not None
+                        and device.channel == controller.channel
+                    },
+                )
+                selector_total = len(
+                    dict(planned_selectors).keys() | selector_hints.keys()
+                )
             hardware = {}
             if (
                 (scope.rotate_inventory or scope.hardware_only)
