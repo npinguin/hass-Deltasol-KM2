@@ -17165,6 +17165,200 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(rows(unresolved)[setting.name]["value"], True)
             self.assertEqual(rows(unresolved)[setting.name]["write_access"], "not_confirmed")
 
+    def test_native_protection_reads_follow_exact_installed_menu_and_options(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        profile = replace(parameters.PROFILES[0], settings=())
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        specs = []
+        current = {"Solar_SystemId": 10201}
+        cases = []
+
+        def field(name, index, kind, owner, menu, raw=None):
+            specs.append((name, index, kind, owner, menu))
+            if raw is not None:
+                current[name] = raw
+            return name
+
+        field("Solar_SystemId", 3416, "Number", "Solar", "Solar", 10201)
+        for number in range(1, 4):
+            root = f"Solar_Wf{number}_Frostschutz"
+            name = field(root + "_Vorrang2", 4007 + 30 * (number - 1),
+                         "Number", root, root)
+            cases.append((root, 5, name, "Solar_SystemId", 10101))
+        for number in range(1, 17):
+            root = f"Heizung_Wf{number}"
+            menu = root + "_ThDesinfektion"
+            off = 151 * (number - 1)
+            flag = field(menu + "_OAbbruch", 11349 + off, "Boolean", root, menu, 1)
+            name = field(menu + "_dtAbbruch", 11350 + off, "Number", root, menu)
+            cases.append((root, 1, name, flag, 0))
+            flag = field(menu + "_OUmwaelzung", 11353 + off, "Boolean", root, menu, 1)
+            name = field(root + "_Relais2_Nr", 11329 + off, "AktorNr", root, menu)
+            cases.append((root, 1, name, flag, 0))
+            solar = f"Solar_Wf{number}"
+            menu = solar + "_Druckueberwachung"
+            off = 120 * (number - 1)
+            low = field(menu + "_Minderdruck_Aktiviert", 4512 + off, "Boolean",
+                        solar, menu, 1)
+            high = field(menu + "_Ueberdruck_Aktiviert", 4500 + off, "Boolean",
+                         solar, menu, 0)
+            name = field(menu + "_Minderdruck_pEin", 4513 + off, "Number",
+                         menu + "_Minderdruck", menu)
+            cases.append((solar, 14, name, low, 0))
+            high_name = field(menu + "_Ueberdruck_pEin", 4501 + off, "Number",
+                              menu + "_Ueberdruck", menu)
+            # Enable high independently for its positive scenario.
+            current[high] = 1
+            cases.append((solar, 14, high_name, high, 0))
+        for number in range(1, 8):
+            root = f"Heizung_Heizkreis{number}"
+            off = 495 * (number - 1)
+            field(root + "_System", 13697 + off, "Number", root, root, 2)
+            field(root + "_OFrostschutz", 13722 + off, "Boolean", root, root, 1)
+            selector = field(root + "_Frostschutz_Sensor", 13723 + off, "Number",
+                             root, root, 1)
+            name = field(root + "_TFrostschutzAussen", 13753 + off, "Number",
+                         root, root)
+            cases.append((root, 1, name, selector, 0))
+            mode = field(root + "_Kuehlung_Taupunkt_Modus", 14101 + off, "Number",
+                         root, root, 2)
+            flag = field(root + "_Kuehlung_Taupunkt_ONotAus", 14127 + off, "Boolean",
+                         root, root, 1)
+            name = field(root + "_Kuehlung_Taupunkt_NotAus_Relais1_Nr", 14131 + off,
+                         "AktorNr", root, root)
+            cases.extend(((root, 1, name, mode, 1), (root, 1, name, flag, 0)))
+            for room in range(1, 6):
+                prefix = root + f"_Raumthermostat{room}"
+                base = 13819 + off + 32 * (room - 1)
+                menu = root + "_Raumthermostate"
+                flag = field(prefix + "_Option", base, "Boolean", root, menu, 1)
+                name = field(prefix + "_Relais1_Nr", base + 23, "AktorNr", root, menu)
+                cases.append((root, 1, name, flag, 0))
+        for number in (1, 2):
+            root = f"Heizung_RelaisAnforderung{number}"
+            off = 221 * (number - 1)
+            field(root + "_ORelais1", 10734 + off, "Boolean", root, root, 1)
+            low = field(root + "_OKesselschutzMin", 10783 + off, "Boolean",
+                        root, root + "_Relais1", 1)
+            field(root + "_OKesselschutzMax", 10787 + off, "Boolean",
+                  root, root + "_Relais1", 0)
+            name = field(root + "_Kesselschutz_Sensor1_Nr", 10795 + off,
+                         "SensorNr", root, root + "_Relais1")
+            cases.append((root, 1, name, low, 0))
+            field(root + "_OAusgang1", 10744 + off, "Boolean", root, root, 1)
+            flag = field(root + "_Ausgang_ODauerSpannung", 10762 + off, "Boolean",
+                         root, root + "_Ausgang1", 1)
+            name = field(root + "_Ausgang_DauerSpannung", 10763 + off, "Number",
+                         root, root + "_Ausgang1")
+            cases.append((root, 1, name, flag, 0))
+
+        definitions = tuple(
+            catalogue.Definition(
+                name, index, "preferences", kind,
+                {"rpt_storage": "preferences", "struct_ref": owner,
+                 "type_chain": [kind], "menu_refs": [{"menu": menu}]},
+            )
+            for name, index, kind, owner, menu in specs
+        )
+        vendor = catalogue.Catalog(source.digest, definitions, source)
+
+        def status(root, kind, name, values, catalog=vendor):
+            snapshot = parameters.RelayDiscovery(
+                profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+                selector_hints={
+                    field: parameters.ParameterObservation(vendor.by_name[field].index, raw, "read")
+                    for field, raw in values.items()
+                },
+            )
+            return snapshot.native_sensor_role_applicability(
+                catalog, root, {"status": "configured", "type_value": kind}, name
+            )
+
+        for root, kind, name, flag, inactive in cases:
+            with self.subTest(name=name, flag=flag):
+                self.assertIs(status(root, kind, name, current), True)
+                self.assertIs(status(root, kind, name, {**current, flag: inactive}), False)
+                self.assertIsNone(status(root, kind, name, {
+                    field: raw for field, raw in current.items() if field != flag
+                }))
+                for wrong in (
+                    replace(vendor.by_name[name], index=65000),
+                    replace(vendor.by_name[name], metadata={
+                        **vendor.by_name[name].metadata, "menu_refs": [{"menu": "foreign"}],
+                    }),
+                ):
+                    wrong_catalog = catalogue.Catalog(
+                        source.digest,
+                        tuple(wrong if d.name == name else d for d in definitions),
+                        source,
+                    )
+                    self.assertIsNone(status(root, kind, name, current, wrong_catalog))
+
+    def test_native_solar_read_masks_do_not_require_any_writable_setting(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        profile = replace(parameters.PROFILES[0], settings=())
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        # All reviewed masks have a native read owner even without an editor.
+        self.assertEqual(len(profile.native_read_selections), 102)
+        for root, selection in profile.native_read_selections:
+            self.assertEqual(
+                profile.function_selection_contracts[selection.name],
+                ((root, None, selection),),
+            )
+
+        root = "Solar_Wf1"
+        frost = root + "_Frostschutz"
+        mask = frost + "_KollektorMaske"
+        overheat = root + "_Ueberwaerme_KollektorMaske"
+        definitions = (
+            catalogue.Definition("Solar_SystemId", 3416, "preferences", "Number",
+                                 {"type_chain": ["Number"], "rpt_storage": "preferences"}),
+            catalogue.Definition(mask, 4005, "preferences", "KollektorMaske",
+                                 {"type_chain": ["KollektorMaske", "InstanzMaske"],
+                                  "rpt_storage": "preferences", "struct_ref": frost,
+                                  "menu_refs": [{"menu": frost}]}),
+            catalogue.Definition(overheat, 4478, "preferences", "KollektorMaske",
+                                 {"type_chain": ["KollektorMaske", "InstanzMaske"],
+                                  "rpt_storage": "preferences", "struct_ref": root,
+                                  "menu_refs": [{"menu": root + "_Ueberwaerme"}]}),
+        )
+        vendor = catalogue.Catalog(source.digest, definitions, source)
+        raw = {"Solar_SystemId": 20101, mask: 3, overheat: 3}
+        snapshot = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+            selector_hints={
+                name: parameters.ParameterObservation(vendor.by_name[name].index, value, "read")
+                for name, value in raw.items()
+            },
+        )
+        collectors = {
+            "Solar_Kol1": {"status": "configured"},
+            "Solar_Kol2": {"status": "configured"},
+        }
+        for name, owner in (
+            (mask, {"status": "configured", "type": "Frostschutz", "type_value": 5,
+                    "native_alias": frost, "activity_mode": "disabled"}),
+            (overheat, {"status": "configured", "type": "Ueberwaerme", "type_value": 12,
+                        "activity_mode": "disabled"}),
+        ):
+            with self.subTest(name=name):
+                functions = {root: owner, **collectors}
+                self.assertIn(name, snapshot.native_function_reference_fields(vendor, root, owner))
+                self.assertEqual(snapshot.native_function_targets(vendor, name, 3, functions=functions),
+                                 ("Solar_Kol1", "Solar_Kol2"))
+                for wrong in (
+                    {**functions, root: {**owner, "identity_conflict": True}},
+                    {root: owner, "Solar_Kol1": collectors["Solar_Kol1"]},
+                    {**functions, "Solar_Wf2": dict(owner)} if name == mask
+                    else {**functions, root: {**owner, "type_value": 11}},
+                ):
+                    self.assertEqual(snapshot.native_function_targets(vendor, name, 3, functions=wrong), ())
+                stale = replace(snapshot, cached_selectors=frozenset({name}))
+                self.assertEqual(stale.native_function_targets(vendor, name, 3, functions=functions), ())
+                self.assertEqual(snapshot.native_function_targets(vendor, name, 7, functions=functions), ())
+
     def test_native_standby_drainback_and_interlock_read_ownership(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.source_for(0x7112, 0x2734DABC)
