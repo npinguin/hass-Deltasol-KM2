@@ -3477,8 +3477,16 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertTrue(module._attr_available)
         self.assertEqual(module._attr_native_value, 1)
         self.assertNotIn("native_function_slot", module._attr_extra_state_attributes)
+        relation = {"kind": "sensor_reference", "parameter": "Solar_VorlaufSensor_Nr"}
+        module.update_hardware({"offset": {"value": 0.1}}, [relation])
+        self.assertEqual(module._attr_extra_state_attributes["native_relationships"], [relation])
+        self.assertNotIn("native_function_slot", module._attr_extra_state_attributes)
+        module.update_hardware({}, [relation])
+        self.assertTrue(module._attr_available)
+        self.assertEqual(module._attr_native_value, 0)
         module.update_hardware(None)
         self.assertFalse(module._attr_available)
+        self.assertNotIn("native_relationships", module._attr_extra_state_attributes)
         module.async_write_ha_state.assert_not_called()
 
     def test_native_meter_reconciliation_is_current_entry_scoped(self):
