@@ -146,7 +146,7 @@ class ControllerProfile:
     native_reference_conditions: Callable | None = None
     native_consumed_output_reference: Callable | None = None
     native_installation_preference_conditions: Callable | None = None
-    native_read_selections: tuple[tuple[str, SolarSelection], ...] = ()
+    native_read_selections: tuple[tuple[str, SolarSelection | FunctionSelection], ...] = ()
 
     @property
     def module_registry(self):
@@ -315,7 +315,15 @@ PROFILES = (
         native_function_alias=bx_plus_function_alias,
         native_function_presentation=bx_plus_function_presentation,
         native_reference_conditions=bx_plus_reference_conditions,
-        native_read_selections=BX_PLUS_READ_SOLAR_SELECTIONS,
+        native_read_selections=(
+            *BX_PLUS_READ_SOLAR_SELECTIONS,
+            (
+                "Heizung_Estrichtrocknung",
+                FunctionSelection(
+                    "Heizung_Estrichtrocknung_HeizkreisMaske", 17216, heating=True
+                ),
+            ),
+        ),
         native_consumed_output_reference=bx_plus_consumed_output_reference,
         native_installation_preference_conditions=bx_plus_installation_preference_conditions,
         additional_module_flags=(
@@ -2150,15 +2158,14 @@ class RelayDiscovery:
         ):
             return ()
         matches = set()
+        controller_refs = controller_reference_contracts(self.profile, catalog)
         for root, setting, selection in self.profile.function_selection_contracts.get(
             name, ()
         ):
-            if isinstance(selection, SolarSelection):
+            global_reference = controller_refs.get(root, {}).get(name)
+            if global_reference is not None or isinstance(selection, SolarSelection):
                 if functions is None:
                     functions = self.native_functions(catalog)
-                global_reference = controller_reference_contracts(
-                    self.profile, catalog
-                ).get(root, {}).get(name)
                 if global_reference is not None:
                     _, definition, conditions = global_reference
                     if (
@@ -2195,6 +2202,10 @@ class RelayDiscovery:
                     for target in targets
                 ):
                     matches.add(targets)
+                continue
+            if setting is None:
+                # A profile declaration without the exact global catalogue
+                # reference does not authorize even a logical assignment.
                 continue
             if isinstance(selection, FunctionSelection):
                 if functions is None:
@@ -4486,11 +4497,12 @@ def reference_selector_layout(
         and solar.name in catalog.exact_index_names
         else None
     )
-    controller_refs = (
-        controller_reference_contracts(profile, catalog)
-        if type(solar_system) is int and solar_system != 0
-        else {}
-    )
+    controller_refs = {
+        root: fields
+        for root, fields in controller_reference_contracts(profile, catalog).items()
+        if not root.startswith("Solar_")
+        or type(solar_system) is int and solar_system != 0
+    }
     owners = {owner.name: owner for owner in profile.weekly_owners} if profile else {}
     if profile:
         for variants in profile.function_selection_contracts.values():
@@ -4505,7 +4517,7 @@ def reference_selector_layout(
                     and isinstance(selection, (FunctionSelection, SolarSelection))
                     else None
                 )
-                if isinstance(selection, SolarSelection):
+                if setting is None or isinstance(selection, SolarSelection):
                     if conditions is not None:
                         include_exact(selection.selection_layout(require_assignments=False))
                         for dep in conditions:
@@ -4758,7 +4770,15 @@ def selector_read_turn(
     preferences = [
         (name, index) for name, index in selectors if name not in structural_names
     ]
-    pending = pending_selector_batch(preferences, catalog, hints, cached, profile)
+    # The structural graph is already separated above. Its preferred
+    # identity/reference cohort cannot occur in this preference-only list.
+    # Preserve missing-before-retained order without expanding it again.
+    pending = {
+        name: index for name, index in preferences if name not in hints
+    }
+    pending.update(
+        (name, index) for name, index in preferences if name in cached
+    )
     if pending:
         # Never exceed the existing first-pass budget in the same grant.
         remaining = max(0, INITIAL_SELECTORS_PER_REFRESH - len(batch))
