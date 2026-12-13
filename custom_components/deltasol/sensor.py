@@ -17,6 +17,7 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import SOURCE_IMPORT
 from homeassistant.const import PERCENTAGE, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -37,7 +38,7 @@ from . import (
     physical_identifier,
     reserved_temperature,
 )
-from .configuration_entity import native_function_devices
+from .configuration_entity import exclusive_entry_devices, native_function_devices
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
 from .diagnostics import (
@@ -243,8 +244,13 @@ def registry_reset_plan(rows, entry_id, current, profile, controller, groups, re
     candidates = {}
     for item in command:
         candidates[item["entity_id"]] = (
-            "transport_only",
-            item["action"] is not None and not item["references"],
+            item["reason"],
+            (
+                item["action"] is not None
+                or item["reason"] == "existing_choice"
+                and by_id[item["entity_id"]].disabled_by
+                == er.RegistryEntryDisabler.INTEGRATION
+            ) and not item["references"],
             item["references"],
         )
     for members in canonical_sensor_groups(rows, entry_id, current, groups):
@@ -307,7 +313,10 @@ def apply_registry_reset(registry, plan, entry_id, review):
             row is None
             or row.config_entry_id != entry_id
             or row.platform != DOMAIN
-            or any(item[key] != value for key, value in registry_reset_metadata(row).items())
+            or any(
+                item[key] != value
+                for key, value in registry_reset_metadata(row).items()
+            )
         ):
             raise ValueError("Registry identity changed; preview again")
     removed = []
@@ -332,9 +341,13 @@ async def async_reset_registry(hass, entry, plan, review):
         result = apply_registry_reset(er.async_get(hass), plan, entry.entry_id, review)
         # Re-register missing supported native entities and reconcile retained
         # devices via the normal platform setup. No factory reset or SET/SAVE.
-        result["reload_succeeded"] = bool(
-            await hass.config_entries.async_reload(entry.entry_id)
-        )
+        try:
+            result["reload_succeeded"] = bool(
+                await hass.config_entries.async_reload(entry.entry_id)
+            )
+        except (HomeAssistantError, ValueError) as error:
+            result["reload_succeeded"] = False
+            result["failure"] = str(error)
         return result
     finally:
         runtime.registry_reset_in_progress = False
@@ -504,6 +517,45 @@ def physical_registry_bindings(
     for suffix in ("status", "progress"):
         add("sensor", f"{discovery}_{suffix}", controller)
     return bindings
+
+
+def reconcile_native_sensor_owners(registry, entry_devices, entry_id, bindings, uids):
+    """Correct an exact native association without replacing entity or device IDs."""
+    devices = {device.id: device for device in entry_devices}
+    for uid in sorted(uids):
+        owners = bindings.get(("sensor", uid), ())
+        if len(owners) != 1:
+            continue
+        owner = next(iter(owners))
+        identifier = (DOMAIN, f"vbus:{owner.native_key}")
+        targets = [
+            device for device in devices.values() if identifier in device.identifiers
+        ]
+        if len(targets) != 1:
+            continue
+        target = targets[0]
+        entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+        row = registry.async_get(entity_id) if entity_id else None
+        if (
+            row is None
+            or row.platform != DOMAIN
+            or row.config_entry_id != entry_id
+            or row.unique_id != uid
+            or row.device_id == target.id
+            or (old := devices.get(row.device_id)) is None
+        ):
+            continue
+        # A legacy source must not silently broaden a device/area assignment.
+        # Keep customized or conflicting associations for explicit review.
+        if (
+            getattr(old, "name_by_user", None)
+            or getattr(old, "area_id", None) != getattr(target, "area_id", None)
+            or getattr(old, "labels", set()) != getattr(target, "labels", set())
+            or getattr(old, "connections", set())
+            or any(domain != DOMAIN for domain, _ in old.identifiers)
+        ):
+            continue
+        registry.async_update_entity(row.entity_id, device_id=target.id)
 
 
 def sensor_device_binding(hass, registry, entry_devices, entry_id, uid, source, owner):
@@ -711,6 +763,19 @@ async def async_setup_entry(
                 )
             if device == controller:
                 controller_device = existing
+        if profile is not None and controller is not None:
+            reconcile_native_sensor_owners(
+                registry,
+                exclusive_entry_devices(devices, config.entry_id),
+                config.entry_id,
+                bindings,
+                {
+                    uid
+                    for key, endpoint in current.items()
+                    if not module_command_field(profile, controller, key, endpoint)
+                    for uid in owned_ids.get(key, ())
+                },
+            )
         new = []
         groups = coordinator.equivalent_sensor_identity_groups
         existing_keys = set(registered.values()) | {

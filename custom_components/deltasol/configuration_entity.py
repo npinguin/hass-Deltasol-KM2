@@ -138,7 +138,7 @@ def configuration_meter_device(coordinator, capability):
     return native_meter_device(setting, capability, profile, inventory, targets)
 
 
-def exclusive_function_devices(registry, entry_id):
+def exclusive_entry_devices(registry, entry_id):
     """Never migrate a shared or unrelated device registry entry."""
     return [
         device
@@ -260,7 +260,7 @@ def current_logical_device_info(coordinator, capability):
     slot, function = matches[0]
     registry = dr.async_get(coordinator.hass)
     local = {
-        device.id for device in exclusive_function_devices(registry, telemetry.entry_id)
+        device.id for device in exclusive_entry_devices(registry, telemetry.entry_id)
     }
     info, _ = logical_function_device_info(registry, local, controller, slot, function)
     return info
@@ -275,7 +275,7 @@ def native_function_devices(
     device. A conflicting identity never creates or claims a device.
     """
     registry = dr.async_get(hass)
-    entry_devices = exclusive_function_devices(registry, entry_id)
+    entry_devices = exclusive_entry_devices(registry, entry_id)
     local = {device.id for device in entry_devices}
     targets = {}
     for device in entry_devices:

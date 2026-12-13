@@ -597,59 +597,6 @@ def dashboard_route_category(device, routes, profile, controller, inventory):
     return next(iter(categories)) if len(categories) == 1 else None
 
 
-def canonical_dashboard_device(
-    row, device, observations, identities, visible_targets, inventory=()
-):
-    """Project a permitted sensor under its unique visible physical owner.
-
-    Registry identity and command scope remain the original native entity.
-    Never use a hidden/inaccessible target or a label as ownership evidence.
-    """
-    if not row.entity_id.startswith("sensor."):
-        return device
-    routes = observations.get(row.unique_id, ())
-    if not routes or any(key not in identities for key, _, _ in routes):
-        return device
-    owners = {capability_device_key(identities[key]) for key, _, _ in routes}
-    if len(owners) != 1:
-        return device
-    owner = next(iter(owners))
-    targets = dict(visible_targets.get((DOMAIN, f"vbus:{owner}"), {}))
-    for native in inventory:
-        if native.native_key == owner:
-            targets.update(
-                visible_targets.get((DOMAIN, f"{native.serial}_{native.source}"), {})
-            )
-    return next(iter(targets.values())) if len(targets) == 1 else device
-
-
-def dashboard_aggregate_device(routes, profile, controller, inventory, visible_targets):
-    """An aggregate packet is a transport source, not a physical module.
-
-    Retain unobserved module fields on the readable controller's technical
-    view; an observed module keeps its own exact canonical projection.
-    """
-    if not routes or controller is None or profile is None:
-        return None
-    if not profile.telemetry_binding or not profile.telemetry_route_role:
-        return None
-    for key, endpoint, _ in routes:
-        route = http_field_identity(key, endpoint)
-        binding = profile.telemetry_binding(key, endpoint, controller)
-        if (
-            route is None
-            or binding is None
-            or profile.telemetry_route_role(binding, route[0].address)
-            != "module_aggregate_temperature"
-            or any(
-                native.native_key == controller.key_for_address(binding[0])
-                for native in inventory
-            )
-        ):
-            return None
-    return visible_native_device(controller, visible_targets)
-
-
 def project_native_inventory(objects, functions, controller, visible_targets):
     """Enrich only existing permission-filtered native registry assets."""
     if not functions or controller is None:
@@ -1174,27 +1121,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 if len(numbers) == 1:
                     output_number = int(next(iter(numbers)).removeprefix("R"))
                     section, role = "outputs", "actual_speed"
-            device = canonical_dashboard_device(
-                row,
-                device,
-                observations,
-                capability_identities,
-                visible_targets,
-                telemetry.observed_inventory,
-            )
-            aggregate = (
-                dashboard_aggregate_device(
-                    routes,
-                    profile,
-                    controller,
-                    telemetry.observed_inventory,
-                    visible_targets,
-                )
-                if row.entity_id.startswith("sensor.") and presence == {"not_observed"}
-                else None
-            )
-            if aggregate is not None:
-                device = aggregate
+            # The registry is the native owner, including a retained legacy
+            # association that still needs a reviewed migration.
+            source_only = presence == {"not_observed"}
             binding = cap or known
             kind = object_kind(setting)
             # HQM properties retain their native registry owner. The HA
@@ -1265,6 +1194,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     and row.unique_id == f"{prefix}_function_{native_slot}_inventory"
                     and state.state not in ("unknown", "unavailable")
                 ):
+                    role = "configured_activity"
                     asset["category"] = "logical"
                     asset.setdefault("_native_slots", set()).add(native_slot)
                     object_owners.setdefault(device.id, set()).update(
@@ -1277,7 +1207,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 if domain == DOMAIN:
                     visible_devices.setdefault(identifier, set()).add(device.id)
             if (
-                aggregate is None
+                not source_only
                 and row.entity_id.startswith("sensor.")
                 and availability == "available"
                 and route_category != "source"
@@ -1286,9 +1216,15 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             ):
                 identities = {capability_identities[key] for key, _, _ in routes}
                 if len(identities) == 1:
-                    semantic_sources.setdefault(next(iter(identities)), set()).add(
-                        (device.id, row.entity_id)
-                    )
+                    identity = next(iter(identities))
+                    if any(
+                        native.native_key == capability_device_key(identity)
+                        and dashboard_device_matches(device, native)
+                        for native in telemetry.observed_inventory
+                    ):
+                        semantic_sources.setdefault(identity, set()).add(
+                            (device.id, row.entity_id)
+                        )
             confirmed = bool(cap and availability == "available")
             if route_category and asset["category"] == "physical":
                 asset["category"] = route_category
@@ -1368,8 +1304,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "depth": depth,
                     "role": role,
                     "output_number": output_number,
-                    "transport_only": aggregate is not None
-                    or route_category == "source",
+                    "transport_only": source_only or route_category == "source",
                     "priority": priority,
                     "linked_program": program_reference,
                     "availability": availability,

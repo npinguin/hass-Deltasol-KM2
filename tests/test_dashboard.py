@@ -59,11 +59,9 @@ class DashboardTests(unittest.TestCase):
             "service_request",
             "telemetry_evidence",
             "device_belongs_to_entry",
-            "canonical_dashboard_device",
             "dashboard_device_matches",
             "dashboard_route_category",
             "visible_native_device",
-            "dashboard_aggregate_device",
             "weekly_reference_sources",
             "function_reference_sources",
             "project_native_inventory",
@@ -1432,50 +1430,6 @@ class DashboardTests(unittest.TestCase):
             project(runtime, controller), {"status": "controller_unavailable"}
         )
 
-    def test_historical_sensor_projects_only_to_unique_visible_physical_owner(self):
-        project = self.ns["canonical_dashboard_device"]
-        row = SimpleNamespace(entity_id="sensor.old", unique_id="old")
-        old = SimpleNamespace(id="old")
-        native = SimpleNamespace(id="native")
-        duplicate = SimpleNamespace(id="duplicate")
-        identity = "gateway/00/6651/input/S1/temperature"
-        observations = {"old": [("route", None, None)]}
-        identities = {"route": identity}
-        key = ("deltasol", "vbus:gateway/00/6651")
-        self.assertIs(
-            project(row, old, observations, identities, {key: {"native": native}}),
-            native,
-        )
-        self.assertIs(project(row, old, observations, identities, {}), old)
-        self.assertIs(
-            project(
-                row,
-                old,
-                observations,
-                identities,
-                {key: {"native": native, "duplicate": duplicate}},
-            ),
-            old,
-        )
-        self.assertIs(
-            project(row, old, observations, {}, {key: {"native": native}}), old
-        )
-        observations["old"].append(("other", None, None))
-        self.assertIs(
-            project(row, old, observations, identities, {key: {"native": native}}),
-            old,
-        )
-        identities["other"] = "gateway/00/6652/input/S1/temperature"
-        self.assertIs(
-            project(row, old, observations, identities, {key: {"native": native}}),
-            old,
-        )
-        row.entity_id = "select.old"
-        self.assertIs(
-            project(row, old, observations, identities, {key: {"native": native}}),
-            old,
-        )
-
     def test_source_routes_are_not_physical_and_meter_remains_logical(self):
         project = self.ns["dashboard_route_category"]
         controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
@@ -1688,25 +1642,6 @@ class DashboardTests(unittest.TestCase):
                 {},
             )
         self.assertEqual(project({"physical_owner": None}, [program], (relation,)), {})
-
-    def test_aggregate_packet_does_not_create_an_unobserved_module(self):
-        project = self.ns["dashboard_aggregate_device"]
-        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
-        module = configuration.DeviceIdentity(0, 0x6652, "EM2", "gateway")
-        endpoint = SimpleNamespace(
-            product_details={"serial": "gateway"}, bus_src="Modules", unit="°C"
-        )
-        routes = [("00_0010_7113_10_0100__012_2_0", endpoint, None)]
-        device = SimpleNamespace(id="controller")
-        targets = {("deltasol", "gateway_Controller"): {"controller": device}}
-        profile = parameters.PROFILES[0]
-        self.assertIs(
-            project(routes, profile, controller, (controller,), targets), device
-        )
-        self.assertIsNone(
-            project(routes, profile, controller, (controller, module), targets)
-        )
-        self.assertIsNone(project(routes, profile, controller, (controller,), {}))
 
     def test_hqm_projection_keeps_controller_identity_and_requires_unique_owner(self):
         from dataclasses import replace

@@ -1233,8 +1233,10 @@ class RelayDiscovery:
             return {}
         writable = {
             cap.setting.name
-            for cap in self.configuration.values()
-            if cap.controller == self.controller and cap.changeset == self.changeset
+            for uid, cap in self.configuration.items()
+            if cap.controller == self.controller
+            and cap.changeset == self.changeset
+            and uid not in self.unverified_bindings
         }
         result = {}
         for slot, function in functions.items():
@@ -3497,7 +3499,8 @@ def native_actor_physical_contracts(profile, name, index):
 
 
 def reference_selector_layout(
-    selectors, catalog, hints, *, profile=None, include_preferences=True
+    selectors, catalog, hints, *, profile=None, include_preferences=True,
+    observed_settings=(),
 ):
     """Extend the existing bounded turn only for positively typed slots."""
     result = dict(selectors)
@@ -3606,13 +3609,11 @@ def reference_selector_layout(
     if include_preferences:
         # Use the same verified bounded read turn, after structural references.
         # Typed properties have their own existing live configuration read path.
-        typed = {
-            setting.name
-            for setting in profile.settings_for(profile.configuration_changeset, catalog)
-        } if profile else set()
+        observed_settings = set(observed_settings)
         for root, kind in sorted(roots.items()):
-            for name, definition in catalog.function_preference_candidates(root, kind).items():
-                if name not in typed:
+            candidates = catalog.function_preference_candidates(root, kind)
+            for name, definition in candidates.items():
+                if name not in observed_settings:
                     result.setdefault(name, definition.index)
     return list(result.items())
 
@@ -6169,6 +6170,13 @@ class RelayParameters:
                 )
                 base_selectors = selector_layout(profile, contracts, exact_catalog)
                 selectors = base_selectors
+                observed_settings = {
+                    cap.setting.name
+                    for uid, cap in previous.configuration.items()
+                    if cap.controller == controller
+                    and cap.changeset == changeset
+                    and uid not in previous.unverified_bindings
+                } if previous is not None else set()
                 if (
                     previous is not None
                     and previous.controller == controller
@@ -6179,6 +6187,7 @@ class RelayParameters:
                         exact_catalog,
                         previous.selector_hints,
                         profile=profile,
+                        observed_settings=observed_settings,
                     )
                     layout = dict(selectors)
                     selector_hints.update(
@@ -6217,7 +6226,8 @@ class RelayParameters:
                 selector_hints.update(historical)
                 cached_selectors = cached_selectors.union(historical)
                 selectors = reference_selector_layout(
-                    base_selectors, exact_catalog, selector_hints, profile=profile
+                    base_selectors, exact_catalog, selector_hints,
+                    profile=profile, observed_settings=observed_settings,
                 )
                 if selectors:
                     structural = reference_selector_layout(
@@ -6274,6 +6284,7 @@ class RelayParameters:
                         exact_catalog,
                         selector_hints,
                         profile=profile,
+                        observed_settings=observed_settings,
                     )
                     layout = dict(selectors)
                     selector_hints = {

@@ -1472,6 +1472,55 @@ class TelemetryContinuityTests(unittest.TestCase):
         device.identifiers.add(("deltasol", "vbus:another"))
         self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
 
+    def test_physical_telemetry_reconciliation_uses_exact_native_registry_owner(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "reconcile_native_sensor_owners"
+        )
+        ns = {"DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            ns,
+        )
+        owner = configuration.DeviceIdentity(0, 0x6651, "Module", "gateway")
+        old = SimpleNamespace(
+            id="old", identifiers={("deltasol", "gateway_Packet")}
+        )
+        target = SimpleNamespace(
+            id="native", identifiers={("deltasol", "vbus:gateway/00/6651")}
+        )
+        row = SimpleNamespace(
+            entity_id="sensor.original", unique_id="uid", platform="deltasol",
+            config_entry_id="entry", device_id="old",
+        )
+        registry = SimpleNamespace(
+            async_get_entity_id=lambda platform, domain, uid: row.entity_id,
+            async_get=lambda entity_id: row,
+            async_update_entity=Mock(),
+        )
+        reconcile = ns["reconcile_native_sensor_owners"]
+        bindings = {("sensor", "uid"): {owner}}
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_called_once_with(
+            row.entity_id, device_id="native"
+        )
+        registry.async_update_entity.reset_mock()
+        old.name_by_user = "User device"
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        old.name_by_user = None
+        target.area_id = "room"
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        target.area_id = None
+        duplicate = SimpleNamespace(id="duplicate", identifiers=target.identifiers)
+        reconcile(registry, [old, target, duplicate], "entry", bindings, {"uid"})
+        row.config_entry_id = "foreign"
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_not_called()
+
     def test_sensor_device_binding_preserves_historical_owner_and_name(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         function = next(
@@ -2402,7 +2451,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name
             in (
-                "exclusive_function_devices",
+                "exclusive_entry_devices",
                 "native_setting_root",
                 "native_function_publishable",
                 "current_function_matches",
