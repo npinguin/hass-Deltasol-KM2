@@ -2511,7 +2511,9 @@ async def qualify_native_browser(
                         "return {tab:p.tab,object:p.object};"
                     )
                     assert opened == {"tab": "devices", "object": owner["id"]}, (
-                        entity_id, owner, opened
+                        entity_id,
+                        owner,
+                        opened,
                     )
                     card = await panel(
                         "const card=[...p.shadowRoot.querySelectorAll('[data-device-card]')]"
@@ -2538,10 +2540,14 @@ async def qualify_native_browser(
                     ), (entity_id, owner, card)
                     keys = [group[2] for group in groups]
                     assert keys and keys[-1] == "technical_information", (
-                        entity_id, owner, card
+                        entity_id,
+                        owner,
+                        card,
                     )
                     assert keys == [key for key in sections if key in keys], (
-                        entity_id, owner, card
+                        entity_id,
+                        owner,
+                        card,
                     )
                     # Check the exact native entity in its own card, not an
                     # incidental duplicate elsewhere on the page.

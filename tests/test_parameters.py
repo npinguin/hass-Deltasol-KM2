@@ -12845,10 +12845,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "capture_handoff",
             "capture_arrives_during_p2",
             "recovery_arrives_during_p2",
+            "operating_deadline_during_p2",
+            "operating_deadline_during_p3",
             "p1_publish_before_p2",
             "post_write_pending",
         ):
             with self.subTest(phase=phase):
+                snapshot.operational_deadline = Mock(return_value=30)
                 owner = RelayOwner(
                     _lock=asyncio.Lock(),
                     closing=False,
@@ -12920,6 +12923,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 if phase in (
                     "capture_arrives_during_p2",
                     "recovery_arrives_during_p2",
+                    "operating_deadline_during_p2",
+                    "operating_deadline_during_p3",
                     "p1_publish_before_p2",
                 ):
                     # Each new boundary case starts with its own clean cohort;
@@ -12943,6 +12948,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             return_value=(frozenset(), frozenset())
                         ),
                         due_scope=Mock(return_value=parameters.RefreshScope()),
+                        operational_deadline=Mock(return_value=30),
                     )
                     baseline.reconcile = Mock(return_value=baseline)
                     owner.data = baseline
@@ -12973,6 +12979,60 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         owner._pending_names, set() if capture else {"target"}
                     )
+                    continue
+                if phase in (
+                    "operating_deadline_during_p2",
+                    "operating_deadline_during_p3",
+                ):
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._last_full_attempt = 0
+                    owner._configuration_hints = Mock(return_value={})
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    # An unfinished native inventory is not a new scan after
+                    # a due operational read. Preserve its exact cursor.
+                    baseline.inventory_cursor = "remaining"
+                    during_p2 = phase == "operating_deadline_during_p2"
+
+                    async def measure(*_, during_p2=during_p2):
+                        if during_p2:
+                            baseline.operational_deadline.return_value = 0
+
+                    async def inventory(*_, **kwargs):
+                        self.assertTrue(kwargs["scope"].rotate_inventory)
+                        self.assertTrue(kwargs["admission"]())
+                        # A released P3 grant consumed the remaining time.
+                        # No additional grant may enter on the stale plan.
+                        baseline.operational_deadline.return_value = 0
+                        self.assertFalse(kwargs["admission"]())
+                        kwargs["grant_metrics"]["deferred"] = True
+                        return baseline
+
+                    owner._async_refresh_missing_measurements.side_effect = measure
+                    read = AsyncMock(side_effect=inventory)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), baseline)
+                    self.assertEqual(read.await_count, 0 if during_p2 else 1)
+                    self.assertEqual(baseline.inventory_cursor, "remaining")
+                    self.assertEqual(owner._last_full_attempt, 0)
+                    self.assertFalse(owner._control_recovery)
+                    owner._async_performance_cycle.assert_not_awaited()
+                    # The normal next turn serves the now-due P1 cohort.
+                    baseline.due_scope.return_value = parameters.RefreshScope(
+                        names=frozenset({"operating"})
+                    )
+                    owner._async_refresh_missing_measurements.side_effect = None
+
+                    async def renew(*_, **kwargs):
+                        selected = kwargs["scope"]
+                        self.assertEqual(selected.names, {"operating"})
+                        self.assertFalse(selected.rotate_inventory)
+                        return baseline
+
+                    read.side_effect = renew
+                    read.reset_mock()
+                    self.assertIs(await refresh(owner), baseline)
+                    read.assert_awaited_once()
+                    self.assertEqual(baseline.inventory_cursor, "remaining")
                     continue
                 if phase == "p1_publish_before_p2":
                     health.return_value = {"consecutive_transport_failures": 0}
@@ -13453,7 +13513,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         owner.runtime.capture_task = Mock()
                         owner.runtime.capture_task.done.return_value = False
                     owner._commissioning = phase == "timed_active"
-                    snapshot.operational_deadline = Mock(return_value=0)
+                    # The simulated P1 read renews the cohort before P3.
+                    # Expiry during optional work has its own scenarios.
+                    snapshot.operational_deadline = Mock(return_value=30)
                     health.return_value = {"consecutive_transport_failures": 0}
                     # A necessary due read must survive the optional reservation.
                     snapshot.due_scope.return_value = parameters.RefreshScope(

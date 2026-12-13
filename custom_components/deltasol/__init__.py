@@ -5362,6 +5362,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     or health.get("consecutive_transport_failures", 0)
                     or health.get("post_write_recovery", False)
                 )
+                if allowed:
+                    # An ordinary control cohort can become overdue while
+                    # P2 or a previous P3 grant is running. Use the same
+                    # actual observation deadline as the coordinator, not
+                    # discovery completion or a second scheduling clock.
+                    # At this boundary an in-flight grant has already been
+                    # released; never interrupt it or bypass transport pacing.
+                    allowed = (
+                        self.data.operational_deadline(
+                            datetime.now(UTC),
+                            self._operational_refresh_interval(),
+                        )
+                        > 0
+                    )
                 if not allowed:
                     optional_preempted = True
                 return allowed
