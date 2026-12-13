@@ -2523,7 +2523,9 @@ class DiscoveryTests(unittest.TestCase):
             {saved.name: saved, ordinary.name: ordinary},
         )
         ambiguous = replace(vendor, definitions=(*vendor.definitions, duplicate))
-        self.assertEqual(ambiguous.controller_preference_fields, {ordinary.name: ordinary})
+        self.assertEqual(
+            ambiguous.controller_preference_fields, {ordinary.name: ordinary}
+        )
 
     def test_native_output_preferences_use_existing_physical_registry(self):
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
@@ -4264,7 +4266,9 @@ class DiscoveryTests(unittest.TestCase):
             }
             if name in sensors:
                 kinds.add("sensor_reference")
-            if len(kinds) == 1 and node.get("storage", "preferences") == "preferences":
+            if len(kinds) == 1 and node.get("storage", "preferences") in (
+                "preferences", "persistent"
+            ):
                 native_references[name] = (values[name], kinds.pop())
         self.assertEqual(
             sum(

@@ -1299,8 +1299,9 @@ class RelayDiscovery:
                 continue
             candidates = [
                 (value if observed_index == index else None, stamp)
-                for observed_index, value, stamp in
-                self.native_scalar_observations.get(name, ())
+                for observed_index, value, stamp in self.native_scalar_observations.get(
+                    name, ()
+                )
             ]
             if (
                 self.input_catalog_status == "catalog_verified"
@@ -4156,11 +4157,13 @@ def reference_selector_layout(
                     # Use the same reviewed predicate layout as projection.
                     # Shared actor/selection/weekly dependencies remain within
                     # the existing bounded turn, even without an editor.
-                    include_exact({
-                        field: index
-                        for field, index in setting.reference_observation_layout().items()
-                        if field not in owned_preferences
-                    })
+                    include_exact(
+                        {
+                            field: index
+                            for field, index in setting.reference_observation_layout().items()
+                            if field not in owned_preferences
+                        }
+                    )
         for function in additional.values():
             if (
                 function["family"] == "weekly"
