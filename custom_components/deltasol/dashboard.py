@@ -359,6 +359,32 @@ def weekly_reference_sources(asset, objects, observations):
     return result
 
 
+def controller_reference_owner_readable(hass, registry, entry_id, controller, device_id, user):
+    """Require the actual same-entry native controller relationship entity."""
+    if not user.is_admin:
+        return False
+    uid = (
+        f"{controller.serial}_{controller.channel:02X}_"
+        f"{controller.address:04X}_rpt_settings"
+    )
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+    row = registry.async_get(entity_id) if entity_id else None
+    state = hass.states.get(entity_id) if entity_id else None
+    return bool(
+        row is not None
+        and row.platform == DOMAIN
+        and row.config_entry_id == entry_id
+        and row.unique_id == uid
+        and row.device_id == device_id
+        and row.disabled_by is None
+        and row.hidden_by is None
+        and user.permissions.check_entity(entity_id, POLICY_READ)
+        and state is not None
+        and state.state not in ("unknown", "unavailable")
+        and state.attributes.get("native_relationships")
+    )
+
+
 def function_reference_sources(asset, objects, observations, sources):
     """Navigate only to unique visible targets of an exact controller-local mask."""
     owner = asset.get("physical_owner")
@@ -1628,25 +1654,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             and physical.id in objects
             and objects[physical.id]["category"] == "physical"
         ):
-            uid = (
-                f"{controller.serial}_{controller.channel:02X}_"
-                f"{controller.address:04X}_rpt_settings"
-            )
-            entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
-            row = registry.async_get(entity_id) if entity_id else None
-            state = hass.states.get(entity_id) if entity_id else None
-            if (
-                row is not None
-                and row.platform == DOMAIN
-                and row.config_entry_id == entry.entry_id
-                and row.unique_id == uid
-                and row.device_id == physical.id
-                and row.disabled_by is None
-                and row.hidden_by is None
-                and user.permissions.check_entity(entity_id, POLICY_READ)
-                and state is not None
-                and state.state not in ("unknown", "unavailable")
-                and state.attributes.get("native_relationships")
+            if controller_reference_owner_readable(
+                hass, registry, entry.entry_id, controller, physical.id, user
             ):
                 admitted, stored = snapshot.native_controller_relationships(catalog)
                 if stored:
