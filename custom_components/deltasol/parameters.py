@@ -3770,16 +3770,15 @@ def native_actor_physical_contracts(profile, name, index):
 
 
 def native_hardware_preference_layout(profile, catalog, groups=None):
-    """Reuse exact native input registry ports for physical preference ownership."""
-    if (
-        profile is None
-        or not profile.native_input_registry
-        or not isinstance(catalog, Catalog)
-        or not catalog.input_preference_fields
-    ):
+    """Reuse exact native I/O registry ports for physical preference ownership."""
+    if profile is None or not isinstance(catalog, Catalog):
         return {}
     groups = {group.key for group in profile.groups} if groups is None else set(groups)
-    inputs = profile.native_input_registry(catalog)
+    inputs = (
+        profile.native_input_registry(catalog)
+        if profile.native_input_registry and catalog.input_preference_fields
+        else {}
+    )
     targets = {}
     for slot, _, physical, _, _ in inputs.values():
         if physical is None or physical[0] not in groups:
@@ -3803,6 +3802,46 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
                 and role[4] is not None
             )
             result.setdefault(group, {})[name] = (definition, port, registry_read)
+
+    if not profile.native_output_registry or not catalog.matches(
+        profile.address, profile.configuration_changeset
+    ):
+        return result
+
+    # The existing output registry distinguishes physical ports from native
+    # virtual/unmapped slots. Anchor each preference structure to its exact
+    # role word; menu membership alone cannot establish a physical owner.
+    roots = {}
+    for name, index, group, port in profile.native_output_registry().values():
+        if group not in groups or port is None or not name.endswith("_AktorFunktion"):
+            continue
+        role = catalog.by_name.get(name)
+        if (
+            role is None
+            or role.index != index
+            or name not in catalog.exact_index_names
+        ):
+            continue
+        root = name.removesuffix("_AktorFunktion")
+        roots.setdefault(root, set()).add((group, port, name))
+
+    # Relay modes and speed-control flags are already read by the native
+    # relay owner; the hardware registry already owns AktorFunktion.
+    relay_fields = {
+        name
+        for group in profile.groups
+        if group.key in groups
+        for name in _relay_parameters(group, range(1, len(group.indices) + 1))
+    }
+    for root, matches in roots.items():
+        if len(matches) != 1:
+            continue
+        group, port, role_name = next(iter(matches))
+        for name, definition in catalog.structured_preference_fields.get(
+            root, {}
+        ).items():
+            if name != role_name and name not in relay_fields:
+                result.setdefault(group, {})[name] = (definition, port, False)
     return result
 
 

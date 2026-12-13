@@ -2497,6 +2497,97 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_native_output_preferences_use_existing_physical_registry(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        profile = parameters.PROFILES[0]
+        source = catalog.CATALOG_SOURCES[0]
+
+        def preference(root, suffix, index, **metadata):
+            return catalog.Definition(
+                f"{root}_{suffix}",
+                index,
+                "persistent",
+                "Number",
+                {
+                    "type_chain": ["Number"],
+                    "rpt_storage": "preferences",
+                    "struct_ref": root,
+                    "menu_refs": [{"menu": "Output"}],
+                    **metadata,
+                },
+            )
+
+        analog = "Ausgang_Regler_A1"
+        relay = "Relais_Modul1_R1"
+        unmapped = "Ausgang_Regler_A3"
+        role = preference(analog, "AktorFunktion", 2602)
+        minimum = preference(analog, "MinDrehzahl", 2607)
+        maximum = preference(analog, "MaxDrehzahl", 2608)
+        relay_role = preference(relay, "AktorFunktion", 2167)
+        relay_speed = preference(relay, "ODrehzahl", 2169)
+        relay_min = preference(relay, "MinDrehzahl", 2170)
+        unmapped_role = preference(unmapped, "AktorFunktion", 2632)
+        unmapped_min = preference(unmapped, "MinDrehzahl", 2637)
+        foreign = preference(analog, "Foreign", 41000, struct_ref=relay)
+        sensitive = preference(analog, "Password", 41001)
+        duplicate = preference(analog, "Duplicate", 2608)
+        verified = catalog.Catalog(
+            source.digest,
+            (
+                role,
+                minimum,
+                maximum,
+                relay_role,
+                relay_speed,
+                relay_min,
+                unmapped_role,
+                unmapped_min,
+                foreign,
+                sensitive,
+                duplicate,
+            ),
+            source,
+        )
+        layout = parameters.native_hardware_preference_layout(
+            profile, verified, {"controller", "M1"}
+        )
+        self.assertEqual(
+            layout,
+            {
+                "controller": {minimum.name: (minimum, "output/A", False)},
+                "M1": {relay_min.name: (relay_min, "output/R1", False)},
+            },
+        )
+        self.assertEqual(
+            parameters.native_hardware_preference_layout(
+                profile, verified, {"controller"}
+            ),
+            {"controller": layout["controller"]},
+        )
+        plan = dict(
+            parameters.reference_selector_layout(
+                (), verified, {}, profile=profile, hardware_groups={"controller", "M1"}
+            )
+        )
+        self.assertEqual(plan, {minimum.name: 2607, relay_min.name: 2170})
+        wrong_role = replace(role, index=41002)
+        wrong_layout = replace(
+            verified,
+            definitions=tuple(
+                wrong_role if item is role else item for item in verified.definitions
+            ),
+        )
+        self.assertNotIn(
+            "controller",
+            parameters.native_hardware_preference_layout(profile, wrong_layout),
+        )
+        self.assertEqual(
+            parameters.native_hardware_preference_layout(
+                profile, replace(verified, source=None)
+            ),
+            {},
+        )
+
     def test_http_route_renewal_is_distinct_from_packet_age(self):
         path = (
             Path(__file__).resolve().parents[1]
