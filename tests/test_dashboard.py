@@ -301,7 +301,7 @@ class DashboardTests(unittest.TestCase):
                 "http_packet_freshness": 0,
                 "vbus_operational_minimum": 0,
                 "static_refresh": 60,
-                "structural_refresh": 60,
+                "structural_refresh": 900,
                 "performance_recalibration_days": 7,
                 "vbus_maximum": 20,
                 "performance_option": True,
@@ -310,9 +310,9 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertNotIn("not-exposed", repr(project(entry)))
         entry.options["http_packet_freshness_seconds"] = 60
-        entry.options["structural_refresh_seconds"] = 900
+        entry.options["structural_refresh_seconds"] = 1200
         self.assertEqual(project(entry)["http_packet_freshness"], 60)
-        self.assertEqual(project(entry)["structural_refresh"], 900)
+        self.assertEqual(project(entry)["structural_refresh"], 1200)
         entry.options.pop("vbus_password")
         entry.data.pop("password")
         self.assertFalse(project(entry)["vbus_credentials"])

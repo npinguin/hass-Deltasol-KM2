@@ -13764,8 +13764,16 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIs(await refresh(owner), snapshot)
                     scope = read.call_args.kwargs["scope"]
                     if phase == "timed_missing_context":
-                        self.assertIsNone(scope)
-                        owner._async_performance_cycle.assert_not_awaited()
+                        # No timing context is not a reason to repeat bootstrap.
+                        # Due P1 and bounded P3 work still use the same owner.
+                        self.assertTrue(scope.routine)
+                        self.assertTrue(scope.rotate_inventory)
+                        self.assertEqual(read.await_count, 2)
+                        first = read.call_args_list[0].kwargs["scope"]
+                        self.assertEqual(first.names, {"operating"})
+                        self.assertFalse(first.rotate_inventory)
+                        self.assertEqual(owner._last_full_attempt, 100)
+                        owner._async_performance_cycle.assert_awaited_once()
                     else:
                         reserve = phase in (
                             "timed_startup",
@@ -14416,7 +14424,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ("future_option", True),
             ("vbus_operational_minimum_seconds", 30),
             ("static_refresh_seconds", 300),
-            ("structural_refresh_seconds", 900),
+            ("structural_refresh_seconds", 1200),
             ("performance_recalibration_days", 14),
             ("http_packet_freshness_seconds", 60),
         ):

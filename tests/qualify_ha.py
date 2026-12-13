@@ -14300,6 +14300,24 @@ async def developer_smoke(directory, phase):
             )
             assert button and "resol" in hass.data.get(DATA_PANELS, {})
             if phase == "smoke-actions-stored":
+                # These non-default options were submitted in the previous
+                # HA process, not reconstructed from the test boundary.
+                from custom_components.deltasol.dashboard import (
+                    installation_configuration,
+                )
+
+                assert entry.options["static_refresh_seconds"] == 75
+                assert entry.options["structural_refresh_seconds"] == 1200
+                relay = vbus_owner(runtime)
+                assert relay.static_refresh_interval.total_seconds() == 75
+                assert relay.structural_refresh_interval.total_seconds() == 1200
+                preferences = installation_configuration(entry)
+                assert preferences["static_refresh"] == 75
+                assert preferences["structural_refresh"] == 1200
+                print(
+                    "NATIVE_CONTRACT timing options survived HA restart PASS",
+                    flush=True,
+                )
                 await developer_actions()
                 boundary = developer_capture_boundary("smoke-recovery-stored")
             elif phase == "smoke-recovery-stored":
@@ -14647,6 +14665,8 @@ async def developer_smoke(directory, phase):
                                 "keep_connected": False,
                                 "enable_dashboard": True,
                                 "show_engineering": True,
+                                "static_refresh_seconds": 75,
+                                "structural_refresh_seconds": 1200,
                             },
                         )
                         assert result["type"] == "create_entry"
@@ -14730,6 +14750,8 @@ async def developer_smoke(directory, phase):
                     assert Peer.writes == Peer.saves == 0
                     assert float(hass.states.get(sensor).state) == 42
                 print("DEVELOPER_VBUS reconnect PASS", flush=True)
+                assert entry.options["static_refresh_seconds"] == 75
+                assert entry.options["structural_refresh_seconds"] == 1200
                 boundary = developer_capture_boundary("smoke-actions-stored")
                 return
             if phase != "smoke-restart-stored":
