@@ -5957,7 +5957,9 @@ class DiscoveryTests(unittest.TestCase):
                 snapshot.native_sensor_role_applicability(parsed, root, function, name)
             )
         self.assertEqual(
-            bx_plus.bx_plus_function_presentation(root, function, alias + "_Relais1_Nr"),
+            bx_plus.bx_plus_function_presentation(
+                root, function, alias + "_Relais1_Nr"
+            ),
             {"function_role": "function_pump"},
         )
 
