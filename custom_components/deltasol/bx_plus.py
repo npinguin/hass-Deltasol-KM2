@@ -909,84 +909,233 @@ WEEKLY_OWNERS = tuple(_weekly_owners())
 
 
 # Exact RPT menu property groups, independent of editor admission.
-# Each tuple is (option name/index or None, ((property suffix, index), ...)).
+# Each tuple is (option name/index/value or None, ((property suffix, index), ...)).
 # The current installed Type selects the family; the native option selects
 # its subordinate preferences. UserLevel and Indented1 are not predicates.
 _ARRANGEMENT_READ_PROPERTIES = {
     1: (
         "Parallelrelais",
         (
-            (None, (
-                ("Parallelrelais_ONachlauf", 6621),
-                ("Parallelrelais_OVerzoegerung", 6623),
-            )),
-            (("Parallelrelais_ONachlauf", 6621), (
-                ("Parallelrelais_dtNachlauf", 6622),
-            )),
-            (("Parallelrelais_OVerzoegerung", 6623), (
-                ("Parallelrelais_dtVerzoegerung", 6624),
-            )),
+            (
+                None,
+                (
+                    ("Parallelrelais_ONachlauf", 6621),
+                    ("Parallelrelais_OVerzoegerung", 6623),
+                ),
+            ),
+            (
+                ("Parallelrelais_ONachlauf", 6621, 1),
+                (
+                    ("Parallelrelais_dtNachlauf", 6622),
+                ),
+            ),
+            (
+                ("Parallelrelais_OVerzoegerung", 6623, 1),
+                (
+                    ("Parallelrelais_dtVerzoegerung", 6624),
+                ),
+            ),
+        ),
+    ),
+    2: (
+        "Mischer",
+        (
+            (
+                None,
+                (
+                    ("Mischer_TZiel", 6629),
+                    ("Mischer_dtIntervall", 6625),
+                ),
+            ),
+        ),
+    ),
+    3: (
+        "Boilerladung",
+        (
+            (
+                None,
+                (
+                    ("Boilerladung_TBoilerEin", 6632),
+                    ("Boilerladung_TBoilerAus", 6635),
+                    ("OSchaltuhr", 6574),
+                ),
+            ),
+        ),
+    ),
+    4: ("Fehlerrelais", ()),
+    5: (
+        "Waermeaustausch",
+        (
+            (
+                None,
+                (
+                    ("Waermeaustausch_dTEin", 6639),
+                    ("Waermeaustausch_dTAus", 6642),
+                    ("Waermeaustausch_dTSoll", 6645),
+                    ("Waermeaustausch_TMax", 6651),
+                    ("Waermeaustausch_TMin", 6654),
+                    ("OSchaltuhr", 6574),
+                    ("Waermeaustausch_Anstieg", 6660),
+                    ("Waermeaustausch_HMinMax", 6657),
+                ),
+            ),
         ),
     ),
     6: (
         "Feststoffkessel",
         (
-            (None, (
-                ("Feststoffkessel_dTEin", 6663),
-                ("Feststoffkessel_dTAus", 6666),
-                ("Feststoffkessel_dTSoll", 6669),
-                ("Feststoffkessel_TMax", 6672),
-                ("Feststoffkessel_TMin", 6675),
-                ("Feststoffkessel_Anstieg", 6678),
-                ("Feststoffkessel_OZieltemperatur", 6681),
-                ("Feststoffkessel_OMischer", 6685),
-            )),
-            (("Feststoffkessel_OZieltemperatur", 6681), (
-                ("Feststoffkessel_Zieltemperatur_TZiel", 6682),
-            )),
-            (("Feststoffkessel_OMischer", 6685), (
-                ("Feststoffkessel_Mischer_dTAuf", 6686),
-                ("Feststoffkessel_Mischer_dTZu", 6689),
-                ("Feststoffkessel_Mischer_dtIntervall", 6692),
-            )),
+            (
+                None,
+                (
+                    ("Feststoffkessel_dTEin", 6663),
+                    ("Feststoffkessel_dTAus", 6666),
+                    ("Feststoffkessel_dTSoll", 6669),
+                    ("Feststoffkessel_TMax", 6672),
+                    ("Feststoffkessel_TMin", 6675),
+                    ("Feststoffkessel_Anstieg", 6678),
+                    ("Feststoffkessel_OZieltemperatur", 6681),
+                    ("Feststoffkessel_OMischer", 6685),
+                ),
+            ),
+            (
+                ("Feststoffkessel_OZieltemperatur", 6681, 1),
+                (
+                    ("Feststoffkessel_Zieltemperatur_TZiel", 6682),
+                ),
+            ),
+            (
+                ("Feststoffkessel_OMischer", 6685, 1),
+                (
+                    ("Feststoffkessel_Mischer_dTAuf", 6686),
+                    ("Feststoffkessel_Mischer_dTZu", 6689),
+                    ("Feststoffkessel_Mischer_dtIntervall", 6692),
+                ),
+            ),
+        ),
+    ),
+    8: (
+        "Ruecklaufanhebung",
+        (
+            (
+                None,
+                (
+                    ("Ruecklaufanhebung_dTEin", 6695),
+                    ("Ruecklaufanhebung_dTAus", 6698),
+                    ("Ruecklaufanhebung_OSommerAus", 6694),
+                ),
+            ),
+            (
+                ("Ruecklaufanhebung_OSommerAus", 6694, 1),
+                (
+                    ("Ruecklaufanhebung_TSommerAus", 6701),
+                ),
+            ),
         ),
     ),
     9: (
         "Funktionsblock",
         (
-            (None, (
-                ("Funktionsblock_OThermostat1", 6705),
-                ("Funktionsblock_OThermostat2", 6706),
-                ("Funktionsblock_ODifferenz", 6704),
-                ("OSchaltuhr", 6574),
-                ("Funktionsblock_OBezugsrelais", 6735),
-                ("Funktionsblock_OVolumenstrom", 6747),
-                ("Funktionsblock_OMindestausschaltzeit", 6743),
-            )),
-            (("Funktionsblock_OThermostat1", 6705), (
-                ("Funktionsblock_TTh1Ein", 6716),
-                ("Funktionsblock_TTh1Aus", 6719),
-            )),
-            (("Funktionsblock_OThermostat2", 6706), (
-                ("Funktionsblock_TTh2Ein", 6722),
-                ("Funktionsblock_TTh2Aus", 6725),
-            )),
-            (("Funktionsblock_ODifferenz", 6704), (
-                ("Funktionsblock_dTEin", 6707),
-                ("Funktionsblock_dTAus", 6710),
-                ("Funktionsblock_dTSoll", 6713),
-                ("Funktionsblock_Anstieg", 6732),
-            )),
-            (("Funktionsblock_OBezugsrelais", 6735), (
-                ("Funktionsblock_Bezugsrelais_Modus", 6736),
-            )),
-            (("Funktionsblock_OVolumenstrom", 6747), (
-                ("Funktionsblock_VolumenstromEin", 6748),
-                ("Funktionsblock_VolumenstromAus", 6751),
-            )),
-            (("Funktionsblock_OMindestausschaltzeit", 6743), (
-                ("Funktionsblock_dtMindestausschaltzeit", 6744),
-            )),
+            (
+                None,
+                (
+                    ("Funktionsblock_OThermostat1", 6705),
+                    ("Funktionsblock_OThermostat2", 6706),
+                    ("Funktionsblock_ODifferenz", 6704),
+                    ("OSchaltuhr", 6574),
+                    ("Funktionsblock_OBezugsrelais", 6735),
+                    ("Funktionsblock_OVolumenstrom", 6747),
+                    ("Funktionsblock_OMindestausschaltzeit", 6743),
+                ),
+            ),
+            (
+                ("Funktionsblock_OThermostat1", 6705, 1),
+                (
+                    ("Funktionsblock_TTh1Ein", 6716),
+                    ("Funktionsblock_TTh1Aus", 6719),
+                ),
+            ),
+            (
+                ("Funktionsblock_OThermostat2", 6706, 1),
+                (
+                    ("Funktionsblock_TTh2Ein", 6722),
+                    ("Funktionsblock_TTh2Aus", 6725),
+                ),
+            ),
+            (
+                ("Funktionsblock_ODifferenz", 6704, 1),
+                (
+                    ("Funktionsblock_dTEin", 6707),
+                    ("Funktionsblock_dTAus", 6710),
+                    ("Funktionsblock_dTSoll", 6713),
+                    ("Funktionsblock_Anstieg", 6732),
+                ),
+            ),
+            (
+                ("Funktionsblock_OBezugsrelais", 6735, 1),
+                (
+                    ("Funktionsblock_Bezugsrelais_Modus", 6736),
+                ),
+            ),
+            (
+                ("Funktionsblock_OVolumenstrom", 6747, 1),
+                (
+                    ("Funktionsblock_VolumenstromEin", 6748),
+                    ("Funktionsblock_VolumenstromAus", 6751),
+                ),
+            ),
+            (
+                ("Funktionsblock_OMindestausschaltzeit", 6743, 1),
+                (
+                    ("Funktionsblock_dtMindestausschaltzeit", 6744),
+                ),
+            ),
+        ),
+    ),
+    10: (
+        "Strahlungsschalter",
+        (
+            (
+                None,
+                (
+                    ("Strahlungsschalter_Einstrahlung", 6756),
+                    ("Strahlungsschalter_dtDauer", 6757),
+                    ("Strahlungsschalter_Invertiert", 6758),
+                ),
+            ),
+        ),
+    ),
+    11: (
+        "RLBeimischung",
+        (
+            (
+                None,
+                (
+                    ("RLBeimischung_dTEin", 6759),
+                    ("RLBeimischung_dTAus", 6762),
+                    ("RLBeimischung_dTSoll", 6765),
+                    ("RLBeimischung_TMax_Kesselruecklauf", 6768),
+                    ("RLBeimischung_Mischerstellzeit", 6772),
+                    ("RLBeimischung_OHeizkreisIntern", 6782),
+                ),
+            ),
+            (
+                ("RLBeimischung_OHeizkreisIntern", 6782, 0),
+                (
+                    ("RLBeimischung_Mischerlaufzeit", 6771),
+                    ("RLBeimischung_Justierzeit", 6773),
+                ),
+            ),
+        ),
+    ),
+    12: (
+        "Volumenstromueberwachung",
+        (
+            (
+                None,
+                (
+                    ("Volumenstromueberwachung_Ueberwachungszeit", 6789),
+                ),
+            ),
         ),
     ),
 }
@@ -1009,8 +1158,8 @@ def _arrangement_read_property_conditions(slot, type_value, name, offset, catalo
             continue
         if option is None:
             return ()
-        flag, index = option
-        return (Dependency(f"{slot}_{flag}", index + offset, (1,)),)
+        flag, index, value = option
+        return (Dependency(f"{slot}_{flag}", index + offset, (value,)),)
     return None
 
 

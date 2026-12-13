@@ -5647,13 +5647,21 @@ class DiscoveryTests(unittest.TestCase):
                     1.23 if ordinal == 0 else 12.3,
                 )
         # The independent vendor menus account for all stored scalar/proxy
-        # properties of these selected arrangement function families.
+        # properties of every current arrangement function menu.
         for slot in range(1, 17):
             root = f"Anlage_Wf{slot}"
             for kind, ordinal, count in (
                 ("Parallelrelais", 1, 4),
+                ("Mischer", 2, 2),
+                ("Boilerladung", 3, 3),
+                ("Fehlerrelais", 4, 0),
+                ("Waermeaustausch", 5, 8),
                 ("Feststoffkessel", 6, 12),
+                ("Ruecklaufanhebung", 8, 4),
                 ("Funktionsblock", 9, 19),
+                ("Strahlungsschalter", 10, 3),
+                ("RLBeimischung", 11, 8),
+                ("Volumenstromueberwachung", 12, 1),
             ):
                 rows = {
                     name: row
@@ -5666,6 +5674,7 @@ class DiscoveryTests(unittest.TestCase):
                     )
                     and name not in parsed.function_reference_fields.get(root, {})
                     and name != root + "_Aktiviert_Modus"
+                    and name != root + "_RLBeimischung_HeizkreisInternMaske"
                 }
                 self.assertEqual(len(rows), count, (root, kind, sorted(rows)))
                 for name in rows:

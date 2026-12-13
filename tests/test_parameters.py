@@ -15378,6 +15378,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
              "Feststoffkessel_OMischer", 6685),
             ("Funktionsblock", 9, "Funktionsblock_dtMindestausschaltzeit", 6744,
              "Funktionsblock_OMindestausschaltzeit", 6743),
+            ("RLBeimischung", 11, "RLBeimischung_Mischerlaufzeit", 6771,
+             "RLBeimischung_OHeizkreisIntern", 6782),
         ):
             name, flag = f"{root}_{field}", f"{root}_{option}"
             definition = catalog.Definition(
@@ -15394,9 +15396,12 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 "status": "configured", "type": kind, "type_value": ordinal,
                 "family": "arrangement", "activity_mode": "disabled",
             }
+            enabled_value = 0 if ordinal == 11 else 1
             hints = {
                 name: parameters.ParameterObservation(definition.index, 5, "read"),
-                flag: parameters.ParameterObservation(condition.index, 1, "read"),
+                flag: parameters.ParameterObservation(
+                    condition.index, enabled_value, "read"
+                ),
             }
             snapshot = parameters.RelayDiscovery(
                 profile, {}, {}, controller=controller, changeset=0x2734DABC,
@@ -15413,7 +15418,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(row(snapshot)["write_access"], "not_confirmed")
             disabled = replace(snapshot, selector_hints={
                 **hints,
-                flag: parameters.ParameterObservation(condition.index, 0, "read"),
+                flag: parameters.ParameterObservation(
+                    condition.index, 1 - enabled_value, "read"
+                ),
             })
             self.assertEqual(row(disabled)["applicability"], "inactive")
             self.assertEqual(row(disabled)["value"], 5)
