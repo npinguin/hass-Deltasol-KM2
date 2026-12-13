@@ -676,9 +676,11 @@ def register_native_function_entities(entry, async_add_entities):
         return
     telemetry = relay.telemetry
     registered = {}
+    last_snapshot = last_catalog = last_structure = last_current = None
 
     @callback
     def publish():
+        nonlocal last_snapshot, last_catalog, last_structure, last_current
         snapshot = relay.data
         inventory = telemetry.observed_inventory
         profile, controller = find_profile(inventory)
@@ -689,12 +691,27 @@ def register_native_function_entities(entry, async_add_entities):
             and controller is not None
             and snapshot.controller == controller
         )
-        functions = (
-            snapshot.native_functions(relay._configuration_catalog()) if current else {}
-        )
+        catalog = relay._configuration_catalog() if current else None
+        structure = telemetry.structure_revision
+        if (
+            snapshot is last_snapshot
+            and catalog is last_catalog
+            and structure == last_structure
+            and current == last_current
+        ):
+            return
+        last_snapshot, last_catalog = snapshot, catalog
+        last_structure, last_current = structure, current
+        functions = snapshot.native_functions(catalog) if current else {}
         owners = (
             native_function_devices(
-                relay.hass, entry.entry_id, controller, profile, inventory, functions
+                relay.hass,
+                entry.entry_id,
+                controller,
+                profile,
+                inventory,
+                functions,
+                snapshot.configuration,
             )
             if current
             else {}
@@ -704,11 +721,16 @@ def register_native_function_entities(entry, async_add_entities):
         if current:
             prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
             registry = er.async_get(relay.hass)
+            for slot, function in functions.items():
+                uid = f"{prefix}_function_{slot}_inventory"
+                if function["status"] == "unused" and uid in registered:
+                    active[uid] = function
             for slot, owner in owners.items():
                 uid = f"{prefix}_function_{slot}_inventory"
-                identifier = next(
-                    iter(sorted(item for item in owner.identifiers if item[0] == DOMAIN))
-                )
+                identifiers = {
+                    item for item in owner.identifiers if item[0] == DOMAIN
+                }
+                identifier = min(identifiers)
                 entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
                 row = registry.async_get(entity_id) if entity_id else None
                 if row is not None:
@@ -717,7 +739,11 @@ def register_native_function_entities(entry, async_add_entities):
                     if row.device_id != owner.id:
                         registry.async_update_entity(row.entity_id, device_id=owner.id)
                 active[uid] = functions[slot]
-                if uid not in registered:
+                if uid in registered:
+                    registered[uid]._attr_device_info = DeviceInfo(
+                        identifiers={identifier}
+                    )
+                else:
                     entity = NativeFunctionSensor(uid, identifier, slot)
                     registered[uid] = entity
                     entity.update_function(functions[slot])
@@ -750,7 +776,9 @@ class NativeFunctionSensor(SensorEntity):
 
     @callback
     def update_function(self, function):
-        value = (function.get("activity_mode") or "configured") if function else None
+        value = (
+            function.get("activity_mode") or function["status"] if function else None
+        )
         attributes = {"native_function_slot": self.slot}
         if function:
             attributes.update(
@@ -771,7 +799,7 @@ class NativeFunctionSensor(SensorEntity):
         self._attr_native_value = value
         self._attr_extra_state_attributes = attributes
         self._attr_available = available
-        if self.hass is not None:
+        if getattr(self, "hass", None) is not None and self.entity_id:
             self.async_write_ha_state()
 
 

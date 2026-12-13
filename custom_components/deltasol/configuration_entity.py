@@ -138,7 +138,9 @@ def configuration_meter_device(coordinator, capability):
     return native_meter_device(setting, capability, profile, inventory, targets)
 
 
-def native_function_devices(hass, entry_id, controller, profile, inventory, functions):
+def native_function_devices(
+    hass, entry_id, controller, profile, inventory, functions, configuration
+):
     """Publish proven function identities in the native registry, not the dashboard.
 
     Reuse existing function/weekly identifiers and the exact observed HQM
@@ -146,6 +148,7 @@ def native_function_devices(hass, entry_id, controller, profile, inventory, func
     """
     registry = dr.async_get(hass)
     entry_devices = dr.async_entries_for_config_entry(registry, entry_id)
+    local = {device.id for device in entry_devices}
     targets = {}
     for device in entry_devices:
         for identifier in device.identifiers:
@@ -225,7 +228,6 @@ def native_function_devices(hass, entry_id, controller, profile, inventory, func
             for identifier in identifiers
             if (device := registry.async_get_device(identifiers={identifier}))
         }
-        local = {device.id for device in entry_devices}
         if len(matches) > 1 or any(key not in local for key in matches):
             continue
         target = next(iter(matches.values()), None)
@@ -250,6 +252,53 @@ def native_function_devices(hass, entry_id, controller, profile, inventory, func
         elif target.via_device_id != parent.id:
             target = registry.async_update_device(target.id, via_device_id=parent.id)
         result[slot] = target
+        local.add(target.id)
+
+    # Reconcile current native property owners once per structural projection.
+    # Preserve the entity's unique ID, command owner, name and history.
+    roots = {}
+    for slot, owner in result.items():
+        function = functions[slot]
+        for root in {slot, function.get("native_alias") or slot}:
+            roots.setdefault(root, []).append((slot, owner))
+    entities = er.async_get(hass)
+    for uid, cap in configuration.items():
+        setting = cap.setting
+        root = (
+            f"Wsu{setting.weekly_slot}"
+            if setting.weekly_slot is not None
+            else setting.native_slot[0]
+            if setting.native_slot
+            else None
+        )
+        candidates = roots.get(root, ())
+        if len(candidates) != 1 or cap.controller != controller:
+            continue
+        slot, owner = candidates[0]
+        function = functions[slot]
+        if (
+            setting.native_slot
+            and setting.installed_by.name == slot + "_Type"
+            and (
+                setting.installed_by.index != function.get("type_index")
+                or not setting.installed_by.matches(
+                    {setting.installed_by.name: function.get("type_value")}
+                )
+            )
+        ):
+            continue
+        entity_id = entities.async_get_entity_id(setting.kind, DOMAIN, uid)
+        row = entities.async_get(entity_id) if entity_id else None
+        if (
+            row is None
+            or row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or row.unique_id != uid
+            or row.device_id != parent.id
+            or row.device_id == owner.id
+        ):
+            continue
+        entities.async_update_entity(row.entity_id, device_id=owner.id)
     return result
 
 

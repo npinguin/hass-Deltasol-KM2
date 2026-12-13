@@ -656,11 +656,8 @@ def project_native_inventory(
     inventory,
     visible_targets,
     admin,
-    *,
-    shared_controls=None,
-    relation_maps=(),
 ):
-    """Reuse exact visible assets; show other configured slots without entities."""
+    """Enrich only existing permission-filtered native registry assets."""
     if not functions or controller is None or profile is None:
         return
     physical = visible_native_device(controller, visible_targets)
@@ -673,15 +670,6 @@ def project_native_inventory(
         native_slots = {slot}
         if function.get("native_alias"):
             native_slots.add(function["native_alias"])
-        shared_rows = (
-            [
-                row
-                for row in objects[physical.id].get("capabilities", ())
-                if (shared_controls or {}).get(row["entity_id"]) in native_slots
-            ]
-            if function["status"] == "configured"
-            else []
-        )
         candidates = {
             asset["id"]
             for asset in objects.values()
@@ -707,82 +695,11 @@ def project_native_inventory(
                 )
                 if key in objects and objects[key]["category"] == "logical"
             )
-        if function["family"] == "heat_meter" and function["status"] == "configured":
-            addresses = {
-                setting.owner_address
-                for setting in profile.settings
-                if setting.owner_address is not None
-                and setting.native_slot
-                and setting.native_slot[0] == slot
-                and setting.installed_by.name == slot + "_Type"
-                and setting.installed_by.index == function.get("type_index")
-                and setting.installed_by.matches(
-                    {slot + "_Type": function.get("type_value")}
-                )
-            }
-            if len(addresses) == 1:
-                for device in inventory:
-                    if (
-                        device.address in addresses
-                        and device.channel == controller.channel
-                        and device.serial == controller.serial
-                        and (meter := visible_native_device(device, visible_targets))
-                        and meter.id in objects
-                        and meter.id != physical.id
-                    ):
-                        candidates.add(meter.id)
-        if len(candidates) > 1:
+        if len(candidates) != 1:
             continue
-        if candidates:
-            asset = objects[next(iter(candidates))]
-            if asset.get("physical_owner") not in (None, physical.id):
-                continue
-        elif (admin or shared_rows) and function["status"] == "configured":
-            # A view of a positively read slot, not a second registry entry.
-            # Only already permitted native rows may carry an action.
-            key = (
-                "native:"
-                + sha256(f"{controller.native_key}/{slot}".encode()).hexdigest()
-            )
-            asset = objects.setdefault(
-                key,
-                {
-                    "id": key,
-                    "name": "",
-                    "renamed": False,
-                    "native_name": slot,
-                    "rename_allowed": False,
-                    "capabilities": [],
-                    "object_confirmed": True,
-                    "network_status": "unresolved",
-                },
-            )
-        else:
+        asset = objects[next(iter(candidates))]
+        if asset.get("physical_owner") not in (None, physical.id):
             continue
-        if shared_rows:
-            # Move only the existing permission-filtered presentation rows.
-            # Registry ownership, commands and physical source links stay
-            # with the controller; do not render the same control twice.
-            ids = {row["entity_id"] for row in shared_rows}
-            objects[physical.id]["capabilities"] = [
-                row
-                for row in objects[physical.id]["capabilities"]
-                if row["entity_id"] not in ids
-            ]
-            asset["capabilities"].extend(shared_rows)
-            for relations in relation_maps:
-                current = relations.get(physical.id, set())
-                moved = {
-                    relation
-                    for relation in current
-                    if any(
-                        relation[1].startswith(native_slot + "_")
-                        for native_slot in native_slots
-                    )
-                }
-                if moved:
-                    relations[physical.id] = current - moved
-                    relations.setdefault(asset["id"], set()).update(moved)
         asset["category"] = "logical"
         asset["physical_owner"] = physical.id
         asset["native_serial"] = None
@@ -965,7 +882,6 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         }
         assignments = {}
         retained_assignments = {}
-        shared_controls = {}
         semantic_sources = {}
         visible_devices = {}
         observations = {}
@@ -1294,7 +1210,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
             if on_controller or (kind and kind[0] == "meter" and binding is None):
                 # A legacy registry association does not redefine hardware.
-                # Move only positively configured function rows below.
+                # The native mapper, not the dashboard, corrects the owner.
                 kind = None
             route_category = (
                 dashboard_route_category(
@@ -1342,6 +1258,27 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "object_confirmed": False,
                 },
             )
+            # The native read-only inventory entity establishes the slot
+            # even when this function has no writable configuration entity.
+            if controller is not None and state is not None:
+                native_slot = state.attributes.get("native_function_slot")
+                prefix = (
+                    f"{controller.serial}_{controller.channel:02X}_"
+                    f"{controller.address:04X}"
+                )
+                if (
+                    native_slot in native_functions
+                    and row.unique_id == f"{prefix}_function_{native_slot}_inventory"
+                    and state.state not in ("unknown", "unavailable")
+                ):
+                    asset["category"] = "logical"
+                    asset.setdefault("_native_slots", set()).add(native_slot)
+                    object_owners.setdefault(device.id, set()).update(
+                        (
+                            f"vbus:{controller.native_key}",
+                            physical_identifier(hass, controller)[1],
+                        )
+                    )
             for domain, identifier in device.identifiers:
                 if domain == DOMAIN:
                     visible_devices.setdefault(identifier, set()).add(device.id)
@@ -1359,16 +1296,6 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         (device.id, row.entity_id)
                     )
             confirmed = bool(cap and availability == "available")
-            if (
-                on_controller
-                and setting
-                and binding.controller == controller
-                and binding.changeset == snapshot.changeset
-            ):
-                if setting.weekly_slot is not None:
-                    shared_controls[row.entity_id] = f"Wsu{setting.weekly_slot}"
-                elif setting.native_slot and setting.native_slot[1] != "Wmz":
-                    shared_controls[row.entity_id] = setting.native_slot[0]
             if route_category and asset["category"] == "physical":
                 asset["category"] = route_category
                 if route_category == "logical":
@@ -1602,8 +1529,6 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             telemetry.observed_inventory,
             visible_targets,
             user.is_admin,
-            shared_controls=shared_controls,
-            relation_maps=(assignments, retained_assignments),
         )
         stored_assignments = {}
         if conflicting_slots:
