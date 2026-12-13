@@ -1464,6 +1464,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         functions = {"Anlage_Wf1": {"status": "configured"}}
         native_plan = Mock(return_value={"Anlage_Wf1": ({}, None)})
         local_owner = Mock(return_value=(device, ("deltasol", "controller")))
+        switch_plan = Mock(return_value=({"native_switch": object()}, set()))
         admitted = SimpleNamespace(setting=SimpleNamespace(kind="number"))
         unverified = SimpleNamespace(setting=SimpleNamespace(kind="switch"))
         relay_cap = object()
@@ -1494,6 +1495,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "exclusive_entry_devices": lambda registry, entry_id: [device],
             "native_function_device_plan": native_plan,
             "native_read_only_owner": local_owner,
+            "native_switch_registration_plan": switch_plan,
             "find_device": lambda inventory, address: next(
                 (item for item in inventory if item.address == address), None
             ),
@@ -1510,7 +1512,11 @@ class TelemetryContinuityTests(unittest.TestCase):
                 ("number", "admitted"), ("select", "relay"),
                 ("sensor", "gateway_00_7112_function_Anlage_Wf1_inventory"),
                 ("sensor", "gateway_00_7112_rpt_settings"),
+                ("binary_sensor", "native_switch"),
             },
+        )
+        switch_plan.assert_called_once_with(
+            None, "entry", controller, inventory, snapshot, "catalog"
         )
         native_plan.assert_called_once_with(
             registry, {"controller"}, controller, profile, inventory, functions
@@ -1518,6 +1524,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         local_owner.assert_called_once_with(registry, {"controller"}, controller)
         native_plan.return_value = {}
         local_owner.return_value = None
+        switch_plan.return_value = ({}, {"native_switch"})
         unresolved = set()
         self.assertEqual(
             resolve(None, entry, profile, controller, inventory, unresolved=unresolved),
@@ -1527,6 +1534,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             ("sensor", "gateway_00_7112_function_Anlage_Wf1_inventory"),
             ("sensor", "gateway_00_7112_rpt_settings"),
             ("sensor", "gateway_00_6651_rpt_settings"),
+            ("binary_sensor", "native_switch"),
         })
         relay.last_update_success = False
         self.assertFalse(resolve(None, entry, profile, controller, inventory))
@@ -3109,6 +3117,106 @@ class ConfigurationPresentationTests(unittest.TestCase):
         mapper(None, "entry", controller, profile, (controller,), functions, config)
         self.assertEqual(entry.device_id, parent.id)
         entities.async_update_entity.assert_called_once()
+
+    def test_native_switch_registration_uses_existing_owner_and_retains_identity(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        method = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "native_switch_registration_plan"
+        )
+        physical = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        owner = SimpleNamespace(id="owner")
+        registry = Mock()
+        registry.async_get_entity_id.return_value = None
+        devices = object()
+        local_owner = Mock(return_value=(owner, ("deltasol", "owner")))
+        namespace = {
+            "DOMAIN": "deltasol",
+            "er": SimpleNamespace(async_get=lambda hass: registry),
+            "dr": SimpleNamespace(async_get=lambda hass: devices),
+            "exclusive_entry_devices": lambda registry, entry_id: [owner],
+            "native_read_only_owner": local_owner,
+            "find_device": lambda inventory, address: next(
+                (device for device in inventory if device.address == address), None
+            ),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        plan = namespace["native_switch_registration_plan"]
+        evidence = {
+            "address": 0x7112, "port": "input/S1", "enum_verified": True,
+            "configured": True, "source_observed": True,
+            "status": "read", "value": False,
+        }
+        snapshot = SimpleNamespace(native_switch_observations=lambda *_: {"state": evidence})
+
+        def resolve():
+            return plan(None, "entry", physical, (physical,), snapshot, "catalog")
+
+        uid = "gateway_00_7112_input_S1_switch_state"
+        self.assertEqual(resolve(), ({uid: (owner, ("deltasol", "owner"), evidence)}, set()))
+        evidence["configured"] = False
+        evidence["value"] = None
+        evidence["status"] = "inactive"
+        self.assertEqual(resolve(), ({}, set()))
+        registry.async_get_entity_id.return_value = "binary_sensor.retained"
+        registry.async_get.return_value = SimpleNamespace(
+            config_entry_id="entry", platform="deltasol", unique_id=uid, device_id="owner"
+        )
+        self.assertIn(uid, resolve()[0])
+        evidence.update(configured=True, status="read", value=True)
+        registry.async_get.return_value.config_entry_id = "foreign"
+        self.assertEqual(resolve(), ({}, {uid}))
+        registry.async_get.return_value.config_entry_id = "entry"
+        local_owner.return_value = None
+        self.assertEqual(resolve(), ({}, {uid}))
+        local_owner.return_value = (owner, ("deltasol", "owner"))
+        snapshot.native_switch_observations = lambda *_: {
+            "first": evidence, "second": {**evidence}
+        }
+        self.assertEqual(resolve(), ({}, {uid}))
+
+    def test_native_switch_entity_reports_off_not_unknown_and_never_acts(self):
+        path = SENSOR_SOURCE.with_name("binary_sensor.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        entity = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "NativeSwitchSensor"
+        )
+        namespace = {
+            "BinarySensorEntity": object, "callback": lambda fn: fn,
+            "DeviceInfo": lambda **kwargs: kwargs,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[entity], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        sensor = namespace["NativeSwitchSensor"]("uid", ("deltasol", "owner"), "input/S1")
+        sensor.async_write_ha_state = Mock()
+        evidence = {
+            "parameter": "SensorSchalter_Regler_S1_Wert", "slot": "controller/S1",
+            "status": "read", "observed_at": "2026-12-13T00:00:00+00:00",
+            "value": False,
+        }
+        sensor.update_observation(evidence)
+        self.assertTrue(sensor._attr_available)
+        self.assertIs(sensor._attr_is_on, False)
+        sensor.async_write_ha_state.assert_not_called()
+        sensor._added = True
+        sensor.update_observation({**evidence, "value": True})
+        self.assertIs(sensor._attr_is_on, True)
+        sensor.async_write_ha_state.assert_called_once()
+        sensor.update_observation({**evidence, "value": True})
+        sensor.async_write_ha_state.assert_called_once()
+        sensor.update_observation(None)
+        self.assertFalse(sensor._attr_available)
+        self.assertIsNone(sensor._attr_is_on)
+        self.assertEqual(sensor._attr_unique_id, "uid")
+        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
 
     def test_native_read_only_owner_requires_unique_exclusive_physical_alias(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")

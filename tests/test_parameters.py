@@ -1958,6 +1958,109 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(changed["input_roles"][state][0].value, 1)
         self.session.write_verified.assert_not_called()
 
+    def test_native_switch_logical_state_requires_exact_current_input_owner(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.CATALOG_SOURCES[0]
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "Controller", "gateway")
+        group = next(group for group in profile.groups if group.key == "M1")
+        module = parameters.DeviceIdentity(0, group.address, "Module", "gateway")
+        root = "Sensor_Modul1_S3"
+        switch = "SensorSchalter_Modul1_S3"
+        selector, state = root + "_Type", switch + "_Wert"
+        definitions = (
+            catalogue.Definition(
+                selector, 956, "preferences", "SensorType",
+                {"type_chain": ["Sensor_Vt{0}_Type"], "rpt_storage": "preferences",
+                 "struct_ref": root, "value_text": [
+                     {"id": label} for label in (
+                         "kein", "KTY", "Pt500", "Pt1000", "BAS",
+                         "RTA", "Schalter", "Impuls", "FW7",
+                     )
+                 ]},
+            ),
+            catalogue.Definition(
+                root + "_Wert_C", 954, "volatile", "TemperatureCelsiusSensor",
+                {"type_chain": ["TemperatureCelsiusSensor"], "rpt_storage": "volatile",
+                 "struct_ref": root, "compound_ref": root + "_Wert", "storeFactor": "0.1"},
+            ),
+            catalogue.Definition(
+                switch + "_Invertiert", 1436, "preferences", "Boolean",
+                {"type_chain": ["Boolean"], "rpt_storage": "preferences",
+                 "struct_ref": switch,
+                 "menu_refs": [{"menu": "EingaengeAusgaenge_Eingaenge_Modul1_S3"}]},
+            ),
+            catalogue.Definition(
+                state, 1435, "volatile", "State",
+                {"type_chain": ["SensorSchalterWert", "State"],
+                 "rpt_storage": "volatile", "struct_ref": switch,
+                 "value_text": [{"label": "Aus"}, {"label": "Ein"}]},
+            ),
+        )
+        vendor = catalogue.Catalog(source.digest, definitions, source)
+        layout = profile.native_input_registry(vendor)
+        self.assertEqual(layout[state][4], {0: "Aus", 1: "Ein"})
+        stamp = datetime.now(UTC)
+        snapshot = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller, changeset=profile.configuration_changeset,
+            input_catalog_status="catalog_verified", input_catalog_digest=vendor.digest,
+            input_layout=layout,
+            input_roles={
+                selector: (parameters.ParameterObservation(956, 6, "read"), stamp),
+                state: (parameters.ParameterObservation(1435, 1, "read"), stamp),
+            },
+        )
+
+        def value(current=snapshot, inventory=(controller, module)):
+            return current.native_switch_observations(vendor, inventory)[state]
+
+        self.assertIs(value()["value"], True)
+        self.assertEqual(value()["port"], "input/S3")
+        self.assertTrue(value()["source_observed"])
+        for raw, expected, status in (
+            (0, False, "read"), (1, True, "read"), (2, None, "invalid_value"),
+        ):
+            current = replace(snapshot, input_roles={
+                **snapshot.input_roles,
+                state: (parameters.ParameterObservation(1435, raw, "read"), stamp),
+            })
+            self.assertIs(value(current)["value"], expected)
+            self.assertEqual(value(current)["status"], status)
+        for mode, status in ((3, "inactive"), (9, "not_confirmed")):
+            current = replace(snapshot, input_roles={
+                **snapshot.input_roles,
+                selector: (parameters.ParameterObservation(956, mode, "read"), stamp),
+            })
+            self.assertIsNone(value(current)["value"])
+            self.assertEqual(value(current)["status"], status)
+        for current in (
+            replace(snapshot, cached_hardware=frozenset({("input", state)})),
+            replace(snapshot, cached_hardware=frozenset({("input", selector)})),
+            replace(snapshot, input_roles={
+                **snapshot.input_roles,
+                state: (parameters.ParameterObservation(1434, 1, "read"), stamp),
+            }),
+            replace(snapshot, input_roles={
+                **snapshot.input_roles,
+                state: (parameters.ParameterObservation(1435, None, "refused"), stamp),
+            }),
+        ):
+            self.assertIsNone(value(current)["value"])
+        self.assertIsNone(value(inventory=(controller,))["value"])
+        self.assertFalse(replace(
+            snapshot, input_catalog_digest="foreign"
+        ).native_switch_observations(vendor, (controller, module)))
+        wrong_enum = replace(vendor, definitions=(
+            *definitions[:-1],
+            replace(definitions[-1], metadata={
+                **definitions[-1].metadata,
+                "value_text": [{"label": "Ein"}, {"label": "Aus"}],
+            }),
+        ))
+        self.assertIsNone(snapshot.native_switch_observations(
+            wrong_enum, (controller, module)
+        )[state]["value"])
+
     def test_native_input_registry_uses_catalogue_and_shared_read_budget(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.CATALOG_SOURCES[0]
