@@ -2074,7 +2074,9 @@ class DiscoveryStatusSensor(DiscoverySensor):
         )
         relay = self.runtime.vbus_coordinator
         if relay:
-            self.async_on_remove(relay.async_add_listener(self._publish_relay_inventory))
+            self.async_on_remove(
+                relay.async_add_listener(self._publish_relay_inventory)
+            )
 
     @callback
     def _publish_relay_inventory(self):
