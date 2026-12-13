@@ -961,6 +961,108 @@ class TelemetryContinuityTests(unittest.TestCase):
         register(entry, add, "select", factory)
         add.assert_not_called()
 
+    def test_progress_notification_defers_only_read_only_inventory(self):
+        tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
+        owner = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolVBusCoordinator"
+        )
+        notify = next(
+            node
+            for node in owner.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_notify_progress"
+        )
+        tree = ast.parse(SENSOR_SOURCE.read_text())
+        status = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "DiscoveryStatusSensor"
+        )
+        publish = next(
+            node
+            for node in status.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_publish_relay_inventory"
+        )
+        ns = {"callback": lambda function: function}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[notify, publish], type_ignores=[]),
+                str(SENSOR_SOURCE),
+                "exec",
+            ),
+            ns,
+        )
+        controller = object()
+        profile = object()
+        plan = object()
+        evidence = {
+            "controller": controller,
+            "profile": profile,
+            "changeset": 123,
+            "selector_plan": plan,
+            "group_status": {"controller": "supported"},
+            "module_flags": {},
+            "input_catalog_digest": "exact",
+            "input_catalog_status": "catalog_verified",
+            "input_layout": {},
+            "cached_hardware": frozenset(),
+        }
+        previous = SimpleNamespace(**evidence)
+        relay = SimpleNamespace(
+            data=SimpleNamespace(**evidence),
+            last_update_success=True,
+            telemetry=SimpleNamespace(last_update_success=True),
+            defer_inventory_projection=False,
+        )
+        diagnostic = SimpleNamespace(
+            runtime=SimpleNamespace(vbus_coordinator=relay),
+            async_write_ha_state=Mock(),
+        )
+        controls = Mock()
+
+        def listeners():
+            controls()
+            ns["_publish_relay_inventory"](diagnostic)
+
+        relay.async_update_listeners = listeners
+        ns["_notify_progress"](relay, previous)
+        controls.assert_called_once()
+        diagnostic.async_write_ha_state.assert_not_called()
+        self.assertFalse(relay.defer_inventory_projection)
+        listeners()
+        diagnostic.async_write_ha_state.assert_called_once()
+
+        # Different verified structure, physical registration, or identity
+        # must publish even at an intermediate boundary.
+        for change in (
+            {"controller": object()},
+            {"changeset": 124},
+            {"selector_plan": object()},
+            {"group_status": {"controller": "not_registered_or_present"}},
+            {"input_catalog_digest": None},
+            {"cached_hardware": frozenset({("input", "S1")})},
+        ):
+            with self.subTest(change=change):
+                diagnostic.async_write_ha_state.reset_mock()
+                relay.data = SimpleNamespace(**{**evidence, **change})
+                ns["_notify_progress"](relay, previous)
+                diagnostic.async_write_ha_state.assert_called_once()
+                self.assertFalse(relay.defer_inventory_projection)
+
+        relay.data = SimpleNamespace(**evidence)
+        relay.telemetry.last_update_success = False
+        diagnostic.async_write_ha_state.reset_mock()
+        ns["_notify_progress"](relay, previous)
+        diagnostic.async_write_ha_state.assert_called_once()
+
+        relay.telemetry.last_update_success = True
+        relay.async_update_listeners = Mock(side_effect=RuntimeError("listener"))
+        with self.assertRaises(RuntimeError):
+            ns["_notify_progress"](relay, previous)
+        self.assertFalse(relay.defer_inventory_projection)
+
     def test_inventory_invalidation_requires_complete_revalidation(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
         relay = next(
