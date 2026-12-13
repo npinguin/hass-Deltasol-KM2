@@ -707,6 +707,9 @@ def controller_discovery_summary(runtime, target):
         if functions
         else {}
     )
+    controller_settings = (
+        snapshot.native_readable_controller_settings(catalog) if current else {}
+    )
 
     return {
         "status": (
@@ -763,11 +766,11 @@ def controller_discovery_summary(runtime, target):
                 else None
             ),
         },
-        "read_only_controller_settings": (
-            snapshot.native_readable_controller_settings(catalog) if current else {}
-        ),
+        "read_only_controller_settings": controller_settings,
         "read_only_hardware_settings": (
-            snapshot.native_readable_hardware_settings(catalog, inventory)
+            snapshot.native_readable_hardware_settings(
+                catalog, inventory, controller_settings=controller_settings
+            )
             if current
             else {}
         ),
