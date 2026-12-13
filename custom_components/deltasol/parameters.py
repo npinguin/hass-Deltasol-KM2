@@ -24,6 +24,7 @@ from .bx_plus import (
     WEEKLY_OWNERS,
     bx_plus_additional_function_inventory,
     bx_plus_consumed_output_reference,
+    bx_plus_demand_status_read,
     bx_plus_function_alias,
     bx_plus_function_presentation,
     bx_plus_hardware_layout,
@@ -7608,6 +7609,12 @@ class RelayParameters:
                         changeset,
                         batch,
                         catalog,
+                        runtime_names={
+                            name
+                            for name, index in batch.items()
+                            if exact_catalog is not None
+                            and bx_plus_demand_status_read(exact_catalog, name, index)
+                        },
                         **({"packed": packed, "stable": stable} if packed else {}),
                     )
                     cached_selectors = invalidate_native_function_context(

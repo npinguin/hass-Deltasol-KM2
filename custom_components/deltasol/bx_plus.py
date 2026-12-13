@@ -9,7 +9,9 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from .catalog import (
+    BX_PLUS_CHANGESET,
     CatalogError,
+    bx_plus_conditional_status_kind,
     bx_plus_technical_read_kind,
     explicit_options,
     is_sensitive,
@@ -2168,6 +2170,25 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
     return None
 
 
+def bx_plus_demand_status_read(catalog, name, index):
+    """Two reviewed volatile status words, never a generic runtime scan."""
+    match = re.fullmatch(r"Heizung_RelaisAnforderung([12])_Status", name)
+    if not match or not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return False
+    row = catalog.by_name.get(name)
+    return (
+        row is not None
+        and index == row.index == 10726 + 221 * (int(match[1]) - 1)
+        and name in catalog.exact_index_names
+        and index not in catalog.sensitive_indices
+        and row.metadata.get("rpt_storage") == "volatile"
+        and row.metadata.get("struct_ref") == name.removesuffix("_Status")
+        and "WfX_Status" in row.metadata.get("type_chain", ())
+        and ordinal_options(row).get(10) == "Aktiv"
+        and set(ordinal_options(row)) == set(range(11))
+    )
+
+
 def _heating_native_read_conditions(slot, type_value, name, catalog):
     """Reviewed heating properties and configured timer roles, not editor guards."""
     if catalog is None:
@@ -2180,29 +2201,17 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
     def dep(field, index, allowed=(1,), known_values=None):
         return Dependency(slot + "_" + field, index + offset, allowed, known_values)
 
-    def status_masks(*fields):
-        # A vendor-computed menu mask is not interchangeable with a
-        # configured assignment. Admit only exact indexed Boolean evidence.
-        menu = "Status_" + slot
-        names = tuple(slot + "_" + field for field in fields)
-        if not any(
-            row.get("menu") == menu and row.get("mask") == ",".join(names)
-            for row in definition.metadata.get("menu_refs", ())
-        ):
-            return None
-        conditions = []
-        for field in names:
-            flag = catalog.by_name.get(field)
-            if (
-                flag is None
-                or field not in catalog.exact_index_names
-                or flag.index in catalog.sensitive_indices
-                or flag.metadata.get("rpt_storage") != "volatile"
-                or "Boolean" not in flag.metadata.get("type_chain", ())
-            ):
-                return None
-            conditions.append(Dependency(field, flag.index, (1,), (0, 1)))
-        return tuple(conditions)
+    def exact_condition(field, index, storage, native_type, root):
+        row = catalog.by_name.get(field)
+        return (
+            row is not None
+            and row.index == index
+            and field in catalog.exact_index_names
+            and index not in catalog.sensitive_indices
+            and row.metadata.get("rpt_storage") == storage
+            and row.metadata.get("struct_ref") == root
+            and native_type in row.metadata.get("type_chain", ())
+        )
 
     def preference(index, conditions=(), *, menu=None):
         root = definition.metadata.get("struct_ref")
@@ -2374,9 +2383,26 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
         if suffix == "Kuehlung_Taupunkt_Wert":
             return preference(14102, dew_humidity, menu="Status_" + slot)
         if suffix == "Brennerstarts":
-            conditions = status_masks("Relais6_Vorhanden")
-            if conditions is not None:
-                return preference(14032, conditions, menu="Status_" + slot)
+            relay = slot + "_Relais6_Nr"
+            index = 14003 + offset
+            if (
+                catalog.matches(0x7112, BX_PLUS_CHANGESET)
+                and bx_plus_conditional_status_kind(definition) == "history"
+                and exact_condition(
+                    relay, index, "preferences", "AktorNr", slot + "_Relais6"
+                )
+            ):
+                # Native mask reads the exact relay-reference byte, not its
+                # physical state. The declared 0..100 domain is independent.
+                return preference(
+                    14032,
+                    (
+                        Dependency(
+                            relay, index, tuple(range(1, 101)), tuple(range(101))
+                        ),
+                    ),
+                    menu="Status_" + slot,
+                )
             return None
         additional = {
             "OSchornsteinfeger": (13721, heating, slot),
@@ -2594,9 +2620,22 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
         relay = (dep("ORelais1", 10734),)
         feedback = (*output, dep("Ausgang_OVorlauf", 10773))
         if suffix == "Status_SollTemperatur":
-            conditions = status_masks("Aktiv", "OAusgang1Aktiviert")
-            if conditions is not None:
-                return preference(10731, conditions, menu="Status_" + slot)
+            status = slot + "_Status"
+            output_name = slot + "_OAusgang1"
+            if (
+                bx_plus_conditional_status_kind(definition) == "status"
+                and bx_plus_demand_status_read(catalog, status, 10726 + offset)
+                and exact_condition(
+                    output_name, 10744 + offset, "preferences", "Boolean", slot
+                )
+            ):
+                # Native composite mask is Aktiv (status 10) AND the
+                # exact stored analogue-output enable bit (not activity mode).
+                return preference(
+                    10731,
+                    (dep("Status", 10726, (10,), tuple(range(11))), *output),
+                    menu="Status_" + slot,
+                )
             return None
         boiler_min = (*relay, dep("OKesselschutzMin", 10783))
         boiler_max = (*relay, dep("OKesselschutzMax", 10787))
