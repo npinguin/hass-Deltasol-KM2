@@ -2497,6 +2497,52 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_native_global_preferences_follow_exact_menu_and_solar_transfer_gate(self):
+        source = catalog.CATALOG_SOURCES[0]
+
+        def preference(name, index, root, menu):
+            return catalog.Definition(
+                name, index, "unspecified", "Number",
+                {
+                    "type_chain": ["Number"],
+                    "rpt_storage": "preferences",
+                    "struct_ref": root,
+                    "menu_refs": [{"menu": menu}],
+                },
+            )
+
+        exercise = preference(
+            "Blockierschutz_dtLaufzeit", 18397,
+            "Blockierschutz", "Grundeinstellungen_Blockierschutz",
+        )
+        solar = preference(
+            "Solar_Pendelpause", 3418, "Solar",
+            "Solar_Grundeinstellungen_Ladelogik",
+        )
+        holiday = preference(
+            "Solar_Urlaubsfunktion_Kuehlung", 6329,
+            "Solar_Urlaubsfunktion", "Solar_Urlaubsfunktion",
+        )
+        wrong = preference("Solar_Fake", 40000, "Solar", "OtherMenu")
+        assignment = preference(
+            "Solar_VorlaufSensor_Nr", 3430, "Solar", "Solar_Experte"
+        )
+        vendor = catalog.Catalog(
+            source.digest, (exercise, solar, holiday, wrong, assignment), source
+        )
+        self.assertEqual(
+            set(vendor.controller_preference_fields),
+            {exercise.name, solar.name, holiday.name},
+        )
+        for absent in (None, 0, False):
+            self.assertEqual(
+                set(vendor.controller_preference_candidates(absent)), {exercise.name}
+            )
+        self.assertEqual(
+            vendor.controller_preference_candidates(1),
+            vendor.controller_preference_fields,
+        )
+
     def test_native_persistent_preferences_are_read_candidates_not_write_contracts(self):
         source = catalog.CATALOG_SOURCES[0]
 
@@ -5546,6 +5592,26 @@ class DiscoveryTests(unittest.TestCase):
         definitions = {d.name: d for d in parsed.definitions}
         self.assertGreater(len(definitions), 7000)
         self.assertEqual(definitions["Schema"].index, 86)
+        pressure = {
+            name: row for name, row in parsed.menu_preference_fields.items()
+            if row.metadata.get("compound_child_read_candidate")
+        }
+        self.assertEqual(len(pressure), 64)
+        for name, parent in pressure.items():
+            self.assertNotIn(name, parsed.exact_index_names)
+            self.assertFalse(parent.metadata.get("compound_parent_read_candidate"))
+            for ordinal, suffix in enumerate(("Bar", "Psi")):
+                selector, child = parsed.preference_variant(parent, ordinal)
+                self.assertEqual((selector.name, selector.index), ("PressureSelector", 62))
+                self.assertEqual(child.name, name + "_" + suffix)
+                self.assertEqual(child.index, parent.index + 1 + ordinal)
+                self.assertEqual(child.metadata["rpt_storage"], "preferences")
+                self.assertEqual(
+                    catalog.decoded_value(child, 123),
+                    1.23 if ordinal == 0 else 12.3,
+                )
+        self.assertIn("Blockierschutz_dtLaufzeit", parsed.controller_preference_fields)
+        self.assertIn("Solar_Pendelpause", parsed.controller_preference_fields)
         # Extract exact catalogue metadata for physical input/output candidates.
         # This is research evidence only, not a declared HTTP equivalence.
         candidates = [

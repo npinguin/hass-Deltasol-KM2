@@ -1460,13 +1460,27 @@ class RelayDiscovery:
             value = raw
             source = name
             conflict = False
-            proxy = definition.metadata.get("compound_parent_read_candidate") is True
+            child_only = definition.metadata.get("compound_child_read_candidate") is True
+            proxy = (
+                definition.metadata.get("compound_parent_read_candidate") is True
+                or child_only
+            )
+            if child_only:
+                # The abstract parent is a presentation identity, not a wire
+                # value. Ignore any retained speculative parent observation.
+                observation = raw = value = stamp = None
+                historical = False
             selector, _ = catalog.preference_variant(definition)
             if selector is not None:
                 selected = selector_observed_value(self.selector_hints, selector)
                 _, child = catalog.preference_variant(definition, selected)
                 if child is not None:
                     child_raw = selector_observed_value(self.selector_hints, child)
+                    if child_only:
+                        observation = self.selector_hints.get(child.name)
+                        source = child.name
+                        codec = child
+                        stamp = self.selector_observation_times.get(source)
                     if child_raw is not None:
                         codec, value, source = child, child_raw, child.name
                         stamp = self.selector_observation_times.get(source)
@@ -1553,7 +1567,10 @@ class RelayDiscovery:
             return {}
         return self.native_readable_preferences(
             catalog,
-            catalog.controller_preference_fields,
+            catalog.controller_preference_candidates(
+                self.native_condition_values(catalog, {"Solar_SystemId": 3416})
+                .get("Solar_SystemId")
+            ),
             self.native_preference_contracts(catalog),
         )
 
@@ -4122,7 +4139,16 @@ def reference_selector_layout(
         # Use the same verified bounded read turn, after structural references.
         # Typed properties have their own existing live configuration read path.
         observed_settings = set(observed_settings)
-        candidates = dict(catalog.controller_preference_fields)
+        solar = catalog.by_name.get("Solar_SystemId")
+        candidates = dict(
+            catalog.controller_preference_candidates(
+                selector_observed_value(hints, solar)
+                if solar is not None
+                and solar.index == 3416
+                and solar.name in catalog.exact_index_names
+                else None
+            )
+        )
         # Native input-registry and typed-control owners already renew these
         # exact scalar words. They are still available to read predicates.
         # Do not suppress structural references or proxy selector reads.
@@ -4140,7 +4166,9 @@ def reference_selector_layout(
         for name, definition in candidates.items():
             if name in owned_preferences:
                 continue
-            result.setdefault(name, definition.index)
+            child_only = definition.metadata.get("compound_child_read_candidate") is True
+            if not child_only:
+                result.setdefault(name, definition.index)
             selector, _ = catalog.preference_variant(definition)
             if selector is not None:
                 include_exact({selector.name: selector.index})
@@ -4399,7 +4427,7 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
     # even when its native raw word happens to be numerically identical.
     changed_units = {
         name
-        for name in ("TemperatureHysteresisSelector", "FlowSelector")
+        for name in ("TemperatureHysteresisSelector", "FlowSelector", "PressureSelector")
         if name in fresh and hints.get(name) != fresh[name]
     }
     if changed_units:

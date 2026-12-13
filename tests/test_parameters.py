@@ -16688,6 +16688,115 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertEqual(newer.native_condition_values(vendor, expected), {name: 0})
 
+    def test_read_only_pressure_proxy_uses_selected_stored_child_not_parent(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        root = "Solar_Wf1"
+        name = root + "_Druckueberwachung_Ueberdruck_pEin"
+        parent = catalog.Definition(
+            name, 4501, "abstract", "PressureProxy",
+            {
+                "type_chain": ["PressureProxy"],
+                "rpt_storage": "abstract",
+                "menu_refs": [{"menu": root + "_Druckueberwachung"}],
+                "selector_ref": "PressureSelector",
+                "compound_child_read_candidate": True,
+                "struct_ref": root + "_Druckueberwachung_Ueberdruck",
+            },
+            "non_value_definition",
+        )
+        unit = catalog.Definition(
+            "PressureSelector", 62, "unspecified", "VtPressureSelector",
+            {
+                "type_chain": ["VtPressureSelector"],
+                "rpt_storage": "preferences",
+                "value_text": [
+                    {"value": None, "label": "bar"},
+                    {"value": None, "label": "psi"},
+                ],
+            },
+        )
+
+        def child(suffix, index, factor, display):
+            return catalog.Definition(
+                name + "_" + suffix, index, "unspecified", "Number",
+                {
+                    "type_chain": ["Pressure" + suffix, "Number"],
+                    "rpt_storage": "preferences",
+                    "compound_ref": name,
+                    "struct_ref": parent.metadata["struct_ref"],
+                    "storeFactor": factor,
+                    "displayFactor": display,
+                    "unit": suffix.lower(),
+                },
+            )
+
+        bar = child("Bar", 4502, "0.01", "0.1")
+        psi = child("Psi", 4503, "0.1", "1")
+        vendor = catalog.Catalog(source.digest, (parent, unit, bar, psi), source)
+        profile = replace(
+            parameters.PROFILES[0],
+            additional_function_inventory=lambda catalog, observed: {
+                root: {"status": "configured", "family": "solar_optional"}
+            },
+        )
+        hints = {
+            name: parameters.ParameterObservation(4501, 999, "read"),
+            unit.name: parameters.ParameterObservation(62, 0, "read"),
+            bar.name: parameters.ParameterObservation(4502, 123, "read"),
+            psi.name: parameters.ParameterObservation(4503, 234, "read"),
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller, changeset=0x2734DABC,
+            selector_hints=hints,
+        )
+        plan = dict(parameters.reference_selector_layout(
+            (), vendor, hints, profile=profile
+        ))
+        self.assertEqual(plan[unit.name], 62)
+        self.assertEqual(plan[bar.name], 4502)
+        self.assertNotIn(psi.name, plan)
+        self.assertNotIn(name, plan)
+        fields = {name: parent}
+        row = snapshot.native_readable_preferences(vendor, fields, {})[name]
+        self.assertEqual(row["value"], 1.23)
+        self.assertEqual(row["source_parameter"], bar.name)
+        self.assertEqual(row["write_access"], "not_confirmed")
+        changed = {unit.name: parameters.ParameterObservation(62, 1, "read")}
+        cached = parameters.invalidate_native_function_context(
+            vendor, hints, changed, frozenset(), profile=profile
+        )
+        self.assertTrue({bar.name, psi.name} <= cached)
+        switched = replace(
+            snapshot, selector_hints={**hints, **changed}, cached_selectors=cached
+        )
+        self.assertEqual(
+            switched.native_readable_preferences(vendor, fields, {})[name]["quality"],
+            "cached",
+        )
+        renewed = replace(switched, cached_selectors=frozenset())
+        self.assertEqual(
+            renewed.native_readable_preferences(vendor, fields, {})[name]["value"],
+            23.4,
+        )
+        unknown = replace(snapshot, selector_hints={name: hints[name]})
+        row = unknown.native_readable_preferences(vendor, fields, {})[name]
+        self.assertIsNone(row["value"])
+        self.assertIsNone(row["raw"])
+        self.assertIsNone(row["unit"])
+        refused = replace(
+            snapshot,
+            selector_hints={
+                **hints, bar.name: parameters.ParameterObservation(4502, None, "read_refused")
+            },
+        )
+        self.assertEqual(
+            refused.native_readable_preferences(vendor, fields, {})[name]["quality"],
+            "read_refused",
+        )
+
     def test_unbound_read_predicate_is_independent_of_editor_codec(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

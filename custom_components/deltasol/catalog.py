@@ -575,7 +575,10 @@ class Catalog:
                 )
             )
             proxy = (
-                metadata.get("compound_parent_read_candidate") is True
+                (
+                    metadata.get("compound_parent_read_candidate") is True
+                    or metadata.get("compound_child_read_candidate") is True
+                )
                 and metadata.get("rpt_storage") == "abstract"
                 and type(definition.index) is int
                 and 0 < definition.index <= 65535
@@ -659,16 +662,46 @@ class Catalog:
 
     @cached_property
     def controller_preference_fields(self):
-        """The verified menu's non-structural installation preferences."""
+        """Exact controller-wide menu preferences, including named global structures."""
+        result = {}
+        # These are actual BX Plus menu/structure pairs, not inferred object
+        # instances. Solar topology identity and sensor assignments have
+        # separate native owners and are not duplicated as settings here.
+        global_menus = {
+            "Blockierschutz": ("Grundeinstellungen_Blockierschutz",),
+            "Solar": ("Solar_Grundeinstellungen_Ladelogik",),
+            "Solar_Urlaubsfunktion": ("Solar_Urlaubsfunktion",),
+        }
+        for name, definition in self.menu_preference_fields.items():
+            if name == "Schema":
+                continue
+            root = definition.metadata.get("struct_ref")
+            menus = (
+                ("Grundeinstellungen", "Inbetriebnahme", "SDKarte", "Status")
+                if not root
+                else global_menus.get(root, ())
+            )
+            if (
+                (not root or name.startswith(root + "_"))
+                and any(
+                    ref.get("menu") in menus
+                    for ref in definition.metadata["menu_refs"]
+                )
+            ):
+                result[name] = definition
+        return result
+
+    def controller_preference_candidates(self, solar_system=None):
+        """RPT transfer selection: defer solar-wide reads until its selector is nonzero.
+
+        MX2Filter's gate is not proof of installed topology or menu applicability.
+        Keep controller-wide non-solar preferences independent of that selector.
+        """
         return {
             name: definition
-            for name, definition in self.menu_preference_fields.items()
-            if name != "Schema"
-            and not definition.metadata.get("struct_ref")
-            and any(
-                ref.get("menu") in ("Grundeinstellungen", "Inbetriebnahme", "SDKarte", "Status")
-                for ref in definition.metadata["menu_refs"]
-            )
+            for name, definition in self.controller_preference_fields.items()
+            if definition.metadata.get("struct_ref") not in ("Solar", "Solar_Urlaubsfunktion")
+            or type(solar_system) is int and solar_system != 0
         }
 
     def preference_variant(self, definition, selected=None):
@@ -678,7 +711,10 @@ class Catalog:
         selector or ambiguous child never supplies a guessed codec.
         """
         metadata = definition.metadata
-        if not metadata.get("compound_parent_read_candidate"):
+        if not (
+            metadata.get("compound_parent_read_candidate")
+            or metadata.get("compound_child_read_candidate")
+        ):
             return None, None
         selector = self.by_name.get(metadata.get("selector_ref"))
         if (
@@ -699,6 +735,13 @@ class Catalog:
             )
         elif selector.name == "FlowSelector" and "FlowProxy" in chain:
             suffixes = ("LpMin", "GpMin")
+        elif (
+            selector.name == "PressureSelector"
+            and selector.index == 62
+            and metadata.get("compound_child_read_candidate") is True
+            and "PressureProxy" in chain
+        ):
+            suffixes = ("Bar", "Psi")
         else:
             suffixes = ()
         if not suffixes or set(ordinal_options(selector)) != {0, 1}:
@@ -715,6 +758,11 @@ class Catalog:
             or child.metadata.get("struct_ref") != metadata.get("struct_ref")
             or child.metadata.get("rpt_storage") not in ("preferences", "persistent")
             or "Number" not in child.metadata.get("type_chain", ())
+            or (
+                selector.name == "PressureSelector"
+                and ("PressureBar", "PressurePsi")[selected]
+                not in child.metadata.get("type_chain", ())
+            )
         ):
             return selector, None
         return selector, child
@@ -971,6 +1019,23 @@ def parse_menu(xml, digest):
                 )
             ):
                 metadata["compound_parent_read_candidate"] = True
+            elif (
+                storage == "abstract"
+                and name.isascii()
+                and _integer(node.get("idHash")) == parameter_hash(name)
+                and index is not None
+                and 0 < index <= 65535
+                and metadata.get("selector_ref") == "PressureSelector"
+                and "PressureProxy" in metadata.get("type_chain", ())
+                and re.fullmatch(
+                    r"Solar_Wf(?:[1-9]|1[0-6])_Druckueberwachung_"
+                    r"(?:Ueberdruck|Minderdruck)_p(?:Ein|Aus)",
+                    name,
+                )
+            ):
+                # RPT transfer and both original SET exports establish the
+                # two stored children, not an independently readable parent.
+                metadata["compound_child_read_candidate"] = True
         elif not name.isascii() or _integer(node.get("idHash")) != parameter_hash(name):
             excluded = "unverified_identifier"
         elif index is not None and not 0 < index <= 65535:
@@ -992,6 +1057,7 @@ def parse_menu(xml, digest):
             for name in names:
                 definition = result[name]
                 definition.metadata.pop("compound_parent_read_candidate", None)
+                definition.metadata.pop("compound_child_read_candidate", None)
                 if definition.excluded is None:
                     result[name] = Definition(
                         name,
@@ -1336,7 +1402,18 @@ def decoded_value(definition, raw):
     # For corroborated temperature-short types the storage factor is the
     # wire-to-engineering conversion; displayFactor only affects display.
     # Keep unrelated or unknown factor differences undecoded.
-    if not _known_display_scaling(chain, factor, display):
+    # Exact pressure types in the RPT XML declare different storage and
+    # display increments. Read the stored engineering value without rounding
+    # it to the UI step; this exception does not affect numeric write binding.
+    pressure_scaling = (
+        "PressureBar" in chain
+        and factor == Decimal("0.01")
+        and display == Decimal("0.1")
+        or "PressurePsi" in chain
+        and factor == Decimal("0.1")
+        and display == 1
+    )
+    if not (_known_display_scaling(chain, factor, display) or pressure_scaling):
         return None
     return int(value) if value == value.to_integral_value() else float(value)
 
