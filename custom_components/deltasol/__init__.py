@@ -5065,6 +5065,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             scope = None
             optional_scope = None
             skip_discovery = False
+            optional_preempted = False
             if same_owner:
                 if self.initial_refresh:
                     # Restore read priority only after matching the live owner.
@@ -5360,6 +5361,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         # Keep the existing inventory cursor for a later turn.
                         scope = RefreshScope(routine=True)
                         skip_discovery = True
+                        optional_preempted = True
             grant_metrics = {
                 "sessions": 0,
                 "elapsed_seconds": 0.0,
@@ -5490,6 +5492,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             or health.get("post_write_recovery", False)
                         ):
                             optional_scope = None
+                            optional_preempted = True
                     if optional_scope:
                         scope = optional_scope
                         result = await read_scope(scope, expected_snapshot)
@@ -5510,6 +5513,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 optional = (
                     not recovering_controls
                     and not restoring_controls
+                    and not optional_preempted
                     and not grant_metrics["deferred"]
                     and not health.get("consecutive_transport_failures", 0)
                 )

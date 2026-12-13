@@ -12596,6 +12596,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timed_missing_context",
             "capture_handoff",
             "capture_arrives_during_p2",
+            "recovery_arrives_during_p2",
             "p1_publish_before_p2",
             "post_write_pending",
         ):
@@ -12668,21 +12669,28 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIs(await refresh(owner), snapshot)
                     owner._async_refresh_missing_measurements.assert_not_awaited()
                     continue
-                if phase == "capture_arrives_during_p2":
+                if phase in ("capture_arrives_during_p2", "recovery_arrives_during_p2"):
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._last_full_attempt = 0
                     owner._configuration_hints = Mock(return_value={})
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    capture = phase == "capture_arrives_during_p2"
 
-                    async def arrive(_identity, owner=owner):
-                        owner._capture_waiting = True
+                    async def arrive(_identity, owner=owner, capture=capture):
+                        if capture:
+                            owner._capture_waiting = True
+                        else:
+                            owner._pending_names.add("target")
 
                     owner._async_refresh_missing_measurements.side_effect = arrive
                     read = AsyncMock(return_value=snapshot)
                     namespace["refresh_relay_modes"] = read
                     self.assertIs(await refresh(owner), snapshot)
                     read.assert_not_awaited()
+                    owner._async_performance_cycle.assert_not_awaited()
                     self.assertEqual(owner._last_full_attempt, 0)
-                    self.assertTrue(owner._capture_turn.is_set())
+                    self.assertEqual(owner._capture_turn.is_set(), capture)
+                    self.assertEqual(owner._pending_names, set() if capture else {"target"})
                     continue
                 if phase == "p1_publish_before_p2":
                     health.return_value = {"consecutive_transport_failures": 0}
