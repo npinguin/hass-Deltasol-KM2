@@ -18325,6 +18325,117 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         wrong = replace(snapshot, controller=replace(controller, address=0x7132))
         self.assertEqual(wrong.native_controller_relationships(vendor), (set(), set()))
 
+    def test_specialized_controller_menu_reads_and_native_drying_selection(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        profile = replace(parameters.PROFILES[0], settings=())
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        drying = "Heizung_Estrichtrocknung"
+        pump = "Anlage_WTUmwaelzpumpe"
+        mask = drying + "_HeizkreisMaske"
+        actor = pump + "_Relais_Nr"
+        specs = [
+            (mask, 17216, "HeizkreisEstrichtrocknungMaske", drying, drying, 1),
+            (drying + "_dtAnstiegszeit", 17217, "Number", drying, drying, 24),
+            (drying + "_dtHaltezeit", 17218, "Number", drying, drying, 5),
+            (actor, 10614, "AktorNr", pump + "_Relais", pump, 1),
+            (pump + "_ONachlauf", 10647, "Boolean", pump, pump, 0),
+            (pump + "_Nachlaufzeit", 10648, "Number", pump, pump, 20),
+            ("SDKarte_Logging_Intervall", 18234, "Time", None, "SDKarte", 60),
+            ("SDKarte_Status_KarteVorhanden", 18227, "Boolean", None, None, 1),
+            ("SDKarte_Status_KarteVoll", 18231, "Boolean", None, None, 0),
+        ]
+        for number in range(1, 8):
+            root = f"Heizung_Heizkreis{number}"
+            base = 13684 + 495 * (number - 1)
+            specs.extend((
+                (root + "_Type", base, "Heizung_HeizkreisX_Type", root, None, int(number == 1)),
+                (root + "_Nr", base + 1, "Number", root, None, number),
+                (root + "_System", base + 13, "Number", root, None, 0),
+            ))
+        definitions = tuple(
+            catalogue.Definition(
+                name, index, "preferences", kind,
+                {
+                    "type_chain": [kind], "rpt_storage": "preferences",
+                    "struct_ref": root, "menu_refs": [{"menu": menu}] if menu else [],
+                    **({"value_text": [{"id": "Frei"}, {"id": "Intern"}]}
+                       if kind == "Heizung_HeizkreisX_Type" else {}),
+                },
+            )
+            for name, index, kind, root, menu, _ in specs
+        )
+        vendor = catalogue.Catalog(source.digest, definitions, source)
+        hints = {
+            name: parameters.ParameterObservation(index, raw, "read")
+            for name, index, _, _, _, raw in specs
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller,
+            changeset=profile.configuration_changeset, selector_hints=hints,
+        )
+        self.assertEqual(
+            {name for fields in vendor.controller_reference_fields.values() for name in fields},
+            {mask, actor},
+        )
+        self.assertTrue({mask, actor} <= dict(parameters.reference_selector_layout(
+            (), vendor, hints, profile=profile, include_preferences=False
+        )).keys())
+        self.assertEqual(
+            snapshot.native_function_targets(vendor, mask, 1),
+            ("Heizung_Heizkreis1",),
+        )
+        for field, raw in (
+            ("Heizung_Heizkreis1_System", 1),
+            ("Heizung_Heizkreis1_Nr", 2),
+            ("Heizung_Heizkreis1_Type", 0),
+        ):
+            changed = replace(snapshot, selector_hints={
+                **hints, field: replace(hints[field], value=raw),
+            })
+            self.assertEqual(changed.native_function_targets(vendor, mask, 1), ())
+        self.assertEqual(
+            replace(snapshot, cached_selectors=frozenset({mask}))
+            .native_function_targets(vendor, mask, 1), ()
+        )
+        rows = snapshot.native_readable_controller_settings(vendor)
+        self.assertEqual(rows[drying + "_dtAnstiegszeit"]["applicability"], "applicable")
+        self.assertEqual(rows[pump + "_Nachlaufzeit"]["applicability"], "inactive")
+        self.assertEqual(rows["SDKarte_Logging_Intervall"]["applicability"], "applicable")
+        self.assertFalse({actor, mask} & rows.keys())
+        for field, raw in (
+            ("SDKarte_Status_KarteVorhanden", 0),
+            ("SDKarte_Status_KarteVoll", 1),
+        ):
+            changed = replace(snapshot, selector_hints={
+                **hints, field: replace(hints[field], value=raw),
+            })
+            self.assertEqual(
+                changed.native_readable_controller_settings(vendor)
+                ["SDKarte_Logging_Intervall"]["applicability"], "inactive"
+            )
+
+    def test_preference_only_rotation_reuses_structural_split(self):
+        profile = parameters.PROFILES[0]
+        structural = [("structure", 1)]
+        preferences = [(f"preference{n}", n + 100) for n in range(20)]
+        hints = {"structure": parameters.ParameterObservation(1, 1, "read")}
+        hints.update({
+            name: parameters.ParameterObservation(index, 1, "read")
+            for name, index in preferences[:4]
+        })
+        cached = frozenset(name for name, _ in preferences[:4])
+        with patch.object(
+            parameters, "pending_selector_batch", wraps=parameters.pending_selector_batch
+        ) as pending:
+            batch, cursor = parameters.selector_read_turn(
+                structural, [*structural, *preferences], None, hints,
+                cached, {}, profile, 0,
+            )
+        self.assertEqual(pending.call_count, 1)
+        self.assertEqual(list(batch.items()), [*structural, *preferences[4:19]])
+        self.assertEqual(cursor, 0)
+
     def test_native_global_solar_preferences_independent_of_active_equipment(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration
