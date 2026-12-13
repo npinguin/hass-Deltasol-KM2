@@ -16445,6 +16445,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         relation = ("function_reference", mask.name, 5)
         self.assertEqual(stored[root], {relation})
         self.assertEqual(
+            snapshot.native_function_reference_fields(vendor, root, functions[root]),
+            {mask.name: ("function_reference", vendor.by_name[mask.name])},
+        )
+        self.assertEqual(
             snapshot.native_verified_references(vendor, functions, stored),
             {root: {relation}},
         )
@@ -16532,6 +16536,18 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(
             newer.native_preference_applicability(vendor, definition, (preference,)),
             "inactive",
+        )
+        wrong_index = replace(
+            newer,
+            selector_hints={
+                option.name: parameters.ParameterObservation(None, 1, "read")
+            },
+        )
+        self.assertEqual(
+            wrong_index.native_preference_applicability(
+                vendor, definition, (preference,)
+            ),
+            "not_confirmed",
         )
         conflicting = replace(old, selector_observation_times={})
         self.assertEqual(

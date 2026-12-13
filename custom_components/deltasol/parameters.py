@@ -1277,6 +1277,12 @@ class RelayDiscovery:
 
     def native_condition_values(self, catalog, expected):
         """Resolve exact current read evidence; never authorize a command."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
         result = {}
         for name, index in expected.items():
             definition = catalog.by_name.get(name)
@@ -1288,10 +1294,9 @@ class RelayDiscovery:
             ):
                 continue
             candidates = [
-                (value, stamp)
+                (value if observed_index == index else None, stamp)
                 for observed_index, value, stamp in
                 self.native_scalar_observations.get(name, ())
-                if observed_index in (None, index)
             ]
             if not candidates:
                 continue
@@ -1540,10 +1545,9 @@ class RelayDiscovery:
                     function.get("native_alias"), None
                 ),
             }
-            references = {
-                *catalog.function_reference_fields.get(slot, ()),
-                *catalog.function_reference_fields.get(function.get("native_alias"), ()),
-            }
+            references = self.native_function_reference_fields(
+                catalog, slot, function
+            )
             identity = {
                 definition.name
                 for definition in catalog.function_inventory_fields.get(slot, {}).values()
@@ -1561,6 +1565,12 @@ class RelayDiscovery:
             )
             if function["family"] == "weekly":
                 rows.update(self.native_readable_weekly_days(catalog, function))
+            for name, row in rows.items():
+                row.update(
+                    self.native_function_property_presentation(
+                        catalog, slot, function, name
+                    )
+                )
             if rows:
                 result[slot] = rows
         return result
@@ -1664,6 +1674,34 @@ class RelayDiscovery:
             if not functions[slot].get("identity_conflict")
         }
 
+    def native_function_reference_fields(self, catalog, slot, function):
+        """One exact field inventory for native references and property projection."""
+        alias = function.get("native_alias")
+        fields = {
+            **catalog.applicable_function_references(slot, function["type"]),
+            **catalog.applicable_function_references(alias, None),
+        }
+        if self.profile:
+            for name, variants in self.profile.function_selection_contracts.items():
+                matching = [
+                    selection
+                    for setting, selection in variants
+                    if setting.native_slot[0] in (slot, alias)
+                ]
+                if not matching:
+                    continue
+                definition = catalog.by_name.get(name)
+                if (
+                    definition is not None
+                    and name in catalog.exact_index_names
+                    and definition.index not in catalog.sensitive_indices
+                    and any(
+                        selection.index == definition.index for selection in matching
+                    )
+                ):
+                    fields[name] = ("function_reference", definition)
+        return fields
+
     def native_reference_observations(self, catalog, functions):
         """Project independent stored references from the same live rotation."""
         if (
@@ -1675,7 +1713,7 @@ class RelayDiscovery:
             return {}
         result = {}
         for slot, function in functions.items():
-            if function["status"] != "configured" or function.get("identity_conflict"):
+            if function["status"] != "configured":
                 continue
             if "primary_reference" in function:
                 result.setdefault(slot, set()).add(
@@ -1685,30 +1723,9 @@ class RelayDiscovery:
                         function["primary_reference"],
                     )
                 )
-            fields = {
-                **catalog.applicable_function_references(slot, function["type"]),
-                **catalog.applicable_function_references(
-                    function.get("native_alias"), None
-                ),
-            }
-            if self.profile:
-                for name, variants in self.profile.function_selection_contracts.items():
-                    if not any(
-                        setting.native_slot[0] in (slot, function.get("native_alias"))
-                        for setting, _ in variants
-                    ):
-                        continue
-                    definition = catalog.by_name.get(name)
-                    if (
-                        definition is not None
-                        and name in catalog.exact_index_names
-                        and definition.index not in catalog.sensitive_indices
-                        and any(
-                            selection.index == definition.index
-                            for _, selection in variants
-                        )
-                    ):
-                        fields[name] = ("function_reference", definition)
+            fields = self.native_function_reference_fields(
+                catalog, slot, function
+            )
             for name, (kind, definition) in fields.items():
                 row = self.selector_hints.get(name)
                 if (

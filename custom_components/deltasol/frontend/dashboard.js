@@ -1705,9 +1705,12 @@ class ResolDashboard extends HTMLElement {
     // Only the controller profile supplies functional roles; the UI groups
     // the already authorized rows and exact read-only relations.
     const groups=new Map();
-    const groupFor=key=>{if(!groups.has(key))groups.set(key,{rows:[],relations:[]});return groups.get(key);};
+    const groupFor=key=>{if(!groups.has(key))groups.set(key,{rows:[],relations:[],readOnly:[]});return groups.get(key);};
     for(const row of ordinary)if(row.function_group&&!row.schedule)groupFor(row.function_group).rows.push(row);
     for(const rel of relations)if(rel.function_group)groupFor(rel.function_group).relations.push(rel);
+    const readOnly=this.readOnlyRows(asset);
+    const groupedReadOnly=readOnly.filter(([,item])=>item.applicability==="applicable"&&item.function_group);
+    for(const row of groupedReadOnly)groupFor(row[1].function_group).readOnly.push(row);
     const remaining=ordinary.filter(row=>!row.function_group||row.schedule);
     const measurements=remaining.filter(row=>row.depth==="status"&&row.role!=="configured_activity").sort(byPriority);
     const preferences=remaining.filter(row=>row.depth==="settings"&&!row.schedule&&row.role!=="configured_activity").sort(byPriority);
@@ -1717,12 +1720,13 @@ class ResolDashboard extends HTMLElement {
     const order=["function_activation","function_thermostat_a","function_thermostat_b","function_thermostat_1","function_thermostat_2","function_thermostat_3","function_thermostat_4","function_thermostat_5","function_differential","function_target","function_flow","function_reference_logic","function_timing","function_mixer","function_meter_inputs","function_conditions"];
     const isMeasurement=row=>row.depth==="status"&&row.role!=="configured_activity";
     const isPreference=row=>row.depth==="settings"&&row.role!=="configured_activity";
-    const grouped=(rowFilter,relationFilter,editable)=>Array.from(groups.entries()).sort((a,b)=>order.indexOf(a[0])-order.indexOf(b[0])).map(([key,group])=>{
+    const grouped=(rowFilter,relationFilter,editable,includeReadOnly=false)=>Array.from(groups.entries()).sort((a,b)=>order.indexOf(a[0])-order.indexOf(b[0])).map(([key,group])=>{
       const groupedRows=group.rows.filter(rowFilter).sort(byPriority),groupedRelations=group.relations.filter(relationFilter);
-      return groupedRows.length||groupedRelations.length?'<section class="function-condition"><h4>'+escape(this.t(key))+'</h4>'+this.relationView(asset,groupedRelations,false,true,false)+groupedRows.map(row=>this.detail(row,editable&&row.depth!=="status")).join("")+'</section>':"";
+      const preferences=includeReadOnly?this.readOnlySettings(asset,group.readOnly,false):"";
+      return groupedRows.length||groupedRelations.length||preferences?'<section class="function-condition"><h4>'+escape(this.t(key))+'</h4>'+this.relationView(asset,groupedRelations,false,true,false)+groupedRows.map(row=>this.detail(row,editable&&row.depth!=="status")).join("")+preferences+'</section>':"";
     }).join("");
     const measurementGroups=grouped(isMeasurement,rel=>rel.kind==="sensor_reference",false);
-    const preferenceGroups=grouped(isPreference,rel=>rel.kind==="weekly_reference",true);
+    const preferenceGroups=grouped(isPreference,rel=>rel.kind==="weekly_reference",true,true);
     const operationGroups=grouped(row=>!isMeasurement(row)&&!isPreference(row),rel=>!["sensor_reference","weekly_reference"].includes(rel.kind),true);
     const linkedMeasurementAvailable=relations.some(rel=>{const row=this.linkedMeasurement(rel);return row&&this.valid(row);})||ordinary.some(row=>row.function_group&&row.depth==="status"&&this.valid(row));
     const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':linkedMeasurementAvailable||measurementGroups||!inputs.length?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
@@ -1733,7 +1737,7 @@ class ResolDashboard extends HTMLElement {
       .map(rel=>rel.source_output_number??asset.capabilities.find(row=>row.entity_id===rel.source_entity&&row.role==="actual_speed")?.output_number);
     const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs,true,reservedOutputs):"");
     const schedule=ordinary.filter(row=>row.schedule&&(!row.program||!row.day)).map(row=>this.detail(row,true)).join("")+this.weekView(Boolean(this.current()?.settings)&&(this.object===asset.id||asset.object_kind==="weekly_program"),asset.id,selected);
-    const configured=preferenceGroups+preferences.map(row=>this.detail(row,true)).join("")+this.readOnlySettings(asset)+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
+    const configured=preferenceGroups+preferences.map(row=>this.detail(row,true)).join("")+this.readOnlySettings(asset,readOnly.filter(row=>!groupedReadOnly.includes(row)))+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
     const references=this.relationView(asset,allRelations.filter(rel=>!relations.includes(rel)),false,false);
     const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.assetStatusLabel(asset))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+this.technicalDetails(technicalRows,asset);
     const measurementBody=measurementGroups+measured+this.relationView(asset,inputs,false);
@@ -1842,15 +1846,21 @@ class ResolDashboard extends HTMLElement {
     const rows=selected.map(asset=>'<details data-disclosure="'+escape(JSON.stringify(["mapping-object",asset.id]))+'"><summary>'+escape(this.objectTitle(asset))+' · '+asset.relations.length+'</summary><div class="toolbar"><button data-source-object="'+escape(asset.id)+'">'+escape(this.t("view_object"))+'</button></div>'+this.relationView(asset,asset.relations,false,false)+'</details>');
     return shell+'<div data-inventory-content>'+(rows.length?rows.join(""):'<p class="muted">'+escape(this.t("no_mapping_evidence"))+'</p>')+'</div></details></section>';
   }
-  readOnlySettings(asset){
-    const settings=Object.assign({},...asset.capabilities.filter(row=>this.valid(row)).map(row=>this.state(row)?.attributes?.rpt_settings||{}));
-    const rows=Object.entries(settings);
+  readOnlyRows(asset){
+    // Native HA publishes one property owner per function or physical device.
+    // Never merge another slot's attributes or choose between competing values.
+    const owners=asset.capabilities.filter(row=>this.valid(row)).map(row=>this.state(row)?.attributes).filter(attributes=>attributes?.rpt_settings&&(attributes.native_function_slot??null)===(asset.native_slot??null));
+    if(owners.length>1)return [["", {label:"mapping_ambiguous",quality:"not_confirmed",applicability:"not_confirmed"}]];
+    return owners.length?Object.entries(owners[0].rpt_settings):[];
+  }
+  readOnlySettings(asset,rows=this.readOnlyRows(asset),wrapped=true){
     if(!rows.length)return "";
     const value=item=>item.value==null?(item.raw!=null?this.formatNumber(item.raw)+" · "+this.t(item.quality):this.t(item.quality)):typeof item.value==="boolean"?this.optionLabel(item.value?"On":"Off"):typeof item.value==="number"?this.formatNumber(item.value):String(item.value);
-    const line=([name,item])=>'<div class="line"><div class="grow"><span>'+escape(this.t(item.label||name))+'</span>'+(item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small>'+escape(this.t("rpt_applicability_"+(item.applicability||"not_confirmed")))+'</small></div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
+    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small>'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small></div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
+    if(!wrapped)return rows.map(row=>line(row)).join("");
     const applicable=rows.filter(([,item])=>item.applicability==="applicable");
     const other=rows.filter(([,item])=>item.applicability!=="applicable");
-    return '<details data-disclosure="'+escape(JSON.stringify(["rpt",asset.id]))+'"><summary>'+escape(this.t("rpt_read_only"))+' ('+rows.length+')</summary>'+applicable.map(line).join("")+(other.length?'<details data-disclosure="'+escape(JSON.stringify(["rpt-unconfirmed",asset.id]))+'"><summary>'+escape(this.t("rpt_other_settings"))+' ('+other.length+')</summary>'+other.map(line).join("")+'</details>':"")+'</details>';
+    return '<details data-disclosure="'+escape(JSON.stringify(["rpt",asset.id]))+'"><summary>'+escape(this.t("rpt_read_only"))+' ('+rows.length+')</summary>'+applicable.map(row=>line(row)).join("")+(other.length?'<details data-disclosure="'+escape(JSON.stringify(["rpt-unconfirmed",asset.id]))+'"><summary>'+escape(this.t("rpt_other_settings"))+' ('+other.length+')</summary>'+other.map(row=>line(row,true)).join("")+'</details>':"")+'</details>';
   }
   registryResetView(state,busy){
     const plan=state?.reset,result=state?.resetResult;

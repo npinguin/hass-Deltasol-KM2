@@ -36,6 +36,32 @@ test("single navigation, object context, role and unavailable state",()=>{
   assert.equal(p.allowed(p.row("select.heating")),false);
   assert.equal(p.value(p.row("select.heating")),"Niet beschikbaar");
 });
+test("native RPT read-only settings share function groups and never merge foreign slots",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";p.tab="devices";p.object=asset.id;
+  asset.native_slot="Anlage_Wf1";
+  asset.capabilities.push({entity_id:"sensor.function_inventory",depth:"status",role:"configured_activity",kind:"sensor"});
+  p._hass.states["sensor.function_inventory"]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{
+    threshold:{label:"Verified threshold",value:65,unit:"°C",quality:"read",applicability:"applicable",function_group:"function_thermostat_a"},
+    inactive:{label:"Inactive option",value:5,quality:"read",applicability:"inactive",function_group:"function_thermostat_a"}
+  }}};
+  p._hass.states["sensor.temperature"].attributes.rpt_settings={foreign:{label:"Foreign preference",value:123,quality:"read",applicability:"applicable"}};
+  const rows=p.readOnlyRows(asset);
+  assert.equal(rows.length,2);
+  const html=p.objectDetail(asset);
+  assert.equal(html.split("Verified threshold").length-1,1);
+  assert.ok(html.includes(p.t("function_thermostat_a")));
+  assert.ok(html.includes(p.t("rpt_other_settings")));
+  assert.ok(!html.includes("Foreign preference"));
+  p._hass.states["sensor.function_inventory"].state="unavailable";
+  assert.equal(p.readOnlyRows(asset).length,0);
+  p._hass.states["sensor.function_inventory"].state="enabled";
+  asset.capabilities.push({entity_id:"sensor.duplicate_inventory",depth:"status",kind:"sensor"});
+  p._hass.states["sensor.duplicate_inventory"]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{threshold:{value:90}}}};
+  assert.equal(p.readOnlyRows(asset)[0][1].label,"mapping_ambiguous");
+  assert.ok(!p.objectDetail(asset).includes("Verified threshold"));
+});
+
 test("live unsupported relay mode offers Auto only, never on unavailable evidence",async()=>{
   const p=model(true,true),row=p.row("select.heating");
   p._hass.language="en";
