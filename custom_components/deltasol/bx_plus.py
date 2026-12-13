@@ -391,6 +391,31 @@ def bx_plus_sensor_reference_sources(references, catalog, layout, condition_valu
 def bx_plus_installation_preference_conditions(catalog, definition):
     """Exact installation menu predicates, independent of write admission."""
     name = definition.name
+    counter = re.fullmatch(r"Relais_Regler_R([1-5])_Betriebssekunden", name)
+    if counter:
+        role_name, index, _, _ = bx_plus_output_registry()[
+            f"controller/R{counter[1]}"
+        ]
+        role = catalog.by_name.get(role_name)
+        metadata = definition.metadata
+        if (
+            catalog.menu_preference_fields.get(name) == definition
+            and definition.index == index + 7
+            and metadata.get("rpt_storage") == "persistent"
+            and metadata.get("struct_ref") == name.removesuffix("_Betriebssekunden")
+            and "Relais_Vt{0}_Betriebssekunden" in metadata.get("type_chain", ())
+            and "Number" in metadata.get("type_chain", ())
+            and any(
+                ref.get("menu") == "Datenlogger_CSV_BX_Plus"
+                for ref in metadata.get("menu_refs", ())
+            )
+            and role is not None
+            and role.index == index
+            and role_name in catalog.exact_index_names
+        ):
+            return ()
+        return None
+
     # Actor selection exposes volatile generic proxies, while the actual
     # stored preferences belong to exact physical ports.
     output = re.fullmatch(
@@ -1214,8 +1239,30 @@ def native_menu_review_reason(name):
     In particular, program options and remaining operating values stay open.
     """
     family = re.sub(r"(?<=\D)\d+", "X", name)
-    if re.fullmatch(r"Relais_(?:ModulX|Regler)_RX_Handbetrieb", family):
-        return "existing_relay_owner"
+    relay = re.fullmatch(
+        r"Relais_(Regler|Modul[1-5])_R([1-9][0-9]*)_(Handbetrieb|Betriebssekunden)",
+        name,
+    )
+    if relay:
+        group = "controller" if relay[1] == "Regler" else "M" + relay[1][-1]
+        slot = bx_plus_output_registry().get(f"{group}/R{relay[2]}")
+        if slot is not None:
+            if slot[2] is None:
+                return "unsupported_native_topology_slot"
+            if relay[3] == "Handbetrieb":
+                return "existing_relay_owner"
+    if name in (
+        "Solar_Funktionskontrolle_Unterbrechung_Basis_Aktiviert",
+        "Solar_Funktionskontrolle_Kurzschluss_Basis_Aktiviert",
+        "Anlage_WTUmwaelzpumpe_Aktiviert_Modus",
+    ):
+        return "native_menu_permanently_hidden"
+    if re.fullmatch(
+        r"Solar_(?:Sp5_(?:Vorrang|Aktiviert_Modus|Aktiviert_SensorSchalter_Nr)"
+        r"|Urlaubsfunktion_(?:Vorrang5|TSp5Max)|Wf1_Bereitschaft_Vorrang5)",
+        name,
+    ):
+        return "unsupported_native_topology_slot"
     if re.search(
         r"_Status_|_Brennerstarts$|_Betriebssekunden$|_Zaehlerstand(?:Heute|Jahr|Monat|Woche)?$"
         r"|^WmzX_(?:Volumen|Wert)|^Sensor_Regler_SX_Wert$|_Neustarts_Neustarts$"
@@ -1253,11 +1300,6 @@ def native_menu_review_reason(name):
         family,
     ):
         return "protection_or_safety_configuration"
-    if re.fullmatch(
-        r"Solar_(?:Sp5_(?:Vorrang|Aktiviert_Modus)|Urlaubsfunktion_(?:Vorrang5|TSp5Max)|Wf1_Bereitschaft_Vorrang5)",
-        name,
-    ):
-        return "unsupported_native_topology_slot"
     # Exact native setup/registry evidence (research 4.38–4.44).
     # DS-PAR-03 preserves installed program and hardware mapping; these
     # options are not independent operating preferences.
@@ -1289,8 +1331,6 @@ def native_menu_review_reason(name):
         "Heizung_RelaisVentilX_Aktiviert_Modus",
     ):
         return "native_function_registry_membership"
-    if name == "Anlage_WTUmwaelzpumpe_Aktiviert_Modus":
-        return "native_menu_permanently_hidden"
     if family.endswith("_Handbetrieb"):
         return "manual_override_contract_unverified"
     if "_DrainBack_" in family:
