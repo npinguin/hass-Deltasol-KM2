@@ -14554,6 +14554,26 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ),
             {},
         )
+        # A retained editor at a different wire index must not hide a
+        # verified read-only day in the current native weekly layout.
+        stale_editor = config.Setting(
+            day_name,
+            day_index + 1,
+            "Monday",
+            "text",
+            True,
+            weekly_slot=1,
+        )
+        stale_cap = config.ConfigurationCapability(
+            stale_editor, controller, controller, 0x2734DABC, words
+        )
+        stale_week = replace(
+            weekly_snapshot, configuration={stale_cap.unique_id: stale_cap}
+        )
+        self.assertEqual(
+            stale_week.native_readable_weekly_days(weekly_catalog, week)[day_name]["value"],
+            "08:00-10:00",
+        )
         self.assertEqual(functions["Wsu2"]["status"], "unused")
         self.assertIsNone(functions["Wsu2"]["initialized"])
         self.assertNotIn("Wsu0", functions)
@@ -16695,6 +16715,54 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             plan(((control.name, control.index),), {control.name}),
             {control.name: control.index, setting.name: setting.index},
         )
+
+    def test_native_preference_owner_requires_exact_current_index(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        setting = config.Setting("NativeOption", 41000, "Option", "switch", True)
+        definition = catalog.Definition(
+            setting.name,
+            setting.index,
+            "persistent",
+            "Boolean",
+            {"type_chain": ["Boolean"], "rpt_storage": "persistent"},
+        )
+        vendor = catalog.Catalog(source.digest, (definition,), source)
+        capability = config.ConfigurationCapability(
+            setting, controller, controller, 0x2734DABC, 1
+        )
+        state = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            configuration={capability.unique_id: capability},
+            selector_hints={
+                setting.name: parameters.ParameterObservation(
+                    setting.index, 1, "read"
+                )
+            },
+        )
+
+        def rows(snapshot):
+            return snapshot.native_readable_preferences(
+                vendor, {definition.name: definition}, {}
+            )
+
+        self.assertEqual(state.native_observed_setting_names(vendor), {setting.name})
+        self.assertEqual(rows(state), {})
+        wrong = replace(capability, setting=replace(setting, index=41001))
+        for unresolved in (
+            replace(state, configuration={wrong.unique_id: wrong}),
+            replace(state, unverified_bindings=frozenset({capability.unique_id})),
+            replace(state, property_reasons={setting.name: "layout_mismatch"}),
+        ):
+            self.assertEqual(unresolved.native_observed_setting_names(vendor), set())
+            self.assertEqual(rows(unresolved)[setting.name]["value"], True)
+            self.assertEqual(rows(unresolved)[setting.name]["write_access"], "not_confirmed")
 
     def test_native_hardware_predicate_uses_verified_registry_without_second_read(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")

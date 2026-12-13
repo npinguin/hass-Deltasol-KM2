@@ -1427,16 +1427,29 @@ class RelayDiscovery:
                 contracts.setdefault(setting.name, []).append(setting)
         return contracts
 
-    def native_readable_preferences(self, catalog, fields, contracts, *, input_fields=()):
-        """One property projection for controller, hardware and functional values."""
-        writable = {
+    def native_observed_setting_names(self, catalog):
+        """Use the same exact native setting owner for read planning and projection."""
+        return {
             cap.setting.name
             for uid, cap in self.configuration.items()
             if cap.controller == self.controller
             and cap.changeset == self.changeset
             and uid not in self.unverified_bindings
             and not self._binding_disproved(cap)
+            and (
+                catalog is None
+                or (
+                    (definition := catalog.by_name.get(cap.setting.name)) is not None
+                    and definition.index == cap.setting.index
+                    and definition.name in catalog.exact_index_names
+                    and definition.index not in catalog.sensitive_indices
+                )
+            )
         }
+
+    def native_readable_preferences(self, catalog, fields, contracts, *, input_fields=()):
+        """One property projection for controller, hardware and functional values."""
+        writable = self.native_observed_setting_names(catalog)
         rows = {}
         for name, definition in sorted(fields.items()):
             if name in writable:
@@ -1680,14 +1693,7 @@ class RelayDiscovery:
             return {}
         slot = function["slot"]
         days = native_weekly_read_layout(catalog, slot)
-        writable = {
-            cap.setting.name
-            for uid, cap in self.configuration.items()
-            if cap.controller == self.controller
-            and cap.changeset == self.changeset
-            and uid not in self.unverified_bindings
-            and not self._binding_disproved(cap)
-        }
+        writable = self.native_observed_setting_names(catalog)
         labels = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
         result = {}
         for (name, index), label in zip(
@@ -6855,23 +6861,10 @@ class RelayParameters:
                 }
                 selectors = base_selectors
                 observed_settings = (
-                    {
-                        cap.setting.name
-                        for uid, cap in previous.configuration.items()
-                        if cap.controller == controller
-                        and cap.changeset == changeset
-                        and uid not in previous.unverified_bindings
-                        and not previous._binding_disproved(cap)
-                        and (
-                            exact_catalog is None
-                            or (
-                                (definition := exact_catalog.by_name.get(cap.setting.name))
-                                is not None
-                                and definition.index == cap.setting.index
-                            )
-                        )
-                    }
+                    previous.native_observed_setting_names(exact_catalog)
                     if previous is not None
+                    and previous.controller == controller
+                    and previous.changeset == changeset
                     else set()
                 )
                 if (
