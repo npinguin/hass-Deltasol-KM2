@@ -12855,6 +12855,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "static_only",
             "mixed_static",
             "mixed_static_rotation",
+            "mixed_static_resume",
             "post_write_pending",
         ):
             with self.subTest(phase=phase):
@@ -12936,6 +12937,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     "static_only",
                     "mixed_static",
                     "mixed_static_rotation",
+                    "mixed_static_resume",
                 ):
                     # Each new boundary case starts with its own clean cohort;
                     # prior timing scenarios mutate their shared fixture.
@@ -13045,14 +13047,22 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     read.assert_awaited_once()
                     self.assertEqual(baseline.inventory_cursor, "remaining")
                     continue
-                if phase in ("static_only", "mixed_static", "mixed_static_rotation"):
+                if phase in (
+                    "static_only",
+                    "mixed_static",
+                    "mixed_static_rotation",
+                    "mixed_static_resume",
+                ):
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._configuration_hints = Mock(return_value={})
                     mixed = phase != "static_only"
-                    rotate = phase == "mixed_static_rotation"
+                    rotate = phase in ("mixed_static_rotation", "mixed_static_resume")
+                    resume = phase == "mixed_static_resume"
                     if rotate:
                         owner._last_full_attempt = 0
                         baseline.inventory_cursor = "remaining"
+                    if resume:
+                        baseline.inventory_pending = (frozenset({"deferred"}), "next")
                     operating = {"operating"} if mixed else set()
                     baseline.due_scope.return_value = parameters.RefreshScope(
                         names=frozenset(operating | {"static"}),
@@ -13064,7 +13074,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         order.append("P2")
 
                     async def read_static(
-                        *_, order=order, baseline=baseline, rotate=rotate, **kwargs
+                        *_,
+                        order=order,
+                        baseline=baseline,
+                        rotate=rotate,
+                        resume=resume,
+                        **kwargs,
                     ):
                         selected = kwargs["scope"]
                         if selected.names == {"operating"}:
@@ -13072,8 +13087,15 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             self.assertNotIn("admission", kwargs)
                             order.append("P1")
                         else:
-                            self.assertEqual(selected.names, {"static"})
+                            self.assertEqual(
+                                selected.names, set() if resume else {"static"}
+                            )
                             self.assertEqual(selected.rotate_inventory, rotate)
+                            if resume:
+                                self.assertEqual(
+                                    baseline.inventory_pending,
+                                    (frozenset({"deferred"}), "next"),
+                                )
                             self.assertTrue(kwargs["admission"]())
                             order.append("P3")
                         return baseline

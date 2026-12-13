@@ -5296,6 +5296,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             fallback_first = False
             if scope and scope.routine:
                 static_names = due.static_names - resumed - retry_names
+                # A deferred P3 batch owns the next eligible inventory turn.
+                # Do not let newly aged static properties grow its pending
+                # cohort indefinitely. Their original timestamps keep them
+                # due; explicit restoration/retry remains in P1.
+                if scope.rotate_inventory and previous.inventory_pending is not None:
+                    scope = replace(scope, names=scope.names - static_names)
+                    static_names = frozenset()
                 priority_names = scope.names - static_names
                 fallback_first = not (priority_names or due.relays)
                 if not fallback_first and (

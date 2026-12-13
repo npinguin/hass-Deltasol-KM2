@@ -5764,6 +5764,21 @@ class DiscoveryTests(unittest.TestCase):
                 record_exact(name, row[1], "native_input_registry")
         for name, index, _, _ in profile.native_output_registry().values():
             record_exact(name, index, "native_output_registry")
+        # A physical ordinal companion is acquired by the existing actor
+        # reference plan, not an independent editable property or new owner.
+        for fields in parsed.function_reference_fields.values():
+            for kind, definition in fields.values():
+                if kind != "actor_reference":
+                    continue
+                for _, name, index in parameters.native_actor_physical_contracts(
+                    profile, definition.name, definition.index
+                ):
+                    record_exact(name, index, "native_actor_physical_companion")
+        for slot in (1, 2):
+            for suffix, index in (("Relais1_Nr", 10735), ("Ausgang1_Nr", 10745)):
+                name = f"Heizung_RelaisAnforderung{slot}_{suffix}"
+                self.assertEqual(read_fields[name].index, index + 221 * (slot - 1))
+                self.assertIn("native_actor_physical_companion", paths[name])
 
         for name, definition in parsed.controller_preference_fields.items():
             if (
@@ -5867,6 +5882,19 @@ class DiscoveryTests(unittest.TestCase):
         read_missing = sorted(name for name, owners in paths.items() if not owners)
         print("Exact read surface:", len(read_fields), sorted(read_summary.items()))
         print("No reviewed read owner, exact IDs:", read_missing)
+        # Keep exact native evidence in the existing report for the remaining
+        # rows, rather than relying on inferred names or a reduced denominator.
+        for name in read_missing:
+            row = read_fields[name]
+            print(
+                "Residual RPT descriptor:",
+                name,
+                row.index,
+                {
+                    key: row.metadata.get(key)
+                    for key in ("rpt_storage", "struct_ref", "type_chain", "menu_refs")
+                },
+            )
         print(
             "No reviewed read owner, families:",
             sorted(
