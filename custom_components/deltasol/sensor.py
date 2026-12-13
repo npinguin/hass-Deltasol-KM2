@@ -719,7 +719,9 @@ def register_native_function_entities(entry, async_add_entities):
         active = {}
         new = []
         if current:
-            prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+            prefix = (
+                f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+            )
             registry = er.async_get(relay.hass)
             for slot, function in functions.items():
                 uid = f"{prefix}_function_{slot}_inventory"
@@ -727,9 +729,7 @@ def register_native_function_entities(entry, async_add_entities):
                     active[uid] = function
             for slot, owner in owners.items():
                 uid = f"{prefix}_function_{slot}_inventory"
-                identifiers = {
-                    item for item in owner.identifiers if item[0] == DOMAIN
-                }
+                identifiers = {item for item in owner.identifiers if item[0] == DOMAIN}
                 identifier = min(identifiers)
                 entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
                 row = registry.async_get(entity_id) if entity_id else None

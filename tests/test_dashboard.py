@@ -423,7 +423,6 @@ class DashboardTests(unittest.TestCase):
         self.assertIs(objects["function"]["capabilities"][-1], relay)
         self.assertEqual(set(objects), {"controller", "function"})
 
-
     def test_solar_instance_reuses_existing_dedicated_object(self):
         project = self.ns["project_native_inventory"]
         controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")

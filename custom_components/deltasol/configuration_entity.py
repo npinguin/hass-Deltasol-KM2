@@ -189,9 +189,7 @@ def native_function_devices(
                 and setting.native_slot[0] == slot
                 and setting.installed_by.name == selector
                 and setting.installed_by.index == function.get("type_index")
-                and setting.installed_by.matches(
-                    {selector: function.get("type_value")}
-                )
+                and setting.installed_by.matches({selector: function.get("type_value")})
             }
             meters = [
                 native
