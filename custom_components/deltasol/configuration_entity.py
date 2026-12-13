@@ -288,6 +288,41 @@ def logical_function_device_info(registry, local, controller, slot, function):
     )
 
 
+def native_function_device_plan(registry, local, controller, profile, functions):
+    """Resolve all current claims before reusing or creating a logical HA owner."""
+    candidates = {}
+    claims = {}
+    for slot, function in functions.items():
+        if (
+            function["family"] == "heat_meter"
+            or not native_function_publishable(profile, function)
+        ):
+            continue
+        info, target = logical_function_device_info(
+            registry, local, controller, slot, function
+        )
+        if info is None:
+            continue
+        candidates[slot] = (info, target)
+        key = (
+            ("device", target.id)
+            if target is not None
+            else ("identifiers", frozenset(info["identifiers"]))
+        )
+        claims.setdefault(key, set()).add(slot)
+    # A legacy registry device may carry identifiers for two otherwise
+    # distinct current native functions. Neither may claim it until that
+    # ambiguity is resolved. Preserve the device and its existing entities.
+    ambiguous = {
+        slot for slots in claims.values() if len(slots) > 1 for slot in slots
+    }
+    return {
+        slot: candidate
+        for slot, candidate in candidates.items()
+        if slot not in ambiguous
+    }
+
+
 def current_logical_device_info(coordinator, capability):
     """Use the same identity even when a native control registers first."""
     setting = capability.setting
@@ -321,13 +356,15 @@ def current_logical_device_info(coordinator, capability):
     ]
     if len(matches) != 1:
         return None
-    slot, function = matches[0]
+    slot, _ = matches[0]
     registry = dr.async_get(coordinator.hass)
     local = {
         device.id for device in exclusive_entry_devices(registry, telemetry.entry_id)
     }
-    info, _ = logical_function_device_info(registry, local, controller, slot, function)
-    return info
+    plan = native_function_device_plan(
+        registry, local, controller, profile, functions
+    )
+    return plan.get(slot, (None, None))[0]
 
 
 def native_function_devices(
@@ -362,6 +399,9 @@ def native_function_devices(
     if parent is None:
         return {}
     result = {}
+    plan = native_function_device_plan(
+        registry, local, controller, profile, functions
+    )
     for slot, function in functions.items():
         if not native_function_publishable(profile, function):
             continue
@@ -397,9 +437,7 @@ def native_function_devices(
             if target is not None and target.id != parent.id:
                 result[slot] = target
             continue
-        info, target = logical_function_device_info(
-            registry, local, controller, slot, function
-        )
+        info, target = plan.get(slot, (None, None))
         if info is None:
             continue
         if target is None:

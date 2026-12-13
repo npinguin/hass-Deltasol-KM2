@@ -2525,6 +2525,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 "native_function_publishable",
                 "current_function_matches",
                 "logical_function_device_info",
+                "native_function_device_plan",
                 "current_logical_device_info",
                 "native_function_devices",
             )
@@ -2638,6 +2639,44 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         config = {entry.unique_id: cap}
         profile = parameters.PROFILES[0]
+        # Legacy alias reconciliation must not assign one HA device to two
+        # distinct current native functions, or move a control to that owner.
+        collision = SimpleNamespace(
+            id="collision",
+            identifiers={
+                ("deltasol", "gateway_00_7112_function_Anlage_Wf1"),
+                ("deltasol", "gateway_00_7112_function_Anlage_Wf2"),
+            },
+            via_device_id=parent.id,
+            config_entry_id="entry",
+        )
+        devices.append(collision)
+        competing = {name: functions[name] for name in ("Anlage_Wf1", "Anlage_Wf2")}
+        self.assertEqual(
+            mapper(None, "entry", controller, profile, (controller,), competing, config),
+            {},
+        )
+        registry.async_get_or_create.assert_not_called()
+        entities.async_update_entity.assert_not_called()
+        collision_coordinator = SimpleNamespace(
+            hass=None,
+            last_update_success=True,
+            telemetry=SimpleNamespace(
+                entry_id="entry",
+                last_update_success=True,
+                observed_inventory=(controller,),
+            ),
+            data=SimpleNamespace(
+                controller=controller,
+                configuration=config,
+                native_functions=lambda catalog: competing,
+            ),
+            _configuration_catalog=lambda: None,
+        )
+        self.assertIsNone(
+            namespace["current_logical_device_info"](collision_coordinator, cap)
+        )
+        devices.remove(collision)
         result = mapper(
             None, "entry", controller, profile, (controller,), functions, config
         )
