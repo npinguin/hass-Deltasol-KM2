@@ -565,27 +565,18 @@ def expected_native_registrations(hass, entry, profile, controller, inventory):
     return expected
 
 
-def native_registry_reset_plan(hass, entry, current, profile, controller, references, device_references):
-    """Use one current native inventory for registry cleanup and rebuild."""
-    registry = er.async_get(hass)
-    devices = dr.async_get(hass)
-    runtime = entry.runtime_data
-    obsolete, identifiers = obsolete_native_registrations(runtime.vbus_coordinator)
-    inventory = runtime.coordinator.observed_inventory
-    owners = {
-        key: telemetry_device_owner(key, endpoint, inventory, profile, controller)
-        for key, endpoint in current.items()
-    }
-    for native in inventory:
-        if not source_only_device(native, inventory, owners):
-            continue
-        identifiers.add((DOMAIN, f"vbus:{native.native_key}"))
-        if sum(
-            other.serial == native.serial and other.source == native.source
-            for other in inventory
-        ) == 1:
-            identifiers.add((DOMAIN, f"{native.serial}_{native.source}"))
+def native_registry_rebuild_cohort(hass, entry, controller_key):
+    """Reuse the current registration cohort and coordinator convergence evidence."""
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is None or runtime.closing:
+        return set(), "controller_unverified"
     telemetry = runtime.coordinator
+    current = (telemetry.data or {}) if telemetry.last_update_success else {}
+    inventory = telemetry.observed_inventory
+    profile, controller = find_profile(inventory if current else {})
+    if profile is None or controller is None or controller.native_key != controller_key:
+        return set(), "controller_unverified"
+    registry = er.async_get(hass)
     known = {**telemetry.historical_data, **current}
     planned, blocked = sensor_registration_plan(
         registry, entry.entry_id, known, current,
@@ -607,6 +598,57 @@ def native_registry_reset_plan(hass, entry, current, profile, controller, refere
             ("sensor", f"{entry.entry_id}_configuration_discovery_{suffix}")
             for suffix in ("status", "progress")
         )
+    relay = runtime.vbus_coordinator
+    snapshot = relay.data if relay is not None else None
+    if (
+        snapshot is None
+        or not relay.last_update_success
+        or snapshot.controller != controller
+        or snapshot.profile != profile
+    ):
+        return expected, "discovery_pending"
+    catalog = relay._configuration_catalog()
+    if (
+        catalog is None
+        or snapshot.changeset != profile.configuration_changeset
+        or not catalog.matches(controller.address, snapshot.changeset)
+    ):
+        return expected, "catalogue_unverified"
+    if (
+        getattr(relay, "_last_reconciled_at", None) is None
+        or snapshot.inventory_cursor is not None
+        or snapshot.inventory_pending is not None
+        or snapshot.selector_coverage["pending"] != 0
+        or snapshot.cached_selectors
+        or snapshot.hardware_pending
+        or snapshot.cached_hardware
+        or snapshot.failed_objects
+    ):
+        return expected, "discovery_pending"
+    return expected, "current"
+
+
+def native_registry_reset_plan(hass, entry, current, profile, controller, references, device_references):
+    """Use one current native inventory for registry cleanup and rebuild."""
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    runtime = entry.runtime_data
+    obsolete, identifiers = obsolete_native_registrations(runtime.vbus_coordinator)
+    inventory = runtime.coordinator.observed_inventory
+    owners = {
+        key: telemetry_device_owner(key, endpoint, inventory, profile, controller)
+        for key, endpoint in current.items()
+    }
+    for native in inventory:
+        if not source_only_device(native, inventory, owners):
+            continue
+        identifiers.add((DOMAIN, f"vbus:{native.native_key}"))
+        if sum(
+            other.serial == native.serial and other.source == native.source
+            for other in inventory
+        ) == 1:
+            identifiers.add((DOMAIN, f"{native.serial}_{native.source}"))
+    expected, _ = native_registry_rebuild_cohort(hass, entry, controller.native_key)
     return registry_reset_plan(
         er.async_entries_for_config_entry(registry, entry.entry_id),
         entry.entry_id,
@@ -717,7 +759,7 @@ def apply_registry_reset(
 
 def registry_reset_readback(
     registry, device_registry, plan, result, *, references=None,
-    device_references=None,
+    device_references=None, current_expected=(), inventory_status="current",
 ):
     """Observe retained identities, user choices and known direct references.
 
@@ -752,8 +794,16 @@ def registry_reset_readback(
         check_references(item["entity_id"], item["references"], references)
     rebuilt = []
     pending_rebuild = []
-    for item in plan.get("expected_native", ()):
-        uid = item["unique_id"]
+    retained = {
+        (item["entity_id"].partition(".")[0], item["unique_id"])
+        for item in plan["retained_entities"]
+    }
+    expected = {
+        (item["kind"], item["unique_id"])
+        for item in plan.get("expected_native", ())
+    } | (set(current_expected) - retained)
+    for kind, uid in sorted(expected):
+        item = {"kind": kind, "unique_id": uid}
         entity_id = registry.async_get_entity_id(item["kind"], DOMAIN, uid)
         row = registry.async_get(entity_id) if entity_id else None
         if (
@@ -816,6 +866,7 @@ def registry_reset_readback(
             "incomplete"
             if (
                 not result.get("reload_succeeded")
+                or inventory_status != "current"
                 or result.get("failure")
                 or missing_entities
                 or reappeared_entities
@@ -827,6 +878,7 @@ def registry_reset_readback(
             )
             else "observed"
         ),
+        "inventory_status": inventory_status,
         "retained_entities_changed": missing_entities,
         "removed_entities_reappeared": reappeared_entities,
         "retained_devices_changed": missing_devices,
@@ -836,6 +888,20 @@ def registry_reset_readback(
         "rebuilt_native": rebuilt,
         "pending_native_rebuild": pending_rebuild,
     }
+
+
+def current_registry_reset_readback(
+    hass, entry, plan, result, *, references, device_references
+):
+    """Observe the reviewed result plus newly admitted native identities."""
+    expected, status = native_registry_rebuild_cohort(
+        hass, entry, plan["controller"]
+    )
+    return registry_reset_readback(
+        er.async_get(hass), dr.async_get(hass), plan, result,
+        references=references, device_references=device_references,
+        current_expected=expected, inventory_status=status,
+    )
 
 
 async def async_reset_registry(
@@ -866,8 +932,8 @@ async def async_reset_registry(
         except (HomeAssistantError, ValueError) as error:
             result["reload_succeeded"] = False
             result["failure"] = str(error)
-        result["registry_readback"] = registry_reset_readback(
-            registry, dr.async_get(hass), plan, result,
+        result["registry_readback"] = current_registry_reset_readback(
+            hass, entry, plan, result,
             references=references, device_references=device_references,
         )
         # Reload may replace RuntimeData. Keep the reviewed operation only

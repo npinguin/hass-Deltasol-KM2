@@ -100,8 +100,8 @@ from .sensor import (
     canonical_sensor_groups,
     canonical_sensor_primary,
     command_registry_candidates,
+    current_registry_reset_readback,
     native_registry_reset_plan,
-    registry_reset_readback,
     registered_sensor_ids,
 )
 from .vbus import ERROR_CODES, VBusError
@@ -1960,8 +1960,8 @@ async def ws_registry_cleanup(hass, connection, msg):
             reviewed, result = previous
             result = {
                 **result,
-                "registry_readback": registry_reset_readback(
-                    registry, dr.async_get(hass), reviewed, result,
+                "registry_readback": current_registry_reset_readback(
+                    hass, entry, reviewed, result,
                     references=references, device_references=device_references,
                 ),
             }

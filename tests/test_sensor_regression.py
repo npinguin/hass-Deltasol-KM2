@@ -1294,6 +1294,30 @@ class TelemetryContinuityTests(unittest.TestCase):
         ))
         rebuilt = readback(registry, device_registry, plan, result)
         self.assertEqual(rebuilt["status"], "observed")
+        observe = namespace["registry_reset_readback"]
+        for status in ("discovery_pending", "controller_unverified", "catalogue_unverified"):
+            evidence = observe(
+                registry, device_registry, plan, result,
+                references=references, inventory_status=status,
+            )
+            self.assertEqual(evidence["status"], "incomplete")
+            self.assertEqual(evidence["inventory_status"], status)
+        additional = {("sensor", "newly_discovered"), ("sensor", "direct")}
+        evidence = observe(
+            registry, device_registry, plan, result,
+            references=references, current_expected=additional,
+        )
+        self.assertEqual(evidence["status"], "incomplete")
+        self.assertEqual(evidence["pending_native_rebuild"], [
+            {"kind": "sensor", "unique_id": "newly_discovered"},
+        ])
+        retained.append(row("newly_discovered"))
+        evidence = observe(
+            registry, device_registry, plan, result,
+            references=references, current_expected=additional,
+        )
+        self.assertEqual(evidence["status"], "observed")
+        retained.pop()
         self.assertEqual(
             {item["entity_id"] for item in rebuilt["rebuilt_native"]},
             {"select.missing_relay", "sensor.missing_function"},
@@ -1322,6 +1346,79 @@ class TelemetryContinuityTests(unittest.TestCase):
         primary.name = None
         result["reload_succeeded"] = False
         self.assertEqual(readback(registry, device_registry, plan, result)["status"], "incomplete")
+
+    def test_rebuild_cohort_requires_reconciled_current_discovery(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        method = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "native_registry_rebuild_cohort"
+        )
+        controller = SimpleNamespace(native_key="gateway/00/7112", address=0x7112)
+        profile = SimpleNamespace(configuration_changeset=42)
+        telemetry = SimpleNamespace(
+            data={"current": object()}, historical_data={"old": object()},
+            observed_inventory={"source": object()}, last_update_success=True,
+            equivalent_sensor_identity_groups={}, unobserved_module_keys=set(),
+            api=SimpleNamespace(supports_parameter_access=True),
+        )
+        snapshot = SimpleNamespace(
+            controller=controller, profile=profile, changeset=42,
+            inventory_cursor=None, inventory_pending=None,
+            selector_coverage={"pending": 0}, cached_selectors=set(),
+            hardware_pending=False, cached_hardware=set(), failed_objects=set(),
+        )
+        catalog = SimpleNamespace(matches=lambda address, changeset: changeset == 42)
+        relay = SimpleNamespace(
+            data=snapshot, last_update_success=True, _last_reconciled_at=object(),
+            _configuration_catalog=lambda: catalog,
+        )
+        entry = SimpleNamespace(
+            entry_id="entry",
+            runtime_data=SimpleNamespace(
+                closing=False, coordinator=telemetry, vbus_coordinator=relay,
+            ),
+        )
+        planner = Mock(return_value=({"serial_current": "current"}, {"serial_blocked"}))
+        namespace = {
+            "find_profile": lambda inventory: (profile, controller) if inventory else (None, None),
+            "er": SimpleNamespace(async_get=lambda hass: object()),
+            "sensor_registration_plan": planner,
+            "expected_native_registrations": lambda *args: {("number", "function_setting")},
+            "communication_diagnostic_kinds": lambda runtime: ("http_communication",),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            namespace,
+        )
+        cohort = namespace["native_registry_rebuild_cohort"]
+        expected, status = cohort(None, entry, controller.native_key)
+        self.assertEqual(status, "current")
+        self.assertIn(("sensor", "serial_current"), expected)
+        self.assertIn(("sensor", "serial_blocked"), expected)
+        self.assertIn(("number", "function_setting"), expected)
+        self.assertEqual(cohort(None, entry, "foreign"), (set(), "controller_unverified"))
+        for field, value in (
+            ("inventory_cursor", "next"),
+            ("inventory_pending", (set(), None)),
+            ("selector_coverage", {"pending": 1}),
+            ("cached_selectors", {"type"}),
+            ("hardware_pending", True),
+            ("cached_hardware", {("input", "state")}),
+            ("failed_objects", {"object"}),
+        ):
+            original = getattr(snapshot, field)
+            setattr(snapshot, field, value)
+            self.assertEqual(cohort(None, entry, controller.native_key), (expected, "discovery_pending"))
+            setattr(snapshot, field, original)
+        relay._last_reconciled_at = None
+        self.assertEqual(cohort(None, entry, controller.native_key)[1], "discovery_pending")
+        relay._last_reconciled_at = object()
+        snapshot.changeset = 43
+        self.assertEqual(cohort(None, entry, controller.native_key)[1], "catalogue_unverified")
+        snapshot.changeset = 42
+        telemetry.last_update_success = False
+        self.assertEqual(cohort(None, entry, controller.native_key), (set(), "controller_unverified"))
 
     def test_native_rebuild_expectations_use_current_native_snapshot(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
