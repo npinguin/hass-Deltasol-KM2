@@ -8224,9 +8224,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     tick = time.perf_counter()
                     if owner is relay and name == "async_update_listeners":
                         notifications[
-                            "deferred"
-                            if relay.defer_inventory_projection
-                            else "full"
+                            "deferred" if relay.defer_inventory_projection else "full"
                         ] += 1
                     try:
                         return original(*args, **kwargs)
