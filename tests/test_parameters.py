@@ -14324,6 +14324,22 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(settings[proxy_name]["source_parameter"], child.name)
         self.assertEqual(settings[proxy_name]["unit"], "°C")
         self.assertNotIn(child.name, settings)
+        for missing in (unit.name, child.name):
+            incomplete = replace(
+                readonly,
+                selector_hints={
+                    field: observation
+                    for field, observation in readonly.selector_hints.items()
+                    if field != missing
+                },
+            )
+            unresolved = incomplete.native_readable_function_settings(
+                readable_catalog, functions
+            )["Solar_Kol1"][proxy_name]
+            self.assertIsNone(unresolved["value"])
+            self.assertIsNone(unresolved["unit"])
+            self.assertEqual(unresolved["raw"], 650)
+            self.assertEqual(unresolved["quality"], "raw_only")
         conflicted = replace(
             readonly,
             selector_hints={
@@ -16567,6 +16583,65 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 ),
                 "not_confirmed",
             )
+
+    def test_unbound_read_predicate_is_independent_of_editor_codec(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        option = config.Dependency("NativeOption", 41000, (1,))
+        setting = config.Setting(
+            "NativeProperty", 41001, "Property", "number", True,
+            limits=("0", "10", "1", "1"),
+            dependencies=(option,),
+        )
+        profile = replace(
+            parameters.PROFILES[0], settings=(setting,), weekly_owners=()
+        )
+        definition = catalog.Definition(
+            setting.name, setting.index, "persistent", "UnsupportedEditor",
+            {
+                "type_chain": ["UnsupportedEditor", "Number"],
+                "rpt_storage": "persistent",
+                "menu_refs": [{"menu": "Grundeinstellungen"}],
+            },
+        )
+        condition = catalog.Definition(
+            option.name, option.index, "persistent", "Boolean",
+            {"type_chain": ["Boolean"], "rpt_storage": "persistent"},
+        )
+        vendor = catalog.Catalog(source.digest, (definition, condition), source)
+        snapshot = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller, changeset=0x2734DABC,
+            selector_hints={
+                option.name: parameters.ParameterObservation(option.index, 1, "read"),
+                setting.name: parameters.ParameterObservation(setting.index, 4, "read"),
+            },
+        )
+        # Deliberately omit the editor binding; the reviewed static predicate
+        # still has positive exact-index native evidence.
+        rows = snapshot.native_readable_preferences(
+            vendor, {definition.name: definition}, {}
+        )
+        self.assertEqual(rows[definition.name]["applicability"], "applicable")
+        self.assertEqual(rows[definition.name]["value"], 4)
+        self.assertEqual(rows[definition.name]["write_access"], "not_confirmed")
+        inactive = replace(
+            snapshot,
+            selector_hints={
+                **snapshot.selector_hints,
+                option.name: parameters.ParameterObservation(option.index, 0, "read"),
+            },
+        )
+        self.assertEqual(
+            inactive.native_preference_applicability(vendor, definition, ()),
+            "inactive",
+        )
+        self.assertEqual(
+            replace(snapshot, cached_selectors=frozenset({option.name}))
+            .native_preference_applicability(vendor, definition, ()),
+            "not_confirmed",
+        )
 
     def test_read_only_function_selection_does_not_require_editor_mirrors(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")

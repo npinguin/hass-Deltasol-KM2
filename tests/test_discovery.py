@@ -2497,6 +2497,34 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_native_persistent_preferences_are_read_candidates_not_write_contracts(self):
+        source = catalog.CATALOG_SOURCES[0]
+
+        def preference(name, index, storage):
+            return catalog.Definition(
+                name, index, storage, "Boolean",
+                {
+                    "type_chain": ["Boolean"],
+                    "rpt_storage": storage,
+                    "menu_refs": [{"menu": "Grundeinstellungen"}],
+                },
+            )
+
+        saved = preference("SavedOption", 41000, "persistent")
+        ordinary = preference("OrdinaryOption", 41001, "preferences")
+        volatile = preference("RuntimeOption", 41002, "volatile")
+        sensitive = preference("Password", 41003, "persistent")
+        duplicate = preference("DuplicateOption", 41000, "persistent")
+        vendor = catalog.Catalog(
+            source.digest, (saved, ordinary, volatile, sensitive), source
+        )
+        self.assertEqual(
+            vendor.controller_preference_fields,
+            {saved.name: saved, ordinary.name: ordinary},
+        )
+        ambiguous = replace(vendor, definitions=(*vendor.definitions, duplicate))
+        self.assertEqual(ambiguous.controller_preference_fields, {ordinary.name: ordinary})
+
     def test_native_output_preferences_use_existing_physical_registry(self):
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
         profile = parameters.PROFILES[0]

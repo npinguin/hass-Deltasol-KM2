@@ -1342,9 +1342,29 @@ class RelayDiscovery:
         A positive observation of an inactive option is still readable.
         A refused or missing condition is not evidence that it is inactive.
         """
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return "not_confirmed"
+        # Static reviewed predicates can still be established when a setting
+        # fails writer binding (for example an unsupported editor codec).
+        # The actual property codec remains separately bound below.
+        predicates = list(contracts)
+        if self.profile:
+            for setting in self.profile.dependent_settings(
+                self.changeset, definition.name
+            ):
+                if (
+                    setting.name == definition.name
+                    and setting.index == definition.index
+                    and setting not in predicates
+                ):
+                    predicates.append(setting)
         results = []
-        for setting in contracts:
-            if setting.index != definition.index:
+        for setting in predicates:
+            if setting.name != definition.name or setting.index != definition.index:
                 continue
             values = self.native_setting_condition_values(catalog, setting)
             if setting.inactive(values):
@@ -1406,6 +1426,7 @@ class RelayDiscovery:
             value = raw
             source = name
             conflict = False
+            proxy = definition.metadata.get("compound_parent_read_candidate") is True
             selector, _ = catalog.preference_variant(definition)
             if selector is not None:
                 selected = selector_observed_value(self.selector_hints, selector)
@@ -1425,11 +1446,21 @@ class RelayDiscovery:
                             and raw != child_raw
                         )
                         historical = variant_cached
-            decoded = None if conflict else decoded_value(codec, value)
-            unit = codec.metadata.get("unit")
+            # The abstract parent's word has no independent unit codec.
+            # Only the selected, exact child establishes an engineering value.
+            unresolved_proxy = proxy and source == name
+            decoded = (
+                None if conflict or unresolved_proxy else decoded_value(codec, value)
+            )
+            unit = None if unresolved_proxy else codec.metadata.get("unit")
             # Existing normalized Time/DayTime and other profile codecs may
             # establish a readable engineering value even without a writer.
-            if decoded is None and not conflict and value is not None:
+            if (
+                decoded is None
+                and not conflict
+                and not unresolved_proxy
+                and value is not None
+            ):
                 decoded_variants = {}
                 for setting in variants:
                     target = setting.value_definition
@@ -1728,19 +1759,13 @@ class RelayDiscovery:
             fields = self.native_function_reference_fields(
                 catalog, slot, function
             )
-            for name, (kind, definition) in fields.items():
-                row = self.selector_hints.get(name)
-                if (
-                    name not in self.cached_selectors
-                    and row is not None
-                    and row.status == "read"
-                    and row.index == definition.index
-                    and type(row.value) is int
-                ):
-                    result.setdefault(slot, set()).add((kind, name, row.value))
-                else:
-                    # Pending, refused and historical reads are not zero.
-                    result.setdefault(slot, set()).add((kind, name, None))
+            values = self.native_condition_values(
+                catalog,
+                {name: definition.index for name, (_, definition) in fields.items()},
+            )
+            for name, (kind, _) in fields.items():
+                # Pending, refused, historical and conflicting reads are not zero.
+                result.setdefault(slot, set()).add((kind, name, values.get(name)))
         return result
 
     def native_reference_quality(self, catalog, observations):
@@ -1751,8 +1776,13 @@ class RelayDiscovery:
             if definition is None:
                 continue
             row = self.selector_hints.get(name)
+            current = self.native_condition_values(
+                catalog, {name: definition.index}
+            ).get(name)
             result[name] = (
-                "cached"
+                "read"
+                if current is not None
+                else "cached"
                 if name in self.cached_selectors
                 else "not_confirmed"
                 if row is None
@@ -1763,9 +1793,13 @@ class RelayDiscovery:
                 if row.status == "read" and type(row.value) is not int
                 else row.status
             )
-            if result[name] != "read" or row.value == 0:
+            if current is None:
+                if result[name] == "read":
+                    result[name] = "not_confirmed"
                 continue
-            raw = row.value
+            if current == 0:
+                continue
+            raw = current
             valid = (
                 bool(
                     self.profile
@@ -4111,16 +4145,10 @@ def reference_selector_layout(
                 ):
                     if setting.name != name or setting.index != definition.index:
                         continue
-                    # Exact scalar conditions can be read independently of
-                    # whether the full writer contract has been admitted.
-                    for condition in (
-                        *((setting.installed_by,) if setting.installed_by else ()),
-                        *setting.dependencies,
-                    ):
-                        if isinstance(condition, (Dependency, RangeDependency)):
-                            include_exact({condition.name: condition.index})
-                        elif isinstance(condition, (AnyDependencies, PeerComparison)):
-                            include_exact(condition.expected)
+                    # Use the same reviewed predicate layout as projection.
+                    # Shared actor/selection/weekly dependencies remain within
+                    # the existing bounded turn, even without an editor.
+                    include_exact(setting.reference_observation_layout())
         for function in additional.values():
             if (
                 function["family"] == "weekly"

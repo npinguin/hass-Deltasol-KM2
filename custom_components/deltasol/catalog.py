@@ -565,7 +565,7 @@ class Catalog:
             # declaration that an indexed preference is itself a structure.
             scalar = (
                 name in self.exact_index_names
-                and metadata.get("rpt_storage") == "preferences"
+                and metadata.get("rpt_storage") in ("preferences", "persistent")
                 and (
                     "Boolean" in chain
                     or "Number" in chain
@@ -713,7 +713,7 @@ class Catalog:
             or child.index != definition.index + 1 + selected
             or child.metadata.get("compound_ref") != definition.name
             or child.metadata.get("struct_ref") != metadata.get("struct_ref")
-            or child.metadata.get("rpt_storage") != "preferences"
+            or child.metadata.get("rpt_storage") not in ("preferences", "persistent")
             or "Number" not in child.metadata.get("type_chain", ())
         ):
             return selector, None
