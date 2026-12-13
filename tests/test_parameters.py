@@ -16469,6 +16469,170 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         cached = replace(snapshot, cached_selectors=frozenset({"Anlage_Wf9_Nr"}))
         self.assertEqual(cached.native_function_targets(vendor, mask.name, 5), ())
 
+    def test_read_only_predicates_reuse_current_native_control_observations(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        option = config.Setting("Option", 100, "Option", "switch", True)
+        preference = config.Setting(
+            "Preference",
+            101,
+            "Preference",
+            "switch",
+            True,
+            dependencies=(config.Dependency(option.name, option.index, (1,)),),
+        )
+        vendor = catalog.Catalog(
+            source.digest,
+            tuple(
+                catalog.Definition(
+                    setting.name,
+                    setting.index,
+                    "unspecified",
+                    "Boolean",
+                    {"type_chain": ["Boolean"], "rpt_storage": "preferences"},
+                )
+                for setting in (option, preference)
+            ),
+            source,
+        )
+        cap = config.ConfigurationCapability(
+            option, controller, controller, 0x2734DABC, 1
+        )
+        now = datetime.now(UTC)
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            configuration={cap.unique_id: cap},
+            observation_times={cap.unique_id: now},
+        )
+        definition = vendor.by_name[preference.name]
+        self.assertEqual(
+            snapshot.native_preference_applicability(vendor, definition, (preference,)),
+            "applicable",
+        )
+        old = replace(
+            snapshot,
+            selector_hints={
+                option.name: parameters.ParameterObservation(option.index, 0, "read")
+            },
+            selector_observation_times={option.name: now - timedelta(seconds=1)},
+        )
+        self.assertEqual(
+            old.native_preference_applicability(vendor, definition, (preference,)),
+            "applicable",
+        )
+        newer = replace(
+            old, selector_observation_times={option.name: now + timedelta(seconds=1)}
+        )
+        self.assertEqual(
+            newer.native_preference_applicability(vendor, definition, (preference,)),
+            "inactive",
+        )
+        conflicting = replace(old, selector_observation_times={})
+        self.assertEqual(
+            conflicting.native_preference_applicability(
+                vendor, definition, (preference,)
+            ),
+            "not_confirmed",
+        )
+        for unavailable in (
+            replace(snapshot, unverified_bindings=frozenset({cap.unique_id})),
+            replace(snapshot, property_reasons={option.name: "read_refused"}),
+            replace(snapshot, controller=replace(controller, serial="different")),
+        ):
+            self.assertEqual(
+                unavailable.native_preference_applicability(
+                    vendor, definition, (preference,)
+                ),
+                "not_confirmed",
+            )
+
+    def test_read_only_function_selection_does_not_require_editor_mirrors(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Heizung_Wf1"
+        selection = config.FunctionSelection(root + "_FeststoffkesselMaske", 11286)
+        setting = config.Setting(
+            root + "_Test",
+            41000,
+            "Test",
+            "switch",
+            True,
+            installed_by=config.Dependency(root + "_Type", 11266, (2,)),
+            dependencies=(selection,),
+            compound_mirrors=(("Mirror", 41001, "Mirror_C", 41002),),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,), weekly_owners=())
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        values = dict.fromkeys(setting.expected, 0)
+        values.update(
+            {
+                root + "_Type": 2,
+                selection.name: 1,
+                "Anlage_Wf4_Type": 6,
+                "Anlage_Wf4_Nr": 1,
+            }
+        )
+        vendor = catalog.Catalog(
+            source.digest,
+            tuple(
+                catalog.Definition(
+                    name, index, "unspecified", "Number",
+                    {
+                        "type_chain": ["Number"],
+                        "rpt_storage": "preferences",
+                        **(
+                            {
+                                "type_chain": ["Heizung_WfX_Type"],
+                                "value_text": [
+                                    {"id": "Frei"},
+                                    {"id": "ThDesinfektion"},
+                                    {"id": "ThBwErwaermung"},
+                                ],
+                            }
+                            if name == root + "_Type"
+                            else {}
+                        ),
+                    },
+                )
+                for name, index in setting.expected.items()
+            ),
+            source,
+        )
+        hints = {
+            name: parameters.ParameterObservation(index, values[name], "read")
+            for name, index in setting.expected.items()
+            if name not in ("Mirror", "Mirror_C", setting.name)
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller, changeset=0x2734DABC,
+            selector_hints=hints,
+        )
+        self.assertFalse(setting.accepts(values | {"Mirror_C": 1}))
+        self.assertEqual(
+            snapshot.native_function_targets(vendor, selection.name, 1),
+            ("Anlage_Wf4",),
+        )
+        planned = dict(
+            parameters.reference_selector_layout(
+                (), vendor, hints, profile=profile, include_preferences=False
+            )
+        )
+        self.assertIn("Anlage_Wf4_Nr", planned)
+        self.assertNotIn("Mirror", planned)
+        self.assertNotIn("Mirror_C", planned)
+        self.assertEqual(
+            replace(snapshot, cached_selectors=frozenset({"Anlage_Wf4_Nr"}))
+            .native_function_targets(vendor, selection.name, 1),
+            (),
+        )
+
     def test_reference_relay_is_independent_of_editable_setting(self):
         from dataclasses import replace
 

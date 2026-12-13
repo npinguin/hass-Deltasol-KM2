@@ -845,6 +845,20 @@ class Setting:
             if (values is None and raw is None) or current == condition.raw:
                 yield from walk(condition.alternatives)
 
+    def reference_observation_layout(self, raw=None):
+        """Read exact predicate words, independently of write-only constraints."""
+        installed = (self.installed_by,) if self.installed_by else ()
+        requested = tuple(
+            dependency
+            for condition in self.requested_conditions
+            if type(raw) is int and raw == condition.raw
+            for dependency in condition.alternatives
+        )
+        return {
+            self.name: self.index,
+            **_dependency_layout((*installed, *self.dependencies, *requested)),
+        }
+
     def function_selections(self):
         def walk(dependencies):
             for dep in dependencies:

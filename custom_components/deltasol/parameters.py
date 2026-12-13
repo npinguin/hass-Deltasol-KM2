@@ -1226,19 +1226,110 @@ class RelayDiscovery:
             )
         return functions
 
+    @cached_property
+    def native_scalar_observations(self):
+        """Index current exact observations from existing owners for read projection."""
+        rows = {}
+
+        def add(name, index, value, stamp):
+            rows.setdefault(name, []).append(
+                (index, value if type(value) is int else None, stamp)
+            )
+
+        for name, row in self.selector_hints.items():
+            if name not in self.cached_selectors:
+                add(
+                    name,
+                    row.index,
+                    row.value if row.status == "read" else None,
+                    self.selector_observation_times.get(name),
+                )
+        for uid, cap in self.configuration.items():
+            if (
+                uid not in self.unverified_bindings
+                and cap.controller == self.controller
+                and cap.changeset == self.changeset
+                and not self._binding_disproved(cap)
+                and type(cap.raw) is int
+            ):
+                add(
+                    cap.setting.name,
+                    cap.setting.index,
+                    cap.raw,
+                    self.last_observation(uid)[1],
+                )
+        for uid, cap in self.capabilities.items():
+            if (
+                uid not in self.unverified_bindings
+                and cap.controller == self.controller
+                and cap.changeset == self.changeset
+                and not self._binding_disproved(cap)
+            ):
+                stamp = self.last_observation(uid)[1]
+                add(cap.name, cap.index, cap.value, stamp)
+                add(
+                    cap.group.parameter(cap.number, "ODrehzahl"),
+                    cap.index - 4,
+                    int(cap.speed_control),
+                    stamp,
+                )
+        return rows
+
     def native_condition_values(self, catalog, expected):
-        """Use only positively observed exact current predicate words."""
-        return {
-            name: value
-            for name, index in expected.items()
-            if name not in self.cached_selectors
-            and (definition := catalog.by_name.get(name)) is not None
-            and definition.index == index
-            and name in catalog.exact_index_names
-            and index not in catalog.sensitive_indices
-            and (value := selector_observed_value(self.selector_hints, definition))
-            is not None
-        }
+        """Resolve exact current read evidence; never authorize a command."""
+        result = {}
+        for name, index in expected.items():
+            definition = catalog.by_name.get(name)
+            if (
+                definition is None
+                or definition.index != index
+                or name not in catalog.exact_index_names
+                or index in catalog.sensitive_indices
+            ):
+                continue
+            candidates = [
+                (value, stamp)
+                for observed_index, value, stamp in
+                self.native_scalar_observations.get(name, ())
+                if observed_index in (None, index)
+            ]
+            if not candidates:
+                continue
+            values = {value for value, _ in candidates}
+            if len(values) > 1 and all(stamp is not None for _, stamp in candidates):
+                latest = max(stamp for _, stamp in candidates)
+                values = {value for value, stamp in candidates if stamp == latest}
+            if len(values) == 1 and (value := next(iter(values))) is not None:
+                result[name] = value
+        return result
+
+    def native_setting_condition_values(self, catalog, setting, *, requested=False):
+        """Reuse the existing scalar and actor owners for read-only predicates."""
+        raw = None
+        if requested:
+            raw = self.native_condition_values(
+                catalog, {setting.name: setting.index}
+            ).get(setting.name)
+        values = self.native_condition_values(
+            catalog, setting.reference_observation_layout(raw)
+        )
+        for actor in setting.actor_references():
+            if actor.name not in values:
+                continue
+            values.update(
+                self.native_condition_values(
+                    catalog, actor.actor_layout(values[actor.name])
+                )
+            )
+            outputs = set(actor.owner_outputs(values))
+            outputs.update(
+                output
+                for name, _ in actor.references
+                if (output := actor.decode_reference(values.get(name))) is not None
+            )
+            for output in outputs:
+                values.update(self.native_output_role_values(output))
+        return values
 
     def native_preference_applicability(self, catalog, definition, contracts):
         """Reuse profile read conditions; RPT menu masks are not predicates.
@@ -1250,7 +1341,7 @@ class RelayDiscovery:
         for setting in contracts:
             if setting.index != definition.index:
                 continue
-            values = self.native_condition_values(catalog, setting.expected)
+            values = self.native_setting_condition_values(catalog, setting)
             if setting.inactive(values):
                 results.append(False)
             elif (
@@ -1584,7 +1675,7 @@ class RelayDiscovery:
             return {}
         result = {}
         for slot, function in functions.items():
-            if function["status"] != "configured":
+            if function["status"] != "configured" or function.get("identity_conflict"):
                 continue
             if "primary_reference" in function:
                 result.setdefault(slot, set()).add(
@@ -1707,20 +1798,13 @@ class RelayDiscovery:
         for setting, selection in self.profile.function_selection_contracts.get(
             name, ()
         ):
-            values = {
-                field: live
-                for field, index in setting.expected.items()
-                if field not in self.cached_selectors
-                and (definition := catalog.by_name.get(field)) is not None
-                and definition.index == index
-                and field in catalog.exact_index_names
-                and index not in catalog.sensitive_indices
-                and (live := selector_observed_value(self.selector_hints, definition))
-                is not None
-            }
+            values = self.native_setting_condition_values(
+                catalog, setting, requested=True
+            )
             if (
                 values.get(name) == mask
-                and setting.accepts(values, values.get(setting.name))
+                and (setting.installed_by is None or setting.installed_by.matches(values))
+                and all(dep.matches(values) for dep in setting.dependencies)
                 and selection in setting.reference_dependencies(values)
                 and (targets := selection.selected_slots(values))
             ):
@@ -2017,11 +2101,13 @@ class RelayDiscovery:
         stored = self.native_reference_observations(catalog, functions)
         verified = self.native_verified_references(catalog, functions, stored)
         by_slot = {}
-        for cap in self.configuration.values():
+        for uid, cap in self.configuration.items():
             setting = cap.setting
             if (
                 cap.controller != self.controller
                 or cap.changeset != self.changeset
+                or uid in self.unverified_bindings
+                or self._binding_disproved(cap)
                 or not setting.native_slot
             ):
                 continue
@@ -3940,12 +4026,9 @@ def reference_selector_layout(
                     {setting.name: setting.index, selection.name: selection.index}
                 )
                 raw = selector_observed_value(hints, catalog.by_name.get(setting.name))
-                if (
-                    raw is not None
-                    and setting.decode(raw) is not None
-                    and selection in setting.reference_dependencies(raw=raw)
-                ):
-                    include_exact(setting.expected)
+                layout = setting.reference_observation_layout(raw)
+                if selection.name in layout:
+                    include_exact(layout)
     for root in sorted(roots):
         for name, (kind, definition) in catalog.applicable_function_references(
             root, roots[root]
