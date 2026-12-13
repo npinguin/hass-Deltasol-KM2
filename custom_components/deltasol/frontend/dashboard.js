@@ -1737,7 +1737,7 @@ class ResolDashboard extends HTMLElement {
       return body?'<section class="function-condition"><h4>'+escape(this.t(key))+'</h4>'+body+'</section>':"";
     }).join("");
     const linkedMeasurementAvailable=relations.some(rel=>{const row=this.linkedMeasurement(rel);return row&&this.valid(row);})||ordinary.some(row=>row.function_group&&row.depth==="status"&&this.valid(row));
-    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':linkedMeasurementAvailable||!inputs.length?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
+    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':linkedMeasurementAvailable||!(asset.object_kind==="circuit"||relations.some(rel=>rel.kind==="sensor_reference"))?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
     // A linked output can be shown in its physical card and in several
     // logical cards, but the selected visible object owns its inline editor.
     const reservedOutputs=(selected&&selected.id!==asset.id?this.operationalRelations(selected):[])
