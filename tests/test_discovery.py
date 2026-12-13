@@ -5789,8 +5789,23 @@ class DiscoveryTests(unittest.TestCase):
         for fields in parameters.controller_reference_contracts(
             profile, parsed
         ).values():
-            for name in fields:
+            for name, (kind, definition, _) in fields.items():
                 record(name, "controller_reference_predicate")
+                if kind == "actor_reference":
+                    role = name.removesuffix("_Nr") + "_Funktion"
+                    companion = read_fields.get(role)
+                    if (
+                        companion is not None
+                        and "AktorFunktion" in companion.metadata.get("type_chain", ())
+                        and companion.metadata.get("struct_ref")
+                        == definition.metadata.get("struct_ref")
+                    ):
+                        record_exact(
+                            role, definition.index + 1, "native_actor_role_companion"
+                        )
+        holiday_role = "Solar_Urlaubsfunktion_Ueberwaermeabfuhr_Relais1_Funktion"
+        self.assertEqual(read_fields[holiday_role].index, 6363)
+        self.assertIn("native_actor_role_companion", paths[holiday_role])
         for fields in parameters.native_hardware_preference_layout(
             profile, parsed
         ).values():
@@ -6027,9 +6042,7 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(row.index, index)
             self.assertEqual(row.metadata["rpt_storage"], "preferences")
             number = row.metadata["struct_ref"].rsplit("_", 1)[-1]
-            self.assertEqual(
-                inputs[name][:3], (f"controller/{number}", index, None)
-            )
+            self.assertEqual(inputs[name][:3], (f"controller/{number}", index, None))
             self.assertIsNotNone(inputs[name][4])
             self.assertTrue(
                 any(

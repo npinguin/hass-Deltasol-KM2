@@ -19605,7 +19605,42 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             )
         )
         self.assertTrue(fields <= planned.keys())
+        role = actor.removesuffix("_Nr") + "_Funktion"
+        self.assertEqual(planned[role], 6363)
         self.assertTrue({"Aktor1_Funktion", maximum, excess} <= planned.keys())
+        # A newly read actor number must not borrow a previously read local
+        # role or either actor's historical assignment. Renew through the
+        # existing rotation, including when the controller owns the reference.
+        old_actor = parameters_configuration.ActorReferences.actor_layout(1)
+        new_actor = parameters_configuration.ActorReferences.actor_layout(2)
+        previous = {
+            **hints,
+            **{
+                name: parameters.ParameterObservation(index, raw, "read")
+                for (name, index), raw in zip(
+                    new_actor.items(), (2, 1, 0), strict=True
+                )
+            },
+        }
+        fresh = {actor: parameters.ParameterObservation(6362, 2, "read")}
+        cached = parameters.invalidate_native_function_context(
+            vendor, previous, fresh, frozenset(), profile=profile
+        )
+        self.assertEqual(cached, {role, *old_actor, *new_actor})
+        changed = replace(
+            snapshot,
+            selector_hints={**previous, **fresh},
+            cached_selectors=cached,
+        )
+        self.assertNotIn(
+            ("relay_assignment", actor, 1),
+            changed.native_controller_relationships(vendor)[0],
+        )
+        reread = {role: previous[role], **{name: previous[name] for name in new_actor}}
+        recovered = parameters.invalidate_native_function_context(
+            vendor, changed.selector_hints, reread, cached, profile=profile
+        )
+        self.assertEqual(recovered, set(old_actor))
         self.assertFalse(
             fields
             & dict(

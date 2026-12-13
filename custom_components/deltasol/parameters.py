@@ -4964,8 +4964,12 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
                 prefix = slot + "_"
                 invalidated.update(name for name in hints if name.startswith(prefix))
     # A changed actor ID or role also withdraws its previously read companion
-    # registry words. Shared records remain in the same bounded rotation.
-    for fields in catalog.function_reference_fields.values():
+    # registry words, including controller-wide references. Shared records
+    # remain in the same bounded rotation.
+    for fields in (
+        *catalog.function_reference_fields.values(),
+        *catalog.controller_reference_fields.values(),
+    ):
         for name, (kind, definition) in fields.items():
             if kind != "actor_reference":
                 continue
