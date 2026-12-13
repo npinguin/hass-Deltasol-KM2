@@ -2996,7 +2996,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 "logical_function_device_info",
                 "native_function_device_plan",
                 "current_function_device",
-                "current_logical_device_info",
+                "configuration_owner_admitted",
                 "native_function_devices",
                 "configuration_device_info",
             )
@@ -3153,7 +3153,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             _configuration_catalog=lambda: None,
         )
         self.assertIsNone(
-            namespace["current_logical_device_info"](collision_coordinator, cap)
+            namespace["current_function_device"](collision_coordinator, cap)[0]
         )
         fallback = namespace["configuration_device_info"]
         self.assertEqual(
@@ -3228,11 +3228,11 @@ class ConfigurationPresentationTests(unittest.TestCase):
             _configuration_catalog=lambda: None,
         )
         self.assertEqual(
-            namespace["current_logical_device_info"](owner, cap),
+            namespace["current_function_device"](owner, cap)[0],
             {"identifiers": result["Anlage_Wf1"].identifiers},
         )
         owner.last_update_success = False
-        self.assertIsNone(namespace["current_logical_device_info"](owner, cap))
+        self.assertIsNone(namespace["current_function_device"](owner, cap)[0])
         owner.last_update_success = True
         # A foreign row or a mismatched native type cannot be relocated.
         entry.device_id = parent.id
@@ -3247,9 +3247,16 @@ class ConfigurationPresentationTests(unittest.TestCase):
         setting.installed_by = configuration.Dependency("Anlage_Wf1_Type", 6559, (9,))
         for device_id in ("foreign", result["Anlage_Wf2"].id):
             entry.device_id = device_id
+            self.assertEqual(
+                namespace["current_function_device"](owner, cap), (None, None)
+            )
             mapper(None, "entry", controller, profile, (controller,), functions, config)
             self.assertEqual(entry.device_id, device_id)
         entry.device_id = None
+        self.assertEqual(
+            namespace["current_function_device"](owner, cap)[1],
+            result["Anlage_Wf1"],
+        )
         mapper(None, "entry", controller, profile, (controller,), functions, config)
         self.assertEqual(entry.device_id, result["Anlage_Wf1"].id)
         self.assertEqual(entities.async_update_entity.call_count, 2)
@@ -3534,6 +3541,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name in (
                 "configuration_meter_device", "current_function_device",
+                "configuration_owner_admitted",
                 "native_setting_root", "native_function_publishable",
                 "current_function_matches", "native_function_device_plan",
                 "logical_function_device_info", "native_physical_matches",
@@ -3588,6 +3596,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             row.device_id = device_id
 
         registry = SimpleNamespace(
+            async_get_entity_id=Mock(return_value=row.entity_id),
             async_get=Mock(return_value=row),
             async_update_entity=Mock(side_effect=update),
         )
@@ -3685,6 +3694,9 @@ class ConfigurationPresentationTests(unittest.TestCase):
         registry.async_update_entity.assert_called_once()
         registry.async_update_entity.reset_mock()
         row.device_id = "foreign-device"
+        self.assertEqual(
+            namespace["current_function_device"](owner, capability), (None, None)
+        )
         reconcile(control)
         registry.async_update_entity.assert_not_called()
         row.device_id = None
