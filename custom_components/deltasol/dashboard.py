@@ -1936,7 +1936,10 @@ async def ws_registry_cleanup(hass, connection, msg):
             connection.send_error(msg["id"], "review_required", "Confirm the reset review")
             return
         try:
-            result = await async_reset_registry(hass, entry, plan, msg.get("review"))
+            result = await async_reset_registry(
+                hass, entry, plan, msg.get("review"),
+                references=references, device_references=device_references,
+            )
         except ValueError as error:
             connection.send_error(msg["id"], "review_required", str(error))
             return

@@ -221,6 +221,15 @@ def apply_command_registry_cleanup(registry, candidates, selection, action):
 
 def registry_reset_metadata(row):
     """Reviewable native registry metadata; no controller data or credentials."""
+    user_options = dict(row.options)
+    native_options = dict(user_options.pop(DOMAIN, {}))
+    for name in (
+        "canonical_alias_of", "canonical_alias_hidden",
+        "command_cleanup_hidden", "command_cleanup_disabled",
+    ):
+        native_options.pop(name, None)
+    if native_options:
+        user_options[DOMAIN] = native_options
     return {
         "entity_id": row.entity_id,
         "unique_id": row.unique_id,
@@ -233,6 +242,13 @@ def registry_reset_metadata(row):
         "disabled_by": str(row.disabled_by) if row.disabled_by is not None else None,
         "hidden_by": str(row.hidden_by) if row.hidden_by is not None else None,
         "options": dict(row.options.get(DOMAIN, {})),
+        "device_class": getattr(row, "device_class", None),
+        "aliases": sorted(getattr(row, "aliases", ()) or ()),
+        # Fingerprint user options instead of exporting other integrations'
+        # private option values. Canonical alias/cleanup flags may change.
+        "user_options_digest": sha256(
+            json.dumps(user_options, sort_keys=True, default=str).encode()
+        ).hexdigest(),
     }
 
 
@@ -248,8 +264,15 @@ def registry_reset_plan(
     )
     devices = tuple(devices)
     by_id = {row.entity_id: row for row in rows}
+    entity_consumers = {
+        row.entity_id: sorted(set(references(row.entity_id))) for row in rows
+    }
+    device_consumers = {
+        device.id: device_references(device.id) if device_references else None
+        for device in devices
+    }
     command = command_registry_candidates(
-        rows, entry_id, current, profile, controller, references
+        rows, entry_id, current, profile, controller, entity_consumers.__getitem__
     )
     candidates = {}
     for item in command:
@@ -275,7 +298,7 @@ def registry_reset_plan(
             options = row.options.get(DOMAIN, {})
             if options.get("canonical_alias_of") != primary.unique_id:
                 continue
-            consumers = sorted(set(references(row.entity_id)))
+            consumers = entity_consumers[row.entity_id]
             candidates[row.entity_id] = (
                 "canonical_alias",
                 not consumers,
@@ -284,7 +307,7 @@ def registry_reset_plan(
     for row in rows:
         kind = row.entity_id.partition(".")[0]
         if (kind, row.unique_id) in obsolete and row.entity_id not in candidates:
-            consumers = sorted(set(references(row.entity_id)))
+            consumers = entity_consumers[row.entity_id]
             candidates[row.entity_id] = (
                 "unused_native_function", not consumers, consumers
             )
@@ -299,9 +322,9 @@ def registry_reset_plan(
             and not metadata["icon"]
             and not metadata["area_id"]
             and not metadata["labels"]
-            and not (set(row.options) - {DOMAIN})
-            and getattr(row, "device_class", None) is None
-            and getattr(row, "aliases", None) in (None, set(), [])
+            and metadata["user_options_digest"] == sha256(b"{}").hexdigest()
+            and metadata["device_class"] is None
+            and not metadata["aliases"]
             and row.disabled_by in (None, er.RegistryEntryDisabler.INTEGRATION)
             and row.hidden_by in (None, er.RegistryEntryHider.INTEGRATION)
         )
@@ -314,7 +337,7 @@ def registry_reset_plan(
             if not device.identifiers or not device.identifiers <= set(obsolete_identifiers):
                 continue
             metadata = registry_reset_device_metadata(device)
-            consumers = device_references(device.id) if device_references else None
+            consumers = device_consumers[device.id]
             eligible = (
                 consumers is not None
                 and not consumers
@@ -322,6 +345,7 @@ def registry_reset_plan(
                 and not metadata["area_id"]
                 and not metadata["labels"]
                 and not metadata["connections"]
+                and metadata["disabled_by"] is None
                 and device.id not in child_owners
                 and all(row.entity_id in removing for row in device_rows(device.id))
             )
@@ -344,24 +368,37 @@ def registry_reset_plan(
         # owner reconciliation may move entities, but must not replace IDs.
         "retained_entities": [
             {
-                key: value
-                for key, value in registry_reset_metadata(row).items()
-                if key in (
-                    "entity_id", "unique_id", "name", "icon", "area_id", "labels"
-                )
-                or (
-                    key in ("disabled_by", "hidden_by")
-                    and value not in (None, "integration")
-                )
+                **{
+                    key: value
+                    for key, value in registry_reset_metadata(row).items()
+                    if key in (
+                        "entity_id", "unique_id", "name", "icon", "area_id",
+                        "labels", "device_class", "aliases", "user_options_digest",
+                    )
+                    or (
+                        key in ("disabled_by", "hidden_by")
+                        and value not in (None, "integration")
+                    )
+                },
+                "references": entity_consumers[row.entity_id],
             }
             for row in sorted(rows, key=lambda row: row.entity_id)
             if row.entity_id not in removing
         ],
         "retained_devices": [
             {
-                key: value
-                for key, value in registry_reset_device_metadata(device).items()
-                if key in ("device_id", "identifiers", "name_by_user", "area_id", "labels")
+                **{
+                    key: value
+                    for key, value in registry_reset_device_metadata(device).items()
+                    if key in (
+                        "device_id", "identifiers", "name_by_user", "area_id",
+                        "labels", "disabled_by",
+                    )
+                },
+                "references": (
+                    sorted(set(device_consumers[device.id]))
+                    if device_consumers[device.id] is not None else None
+                ),
             }
             for device in sorted(devices, key=lambda device: device.id)
             if device.id not in removed_device_ids
@@ -384,6 +421,9 @@ def registry_reset_device_metadata(device):
         "area_id": getattr(device, "area_id", None),
         "labels": sorted(getattr(device, "labels", ()) or ()),
         "via_device_id": device.via_device_id,
+        "disabled_by": (
+            str(device.disabled_by) if getattr(device, "disabled_by", None) else None
+        ),
     }
 
 
@@ -512,15 +552,27 @@ def apply_registry_reset(
     }
 
 
-def registry_reset_readback(registry, device_registry, plan, result):
-    """Observe retained and removed registry identities after the native reload.
+def registry_reset_readback(
+    registry, device_registry, plan, result, *, references=None,
+    device_references=None,
+):
+    """Observe retained identities, user choices and known direct references.
 
-    This is registry readback, not a proof of future discovery convergence,
-    restored Recorder history, external references or controller acceptance.
+    Immediate readback is not proof of future discovery convergence,
+    Recorder history, dynamic/external references or physical acceptance.
     """
     entry_id = plan["entry_id"]
     missing_entities = []
     reappeared_entities = []
+    changed_references = []
+    unverified_references = []
+
+    def check_references(identity, expected, finder):
+        observed = finder(identity) if finder is not None else None
+        if expected is None or observed is None:
+            unverified_references.append(identity)
+        elif sorted(set(observed)) != expected:
+            changed_references.append(identity)
     for item in plan["retained_entities"]:
         row = registry.async_get(item["entity_id"])
         actual = registry_reset_metadata(row) if row is not None else {}
@@ -528,9 +580,13 @@ def registry_reset_readback(registry, device_registry, plan, result):
             row is None
             or row.config_entry_id != entry_id
             or row.platform != DOMAIN
-            or any(actual.get(key) != value for key, value in item.items())
+            or any(
+                actual.get(key) != value
+                for key, value in item.items() if key != "references"
+            )
         ):
             missing_entities.append(item["entity_id"])
+        check_references(item["entity_id"], item["references"], references)
     removed = set(result["removed"])
     for item in plan["remove"]:
         if item["entity_id"] not in removed:
@@ -544,6 +600,9 @@ def registry_reset_readback(registry, device_registry, plan, result):
 
     missing_devices = []
     reappeared_devices = []
+    local_devices = {
+        device.id for device in exclusive_entry_devices(device_registry, entry_id)
+    } if plan["retained_devices"] else set()
     for item in plan["retained_devices"]:
         device = device_registry.async_get(item["device_id"])
         if device is None:
@@ -555,10 +614,12 @@ def registry_reset_readback(registry, device_registry, plan, result):
             or any(
                 actual.get(key) != value
                 for key, value in item.items()
-                if key not in ("device_id", "identifiers")
+                if key not in ("device_id", "identifiers", "references")
             )
+            or device.id not in local_devices
         ):
             missing_devices.append(item["device_id"])
+        check_references(item["device_id"], item["references"], device_references)
     removed_devices = set(result["removed_devices"])
     for item in plan["remove_devices"]:
         if item["device_id"] not in removed_devices:
@@ -582,6 +643,8 @@ def registry_reset_readback(registry, device_registry, plan, result):
                 or reappeared_entities
                 or missing_devices
                 or reappeared_devices
+                or changed_references
+                or unverified_references
             )
             else "observed"
         ),
@@ -589,10 +652,14 @@ def registry_reset_readback(registry, device_registry, plan, result):
         "removed_entities_reappeared": reappeared_entities,
         "retained_devices_changed": missing_devices,
         "removed_devices_reappeared": reappeared_devices,
+        "retained_references_changed": changed_references,
+        "retained_references_unverified": unverified_references,
     }
 
 
-async def async_reset_registry(hass, entry, plan, review):
+async def async_reset_registry(
+    hass, entry, plan, review, *, references, device_references
+):
     """Rebuild through the existing native entry lifecycle, never a controller reset."""
     runtime = entry.runtime_data
     if runtime.registry_reset_in_progress or runtime.closing:
@@ -617,7 +684,8 @@ async def async_reset_registry(hass, entry, plan, review):
             result["reload_succeeded"] = False
             result["failure"] = str(error)
         result["registry_readback"] = registry_reset_readback(
-            registry, dr.async_get(hass), plan, result
+            registry, dr.async_get(hass), plan, result,
+            references=references, device_references=device_references,
         )
         return result
     finally:

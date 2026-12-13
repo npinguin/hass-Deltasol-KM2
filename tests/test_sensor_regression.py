@@ -1135,7 +1135,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         foreign = row("serial_command", config_entry_id="other")
         freed = row("released")
-        rows = [command, protected, primary, alias, foreign, freed]
+        customized = row(
+            "customized", options={"deltasol": {"user_option": "keep"}}
+        )
+        rows = [command, protected, primary, alias, foreign, freed, customized]
         endpoint = SimpleNamespace(product_details={"serial": "serial"})
         current = dict.fromkeys(("command", "used", "direct", "aggregate"), endpoint)
         profile = SimpleNamespace(
@@ -1145,17 +1148,22 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         controller = SimpleNamespace(native_key="serial/00/7112")
         groups = dict.fromkeys(("direct", "aggregate"), ("direct", "aggregate"))
+        consumers = {protected.entity_id: ["automation.uses"]}
+
+        def references(entity_id):
+            return consumers.get(entity_id, [])
+
         plan = namespace["registry_reset_plan"](
-            rows, "entry", current, profile, controller, groups,
-            lambda entity_id: ["automation.uses"] if entity_id == protected.entity_id else [],
-            obsolete={("sensor", freed.unique_id)},
+            rows, "entry", current, profile, controller, groups, references,
+            obsolete={("sensor", freed.unique_id), ("sensor", customized.unique_id)},
         )
         self.assertEqual(
             {item["entity_id"] for item in plan["remove"]},
             {command.entity_id, alias.entity_id, freed.entity_id},
         )
         self.assertEqual(
-            [item["entity_id"] for item in plan["protected"]], [protected.entity_id]
+            {item["entity_id"] for item in plan["protected"]},
+            {protected.entity_id, customized.entity_id},
         )
         registry = SimpleNamespace(
             async_get=lambda eid: next((row for row in rows if row.entity_id == eid), None),
@@ -1191,8 +1199,20 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         device_registry = SimpleNamespace(async_get=lambda _: None)
         result["reload_succeeded"] = True
-        readback = namespace["registry_reset_readback"]
+        def readback(registry, device_registry, plan, result):
+            return namespace["registry_reset_readback"](
+                registry, device_registry, plan, result, references=references
+            )
+
         self.assertEqual(readback(registry, device_registry, plan, result)["status"], "observed")
+        consumers[protected.entity_id] = []
+        customized.options["deltasol"]["user_option"] = "changed"
+        evidence = readback(registry, device_registry, plan, result)
+        self.assertEqual(evidence["status"], "incomplete")
+        self.assertEqual(evidence["retained_references_changed"], [protected.entity_id])
+        self.assertEqual(evidence["retained_entities_changed"], [customized.entity_id])
+        consumers[protected.entity_id] = ["automation.uses"]
+        customized.options["deltasol"]["user_option"] = "keep"
         retained.append(row(command.unique_id, entity_id="sensor.recreated_command"))
         primary.name = "Changed unexpectedly"
         evidence = readback(registry, device_registry, plan, result)
