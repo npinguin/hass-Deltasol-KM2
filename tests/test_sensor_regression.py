@@ -1708,9 +1708,9 @@ class TelemetryContinuityTests(unittest.TestCase):
                 "relay": relay_cap,
             }.get(uid),
             native_functions=lambda catalog: functions,
-            native_readable_hardware_settings=lambda catalog, inventory: {
-                "controller": {"display": {}},
-                "M1": {"input": {}},
+            native_readable_hardware_groups=lambda catalog, inventory: {
+                "controller",
+                "M1",
             },
         )
         relay = SimpleNamespace(
