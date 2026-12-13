@@ -7824,7 +7824,9 @@ class RelayParameters:
                         for name, row in selector_hints.items()
                         if name in layout
                     }
-                    cached_selectors = cached_selectors.intersection(selector_hints)
+                    cached_selectors = cached_selectors.intersection(
+                        selector_hints
+                    ).difference(fresh_selectors)
                     # The whole admitted selector cohort must settle before
                     # starting another broad property pass from an empty cursor.
                     selector_backlog = bool(
@@ -7837,7 +7839,7 @@ class RelayParameters:
                 batch,
                 cursor,
                 len(selectors),
-                cached_selectors.difference(fresh_selectors),
+                cached_selectors,
                 {
                     name: stamp
                     for name, stamp in selector_times.items()
