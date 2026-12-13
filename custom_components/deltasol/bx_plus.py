@@ -367,6 +367,107 @@ def bx_plus_sensor_reference_sources(references, catalog, layout, condition_valu
     return result
 
 
+def bx_plus_installation_preference_conditions(catalog, definition):
+    """Exact installation menu predicates, independent of write admission."""
+    name = definition.name
+    if catalog.menu_preference_fields.get(name) != definition:
+        return None
+
+    def menu_matches(menu, index):
+        return definition.index == index and any(
+            row.get("menu") == menu
+            for row in definition.metadata.get("menu_refs", ())
+        )
+
+    basics = {
+        "AutoSommerWinterzeit": 56,
+        "TemperatureHysteresisSelector": 60,
+        "FlowSelector": 61,
+        "PressureSelector": 62,
+        "EnergySelector": 63,
+        "Display_Invertiert": 18260,
+    }
+    if name in basics and menu_matches("Grundeinstellungen", basics[name]):
+        return ()
+    blocking = {
+        "Blockierschutz_tStartzeit": 18396,
+        "Blockierschutz_dtLaufzeit": 18397,
+    }
+    if name in blocking and menu_matches("Grundeinstellungen_Blockierschutz", blocking[name]):
+        return ()
+
+    normal = re.fullmatch(
+        r"Sensor_(Regler|Modul[1-5])_S([1-9][0-9]*)_(Type|Offset)", name
+    )
+    switch = re.fullmatch(
+        r"SensorSchalter_(Regler|Modul[1-5])_S([1-9][0-9]*)_Invertiert", name
+    )
+    pulse = re.fullmatch(
+        r"SensorVolumenstromImpuls_(Regler)_S(1[3-5])_VolumenProImpuls", name
+    )
+    if match := normal or switch or pulse:
+        owner, number = match[1], int(match[2])
+        module = 0 if owner == "Regler" else int(owner[-1])
+        if not 1 <= number <= (6 if module else 15):
+            return None
+        base = (915 + 102 * (module - 1) if module else 220) + 17 * (number - 1)
+        menu = f"EingaengeAusgaenge_Eingaenge_{owner}_S{number}"
+        selector_name = f"Sensor_{owner}_S{number}_Type"
+        selector = catalog.by_name.get(selector_name)
+        if (
+            selector is None
+            or selector.index != base + 7
+            or selector_name not in catalog.exact_index_names
+            or ordinal_options(selector) != {
+                0: "kein", 1: "KTY", 2: "Pt500", 3: "Pt1000",
+                4: "BAS", 5: "RTA", 6: "Schalter", 7: "Impuls", 8: "FW7",
+            }
+        ):
+            return None
+        if normal:
+            index = base + (7 if normal[3] == "Type" else 8)
+            allowed = () if normal[3] == "Type" else (1, 2, 3)
+        elif switch:
+            index = (
+                1428 + 4 * (6 * (module - 1) + number - 1)
+                if module else 763 + 4 * (number - 1)
+            )
+            allowed = (6,)
+        else:
+            index = 731 + 2 * (number - 13)
+            allowed = (7,)
+        if menu_matches(menu, index):
+            return (Dependency(selector_name, base + 7, allowed),) if allowed else ()
+        return None
+
+    digital = re.fullmatch(r"SensorGrundfosDigital_Regler_S(19|20)_(Type|FlowRange)", name)
+    if digital:
+        number = int(digital[1])
+        index = 749 + 5 * (number - 19)
+        selector_name = f"SensorGrundfosDigital_Regler_S{number}_Type"
+        selector = catalog.by_name.get(selector_name)
+        if (
+            selector is not None
+            and selector.index == index
+            and selector_name in catalog.exact_index_names
+            and ordinal_options(selector).get(1) == "VFD"
+            and menu_matches(
+                f"EingaengeAusgaenge_Eingaenge_Regler_S{number}",
+                index + (digital[2] == "FlowRange"),
+            )
+        ):
+            return (Dependency(selector_name, index, (1,)),) if digital[2] == "FlowRange" else ()
+    irradiation = {
+        "SensorEinstrahlung_Regler_S16_Type": 683,
+        "SensorEinstrahlung_Regler_S16_Offset": 684,
+    }
+    if name in irradiation and menu_matches(
+        "EingaengeAusgaenge_Eingaenge_Regler_S16", irradiation[name]
+    ):
+        return ()
+    return None
+
+
 def bx_plus_input_registry(catalog):
     """Exact 2.08 input references, separate from installed hardware."""
     layout = {}

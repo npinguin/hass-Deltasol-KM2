@@ -17061,6 +17061,67 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(rows(unresolved)[setting.name]["value"], True)
             self.assertEqual(rows(unresolved)[setting.name]["write_access"], "not_confirmed")
 
+    def test_native_input_preferences_use_current_hardware_type_owner(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        field = "Sensor_Regler_S1_Type"
+        inverted = "SensorSchalter_Regler_S1_Invertiert"
+        menu = "EingaengeAusgaenge_Eingaenge_Regler_S1"
+        defs = (
+            catalog.Definition(field, 227, "preferences", "SensorType", {
+                "type_chain": ["Sensor_Vt{0}_Type"],
+                "rpt_storage": "preferences", "struct_ref": "Sensor_Regler_S1",
+                "menu_refs": [{"menu": menu}],
+                "value_text": [
+                    {"id": label, "value": None}
+                    for label in ("kein", "KTY", "Pt500", "Pt1000", "BAS", "RTA",
+                                  "Schalter", "Impuls", "FW7")
+                ],
+            }),
+            catalog.Definition(inverted, 763, "preferences", "Boolean", {
+                "type_chain": ["Boolean"], "rpt_storage": "preferences",
+                "menu_refs": [{"menu": menu}], "struct_ref": "SensorSchalter_Regler_S1",
+            }),
+        )
+        vendor = catalog.Catalog(source.digest, defs, source)
+        layout = {field: ("controller/S1", 227, ("controller", "input/S1"), "SensorType", {})}
+        profile = replace(
+            parameters.PROFILES[0], settings=(),
+            native_input_registry=lambda _: layout,
+        )
+        state = parameters.RelayDiscovery(
+            profile, {}, {}, controller=controller, changeset=0x2734DABC,
+            input_catalog_status="catalog_verified", input_catalog_digest=vendor.digest,
+            input_layout=layout,
+            input_roles={field: (parameters.ParameterObservation(227, 6, "read"), None)},
+            selector_hints={inverted: parameters.ParameterObservation(763, 1, "read")},
+        )
+        def row(snapshot):
+            return snapshot.native_readable_preferences(
+                vendor, {inverted: defs[1]}, {}
+            )[inverted]
+        self.assertEqual(row(state)["applicability"], "applicable")
+        self.assertEqual(row(state)["value"], True)
+        self.assertEqual(row(state)["write_access"], "not_confirmed")
+        for raw, expected in ((3, "inactive"), (7, "inactive"), (99, "not_confirmed")):
+            snapshot = replace(state, input_roles={
+                field: (parameters.ParameterObservation(227, raw, "read"), None),
+            })
+            self.assertEqual(row(snapshot)["applicability"], expected)
+        for snapshot in (
+            replace(state, cached_hardware=frozenset({("input", field)})),
+            replace(state, input_catalog_digest="foreign"),
+            replace(state, input_roles={}),
+        ):
+            self.assertEqual(row(snapshot)["applicability"], "not_confirmed")
+        plan = dict(parameters.reference_selector_layout(
+            (), vendor, {}, profile=profile, hardware_groups={"controller"}
+        ))
+        self.assertIn(inverted, plan)
+        self.assertNotIn(field, plan)
+
     def test_native_hardware_predicate_uses_verified_registry_without_second_read(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

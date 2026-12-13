@@ -5754,6 +5754,38 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(catalog.native_time_unit(parsed.by_name["Blockierschutz_tStartzeit"]), "min")
         for slot in range(1, 17):
             self.assertEqual(catalog.native_time_unit(parsed.by_name[f"Heizung_Wf{slot}_Zirkulation_dtLaufzeit"]), "s")
+        for owner, count in (("Regler", 15), *((f"Modul{n}", 6) for n in range(1, 6))):
+            for port in range(1, count + 1):
+                prefix = f"{owner}_S{port}"
+                for name, allowed in (
+                    (f"Sensor_{prefix}_Type", ()),
+                    (f"Sensor_{prefix}_Offset", (1, 2, 3)),
+                    (f"SensorSchalter_{prefix}_Invertiert", (6,)),
+                ):
+                    definition = parsed.menu_preference_fields[name]
+                    conditions = bx_plus.bx_plus_installation_preference_conditions(parsed, definition)
+                    self.assertIsNotNone(conditions, name)
+                    if allowed:
+                        self.assertEqual(conditions[0].values, allowed)
+                        self.assertEqual(conditions[0].index, parsed.by_name[f"Sensor_{prefix}_Type"].index)
+                    else:
+                        self.assertEqual(conditions, ())
+        for port in (13, 14, 15):
+            name = f"SensorVolumenstromImpuls_Regler_S{port}_VolumenProImpuls"
+            self.assertEqual(
+                bx_plus.bx_plus_installation_preference_conditions(
+                    parsed, parsed.menu_preference_fields[name]
+                )[0].values,
+                (7,),
+            )
+        for port in (19, 20):
+            name = f"SensorGrundfosDigital_Regler_S{port}_FlowRange"
+            self.assertEqual(
+                bx_plus.bx_plus_installation_preference_conditions(
+                    parsed, parsed.menu_preference_fields[name]
+                )[0].values,
+                (1,),
+            )
         self.assertIn("Blockierschutz_dtLaufzeit", parsed.controller_preference_fields)
         self.assertIn("Solar_Pendelpause", parsed.controller_preference_fields)
         switch_type = definitions["Sensor_Modul1_S3_Type"]

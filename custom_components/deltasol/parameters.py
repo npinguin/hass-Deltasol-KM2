@@ -27,6 +27,7 @@ from .bx_plus import (
     bx_plus_function_presentation,
     bx_plus_hardware_layout,
     bx_plus_input_registry,
+    bx_plus_installation_preference_conditions,
     bx_plus_output_registry,
     bx_plus_reference_conditions,
     bx_plus_sensor_reference_slot,
@@ -143,6 +144,7 @@ class ControllerProfile:
     native_function_presentation: Callable | None = None
     native_reference_conditions: Callable | None = None
     native_consumed_output_reference: Callable | None = None
+    native_installation_preference_conditions: Callable | None = None
 
     @property
     def module_registry(self):
@@ -304,6 +306,7 @@ PROFILES = (
         native_function_presentation=bx_plus_function_presentation,
         native_reference_conditions=bx_plus_reference_conditions,
         native_consumed_output_reference=bx_plus_consumed_output_reference,
+        native_installation_preference_conditions=bx_plus_installation_preference_conditions,
         additional_module_flags=(
             ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
             ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),
@@ -1389,6 +1392,17 @@ class RelayDiscovery:
             or not catalog.matches(self.controller.address, self.changeset)
         ):
             return "not_confirmed"
+        if self.profile and self.profile.native_installation_preference_conditions:
+            conditions = self.profile.native_installation_preference_conditions(
+                catalog, definition
+            )
+            if conditions is not None:
+                applicable = self.native_conditions_applicable(catalog, conditions)
+                return (
+                    "applicable" if applicable is True
+                    else "inactive" if applicable is False
+                    else "not_confirmed"
+                )
         # Static reviewed predicates can still be established when a setting
         # fails writer binding (for example an unsupported editor codec).
         # The actual property codec remains separately bound below.
@@ -1998,7 +2012,12 @@ class RelayDiscovery:
             or not catalog.matches(self.controller.address, self.changeset)
         ):
             return None
-        conditions = self.native_role_conditions(catalog, slot, function, name)
+        return self.native_conditions_applicable(
+            catalog, self.native_role_conditions(catalog, slot, function, name)
+        )
+
+    def native_conditions_applicable(self, catalog, conditions):
+        """One current, three-valued evaluation for native read predicates."""
         if conditions is None:
             return None
 
@@ -2021,11 +2040,14 @@ class RelayDiscovery:
                     else {dep.name: dep.index}
                 )
                 values = self.native_condition_values(catalog, expected)
-                results.append(
-                    dep.matches(values)
-                    if all(type(values.get(name)) is int for name in expected)
-                    else None
-                )
+                valid = all(type(values.get(name)) is int for name in expected)
+                if valid:
+                    for name in expected:
+                        definition = catalog.by_name.get(name)
+                        options = ordinal_options(definition) if definition else {}
+                        if options and values[name] not in options:
+                            valid = False
+                results.append(dep.matches(values) if valid else None)
             if False in results:
                 return False
             return True if all(value is True for value in results) else None
@@ -4216,6 +4238,13 @@ def reference_selector_layout(
                 else:
                     candidates[name] = definition
         read_conditions = {}
+        if profile and profile.native_installation_preference_conditions:
+            for name, definition in candidates.items():
+                conditions = profile.native_installation_preference_conditions(
+                    catalog, definition
+                )
+                if conditions is not None:
+                    read_conditions[name] = conditions
         for root, kind in sorted(roots.items()):
             fields = catalog.function_preference_candidates(root, kind)
             candidates.update(fields)
