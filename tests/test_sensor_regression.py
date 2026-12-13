@@ -1317,6 +1317,15 @@ class TelemetryContinuityTests(unittest.TestCase):
             references=references, current_expected=additional,
         )
         self.assertEqual(evidence["status"], "observed")
+        evidence = observe(
+            registry, device_registry, plan, result,
+            references=references, current_expected=additional,
+            unresolved_owners={("sensor", "unresolved")},
+        )
+        self.assertEqual(evidence["status"], "incomplete")
+        self.assertEqual(evidence["unresolved_native_owners"], [
+            {"kind": "sensor", "unique_id": "unresolved"},
+        ])
         retained.pop()
         self.assertEqual(
             {item["entity_id"] for item in rebuilt["rebuilt_native"]},
@@ -1355,7 +1364,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             and node.name == "native_registry_rebuild_cohort"
         )
         controller = SimpleNamespace(native_key="gateway/00/7112", address=0x7112)
-        profile = SimpleNamespace(configuration_changeset=42)
+        profile = SimpleNamespace(configuration_changeset=42, native_input_registry=object())
         telemetry = SimpleNamespace(
             data={"current": object()}, historical_data={"old": object()},
             observed_inventory={"source": object()}, last_update_success=True,
@@ -1367,8 +1376,11 @@ class TelemetryContinuityTests(unittest.TestCase):
             inventory_cursor=None, inventory_pending=None,
             selector_coverage={"pending": 0}, cached_selectors=set(),
             hardware_pending=False, cached_hardware=set(), failed_objects=set(),
+            input_catalog_status="catalog_verified", input_catalog_digest="exact",
         )
-        catalog = SimpleNamespace(matches=lambda address, changeset: changeset == 42)
+        catalog = SimpleNamespace(
+            digest="exact", matches=lambda address, changeset: changeset == 42
+        )
         relay = SimpleNamespace(
             data=snapshot, last_update_success=True, _last_reconciled_at=object(),
             _configuration_catalog=lambda: catalog,
@@ -1380,11 +1392,15 @@ class TelemetryContinuityTests(unittest.TestCase):
             ),
         )
         planner = Mock(return_value=({"serial_current": "current"}, {"serial_blocked"}))
+        unresolved = set()
+        def native_expected(*args, **kwargs):
+            kwargs["unresolved"].update(unresolved)
+            return {("number", "function_setting")}
         namespace = {
             "find_profile": lambda inventory: (profile, controller) if inventory else (None, None),
             "er": SimpleNamespace(async_get=lambda hass: object()),
             "sensor_registration_plan": planner,
-            "expected_native_registrations": lambda *args: {("number", "function_setting")},
+            "expected_native_registrations": native_expected,
             "communication_diagnostic_kinds": lambda runtime: ("http_communication",),
         }
         exec(  # noqa: S102
@@ -1392,12 +1408,13 @@ class TelemetryContinuityTests(unittest.TestCase):
             namespace,
         )
         cohort = namespace["native_registry_rebuild_cohort"]
-        expected, status = cohort(None, entry, controller.native_key)
+        expected, status, owners = cohort(None, entry, controller.native_key)
         self.assertEqual(status, "current")
+        self.assertFalse(owners)
         self.assertIn(("sensor", "serial_current"), expected)
         self.assertIn(("sensor", "serial_blocked"), expected)
         self.assertIn(("number", "function_setting"), expected)
-        self.assertEqual(cohort(None, entry, "foreign"), (set(), "controller_unverified"))
+        self.assertEqual(cohort(None, entry, "foreign"), (set(), "controller_unverified", set()))
         for field, value in (
             ("inventory_cursor", "next"),
             ("inventory_pending", (set(), None)),
@@ -1406,10 +1423,12 @@ class TelemetryContinuityTests(unittest.TestCase):
             ("hardware_pending", True),
             ("cached_hardware", {("input", "state")}),
             ("failed_objects", {"object"}),
+            ("input_catalog_status", "not_confirmed"),
+            ("input_catalog_digest", "wrong"),
         ):
             original = getattr(snapshot, field)
             setattr(snapshot, field, value)
-            self.assertEqual(cohort(None, entry, controller.native_key), (expected, "discovery_pending"))
+            self.assertEqual(cohort(None, entry, controller.native_key), (expected, "discovery_pending", set()))
             setattr(snapshot, field, original)
         relay._last_reconciled_at = None
         self.assertEqual(cohort(None, entry, controller.native_key)[1], "discovery_pending")
@@ -1417,8 +1436,13 @@ class TelemetryContinuityTests(unittest.TestCase):
         snapshot.changeset = 43
         self.assertEqual(cohort(None, entry, controller.native_key)[1], "catalogue_unverified")
         snapshot.changeset = 42
+        unresolved.add(("sensor", "function_without_owner"))
+        self.assertEqual(
+            cohort(None, entry, controller.native_key),
+            (expected, "ownership_pending", unresolved),
+        )
         telemetry.last_update_success = False
-        self.assertEqual(cohort(None, entry, controller.native_key), (set(), "controller_unverified"))
+        self.assertEqual(cohort(None, entry, controller.native_key), (set(), "controller_unverified", set()))
 
     def test_native_rebuild_expectations_use_current_native_snapshot(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
@@ -1494,10 +1518,16 @@ class TelemetryContinuityTests(unittest.TestCase):
         local_owner.assert_called_once_with(registry, {"controller"}, controller)
         native_plan.return_value = {}
         local_owner.return_value = None
+        unresolved = set()
         self.assertEqual(
-            resolve(None, entry, profile, controller, inventory),
+            resolve(None, entry, profile, controller, inventory, unresolved=unresolved),
             {("number", "admitted"), ("select", "relay")},
         )
+        self.assertEqual(unresolved, {
+            ("sensor", "gateway_00_7112_function_Anlage_Wf1_inventory"),
+            ("sensor", "gateway_00_7112_rpt_settings"),
+            ("sensor", "gateway_00_6651_rpt_settings"),
+        })
         relay.last_update_success = False
         self.assertFalse(resolve(None, entry, profile, controller, inventory))
         relay.last_update_success = True

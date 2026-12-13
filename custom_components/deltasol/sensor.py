@@ -509,7 +509,9 @@ def source_only_device(device, inventory, owners):
     )
 
 
-def expected_native_registrations(hass, entry, profile, controller, inventory):
+def expected_native_registrations(
+    hass, entry, profile, controller, inventory, *, unresolved=None
+):
     """Current native configuration cohort; no new read or registration owner."""
     relay = entry.runtime_data.vbus_coordinator
     snapshot = relay.data if relay else None
@@ -547,6 +549,12 @@ def expected_native_registrations(hass, entry, profile, controller, inventory):
     expected.update(
         ("sensor", f"{prefix}_function_{slot}_inventory") for slot in plan
     )
+    if unresolved is not None:
+        unresolved.update(
+            ("sensor", f"{prefix}_function_{slot}_inventory")
+            for slot, function in functions.items()
+            if function.get("status") == "configured" and slot not in plan
+        )
     readable = snapshot.native_readable_hardware_settings(catalog, inventory)
     for group in profile.groups:
         if not readable.get(group.key):
@@ -562,6 +570,11 @@ def expected_native_registrations(hass, entry, profile, controller, inventory):
                 "sensor",
                 f"{physical.serial}_{physical.channel:02X}_{physical.address:04X}_rpt_settings",
             ))
+        elif unresolved is not None:
+            unresolved.add((
+                "sensor",
+                f"{controller.serial}_{controller.channel:02X}_{group.address:04X}_rpt_settings",
+            ))
     return expected
 
 
@@ -569,13 +582,13 @@ def native_registry_rebuild_cohort(hass, entry, controller_key):
     """Reuse the current registration cohort and coordinator convergence evidence."""
     runtime = getattr(entry, "runtime_data", None)
     if runtime is None or runtime.closing:
-        return set(), "controller_unverified"
+        return set(), "controller_unverified", set()
     telemetry = runtime.coordinator
     current = (telemetry.data or {}) if telemetry.last_update_success else {}
     inventory = telemetry.observed_inventory
     profile, controller = find_profile(inventory if current else {})
     if profile is None or controller is None or controller.native_key != controller_key:
-        return set(), "controller_unverified"
+        return set(), "controller_unverified", set()
     registry = er.async_get(hass)
     known = {**telemetry.historical_data, **current}
     planned, blocked = sensor_registration_plan(
@@ -583,8 +596,9 @@ def native_registry_rebuild_cohort(hass, entry, controller_key):
         telemetry.equivalent_sensor_identity_groups,
         telemetry.unobserved_module_keys, profile, controller,
     )
+    unresolved = set()
     expected = expected_native_registrations(
-        hass, entry, profile, controller, inventory
+        hass, entry, profile, controller, inventory, unresolved=unresolved
     )
     expected.update(("sensor", uid) for uid in planned.keys() | blocked)
     expected.update(
@@ -606,14 +620,22 @@ def native_registry_rebuild_cohort(hass, entry, controller_key):
         or snapshot.controller != controller
         or snapshot.profile != profile
     ):
-        return expected, "discovery_pending"
+        return expected, "discovery_pending", unresolved
     catalog = relay._configuration_catalog()
     if (
         catalog is None
         or snapshot.changeset != profile.configuration_changeset
         or not catalog.matches(controller.address, snapshot.changeset)
     ):
-        return expected, "catalogue_unverified"
+        return expected, "catalogue_unverified", unresolved
+    if (
+        profile.native_input_registry is not None
+        and (
+            snapshot.input_catalog_status != "catalog_verified"
+            or snapshot.input_catalog_digest != catalog.digest
+        )
+    ):
+        return expected, "discovery_pending", unresolved
     if (
         getattr(relay, "_last_reconciled_at", None) is None
         or snapshot.inventory_cursor is not None
@@ -624,8 +646,10 @@ def native_registry_rebuild_cohort(hass, entry, controller_key):
         or snapshot.cached_hardware
         or snapshot.failed_objects
     ):
-        return expected, "discovery_pending"
-    return expected, "current"
+        return expected, "discovery_pending", unresolved
+    if unresolved:
+        return expected, "ownership_pending", unresolved
+    return expected, "current", unresolved
 
 
 def native_registry_reset_plan(hass, entry, current, profile, controller, references, device_references):
@@ -648,7 +672,7 @@ def native_registry_reset_plan(hass, entry, current, profile, controller, refere
             for other in inventory
         ) == 1:
             identifiers.add((DOMAIN, f"{native.serial}_{native.source}"))
-    expected, _ = native_registry_rebuild_cohort(hass, entry, controller.native_key)
+    expected, _, _ = native_registry_rebuild_cohort(hass, entry, controller.native_key)
     return registry_reset_plan(
         er.async_entries_for_config_entry(registry, entry.entry_id),
         entry.entry_id,
@@ -760,6 +784,7 @@ def apply_registry_reset(
 def registry_reset_readback(
     registry, device_registry, plan, result, *, references=None,
     device_references=None, current_expected=(), inventory_status="current",
+    unresolved_owners=(),
 ):
     """Observe retained identities, user choices and known direct references.
 
@@ -867,6 +892,7 @@ def registry_reset_readback(
             if (
                 not result.get("reload_succeeded")
                 or inventory_status != "current"
+                or unresolved_owners
                 or result.get("failure")
                 or missing_entities
                 or reappeared_entities
@@ -879,6 +905,10 @@ def registry_reset_readback(
             else "observed"
         ),
         "inventory_status": inventory_status,
+        "unresolved_native_owners": [
+            {"kind": kind, "unique_id": uid}
+            for kind, uid in sorted(set(unresolved_owners))
+        ],
         "retained_entities_changed": missing_entities,
         "removed_entities_reappeared": reappeared_entities,
         "retained_devices_changed": missing_devices,
@@ -894,13 +924,14 @@ def current_registry_reset_readback(
     hass, entry, plan, result, *, references, device_references
 ):
     """Observe the reviewed result plus newly admitted native identities."""
-    expected, status = native_registry_rebuild_cohort(
+    expected, status, unresolved = native_registry_rebuild_cohort(
         hass, entry, plan["controller"]
     )
     return registry_reset_readback(
         er.async_get(hass), dr.async_get(hass), plan, result,
         references=references, device_references=device_references,
         current_expected=expected, inventory_status=status,
+        unresolved_owners=unresolved,
     )
 
 
