@@ -1226,7 +1226,13 @@ def register_native_function_entities(entry, async_add_entities):
             registry = er.async_get(relay.hass)
             for slot, function in functions.items():
                 uid = f"{prefix}_function_{slot}_inventory"
-                if function["status"] == "unused" and uid in registered:
+                if uid in registered and (
+                    function["status"] in ("unused", "unknown")
+                    or function.get("identity_conflict")
+                ):
+                    # Retain exact native slot identity for existing entities.
+                    # Unknown/conflicting allocation is not a current function
+                    # type, property set or relationship.
                     active[uid] = (function, {}, [])
             for slot, owner in owners.items():
                 uid = f"{prefix}_function_{slot}_inventory"
@@ -1348,27 +1354,33 @@ class NativeFunctionSensor(SensorEntity):
     @callback
     def update_function(self, function, settings=None, relationships=None):
         value = None
-        if function:
-            value = (
-                function.get("activity_mode") or "configured"
-                if function["status"] == "configured"
-                else function["status"]
-            )
         attributes = {"native_function_slot": self.slot}
         if function:
-            attributes.update(
-                native_function_type=function["type"],
-                native_function_status=function["status"],
-                native_function_family=function["family"],
-                native_function_number=function["number"],
-                configured_activity=function.get("activity_mode"),
+            conflict = bool(function.get("identity_conflict"))
+            configured = function["status"] == "configured" and not conflict
+            value = (
+                "unknown" if conflict
+                else function.get("activity_mode") or "configured"
+                if configured else function["status"]
             )
-            if "initialized" in function:
-                attributes["initialized"] = function["initialized"]
-            if settings:
-                attributes["rpt_settings"] = settings
-            if relationships:
-                attributes["native_relationships"] = relationships
+            attributes.update(
+                native_function_type=function["type"] if not conflict else None,
+                native_function_status="unknown" if conflict else function["status"],
+                native_function_family=function["family"],
+                native_function_number=function["number"] if configured else None,
+                configured_activity=function.get("activity_mode") if configured else None,
+            )
+            if conflict:
+                attributes["identity_conflict"] = True
+            if function.get("retained_identity") and function["status"] == "unknown":
+                attributes["retained_identity"] = function["retained_identity"]
+            if configured:
+                if "initialized" in function:
+                    attributes["initialized"] = function["initialized"]
+                if settings:
+                    attributes["rpt_settings"] = settings
+                if relationships:
+                    attributes["native_relationships"] = relationships
         self._publish_inventory(value, attributes, function is not None)
 
     @callback

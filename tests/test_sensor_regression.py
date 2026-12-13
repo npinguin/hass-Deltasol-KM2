@@ -2862,6 +2862,36 @@ class ConfigurationPresentationTests(unittest.TestCase):
             sensor._attr_extra_state_attributes, {"native_function_slot": "Anlage_Wf1"}
         )
         self.assertEqual(sensor.async_write_ha_state.call_count, 3)
+        historical = {"type": "Funktionsblock", "number": 2}
+        sensor.update_function(
+            {
+                **function,
+                "status": "unknown",
+                "type": None,
+                "number": None,
+                "retained_identity": historical,
+            },
+            {"old": {"value": 1}},
+            [{"role": "old"}],
+        )
+        self.assertTrue(sensor._attr_available)
+        self.assertEqual(sensor._attr_native_value, "unknown")
+        attributes = sensor._attr_extra_state_attributes
+        self.assertEqual(attributes["retained_identity"], historical)
+        self.assertIsNone(attributes["configured_activity"])
+        self.assertNotIn("rpt_settings", attributes)
+        self.assertNotIn("native_relationships", attributes)
+        sensor.update_function(
+            {**function, "identity_conflict": True},
+            {"old": {"value": 1}},
+            [{"role": "old"}],
+        )
+        self.assertEqual(sensor._attr_native_value, "unknown")
+        attributes = sensor._attr_extra_state_attributes
+        self.assertTrue(attributes["identity_conflict"])
+        self.assertIsNone(attributes["native_function_number"])
+        self.assertNotIn("retained_identity", attributes)
+        self.assertNotIn("native_relationships", attributes)
         namespace["EntityCategory"] = SimpleNamespace(DIAGNOSTIC="diagnostic")
         module = namespace["NativeFunctionSensor"]("module", ("deltasol", "module"), None)
         module.async_write_ha_state = Mock()

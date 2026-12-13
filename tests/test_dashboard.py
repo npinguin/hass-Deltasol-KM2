@@ -373,6 +373,45 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(objects["existing"]["object_number"])
         self.assertEqual(objects["existing"]["native_slot"], "Anlage_Wf1")
 
+    def test_native_registry_alias_conflict_never_selects_last_function(self):
+        project = self.ns["project_native_inventory"]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        physical = SimpleNamespace(id="controller")
+        logical = SimpleNamespace(id="shared")
+        visible = {
+            ("deltasol", "vbus:" + controller.native_key): {"controller": physical},
+            ("deltasol", "gateway_00_7112_function_Anlage_Wf1"): {"shared": logical},
+            ("deltasol", "gateway_00_7112_function_Anlage_Wf2"): {"shared": logical},
+        }
+        function = {
+            "type": "Funktionsblock",
+            "family": "arrangement",
+            "slot": 1,
+            "number": 1,
+            "status": "configured",
+            "activity_mode": "enabled",
+        }
+        functions = {
+            "Anlage_Wf1": function,
+            "Anlage_Wf2": {**function, "slot": 2, "number": 2},
+        }
+        control = {"entity_id": "number.existing", "control": True}
+        for order in (functions, dict(reversed(tuple(functions.items())))):
+            objects = {
+                "controller": {"id": "controller", "category": "physical"},
+                "shared": {
+                    "id": "shared",
+                    "category": "logical",
+                    "physical_owner": "controller",
+                    "native_slot": "Anlage_Wf1",
+                    "capabilities": [control],
+                },
+            }
+            self.assertEqual(project(objects, order, controller, visible), set(functions))
+            self.assertEqual(objects["shared"]["network_status"], "unresolved")
+            self.assertNotIn("native_function", objects["shared"])
+            self.assertEqual(objects["shared"]["capabilities"], [control])
+
     def test_function_projection_never_relocates_native_controls(self):
         project = self.ns["project_native_inventory"]
         controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")

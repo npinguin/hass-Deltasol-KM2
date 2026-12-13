@@ -605,9 +605,11 @@ def project_native_inventory(objects, functions, controller, visible_targets):
     if physical is None or objects.get(physical.id, {}).get("category") != "physical":
         return
     prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+    # Resolve all visible claims before changing any object. A legacy HA device
+    # can carry multiple slot aliases; iteration order is not native identity.
+    claims = {}
+    matches = {}
     for slot, function in functions.items():
-        if function.get("identity_conflict"):
-            continue
         native_slots = {slot}
         if function.get("native_alias"):
             native_slots.add(function["native_alias"])
@@ -636,11 +638,29 @@ def project_native_inventory(objects, functions, controller, visible_targets):
                 )
                 if key in objects and objects[key]["category"] == "logical"
             )
-        if len(candidates) != 1:
+        candidates = {
+            key for key in candidates
+            if objects[key].get("physical_owner") in (None, physical.id)
+        }
+        for key in candidates:
+            claims.setdefault(key, set()).add(slot)
+        if len(candidates) == 1 and not function.get("identity_conflict"):
+            matches[slot] = next(iter(candidates))
+
+    conflicts = {
+        slot for slots in claims.values() if len(slots) > 1 for slot in slots
+    }
+    for key, slots in claims.items():
+        if len(slots) > 1:
+            asset = objects[key]
+            asset["network_status"] = "unresolved"
+            asset.pop("native_function", None)
+            asset.pop("object_number", None)
+    for slot, key in matches.items():
+        if slot in conflicts:
             continue
-        asset = objects[next(iter(candidates))]
-        if asset.get("physical_owner") not in (None, physical.id):
-            continue
+        function = functions[slot]
+        asset = objects[key]
         asset["category"] = "logical"
         asset["physical_owner"] = physical.id
         asset["native_serial"] = None
@@ -665,6 +685,8 @@ def project_native_inventory(objects, functions, controller, visible_targets):
             asset["network_status"] = "inactive"
         elif function["activity_mode"] in ("enabled", "switch_controlled"):
             asset["network_status"] = "active"
+    # The caller withdraws relationship navigation for all competing slots.
+    return conflicts
 
 
 def conflicting_function_slots(functions, profile):
@@ -1450,7 +1472,11 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
             asset.pop("native_present", None)
             inherit_object_section(asset)
-        project_native_inventory(objects, native_functions, controller, visible_targets)
+        conflicting_slots.update(
+            project_native_inventory(
+                objects, native_functions, controller, visible_targets
+            ) or ()
+        )
         stored_assignments = {}
         if conflicting_slots:
             physical = visible_native_device(controller, visible_targets)
@@ -1471,7 +1497,10 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     catalog, native_functions
                 )
                 for slot, function in native_functions.items():
-                    if function["status"] != "configured":
+                    if (
+                        function["status"] != "configured"
+                        or slot in conflicting_slots
+                    ):
                         continue
                     matches = [
                         asset
