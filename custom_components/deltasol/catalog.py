@@ -638,9 +638,21 @@ class Catalog:
 
     @cached_property
     def structured_preference_fields(self):
-        """Exact menu preferences grouped by their native structure membership."""
+        """Exact menu and direct stored preferences grouped by native structure."""
         result = {}
-        for name, definition in self.menu_preference_fields.items():
+        candidates = dict(self.menu_preference_fields)
+        for name, definition in self.by_name.items():
+            metadata = definition.metadata
+            if (
+                name in self.exact_index_names
+                and definition.index not in self.sensitive_indices
+                and definition.excluded is None
+                and metadata.get("force_use") == "true"
+                and metadata.get("rpt_storage") == "preferences"
+                and metadata.get("struct_ref")
+            ):
+                candidates.setdefault(name, definition)
+        for name, definition in candidates.items():
             root = definition.metadata.get("struct_ref")
             if root and name.startswith(root + "_"):
                 result.setdefault(root, {})[name] = definition
@@ -660,7 +672,7 @@ class Catalog:
             for name, definition in fields.items():
                 if any(
                     ref.get("menu") == menu
-                    for ref in definition.metadata["menu_refs"]
+                    for ref in definition.metadata.get("menu_refs", ())
                 ):
                     result.setdefault((match[1], match[2]), {})[name] = definition
         return result
