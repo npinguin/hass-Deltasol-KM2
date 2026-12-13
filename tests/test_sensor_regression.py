@@ -2302,6 +2302,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             and node.name in (
                 "exclusive_function_devices",
                 "native_setting_root",
+                "native_function_publishable",
                 "current_function_matches",
                 "logical_function_device_info",
                 "current_logical_device_info",
@@ -2398,7 +2399,13 @@ class ConfigurationPresentationTests(unittest.TestCase):
             "Anlage_Wf3": {**fn, "status": "unused"},
             "Anlage_Wf4": {**fn, "identity_conflict": True},
             "Anlage_Wf5": {**fn, "slot": 5, "number": 5},
-            "Anlage_Wf6": {**fn, "number": None},
+            "Anlage_Wf6": {**fn, "slot": 6, "number": None},
+            "Solar_Wf1": {
+                **fn,
+                "family": "solar_optional",
+                "type": "Bypass",
+                "number": None,
+            },
         }
         setting = SimpleNamespace(
             native_slot=("Anlage_Wf1", "Anlage_Wf", 1),
@@ -2414,8 +2421,12 @@ class ConfigurationPresentationTests(unittest.TestCase):
         result = mapper(
             None, "entry", controller, profile, (controller,), functions, config
         )
-        self.assertEqual(set(result), {"Anlage_Wf1", "Anlage_Wf2"})
-        self.assertEqual(registry.async_get_or_create.call_count, 2)
+        self.assertEqual(set(result), {"Anlage_Wf1", "Anlage_Wf2", "Anlage_Wf6"})
+        self.assertEqual(registry.async_get_or_create.call_count, 3)
+        self.assertEqual(
+            registry.async_get_or_create.call_args.kwargs["name"],
+            "RESOL Funktionsblock (slot 6)",
+        )
         self.assertEqual(entry.device_id, result["Anlage_Wf1"].id)
         entities.async_update_entity.assert_called_once_with(
             entry.entity_id, device_id=result["Anlage_Wf1"].id
@@ -2426,7 +2437,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             None, "entry", controller, profile, (controller,), functions, config
         )
         self.assertEqual(again, result)
-        self.assertEqual(registry.async_get_or_create.call_count, 2)
+        self.assertEqual(registry.async_get_or_create.call_count, 3)
         entities.async_update_entity.assert_called_once()
         # A control registering later must reuse that same native owner.
         owner = SimpleNamespace(

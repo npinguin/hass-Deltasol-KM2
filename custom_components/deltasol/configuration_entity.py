@@ -158,21 +158,30 @@ def native_setting_root(setting):
     return setting.native_slot[0] if setting.native_slot else None
 
 
-def current_function_matches(setting, slot, function):
-    """Require the same positive native identity for publication and migration."""
+def native_function_publishable(profile, function):
+    """A confirmed slot is a device; an unverified instance number is not guessed."""
     return (
         function["status"] == "configured"
         and not function.get("identity_conflict")
         and function.get("type") is not None
-        and function.get("number") is not None
         and (
-            not setting.native_slot
-            or setting.installed_by.name != slot + "_Type"
-            or (
-                setting.installed_by.index == function.get("type_index")
-                and setting.installed_by.matches(
-                    {setting.installed_by.name: function.get("type_value")}
-                )
+            function.get("number") is not None
+            or not profile.native_function_alias
+            or profile.native_function_alias(function["family"], function["type"], 1)
+            is None
+        )
+    )
+
+
+def current_function_matches(setting, slot, function):
+    """Require the positive native setting type for publication and migration."""
+    return (
+        not setting.native_slot
+        or setting.installed_by.name != slot + "_Type"
+        or (
+            setting.installed_by.index == function.get("type_index")
+            and setting.installed_by.matches(
+                {setting.installed_by.name: function.get("type_value")}
             )
         )
     )
@@ -190,7 +199,9 @@ def logical_function_device_info(registry, local, controller, slot, function):
             (DOMAIN, f"{prefix}_function_{root}")
             for root in dict.fromkeys((alias or slot, slot))
         )
-        name = f"RESOL {function['type']} {function['number']}"
+        number = function.get("number")
+        suffix = str(number) if number is not None else f"(slot {function['slot']})"
+        name = f"RESOL {function['type']} {suffix}"
     matches = {
         device.id: device
         for identifier in identifiers
@@ -228,9 +239,10 @@ def current_logical_device_info(coordinator, capability):
         or snapshot.configuration.get(capability.unique_id) != capability
     ):
         return None
-    _, controller = find_profile(telemetry.observed_inventory)
+    profile, controller = find_profile(telemetry.observed_inventory)
     if (
-        controller is None
+        profile is None
+        or controller is None
         or controller != capability.controller
         or snapshot.controller != controller
     ):
@@ -240,6 +252,7 @@ def current_logical_device_info(coordinator, capability):
         (slot, function)
         for slot, function in functions.items()
         if root in (slot, function.get("native_alias"))
+        and native_function_publishable(profile, function)
         and current_function_matches(setting, slot, function)
     ]
     if len(matches) != 1:
@@ -287,12 +300,7 @@ def native_function_devices(
         return {}
     result = {}
     for slot, function in functions.items():
-        if (
-            function["status"] != "configured"
-            or function.get("identity_conflict")
-            or function.get("type") is None
-            or function.get("number") is None
-        ):
+        if not native_function_publishable(profile, function):
             continue
         if function["family"] == "heat_meter":
             selector = slot + "_Type"

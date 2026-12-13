@@ -8394,6 +8394,26 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 assert program["status"] == "configured", program
                 assert program["initialized"] is True, program
 
+                # The inventory is native HA functionality even without the
+                # optional dashboard. Existing predecessor artifacts predate it.
+                from custom_components.deltasol import sensor as native_sensor
+
+                if hasattr(native_sensor, "NativeFunctionSensor"):
+                    for slot in ("Solar_Kol1", "Wsu1", "Anlage_Wf9"):
+                        uid = f"isolated-gateway_00_7112_function_{slot}_inventory"
+                        entity_id = registry.async_get_entity_id(
+                            "sensor", "deltasol", uid
+                        )
+                        assert entity_id, (slot, "Missing native function entity")
+                        row = registry.async_get(entity_id)
+                        state = hass.states.get(entity_id)
+                        assert row.device_id and state, slot
+                        assert state.state not in ("unknown", "unavailable"), slot
+                        assert state.attributes["native_function_slot"] == slot
+                        assert (
+                            state.attributes["native_function_status"] == "configured"
+                        )
+
                 def primary(rows):
                     matches = [
                         row
