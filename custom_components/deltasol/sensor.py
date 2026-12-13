@@ -1231,8 +1231,14 @@ def reconcile_native_sensor_owners(registry, entry_devices, entry_id, bindings, 
             or row.config_entry_id != entry_id
             or row.unique_id != uid
             or row.device_id == target.id
-            or (old := devices.get(row.device_id)) is None
         ):
+            continue
+        if row.device_id is None:
+            # Recover a proven orphan without replacing its entity identity.
+            registry.async_update_entity(row.entity_id, device_id=target.id)
+            continue
+        old = devices.get(row.device_id)
+        if old is None:
             continue
         # A legacy source must not silently broaden a device/area assignment.
         # Keep customized or conflicting associations for explicit review.
