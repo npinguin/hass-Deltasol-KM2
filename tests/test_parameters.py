@@ -14636,6 +14636,40 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(metrics["deferred"])
         source.hass.async_add_executor_job.assert_not_awaited()
 
+    async def test_inventory_admission_rechecked_before_each_grant(self):
+        source = self.coordinator(Mock())
+        snapshot = parameters.RelayDiscovery(None, {}, {})
+        order = []
+        allowed = True
+
+        def batches(*args, **kwargs):
+            yield lambda: order.append("first")
+            yield snapshot
+            try:
+                yield lambda: order.append("second")
+            except parameters.ReadDeferred:
+                return snapshot
+
+        def progress(data):
+            nonlocal allowed
+            self.assertIs(data, snapshot)
+            allowed = False
+
+        source.api.relay_discovery_batches = batches
+        metrics = {"deferred": False}
+        result = await parameters.refresh_relay_modes(
+            source,
+            asyncio.Lock(),
+            previous=snapshot,
+            scope=parameters.RefreshScope(routine=True),
+            progress=progress,
+            grant_metrics=metrics,
+            admission=lambda: allowed,
+        )
+        self.assertIs(result, snapshot)
+        self.assertEqual(order, ["first"])
+        self.assertTrue(metrics["deferred"])
+
     async def test_stopped_refresh_does_not_retry_failed_grant(self):
         closing = False
 
