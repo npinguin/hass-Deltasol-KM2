@@ -18120,7 +18120,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             )
         specs = (
             ("Solar_SystemId", 3416, "Number", "Solar"),
-            (mask, 11283, "Number", root),
+            (mask, 11283, "SpeicherMaske", root),
             (option, 11282, "Boolean", root),
         )
         vendor = catalog.Catalog(
@@ -18128,7 +18128,13 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             tuple(
                 catalog.Definition(
                     name, index, "preferences", kind,
-                    {"type_chain": [kind], "rpt_storage": "preferences", "struct_ref": owner},
+                    {
+                        "type_chain": [kind],
+                        "rpt_storage": "preferences",
+                        "struct_ref": owner,
+                        "menu_refs": [{"menu": root + "_ThBwErwaermung"}]
+                        if owner == root else [],
+                    },
                 )
                 for name, index, kind, owner in specs
             ),
@@ -18197,6 +18203,84 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(
                 current.native_function_targets(vendor, mask, 3, functions=incomplete), ()
             )
+
+    def test_all_heating_solar_interlocks_require_supported_topology(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        profile = replace(parameters.PROFILES[0], settings=())
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        for family, count, stride, kind, menu_suffix, prefix, base in (
+            ("Heizung_Wf", 16, 151, 2, "_ThBwErwaermung", "", 11282),
+            ("Heizung_Heizkreis", 7, 495, 1, "_Nachheizung", "Nachheizung_", 14141),
+        ):
+            for number in range(1, count + 1):
+                root = family + str(number)
+                offset = stride * (number - 1)
+                option = root + "_" + prefix + "OSolarAus"
+                mask = root + "_" + prefix + "SolarAus_SpeicherMaske"
+                target = root + "_" + prefix + "SolarAus_OTSoll"
+                system = root + "_System"
+                heating = root + "_ONachheizung"
+                specs = [
+                    ("Solar_SystemId", 3416, "Number", "Solar", None),
+                    (option, base + offset, "Boolean", root, root + menu_suffix),
+                    (mask, base + offset + 1, "SpeicherMaske", root, root + menu_suffix),
+                    (target, base + offset + 2, "Boolean", root, root + menu_suffix),
+                ]
+                if kind == 1:
+                    specs.extend([
+                        (system, 13697 + offset, "Number", root, None),
+                        (heating, 13705 + offset, "Boolean", root, None),
+                    ])
+                vendor = catalogue.Catalog(
+                    source.digest,
+                    tuple(
+                        catalogue.Definition(
+                            name, index, "preferences", native_type,
+                            {
+                                "type_chain": [native_type],
+                                "rpt_storage": "preferences",
+                                "struct_ref": owner,
+                                "menu_refs": [{"menu": menu}] if menu else [],
+                            },
+                        )
+                        for name, index, native_type, owner, menu in specs
+                    ),
+                    source,
+                )
+                current = {"Solar_SystemId": 10201, option: 1}
+                if kind == 1:
+                    current.update({system: 2, heating: 1})
+
+                def status(name, raw):
+                    state = parameters.RelayDiscovery(
+                        profile, {}, {}, controller=controller,
+                        changeset=profile.configuration_changeset,
+                        selector_hints={
+                            field: parameters.ParameterObservation(
+                                vendor.by_name[field].index, value, "read"
+                            )
+                            for field, value in raw.items()
+                        },
+                    )
+                    return state.native_sensor_role_applicability(
+                        vendor, root, {"status": "configured", "type_value": kind}, name
+                    )
+
+                for name in (option, mask, target):
+                    with self.subTest(root=root, name=name):
+                        self.assertIs(status(name, current), True)
+                        self.assertIs(status(name, {**current, "Solar_SystemId": 0}), False)
+                        self.assertIs(status(name, {**current, "Solar_SystemId": 1}), False)
+                        self.assertIsNone(status(name, {**current, "Solar_SystemId": 99999}))
+                        self.assertIsNone(status(name, {
+                            field: value for field, value in current.items()
+                            if field != "Solar_SystemId"
+                        }))
+                        self.assertIs(status(name, {**current, option: 0}), name == option)
+                        if kind == 1:
+                            self.assertIs(status(name, {**current, system: 1}), False)
+                            self.assertIs(status(name, {**current, heating: 0}), False)
 
     def test_solar_native_menu_properties_ignore_active_hydraulic_assignments(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
