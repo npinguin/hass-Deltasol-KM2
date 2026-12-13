@@ -892,7 +892,10 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "register_configuration_entities"
         )
-        namespace = {"callback": lambda fn: fn}
+        namespace = {
+            "callback": lambda fn: fn,
+            "obsolete_native_registrations": lambda coordinator: (set(), set()),
+        }
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
@@ -1045,6 +1048,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "canonical_sensor_groups",
             "canonical_sensor_primary",
             "registry_reset_metadata",
+            "registry_reset_device_metadata",
             "registry_reset_plan",
             "apply_registry_reset",
         }
@@ -1098,7 +1102,8 @@ class TelemetryContinuityTests(unittest.TestCase):
             hidden_by="integration",
         )
         foreign = row("serial_command", config_entry_id="other")
-        rows = [command, protected, primary, alias, foreign]
+        freed = row("released")
+        rows = [command, protected, primary, alias, foreign, freed]
         endpoint = SimpleNamespace(product_details={"serial": "serial"})
         current = dict.fromkeys(("command", "used", "direct", "aggregate"), endpoint)
         profile = SimpleNamespace(
@@ -1111,10 +1116,11 @@ class TelemetryContinuityTests(unittest.TestCase):
         plan = namespace["registry_reset_plan"](
             rows, "entry", current, profile, controller, groups,
             lambda entity_id: ["automation.uses"] if entity_id == protected.entity_id else [],
+            obsolete={("sensor", freed.unique_id)},
         )
         self.assertEqual(
             {item["entity_id"] for item in plan["remove"]},
-            {command.entity_id, alias.entity_id},
+            {command.entity_id, alias.entity_id, freed.entity_id},
         )
         self.assertEqual(
             [item["entity_id"] for item in plan["protected"]], [protected.entity_id]
@@ -1132,7 +1138,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         registry.async_remove.assert_not_called()
         command.name = None
         result = apply(registry, plan, "entry", plan["review"])
-        self.assertEqual(set(result["removed"]), {command.entity_id, alias.entity_id})
+        self.assertEqual(
+            set(result["removed"]),
+            {command.entity_id, alias.entity_id, freed.entity_id},
+        )
         self.assertIsNone(result["failure"])
 
     def test_canonical_presentation_preserves_and_reverses_native_aliases(self):

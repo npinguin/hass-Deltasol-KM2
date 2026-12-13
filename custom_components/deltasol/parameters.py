@@ -3499,7 +3499,12 @@ def native_actor_physical_contracts(profile, name, index):
 
 
 def reference_selector_layout(
-    selectors, catalog, hints, *, profile=None, include_preferences=True,
+    selectors,
+    catalog,
+    hints,
+    *,
+    profile=None,
+    include_preferences=True,
     observed_settings=(),
 ):
     """Extend the existing bounded turn only for positively typed slots."""
@@ -3677,6 +3682,49 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
         return selected
     preferred.update(retained)
     return dict(list(preferred.items())[:limit])
+
+
+def selector_read_turn(
+    structural, selectors, catalog, hints, cached, times, profile, cursor
+):
+    """One bounded turn: current structure first, then static read-only values."""
+    batch = pending_selector_batch(structural, catalog, hints, cached, profile)
+    if batch:
+        return batch, cursor
+    if structural:
+        cursor %= len(structural)
+        count = min(SELECTORS_PER_REFRESH, len(structural))
+        batch = dict(
+            structural[(cursor + index) % len(structural)]
+            for index in range(count)
+        )
+        cursor = (cursor + count) % len(structural)
+    else:
+        cursor = 0
+    structural_names = {name for name, _ in structural}
+    preferences = [
+        (name, index) for name, index in selectors if name not in structural_names
+    ]
+    pending = pending_selector_batch(preferences, catalog, hints, cached, profile)
+    if pending:
+        # Never exceed the existing first-pass budget in the same grant.
+        remaining = max(0, INITIAL_SELECTORS_PER_REFRESH - len(batch))
+        batch.update(list(pending.items())[:remaining])
+    elif preferences:
+        # Renew the oldest static values from the same observation timestamps;
+        # no second cursor, scheduler or competing parameter owner.
+        oldest = sorted(
+            preferences,
+            key=lambda item: (
+                times[item[0]].timestamp() if item[0] in times else float("-inf"),
+                item[1],
+            ),
+        )
+        remaining = min(
+            SELECTORS_PER_REFRESH, INITIAL_SELECTORS_PER_REFRESH - len(batch)
+        )
+        batch.update(oldest[:remaining])
+    return batch, cursor
 
 
 def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile=None):
@@ -6170,13 +6218,17 @@ class RelayParameters:
                 )
                 base_selectors = selector_layout(profile, contracts, exact_catalog)
                 selectors = base_selectors
-                observed_settings = {
-                    cap.setting.name
-                    for uid, cap in previous.configuration.items()
-                    if cap.controller == controller
-                    and cap.changeset == changeset
-                    and uid not in previous.unverified_bindings
-                } if previous is not None else set()
+                observed_settings = (
+                    {
+                        cap.setting.name
+                        for uid, cap in previous.configuration.items()
+                        if cap.controller == controller
+                        and cap.changeset == changeset
+                        and uid not in previous.unverified_bindings
+                    }
+                    if previous is not None
+                    else set()
+                )
                 if (
                     previous is not None
                     and previous.controller == controller
@@ -6226,8 +6278,11 @@ class RelayParameters:
                 selector_hints.update(historical)
                 cached_selectors = cached_selectors.union(historical)
                 selectors = reference_selector_layout(
-                    base_selectors, exact_catalog, selector_hints,
-                    profile=profile, observed_settings=observed_settings,
+                    base_selectors,
+                    exact_catalog,
+                    selector_hints,
+                    profile=profile,
+                    observed_settings=observed_settings,
                 )
                 if selectors:
                     structural = reference_selector_layout(
@@ -6237,29 +6292,16 @@ class RelayParameters:
                         profile=profile,
                         include_preferences=False,
                     )
-                    # Finish current structural identity/role recovery before
-                    # the added menu values can consume the initial budget.
-                    batch = pending_selector_batch(
+                    batch, cursor = selector_read_turn(
                         structural,
-                        exact_catalog,
-                        selector_hints,
-                        cached_selectors,
-                        profile,
-                    ) or pending_selector_batch(
                         selectors,
                         exact_catalog,
                         selector_hints,
                         cached_selectors,
+                        selector_times,
                         profile,
+                        cursor,
                     )
-                    if not batch:
-                        cursor %= len(selectors)
-                        count = min(SELECTORS_PER_REFRESH, len(selectors))
-                        batch = dict(
-                            selectors[(cursor + i) % len(selectors)]
-                            for i in range(count)
-                        )
-                        cursor = (cursor + count) % len(selectors)
                     # Both planning paths have already positively checked
                     # Schema in this same grant. Retain the live changeset
                     # and exact selector index checks in the read primitive.

@@ -38,7 +38,11 @@ from . import (
     physical_identifier,
     reserved_temperature,
 )
-from .configuration_entity import exclusive_entry_devices, native_function_devices
+from .configuration_entity import (
+    exclusive_entry_devices,
+    native_function_devices,
+    obsolete_native_registrations,
+)
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
 from .diagnostics import (
@@ -231,7 +235,11 @@ def registry_reset_metadata(row):
     }
 
 
-def registry_reset_plan(rows, entry_id, current, profile, controller, groups, references):
+def registry_reset_plan(
+    rows, entry_id, current, profile, controller, groups, references, *,
+    obsolete=(), devices=(), obsolete_identifiers=(), device_rows=None,
+    device_references=None, child_owners=(),
+):
     """Remove only proven redundant registrations; keep all uncertain identities."""
     rows = tuple(
         row for row in rows
@@ -271,6 +279,13 @@ def registry_reset_plan(rows, entry_id, current, profile, controller, groups, re
                 not consumers,
                 consumers,
             )
+    for row in rows:
+        kind = row.entity_id.partition(".")[0]
+        if (kind, row.unique_id) in obsolete and row.entity_id not in candidates:
+            consumers = sorted(set(references(row.entity_id)))
+            candidates[row.entity_id] = (
+                "unused_native_function", not consumers, consumers
+            )
     remove, protected = [], []
     for entity_id, (reason, eligible, consumers) in sorted(candidates.items()):
         row = by_id[entity_id]
@@ -290,11 +305,37 @@ def registry_reset_plan(rows, entry_id, current, profile, controller, groups, re
         )
         target = remove if eligible else protected
         target.append({**metadata, "reason": reason, "references": consumers})
+    remove_devices, protected_devices = [], []
+    removing = {item["entity_id"] for item in remove}
+    if device_rows is not None:
+        for device in sorted(devices, key=lambda item: item.id):
+            if not device.identifiers or not device.identifiers <= set(obsolete_identifiers):
+                continue
+            metadata = registry_reset_device_metadata(device)
+            consumers = device_references(device.id) if device_references else None
+            eligible = (
+                consumers is not None
+                and not consumers
+                and not metadata["name_by_user"]
+                and not metadata["area_id"]
+                and not metadata["labels"]
+                and not metadata["connections"]
+                and device.id not in child_owners
+                and all(row.entity_id in removing for row in device_rows(device.id))
+            )
+            target = remove_devices if eligible else protected_devices
+            target.append({
+                **metadata,
+                "references": sorted(set(consumers or ())),
+                "reference_check_complete": consumers is not None,
+            })
     plan = {
         "entry_id": entry_id,
         "controller": controller.native_key,
         "remove": remove,
         "protected": protected,
+        "remove_devices": remove_devices,
+        "protected_devices": protected_devices,
         "retained_count": len(rows) - len(remove),
     }
     plan["review"] = sha256(
@@ -303,7 +344,73 @@ def registry_reset_plan(rows, entry_id, current, profile, controller, groups, re
     return plan
 
 
-def apply_registry_reset(registry, plan, entry_id, review):
+def registry_reset_device_metadata(device):
+    """Keep enough native identity and user metadata for a reviewed recovery."""
+    return {
+        "device_id": device.id,
+        "identifiers": [list(item) for item in sorted(device.identifiers)],
+        "connections": [list(item) for item in sorted(getattr(device, "connections", ()))],
+        "name": device.name,
+        "name_by_user": getattr(device, "name_by_user", None),
+        "area_id": getattr(device, "area_id", None),
+        "labels": sorted(getattr(device, "labels", ()) or ()),
+        "via_device_id": device.via_device_id,
+    }
+
+
+def source_only_device(device, inventory, owners):
+    """An observed packet route whose fields all have another proven owner."""
+    keys = inventory.get(device, ())
+    return bool(keys) and all(
+        owners.get(key) is not None and owners[key] != device for key in keys
+    )
+
+
+def native_registry_reset_plan(hass, entry, current, profile, controller, references, device_references):
+    """Use one current native inventory for registry cleanup and rebuild."""
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    runtime = entry.runtime_data
+    obsolete, identifiers = obsolete_native_registrations(runtime.vbus_coordinator)
+    inventory = runtime.coordinator.observed_inventory
+    owners = {
+        key: telemetry_device_owner(key, endpoint, inventory, profile, controller)
+        for key, endpoint in current.items()
+    }
+    for native in inventory:
+        if not source_only_device(native, inventory, owners):
+            continue
+        identifiers.add((DOMAIN, f"vbus:{native.native_key}"))
+        if sum(
+            other.serial == native.serial and other.source == native.source
+            for other in inventory
+        ) == 1:
+            identifiers.add((DOMAIN, f"{native.serial}_{native.source}"))
+    return registry_reset_plan(
+        er.async_entries_for_config_entry(registry, entry.entry_id),
+        entry.entry_id,
+        current,
+        profile,
+        controller,
+        runtime.coordinator.equivalent_sensor_identity_groups,
+        references,
+        obsolete=obsolete,
+        devices=exclusive_entry_devices(devices, entry.entry_id),
+        obsolete_identifiers=identifiers,
+        device_rows=lambda device_id: er.async_entries_for_device(
+            registry, device_id, include_disabled_entities=True
+        ),
+        device_references=device_references,
+        child_owners={
+            device.via_device_id for device in devices.devices.values()
+            if device.via_device_id
+        },
+    )
+
+
+def apply_registry_reset(
+    registry, plan, entry_id, review, *, device_registry=None, device_rows=None
+):
     """Recheck the complete reviewed set before any destructive registry edit."""
     if not review or plan["review"] != review or plan["entry_id"] != entry_id:
         raise ValueError("Registry reset review changed; preview again")
@@ -319,7 +426,32 @@ def apply_registry_reset(registry, plan, entry_id, review):
             )
         ):
             raise ValueError("Registry identity changed; preview again")
+    removing_devices = plan.get("remove_devices", ())
+    if removing_devices:
+        if device_registry is None or device_rows is None:
+            raise ValueError("Device registry reset unavailable")
+        local = {
+            device.id: device
+            for device in exclusive_entry_devices(device_registry, entry_id)
+        }
+        removing = {item["entity_id"] for item in plan["remove"]}
+        for item in removing_devices:
+            device = local.get(item["device_id"])
+            if (
+                device is None
+                or any(
+                    item[key] != value
+                    for key, value in registry_reset_device_metadata(device).items()
+                )
+                or any(row.entity_id not in removing for row in device_rows(device.id))
+                or any(
+                    child.via_device_id == device.id
+                    for child in device_registry.devices.values()
+                )
+            ):
+                raise ValueError("Device registry identity changed; preview again")
     removed = []
+    removed_devices = []
     failed = None
     for item in plan["remove"]:
         try:
@@ -328,7 +460,27 @@ def apply_registry_reset(registry, plan, entry_id, review):
             failed = str(error)
             break
         removed.append(item["entity_id"])
-    return {"removed": removed, "failure": failed}
+    if failed is None:
+        for item in removing_devices:
+            device_id = item["device_id"]
+            if device_registry.async_get(device_id) is not None:
+                if device_rows(device_id) or any(
+                    child.via_device_id == device_id
+                    for child in device_registry.devices.values()
+                ):
+                    failed = "Device has remaining native registrations"
+                    break
+                try:
+                    device_registry.async_remove_device(device_id)
+                except (ValueError, KeyError) as error:
+                    failed = str(error)
+                    break
+            removed_devices.append(device_id)
+    return {
+        "removed": removed,
+        "removed_devices": removed_devices,
+        "failure": failed,
+    }
 
 
 async def async_reset_registry(hass, entry, plan, review):
@@ -338,7 +490,14 @@ async def async_reset_registry(hass, entry, plan, review):
         raise ValueError("Registry reset already in progress")
     runtime.registry_reset_in_progress = True
     try:
-        result = apply_registry_reset(er.async_get(hass), plan, entry.entry_id, review)
+        registry = er.async_get(hass)
+        result = apply_registry_reset(
+            registry, plan, entry.entry_id, review,
+            device_registry=dr.async_get(hass),
+            device_rows=lambda device_id: er.async_entries_for_device(
+                registry, device_id, include_disabled_entities=True
+            ),
+        )
         # Re-register missing supported native entities and reconcile retained
         # devices via the normal platform setup. No factory reset or SET/SAVE.
         try:
@@ -716,10 +875,7 @@ async def async_setup_entry(
                 for registered in entry_devices
                 if legacy in registered.identifiers
             ]
-            if existing is None and all(
-                owners.get(key) is not None and owners[key] != device
-                for key in inventory[device]
-            ):
+            if existing is None and source_only_device(device, inventory, owners):
                 # All current fields already have another observed physical
                 # owner. Do not create a device solely for their packet source.
                 continue

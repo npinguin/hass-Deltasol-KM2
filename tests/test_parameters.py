@@ -14208,6 +14208,19 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             )["Solar_Kol1"][name]["quality"],
             "cached",
         )
+        structural = [("structure", 1)]
+        preference = [(f"preference{index}", 100 + index) for index in range(20)]
+        batch, cursor = parameters.selector_read_turn(
+            structural, [*structural, *preference], None, {}, frozenset(), {}, profile, 0
+        )
+        self.assertEqual(batch, {"structure": 1})
+        batch, cursor = parameters.selector_read_turn(
+            structural, [*structural, *preference], None,
+            {"structure": parameters.ParameterObservation(1, 1, "read")},
+            frozenset(), {}, profile, cursor,
+        )
+        self.assertIn("structure", batch)
+        self.assertEqual(len(batch), parameters.INITIAL_SELECTORS_PER_REFRESH)
         self.assertEqual(functions["Solar_Kol1"]["status"], "configured")
         self.assertEqual(functions["Solar_Kol1"]["primary_reference"], 0)
         self.assertEqual(functions["Solar_Kol3"]["status"], "unused")

@@ -96,8 +96,8 @@ from .sensor import (
     canonical_sensor_groups,
     canonical_sensor_primary,
     command_registry_candidates,
+    native_registry_reset_plan,
     registered_sensor_ids,
-    registry_reset_plan,
 )
 from .vbus import ERROR_CODES, VBusError
 
@@ -1837,14 +1837,22 @@ async def ws_registry_cleanup(hass, connection, msg):
         connection.send_error(msg["id"], "busy", "Registry reset in progress")
         return
     if msg["action"] in ("reset_preview", "reset"):
-        plan = registry_reset_plan(
-            er.async_entries_for_config_entry(registry, entry.entry_id),
-            entry.entry_id,
-            current,
-            profile,
-            controller,
-            telemetry.equivalent_sensor_identity_groups,
-            references,
+        def device_references(device_id):
+            consumers = []
+            for component, module, method in (
+                ("automation", automation, "automations_with_device"),
+                ("script", script, "scripts_with_device"),
+            ):
+                if component not in hass.config.components:
+                    continue
+                finder = getattr(module, method, None)
+                if finder is None:
+                    return None
+                consumers.extend(finder(hass, device_id))
+            return consumers
+
+        plan = native_registry_reset_plan(
+            hass, entry, current, profile, controller, references, device_references
         )
         if msg["action"] == "reset_preview":
             connection.send_result(msg["id"], {"reset": plan})

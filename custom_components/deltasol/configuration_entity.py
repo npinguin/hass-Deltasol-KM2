@@ -47,6 +47,47 @@ def configuration_name(setting):
     return None, {}
 
 
+def obsolete_native_registrations(coordinator):
+    """Identify only positively released native slots on the current controller."""
+    if coordinator is None or not coordinator.last_update_success:
+        return set(), set()
+    snapshot = coordinator.data
+    telemetry = coordinator.telemetry
+    if snapshot is None or not telemetry.last_update_success:
+        return set(), set()
+    profile, controller = find_profile(telemetry.observed_inventory)
+    if profile is None or controller is None or snapshot.controller != controller:
+        return set(), set()
+    catalog = coordinator._configuration_catalog()
+    functions = snapshot.native_functions(catalog)
+    unused = {
+        slot: function
+        for slot, function in functions.items()
+        if function["status"] == "unused" and not function.get("identity_conflict")
+    }
+    prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+    entities = {
+        ("sensor", f"{prefix}_function_{slot}_inventory") for slot in unused
+    }
+    identifiers = set()
+    for slot, function in unused.items():
+        if function["family"] == "weekly":
+            identifiers.add((DOMAIN, f"{prefix}_weekly_{function['slot']}"))
+        elif function["family"] != "heat_meter":
+            # Never retire an HQM telemetry source or a dedicated alias
+            # merely because its generic registration slot is released.
+            identifiers.add((DOMAIN, f"{prefix}_function_{slot}"))
+    for uid, capability in snapshot.known_settings.items():
+        if (
+            uid not in snapshot.configuration
+            and capability.controller == controller
+            and capability.changeset == snapshot.changeset
+            and native_setting_root(capability.setting) in unused
+        ):
+            entities.add((capability.setting.kind, uid))
+    return entities, identifiers
+
+
 def register_configuration_entities(entry, async_add_entities, kind, entity_type):
     coordinator = entry.runtime_data.vbus_coordinator
     if coordinator is None:
@@ -57,11 +98,23 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
     def add_discovered():
         if not coordinator.data:
             return
-        new = [
-            entity_type(coordinator, capability)
+        candidates = [
+            (uid, capability)
             for uid, capability in coordinator.data.known_settings.items()
             if uid not in registered and capability.setting.kind == kind
         ]
+        if not candidates:
+            return
+        obsolete, _ = obsolete_native_registrations(coordinator)
+        registry = er.async_get(coordinator.hass) if obsolete else None
+        new = []
+        for uid, capability in candidates:
+            if (kind, uid) in obsolete and registry is not None:
+                entity_id = registry.async_get_entity_id(kind, DOMAIN, uid)
+                row = registry.async_get(entity_id) if entity_id else None
+                if row is None or row.config_entry_id != entry.entry_id:
+                    continue
+            new.append(entity_type(coordinator, capability))
         registered.update(entity.unique_id for entity in new)
         if new:
             async_add_entities(new)
