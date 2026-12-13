@@ -3638,15 +3638,22 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=MIN_SCAN_INTERVAL),
         )
 
-    def has_priority_control_work(self, *, allow_measurements=False):
-        """Keep admitted controls and measurements ahead of optional reads."""
+    def has_priority_control_work(self, *, allow_measurements=False, attempted=None):
+        """Keep new control demand ahead of lower-priority reads.
+
+        Only the same local recovery turn may admit one P2 read after the
+        exact scope already received its grant. P3 never uses this exception.
+        """
+        names = attempted.names if attempted is not None else ()
+        owners = attempted.owners if attempted is not None else ()
+        relays = attempted.recovery_relays if attempted is not None else ()
         return bool(
             self._routine_priority == "control"
             or (self._routine_priority == "measurement" and not allow_measurements)
             or self._control_recovery
-            or self._pending_relay_recovery
-            or self._pending_names
-            or self._pending_weekly_owners
+            or self._pending_relay_recovery.difference(relays)
+            or self._pending_names.difference(names)
+            or self._pending_weekly_owners.difference(owners)
             or (
                 self.data
                 and (
@@ -3655,7 +3662,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         first_attempt=True,
                         inventory=self.telemetry.observed_inventory,
                         catalog=self._configuration_catalog(),
-                    )
+                    ).difference(names)
                 )
             )
         )
@@ -4418,19 +4425,34 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         return plans, due, context
 
-    async def _async_refresh_missing_measurements(self, identity, *, http_failed=False):
+    async def _async_refresh_missing_measurements(
+        self, identity, *, http_failed=False, attempted=None, baseline=None
+    ):
         """Use one read-only grant for missing or invalid mapped HTTP fields."""
         if getattr(self.runtime, "command_only", False):
             return
         telemetry = self.telemetry
+
+        def control_pending():
+            if attempted is None:
+                return self.has_priority_control_work(allow_measurements=True)
+            health = self.api.parameter_transport_health() or {}
+            return (
+                self.data is not baseline
+                or health.get("consecutive_transport_failures", 0)
+                or health.get("post_write_recovery", False)
+                or self.has_priority_control_work(
+                    allow_measurements=True, attempted=attempted
+                )
+            )
+
         if (
             identity is None
             or telemetry.last_update_success == http_failed
             or not self.data
             or self.data.controller != identity
             or (
-                not http_failed
-                and self.has_priority_control_work(allow_measurements=True)
+                not http_failed and control_pending()
             )
         ):
             return
@@ -4495,8 +4517,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     or self.data.changeset != changeset
                     or (http_failed and telemetry.http_revision != revision)
                     or (
-                        not http_failed
-                        and self.has_priority_control_work(allow_measurements=True)
+                        not http_failed and control_pending()
                     )
                 ):
                     return
@@ -5403,27 +5424,78 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
 
             result = self.data if skip_discovery else await read_scope(scope, previous)
+            dependency_baseline = None
+            local_priority = bool(
+                scope
+                and not scope.routine
+                and not scope.control_recovery
+                and was_current
+                and not self._control_recovery
+                and result.controller == identity
+                and result.changeset == previous.changeset
+                and (scope.recovery_relays or requested_names or requested_owners)
+            )
+            if (
+                local_priority
+                and scope.recovery_relays
+                and (requested_names or requested_owners)
+            ):
+                async with self._lock:
+                    guard()
+                    health = self.api.parameter_transport_health() or {}
+                    if not (
+                        health.get("consecutive_transport_failures", 0)
+                        or health.get("post_write_recovery", False)
+                    ):
+                        # An unresolved local relay must not monopolize other
+                        # already admitted exact dependency demand.
+                        publish_progress(result)
+                        dependency_baseline = self.data
+                if dependency_baseline is not None:
+                    result = await read_scope(
+                        RefreshScope(
+                            names=frozenset(requested_names),
+                            owners=frozenset(requested_owners),
+                        ),
+                        dependency_baseline,
+                    )
             # A correlated local refusal can remain unresolved even though
             # the controller and the released bus grant are healthy. Give
             # the existing due-control planner a turn after that priority
             # read, rather than starving independently observed siblings.
             fair_scope = None
-            if (
+            needs_fair_turn = bool(
                 scope
                 and not scope.routine
                 and not scope.control_recovery
                 and was_current
                 and result.controller == identity
                 and result.changeset == previous.changeset
-                and (result.capabilities or result.configuration)
+                and (local_priority or result.capabilities or result.configuration)
                 and (
                     scope.recovery_relays - result.capabilities.keys()
                     or (
                         scope.names
                         and result.unresolved_control_reads(previous, scope.names)
                     )
+                    or (
+                        scope.owners
+                        and result.unresolved_weekly_owners(previous, scope.owners)
+                    )
+                    or (
+                        dependency_baseline is not None
+                        and (
+                            result.unresolved_control_reads(
+                                dependency_baseline, requested_names
+                            )
+                            or result.unresolved_weekly_owners(
+                                dependency_baseline, requested_owners
+                            )
+                        )
+                    )
                 )
-            ):
+            )
+            if needs_fair_turn:
                 async with self._lock:
                     guard()
                     health = self.api.parameter_transport_health() or {}
@@ -5489,6 +5561,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         scope = optional_scope
                         result = await read_scope(scope, expected_snapshot)
 
+            local_measurement_scope = None
             async with self._lock:
                 guard()
                 self._routine_priority = None
@@ -5519,6 +5592,37 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # P1 is visible before P2 even without a split P3 scope.
                     publish_progress(result)
                     result = self.data
+                if (
+                    local_priority
+                    and needs_fair_turn
+                    and not grant_metrics["deferred"]
+                    and not health.get("consecutive_transport_failures", 0)
+                    and not health.get("post_write_recovery", False)
+                ):
+                    if result is not self.data:
+                        publish_progress(result)
+                        result = self.data
+                    local_measurement_scope = RefreshScope(
+                        recovery_relays=scope.recovery_relays,
+                        names=(
+                            frozenset(requested_names)
+                            if dependency_baseline is not None
+                            else scope.names
+                        ),
+                        owners=(
+                            frozenset(requested_owners)
+                            if dependency_baseline is not None
+                            else scope.owners
+                        ),
+                    )
+            if local_measurement_scope is not None:
+                self._routine_priority = "measurement"
+                try:
+                    await self._async_refresh_missing_measurements(
+                        identity, attempted=local_measurement_scope, baseline=result
+                    )
+                finally:
+                    self._routine_priority = None
             if optional and not getattr(self.runtime, "command_only", False):
                 if scope and scope.routine:
                     if not fallback_first:
@@ -5637,17 +5741,19 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     ):
                         self._prioritize_control_recovery()
                     self.update_interval = self._recovery_interval()
-                elif scoped_demand:
-                    # The scoped read may return partial results rather than
-                    # raise. Retain the exact unverified demand, not the write.
+                if scoped_demand and (
+                    not scope.recovery_relays or dependency_baseline is not None
+                ):
+                    # Compare exact property/reference demand against its
+                    # own admitted baseline, not an earlier relay snapshot.
+                    baseline = dependency_baseline or previous
                     self._pending_names.difference_update(requested_names)
                     self._pending_weekly_owners.difference_update(requested_owners)
-                    unresolved = result.unresolved_control_reads(
-                        previous, requested_names
+                    self._pending_names.update(
+                        result.unresolved_control_reads(baseline, requested_names)
                     )
-                    self._pending_names.update(unresolved)
                     self._pending_weekly_owners.update(
-                        result.unresolved_weekly_owners(previous, requested_owners)
+                        result.unresolved_weekly_owners(baseline, requested_owners)
                     )
                 if not (scope and scope.recovery_relays):
                     # A partial refresh may publish completed observations

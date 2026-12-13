@@ -12628,6 +12628,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovered_exact_relay",
             "recovered_relay_batch",
             "local_refusal",
+            "local_refusal_with_dependencies",
             "recovered_parameter_only",
             "recovered_changed_layout",
             "priority_partial",
@@ -12997,9 +12998,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertFalse(owner._control_recovery)
                     continue
-                if phase == "local_refusal":
+                if phase in ("local_refusal", "local_refusal_with_dependencies"):
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._pending_relay_recovery.add("refused")
+                    dependencies = phase == "local_refusal_with_dependencies"
+                    if dependencies:
+                        owner._pending_names.update({"target", "unresolved"})
+                        owner._pending_weekly_owners.add("weekly")
                     owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
                     owner._configuration_hints = Mock(return_value={})
                     target = SimpleNamespace(group=SimpleNamespace(key="group"))
@@ -13024,10 +13029,26 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         }
                     )
                     result.reconcile = Mock(return_value=result)
-                    read = AsyncMock(side_effect=[result, result])
+                    result.unresolved_control_reads = Mock(
+                        return_value={"unresolved"} if dependencies else set()
+                    )
+                    result.unresolved_weekly_owners = Mock(return_value=set())
+                    read = AsyncMock(
+                        side_effect=[result] * (3 if dependencies else 2)
+                    )
                     namespace["refresh_relay_modes"] = read
                     self.assertIs(await refresh(owner), result)
-                    first, second = read.await_args_list
+                    first, *middle, second = read.await_args_list
+                    if dependencies:
+                        self.assertEqual(len(middle), 1)
+                        exact = middle[0].kwargs["scope"]
+                        self.assertEqual(exact.names, {"target", "unresolved"})
+                        self.assertEqual(exact.owners, {"weekly"})
+                        self.assertFalse(exact.routine)
+                        self.assertEqual(owner._pending_names, {"unresolved"})
+                        self.assertFalse(owner._pending_weekly_owners)
+                    else:
+                        self.assertFalse(middle)
                     self.assertEqual(first.kwargs["scope"].recovery_relays, {"refused"})
                     self.assertIsNone(first.kwargs["background_gap"])
                     self.assertEqual(second.kwargs["scope"].names, {"operating"})
@@ -13040,6 +13061,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(owner._pending_relay_recovery, {"refused"})
                     self.assertFalse(owner._control_recovery)
                     self.assertTrue(owner.last_update_success)
+                    owner._async_refresh_missing_measurements.assert_awaited_once()
+                    attempt = owner._async_refresh_missing_measurements.call_args.kwargs
+                    self.assertIs(attempt["baseline"], result)
+                    self.assertEqual(attempt["attempted"].recovery_relays, {"refused"})
+                    self.assertEqual(
+                        attempt["attempted"].names,
+                        {"target", "unresolved"} if dependencies else set(),
+                    )
                     owner._async_performance_cycle.assert_not_awaited()
                     continue
                 if phase in (
@@ -13416,6 +13445,56 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         await command
                     self.assertIs(await task, newer)
                 owner._prioritize_control_recovery.assert_not_called()
+
+    def test_attempted_local_scope_does_not_hide_new_priority_work(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "has_priority_control_work"
+        )
+        namespace = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        pending = namespace["has_priority_control_work"]
+        attempted = parameters.RefreshScope(
+            names=frozenset({"target"}),
+            owners=frozenset({"weekly"}),
+            recovery_relays=frozenset({"relay"}),
+        )
+        owner = SimpleNamespace(
+            _routine_priority="measurement",
+            _control_recovery=False,
+            _pending_names={"target"},
+            _pending_weekly_owners={"weekly"},
+            _pending_relay_recovery={"relay"},
+            _observations_restored=True,
+            data=SimpleNamespace(
+                restoration_read_names=Mock(return_value={"target"})
+            ),
+            telemetry=SimpleNamespace(observed_inventory=()),
+            _configuration_catalog=Mock(return_value=None),
+        )
+        self.assertTrue(pending(owner))
+        self.assertFalse(pending(owner, allow_measurements=True, attempted=attempted))
+        for field in ("_pending_names", "_pending_weekly_owners", "_pending_relay_recovery"):
+            with self.subTest(field=field):
+                getattr(owner, field).add("new")
+                self.assertTrue(
+                    pending(owner, allow_measurements=True, attempted=attempted)
+                )
+                getattr(owner, field).remove("new")
+        owner._control_recovery = True
+        self.assertTrue(pending(owner, allow_measurements=True, attempted=attempted))
+        owner._control_recovery = False
+        owner.data.restoration_read_names.return_value = {"new"}
+        self.assertTrue(pending(owner, allow_measurements=True, attempted=attempted))
 
     def test_operating_timing_uses_completed_scoped_evidence(self):
         from math import ceil
