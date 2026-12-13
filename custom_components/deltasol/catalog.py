@@ -685,7 +685,7 @@ class Catalog:
             },
         }
         for name, definition in self.menu_preference_fields.items():
-            if name == "Schema":
+            if name == "Schema" or name.endswith(("_Nr", "Maske")):
                 continue
             root = definition.metadata.get("struct_ref")
             menus = (
