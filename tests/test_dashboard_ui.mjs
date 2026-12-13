@@ -166,6 +166,36 @@ test("valid measurement updates do not cause repeated full dashboard rebuilds",(
   assert.ok(replacements<=initialReplacements+1);
 });
 
+test("native sensor and switch readbacks remain live during another edit",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p.tab="devices";p.object=asset.id;
+  const sensor=p.row("sensor.temperature"),editor=p.row("select.heating");
+  const sw={entity_id:"binary_sensor.input",depth:"status",kind:"binary_sensor",section:"inputs"};
+  asset.capabilities.push(sw);
+  const nodes=[sensor,sw].map(row=>({dataset:{liveValue:row.entity_id},textContent:""}));
+  p.shadowRoot={querySelectorAll:()=>nodes};
+  p._hass.states[sensor.entity_id]={state:"unavailable",attributes:{}};
+  p._hass.states[sw.entity_id]={state:"off",attributes:{}};
+  assert.ok(p.detail(sensor,false).includes('data-live-value="sensor.temperature"'));
+  assert.ok(p.detail(sw,false).includes('data-live-value="binary_sensor.input"'));
+  assert.ok(!p.detail(editor,true).includes("data-live-value"));
+  p.updateObservationLabels();
+  assert.equal(nodes[0].textContent,p.t("unavailable"));
+  assert.equal(nodes[1].textContent,p.t("off"));
+  p._hass.states[sensor.entity_id]={state:"42",attributes:{unit_of_measurement:"°C"}};
+  p._hass.states[sw.entity_id]={state:"on",attributes:{}};
+  p.updateObservationLabels();
+  assert.equal(nodes[0].textContent,"42 °C");
+  assert.equal(nodes[1].textContent,p.t("on"));
+  p._hass.states[sw.entity_id]={state:"unavailable",attributes:{observation_quality:"inactive"}};
+  p.updateObservationLabels();
+  assert.equal(nodes[1].textContent,p.t("inactive"));
+  p._hass.states[sw.entity_id]={state:"unknown",attributes:{}};
+  p.updateObservationLabels();
+  assert.equal(nodes[1].textContent,p.t("unknown"));
+  assert.equal(p.control(sw),"");
+});
+
 test("live updates preserve navigation while a relay action is pending",async()=>{
   const p=model(true,true);p.loaded=true;p.object="";
   const row=p.row("select.heating");
