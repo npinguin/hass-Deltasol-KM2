@@ -16584,6 +16584,58 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 "not_confirmed",
             )
 
+    def test_read_only_selector_plan_reuses_existing_scalar_owners(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        control = config.Dependency("NativeOption", 41000, (1,))
+        setting = config.Setting(
+            "NativeProperty", 41001, "Property", "number", True,
+            limits=("0", "10", "1", "1"),
+            dependencies=(control,),
+        )
+        profile = replace(
+            parameters.PROFILES[0], settings=(setting,), weekly_owners=()
+        )
+        vendor = catalog.Catalog(
+            source.digest,
+            (
+                catalog.Definition(
+                    control.name, control.index, "persistent", "Boolean",
+                    {
+                        "type_chain": ["Boolean"],
+                        "rpt_storage": "persistent",
+                        "menu_refs": [{"menu": "Grundeinstellungen"}],
+                    },
+                ),
+                catalog.Definition(
+                    setting.name, setting.index, "persistent", "Number",
+                    {
+                        "type_chain": ["Number"],
+                        "rpt_storage": "persistent",
+                        "menu_refs": [{"menu": "Grundeinstellungen"}],
+                    },
+                ),
+            ),
+            source,
+        )
+        def plan(structural=(), observed=()):
+            return dict(parameters.reference_selector_layout(
+                structural, vendor, {}, profile=profile, observed_settings=observed
+            ))
+
+        self.assertEqual(
+            plan(), {control.name: control.index, setting.name: setting.index}
+        )
+        self.assertEqual(
+            plan(observed={control.name}), {setting.name: setting.index}
+        )
+        # Structural reads retain their own convergence contract.
+        self.assertEqual(
+            plan(((control.name, control.index),), {control.name}),
+            {control.name: control.index, setting.name: setting.index},
+        )
+
     def test_native_hardware_predicate_uses_verified_registry_without_second_read(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

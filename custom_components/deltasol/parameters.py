@@ -4122,18 +4122,22 @@ def reference_selector_layout(
         # Typed properties have their own existing live configuration read path.
         observed_settings = set(observed_settings)
         candidates = dict(catalog.controller_preference_fields)
+        # Native input-registry and typed-control owners already renew these
+        # exact scalar words. They are still available to read predicates.
+        # Do not suppress structural references or proxy selector reads.
+        owned_preferences = set(observed_settings)
         for fields in native_hardware_preference_layout(
             profile, catalog, hardware_groups
         ).values():
-            candidates.update({
-                name: definition
-                for name, (definition, _, registry_read) in fields.items()
-                if not registry_read
-            })
+            for name, (definition, _, registry_read) in fields.items():
+                if registry_read:
+                    owned_preferences.add(name)
+                else:
+                    candidates[name] = definition
         for root, kind in sorted(roots.items()):
             candidates.update(catalog.function_preference_candidates(root, kind))
         for name, definition in candidates.items():
-            if name in observed_settings:
+            if name in owned_preferences:
                 continue
             result.setdefault(name, definition.index)
             selector, _ = catalog.preference_variant(definition)
@@ -4152,7 +4156,11 @@ def reference_selector_layout(
                     # Use the same reviewed predicate layout as projection.
                     # Shared actor/selection/weekly dependencies remain within
                     # the existing bounded turn, even without an editor.
-                    include_exact(setting.reference_observation_layout())
+                    include_exact({
+                        field: index
+                        for field, index in setting.reference_observation_layout().items()
+                        if field not in owned_preferences
+                    })
         for function in additional.values():
             if (
                 function["family"] == "weekly"
@@ -6835,6 +6843,15 @@ class RelayParameters:
                         if cap.controller == controller
                         and cap.changeset == changeset
                         and uid not in previous.unverified_bindings
+                        and not previous._binding_disproved(cap)
+                        and (
+                            exact_catalog is None
+                            or (
+                                (definition := exact_catalog.by_name.get(cap.setting.name))
+                                is not None
+                                and definition.index == cap.setting.index
+                            )
+                        )
                     }
                     if previous is not None
                     else set()
