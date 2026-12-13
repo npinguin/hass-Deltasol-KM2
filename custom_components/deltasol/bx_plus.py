@@ -1618,14 +1618,19 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
         installed = (topology(number, stores=False),)
         properties = {
             "Omin": (3533, installed),
+            "Onot": (3534, installed),
             "Tmin": (
                 3539, (*installed, Dependency(slot + "_Omin", 3533 + offset, (1,))),
             ),
-            "Tnot": (3542, installed),
+            "Tnot": (
+                3542, (*installed, Dependency(slot + "_Onot", 3534 + offset, (1,))),
+            ),
         }
         if suffix in properties:
             index, conditions = properties[suffix]
-            return preference(index + offset, conditions)
+            return preference(
+                index + offset, conditions, menu=f"Solar_Grundeinstellungen_Kol{number}"
+            )
 
     store = re.fullmatch(r"Solar_Sp([1-5])", slot)
     if store:
