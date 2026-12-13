@@ -362,6 +362,8 @@ def weekly_reference_sources(asset, objects, observations):
 def function_reference_sources(asset, objects, observations, sources):
     """Navigate only to unique visible targets of an exact controller-local mask."""
     owner = asset.get("physical_owner")
+    if owner is None and asset.get("category") == "physical":
+        owner = asset["id"]
     if owner is None:
         return {}
     result = {}
@@ -1617,6 +1619,40 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     )
                     if evidence:
                         stored_assignments[asset_id] = evidence
+        controller_reference_asset = None
+        if (
+            parameter_current
+            and target_entity is None
+            and user.is_admin
+            and physical is not None
+            and physical.id in objects
+            and objects[physical.id]["category"] == "physical"
+        ):
+            uid = (
+                f"{controller.serial}_{controller.channel:02X}_"
+                f"{controller.address:04X}_rpt_settings"
+            )
+            entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+            row = registry.async_get(entity_id) if entity_id else None
+            state = hass.states.get(entity_id) if entity_id else None
+            if (
+                row is not None
+                and row.platform == DOMAIN
+                and row.config_entry_id == entry.entry_id
+                and row.unique_id == uid
+                and row.device_id == physical.id
+                and row.disabled_by is None
+                and row.hidden_by is None
+                and user.permissions.check_entity(entity_id, POLICY_READ)
+                and state is not None
+                and state.state not in ("unknown", "unavailable")
+                and state.attributes.get("native_relationships")
+            ):
+                admitted, stored = snapshot.native_controller_relationships(catalog)
+                if stored:
+                    controller_reference_asset = physical.id
+                    assignments.setdefault(physical.id, set()).update(admitted)
+                    stored_assignments.setdefault(physical.id, set()).update(stored)
         output_sources = (
             relay_output_sources(
                 relays,
@@ -1663,6 +1699,11 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
 
                 for row in asset["capabilities"]:
                     row.update(presentation(parameter_names.get(row["entity_id"])))
+            if asset["id"] == controller_reference_asset:
+
+                def presentation(name):
+                    return snapshot.native_controller_reference_presentation(catalog, name)
+
             current_assignments = assignments.get(asset["id"], ())
             asset["relations"] = project_assignments(
                 current_assignments,
