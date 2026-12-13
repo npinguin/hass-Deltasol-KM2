@@ -393,9 +393,7 @@ def bx_plus_installation_preference_conditions(catalog, definition):
     name = definition.name
     counter = re.fullmatch(r"Relais_Regler_R([1-5])_Betriebssekunden", name)
     if counter:
-        role_name, index, _, _ = bx_plus_output_registry()[
-            f"controller/R{counter[1]}"
-        ]
+        role_name, index, _, _ = bx_plus_output_registry()[f"controller/R{counter[1]}"]
         role = catalog.by_name.get(role_name)
         metadata = definition.metadata
         if (
