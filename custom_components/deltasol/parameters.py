@@ -4405,11 +4405,7 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
             # technical RPT evidence, not an invented physical input.
             # A mapped but currently absent module never falls back here.
             type_role = inputs.get(f"Sensor_{root[0]}_{root[1]}_Type")
-            if (
-                type_role is None
-                or type_role[2] is not None
-                or type_role[4] is None
-            ):
+            if type_role is None or type_role[2] is not None or type_role[4] is None:
                 continue
             group, port = "controller", None
         else:
@@ -4422,12 +4418,16 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
                 and role[2] == (None if port is None else (group, port))
                 and role[4] is not None
             )
-            if port is None and not registry_read and (
-                not profile.native_installation_preference_conditions
-                or profile.native_installation_preference_conditions(
-                    catalog, definition
+            if (
+                port is None
+                and not registry_read
+                and (
+                    not profile.native_installation_preference_conditions
+                    or profile.native_installation_preference_conditions(
+                        catalog, definition
+                    )
+                    is None
                 )
-                is None
             ):
                 continue
             result.setdefault(group, {})[name] = (definition, port, registry_read)
