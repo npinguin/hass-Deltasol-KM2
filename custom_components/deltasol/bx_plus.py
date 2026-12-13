@@ -528,6 +528,14 @@ def bx_plus_installation_preference_conditions(catalog, definition):
         )
 
     drying = "Heizung_Estrichtrocknung"
+    if (
+        definition.metadata.get("struct_ref") == drying
+        and name in (drying + "_Phase", drying + "_TVorlaufSoll")
+        and menu_matches(
+            "Status_" + drying, 17211 if name.endswith("_Phase") else 17206
+        )
+    ):
+        return ()
     drying_fields = {
         "dtAnstiegszeit": 17217,
         "dtHaltezeit": 17218,
@@ -1905,6 +1913,17 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
             ),
         }[kind]
         offset = stride * (number - 1)
+        if suffix == "Status_dTZiel" and kind in ("ExtWT", "Zieltemperatur"):
+            conditions = (
+                (Dependency(slot + "_OZieltemperatur", 4091 + offset, (1,), (0, 1)),)
+                if kind == "ExtWT"
+                else ()
+            )
+            return preference(
+                (4133 if kind == "ExtWT" else 4352) + offset,
+                conditions,
+                menu="Status_" + slot,
+            )
         if kind == "Bypass" and suffix == "VentilInvertiert":
             return preference(
                 3907 + offset,
@@ -2285,6 +2304,11 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
             dep("Kuehlung_Taupunkt_Modus", 14101, (2,), (0, 1, 2)),
         )
         dew_emergency = (*dew_humidity, dep("Kuehlung_Taupunkt_ONotAus", 14127))
+        # Sampled native status targets are not editable setpoints.
+        if suffix == "TVorlaufSoll":
+            return preference(13811, menu="Status_" + slot)
+        if suffix == "Kuehlung_Taupunkt_Wert":
+            return preference(14102, dew_humidity, menu="Status_" + slot)
         additional = {
             "OSchornsteinfeger": (13721, heating, slot),
             "OFrostschutz": (13722, heating, slot),
