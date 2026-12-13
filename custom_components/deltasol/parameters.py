@@ -7774,14 +7774,23 @@ class RelayParameters:
                     profile=profile,
                 )
                 selector_hints.update(observed)
+                exact_catalog = (
+                    catalog
+                    if isinstance(catalog, Catalog)
+                    and changeset == profile.configuration_changeset
+                    and catalog.matches(profile.address, changeset)
+                    else None
+                )
                 planned_selectors = reference_selector_layout(
                     selector_layout(
-                        profile, profile.settings_for(changeset, catalog), catalog
+                        profile, profile.settings_for(changeset, catalog), exact_catalog
                     ),
-                    catalog,
+                    exact_catalog,
                     selector_hints,
                     profile=profile,
-                    observed_settings=previous.native_observed_setting_names(catalog),
+                    observed_settings=previous.native_observed_setting_names(
+                        exact_catalog
+                    ),
                     hardware_groups={
                         group.key
                         for group in profile.groups
