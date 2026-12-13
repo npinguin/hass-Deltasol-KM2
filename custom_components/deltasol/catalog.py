@@ -503,7 +503,7 @@ class Catalog:
                 )
                 or name not in self.exact_index_names
                 or definition.index in self.sensitive_indices
-                or definition.metadata.get("rpt_storage") != "preferences"
+                or definition.metadata.get("rpt_storage") not in ("preferences", "persistent")
             ):
                 continue
             kinds = {

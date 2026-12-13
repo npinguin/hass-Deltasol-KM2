@@ -1275,8 +1275,12 @@ class RelayDiscovery:
                 )
         return rows
 
-    def native_condition_values(self, catalog, expected):
-        """Resolve exact current read evidence; never authorize a command."""
+    def native_condition_values(self, catalog, expected, *, after=None):
+        """Resolve exact current read evidence; never authorize a command.
+
+        For withdrawal of an earlier binding, require a newer dated positive
+        observation, not merely the absence of the old one.
+        """
         if (
             not isinstance(catalog, Catalog)
             or self.controller is None
@@ -1298,13 +1302,42 @@ class RelayDiscovery:
                 for observed_index, value, stamp in
                 self.native_scalar_observations.get(name, ())
             ]
+            if (
+                self.input_catalog_status == "catalog_verified"
+                and self.input_catalog_digest == catalog.digest
+                and ("input", name) not in self.cached_hardware
+                and name in self.input_layout
+                and self.input_layout[name][1] == index
+                and (hardware := self.input_roles.get(name)) is not None
+            ):
+                row, stamp = hardware
+                candidates.append(
+                    (
+                        row.value
+                        if row.index == index
+                        and row.status == "read"
+                        and type(row.value) is int
+                        else None,
+                        stamp,
+                    )
+                )
             if not candidates:
                 continue
             values = {value for value, _ in candidates}
             if len(values) > 1 and all(stamp is not None for _, stamp in candidates):
                 latest = max(stamp for _, stamp in candidates)
                 values = {value for value, stamp in candidates if stamp == latest}
-            if len(values) == 1 and (value := next(iter(values))) is not None:
+            if (
+                len(values) == 1
+                and (value := next(iter(values))) is not None
+                and (
+                    after is None
+                    or any(
+                        observed == value and stamp is not None and stamp > after
+                        for observed, stamp in candidates
+                    )
+                )
+            ):
                 result[name] = value
         return result
 
@@ -1941,24 +1974,7 @@ class RelayDiscovery:
             or not catalog.matches(self.controller.address, self.changeset)
         ):
             return {}
-        return {
-            field: live
-            for field, index in expected.items()
-            if field not in self.cached_selectors
-            and (
-                after is None
-                or (
-                    (stamp := self.selector_observation_times.get(field)) is not None
-                    and stamp > after
-                )
-            )
-            and (definition := catalog.by_name.get(field)) is not None
-            and definition.index == index
-            and field in catalog.exact_index_names
-            and index not in catalog.sensitive_indices
-            and (live := selector_observed_value(self.selector_hints, definition))
-            is not None
-        }
+        return self.native_condition_values(catalog, expected, after=after)
 
     def _weekly_relationship_disproved(self, capability, catalog, owner):
         """Withdraw only on positive contradictory native owner evidence."""
@@ -2230,8 +2246,9 @@ class RelayDiscovery:
                 return False
             definition = row[1]
             return (
-                name not in self.cached_selectors
-                and selector_observed_value(self.selector_hints, definition) == number
+                self.native_condition_values(
+                    catalog, {name: definition.index}
+                ).get(name) == number
                 and bool(self.native_output_role_values(output))
             )
         contracts = {
@@ -2255,26 +2272,21 @@ class RelayDiscovery:
             or definition.index != dict(reference.references)[name]
             or actor is None
             or actor.index != reference.index
-            or name in self.cached_selectors
-            or selector_observed_value(self.selector_hints, definition) != number
         ):
             return False
         # A reference relay is a distinct read-only role. Require the
         # complete current ordinal list (including zero entries) to reject
         # duplicates and self references, but prove physical role evidence
         # only for this target. The full actor contract still owns writes.
+        values = self.native_condition_values(
+            catalog, {reference.name: reference.index, **dict(reference.references)}
+        )
+        if values.get(name) != number:
+            return False
         targets = set()
-        for reference_name, index in reference.references:
+        for reference_name, _ in reference.references:
             row = catalog.by_name.get(reference_name)
-            if (
-                row is None
-                or row.index != index
-                or reference_name not in catalog.exact_index_names
-                or index in catalog.sensitive_indices
-                or reference_name in self.cached_selectors
-            ):
-                return False
-            raw = selector_observed_value(self.selector_hints, row)
+            raw = values.get(reference_name)
             if raw == 0:
                 continue
             target = ActorReferences.decode_reference(raw, definition=row)
@@ -2284,7 +2296,7 @@ class RelayDiscovery:
         outputs = self.native_actor_outputs(
             catalog,
             reference.name,
-            selector_observed_value(self.selector_hints, actor),
+            values.get(reference.name),
             references=((name, definition.index),),
         )
         return bool(outputs) and targets.isdisjoint(outputs)
@@ -2385,17 +2397,7 @@ class RelayDiscovery:
             name, definition.index, references, next(iter(physical), None)
         )
         layout = {**reference.expected, **reference.actor_layout(number)}
-        values = {}
-        for key, index in layout.items():
-            row = catalog.by_name.get(key)
-            if (
-                row is not None
-                and row.index == index
-                and key in catalog.exact_index_names
-                and index not in catalog.sensitive_indices
-                and key not in self.cached_selectors
-            ):
-                values[key] = selector_observed_value(self.selector_hints, row)
+        values = self.native_condition_values(catalog, layout)
         actor_layout = reference.actor_layout(number)
         if not actor_layout or values.get(name) != number:
             return ()
@@ -3910,7 +3912,11 @@ def native_actor_physical_contracts(profile, name, index):
 
 def native_hardware_preference_layout(profile, catalog, groups=None):
     """Reuse exact native I/O registry ports for physical preference ownership."""
-    if profile is None or not isinstance(catalog, Catalog):
+    if (
+        profile is None
+        or not isinstance(catalog, Catalog)
+        or not catalog.matches(profile.address, profile.configuration_changeset)
+    ):
         return {}
     groups = {group.key for group in profile.groups} if groups is None else set(groups)
     inputs = (
@@ -3942,9 +3948,7 @@ def native_hardware_preference_layout(profile, catalog, groups=None):
             )
             result.setdefault(group, {})[name] = (definition, port, registry_read)
 
-    if not profile.native_output_registry or not catalog.matches(
-        profile.address, profile.configuration_changeset
-    ):
+    if not profile.native_output_registry:
         return result
 
     # The existing output registry distinguishes physical ports from native

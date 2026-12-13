@@ -16584,6 +16584,58 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 "not_confirmed",
             )
 
+    def test_native_hardware_predicate_uses_verified_registry_without_second_read(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        name, index = "Sensor_Regler_S1_Type", 41000
+        definition = catalog.Definition(
+            name, index, "persistent", "Number",
+            {"type_chain": ["Number"], "rpt_storage": "persistent"},
+        )
+        vendor = catalog.Catalog(source.digest, (definition,), source)
+        stamp = datetime.now(UTC)
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0], {}, {}, controller=controller,
+            changeset=0x2734DABC,
+            input_catalog_status="catalog_verified",
+            input_catalog_digest=vendor.digest,
+            input_layout={name: ("controller/S1", index, ("controller", "input/S1"), "Number", {})},
+            input_roles={name: (parameters.ParameterObservation(index, 1, "read"), stamp)},
+        )
+        expected = {name: index}
+        self.assertEqual(snapshot.native_condition_values(vendor, expected), {name: 1})
+        self.assertEqual(
+            snapshot.native_condition_values(vendor, expected, after=stamp),
+            {},
+        )
+        self.assertEqual(
+            snapshot.native_condition_values(
+                vendor, expected, after=stamp - timedelta(seconds=1)
+            ),
+            {name: 1},
+        )
+        for unavailable in (
+            replace(snapshot, cached_hardware=frozenset({("input", name)})),
+            replace(snapshot, input_catalog_digest="different"),
+            replace(snapshot, input_catalog_status="unknown"),
+            replace(snapshot, input_roles={name: (
+                parameters.ParameterObservation(index + 1, 1, "read"), stamp
+            )}),
+        ):
+            self.assertEqual(unavailable.native_condition_values(vendor, expected), {})
+        conflict = replace(
+            snapshot,
+            selector_hints={name: parameters.ParameterObservation(index, 0, "read")},
+            selector_observation_times={name: stamp},
+        )
+        self.assertEqual(conflict.native_condition_values(vendor, expected), {})
+        newer = replace(
+            conflict, selector_observation_times={name: stamp + timedelta(seconds=1)}
+        )
+        self.assertEqual(newer.native_condition_values(vendor, expected), {name: 0})
+
     def test_unbound_read_predicate_is_independent_of_editor_codec(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration
