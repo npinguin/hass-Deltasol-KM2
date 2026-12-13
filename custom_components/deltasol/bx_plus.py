@@ -2140,6 +2140,30 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
     def dep(field, index, allowed=(1,), known_values=None):
         return Dependency(slot + "_" + field, index + offset, allowed, known_values)
 
+    def status_masks(*fields):
+        # A vendor-computed menu mask is not interchangeable with a
+        # configured assignment. Admit only exact indexed Boolean evidence.
+        menu = "Status_" + slot
+        names = tuple(slot + "_" + field for field in fields)
+        if not any(
+            row.get("menu") == menu and row.get("mask") == ",".join(names)
+            for row in definition.metadata.get("menu_refs", ())
+        ):
+            return None
+        conditions = []
+        for field in names:
+            flag = catalog.by_name.get(field)
+            if (
+                flag is None
+                or field not in catalog.exact_index_names
+                or flag.index in catalog.sensitive_indices
+                or flag.metadata.get("rpt_storage") != "volatile"
+                or "Boolean" not in flag.metadata.get("type_chain", ())
+            ):
+                return None
+            conditions.append(Dependency(field, flag.index, (1,), (0, 1)))
+        return tuple(conditions)
+
     def preference(index, conditions=(), *, menu=None):
         root = definition.metadata.get("struct_ref")
         if (
@@ -2309,6 +2333,11 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
             return preference(13811, menu="Status_" + slot)
         if suffix == "Kuehlung_Taupunkt_Wert":
             return preference(14102, dew_humidity, menu="Status_" + slot)
+        if suffix == "Brennerstarts":
+            conditions = status_masks("Relais6_Vorhanden")
+            if conditions is not None:
+                return preference(14032, conditions, menu="Status_" + slot)
+            return None
         additional = {
             "OSchornsteinfeger": (13721, heating, slot),
             "OFrostschutz": (13722, heating, slot),
@@ -2524,6 +2553,11 @@ def _heating_native_read_conditions(slot, type_value, name, catalog):
         output = (dep("OAusgang1", 10744),)
         relay = (dep("ORelais1", 10734),)
         feedback = (*output, dep("Ausgang_OVorlauf", 10773))
+        if suffix == "Status_SollTemperatur":
+            conditions = status_masks("Aktiv", "OAusgang1Aktiviert")
+            if conditions is not None:
+                return preference(10731, conditions, menu="Status_" + slot)
+            return None
         boiler_min = (*relay, dep("OKesselschutzMin", 10783))
         boiler_max = (*relay, dep("OKesselschutzMax", 10787))
         boiler = (
