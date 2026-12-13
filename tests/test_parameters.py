@@ -13483,7 +13483,15 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(pending(owner))
         self.assertFalse(pending(owner, allow_measurements=True, attempted=attempted))
-        for field in ("_pending_names", "_pending_weekly_owners", "_pending_relay_recovery"):
+        self.assertTrue(pending(owner, attempted=attempted))
+        owner._routine_priority = None
+        self.assertTrue(pending(owner, allow_measurements=True, attempted=attempted))
+        owner._routine_priority = "measurement"
+        for field in (
+            "_pending_names",
+            "_pending_weekly_owners",
+            "_pending_relay_recovery",
+        ):
             with self.subTest(field=field):
                 getattr(owner, field).add("new")
                 self.assertTrue(

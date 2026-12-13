@@ -3638,12 +3638,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=MIN_SCAN_INTERVAL),
         )
 
-    def has_priority_control_work(self, *, allow_measurements=False, attempted=None):
+    def has_priority_control_work(
+        self, *, allow_measurements=False, attempted=None
+    ):
         """Keep new control demand ahead of lower-priority reads.
 
         Only the same local recovery turn may admit one P2 read after the
         exact scope already received its grant. P3 never uses this exception.
         """
+        if not allow_measurements or self._routine_priority != "measurement":
+            attempted = None
         names = attempted.names if attempted is not None else ()
         owners = attempted.owners if attempted is not None else ()
         relays = attempted.recovery_relays if attempted is not None else ()
@@ -5596,6 +5600,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     local_priority
                     and needs_fair_turn
                     and not grant_metrics["deferred"]
+                    and not grant_metrics["faulted"]
                     and not health.get("consecutive_transport_failures", 0)
                     and not health.get("post_write_recovery", False)
                 ):
