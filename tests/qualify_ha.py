@@ -14580,7 +14580,12 @@ async def developer_smoke(directory, phase):
                         before["read_resync_successes"] + 1
                     )
                     print("DEVELOPER_VBUS resync PASS; reconnect", flush=True)
-                    expected = operational_ids(relay.data)
+                    # The next persisted action phase needs the static unit
+                    # selector as well as the operating controls. Require
+                    # autonomous recovery of both within the existing bound.
+                    expected = operational_ids(relay.data) | {
+                        "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+                    }
                     make_relay_observations_due(relay)
                     Peer.drop_relay_response = True
                     await relay.async_refresh()
