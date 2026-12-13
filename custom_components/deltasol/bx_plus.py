@@ -461,6 +461,8 @@ def bx_plus_installation_preference_conditions(catalog, definition):
     }
     if name in basics and menu_matches("Grundeinstellungen", basics[name]):
         return ()
+    if name == "Urlaubsfunktion_Tage" and menu_matches("Status", 19063):
+        return ()
     blocking = {
         "Blockierschutz_tStartzeit": 18396,
         "Blockierschutz_dtLaufzeit": 18397,
@@ -1866,18 +1868,22 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
     heating = re.fullmatch(r"Heizung_Wf([1-9]|1[0-6])", slot)
     if heating and type_value == 2:
         offset = 151 * (int(heating[1]) - 1)
-        enabled = (Dependency(slot + "_OSolarAus", 11282 + offset, (1,)),)
+        menu = slot + "_ThBwErwaermung"
+        solar = (topology(1, stores=True),)
+        enabled = (*solar, Dependency(slot + "_OSolarAus", 11282 + offset, (1,)))
         if suffix == "SolarAus_SpeicherMaske":
-            return reference(11283 + offset, enabled)
+            return reference(11283 + offset, enabled, menu=menu, native_type="SpeicherMaske")
         if suffix == "OSolarAus":
-            return preference(11282 + offset)
+            return preference(11282 + offset, solar, menu=menu)
         if suffix == "SolarAus_OTSoll":
-            return preference(11284 + offset, enabled)
+            return preference(11284 + offset, enabled, menu=menu)
 
     circuit = re.fullmatch(r"Heizung_Heizkreis([1-7])", slot)
     if circuit and type_value == 1:
         offset = 495 * (int(circuit[1]) - 1)
+        menu = slot + "_Nachheizung"
         heating = (
+            topology(1, stores=True),
             Dependency(slot + "_System", 13697 + offset, (0, 2), known_values=(0, 1, 2)),
             Dependency(slot + "_ONachheizung", 13705 + offset, (1,)),
         )
@@ -1886,11 +1892,11 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
             Dependency(slot + "_Nachheizung_OSolarAus", 14141 + offset, (1,)),
         )
         if suffix == "Nachheizung_SolarAus_SpeicherMaske":
-            return reference(14142 + offset, enabled)
+            return reference(14142 + offset, enabled, menu=menu, native_type="SpeicherMaske")
         if suffix == "Nachheizung_OSolarAus":
-            return preference(14141 + offset, heating)
+            return preference(14141 + offset, heating, menu=menu)
         if suffix == "Nachheizung_SolarAus_OTSoll":
-            return preference(14143 + offset, enabled)
+            return preference(14143 + offset, enabled, menu=menu)
     return None
 
 
