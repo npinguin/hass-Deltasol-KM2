@@ -47,6 +47,7 @@ from .configuration import (
     ActorReferences,
     AnyDependencies,
     ConfigurationCapability,
+    Dependency,
     DeviceIdentity,
     FunctionSelection,
     PeerComparison,
@@ -58,6 +59,7 @@ from .configuration import (
     bind_setting,
     encode_action,
     find_device,
+    format_weekly_day,
     http_field_identity,
     is_operating_control,
     observed_function_assignments,
@@ -1420,8 +1422,61 @@ class RelayDiscovery:
                 },
                 contracts,
             )
+            if function["family"] == "weekly":
+                rows.update(self.native_readable_weekly_days(catalog, function))
             if rows:
                 result[slot] = rows
+        return result
+
+    def native_readable_weekly_days(self, catalog, function):
+        """An allocated day can be read without admitting any shared editor."""
+        if function.get("initialized") is not True:
+            return {}
+        slot = function["slot"]
+        days = native_weekly_read_layout(catalog, slot)
+        writable = {
+            cap.setting.name
+            for uid, cap in self.configuration.items()
+            if cap.controller == self.controller
+            and cap.changeset == self.changeset
+            and uid not in self.unverified_bindings
+        }
+        labels = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+        result = {}
+        for (name, index), label in zip(
+            WeeklyProgram.layout(slot)[1].items(), labels, strict=True
+        ):
+            if name not in days or name in writable:
+                continue
+            observation = self.selector_hints.get(name)
+            exact = (
+                observation is not None
+                and observation.status == "read"
+                and observation.index == index
+            )
+            words = observation.packed_words if exact else ()
+            value = format_weekly_day(words) if words else None
+            quality = (
+                "cached" if exact and name in self.cached_selectors
+                else "read" if value is not None
+                else "raw_only" if exact
+                else observation.status if observation is not None
+                and observation.status != "read"
+                else "not_confirmed"
+            )
+            stamp = self.selector_observation_times.get(name)
+            result[name] = {
+                "value": value,
+                "raw": observation.value if exact and value is None else None,
+                "raw_words": list(words) if value is None else [],
+                "quality": quality,
+                "unit": None,
+                "label": label,
+                "source_parameter": name,
+                "observed_at": stamp.isoformat() if stamp else None,
+                "applicability": "applicable",
+                "write_access": "not_confirmed",
+            }
         return result
 
     def native_function_relationship_report(self, catalog, functions):
@@ -2443,6 +2498,11 @@ class RelayDiscovery:
             },
             # Preserve the three-field checkpoint rows for older readers.
             "selectors": selectors,
+            "selector_packed_words": {
+                name: list(row.packed_words)
+                for name, row in self.selector_hints.items()
+                if name in selectors and row.packed_words
+            },
             "selector_observed_at": {
                 name: stamp.isoformat()
                 for name, stamp in self.selector_observation_times.items()
@@ -2542,6 +2602,9 @@ class RelayDiscovery:
             base = selector_layout(profile, settings_contracts, catalog)
             layout = dict(base)
             cached = stored.get("selectors")
+            packed_words = stored.get("selector_packed_words")
+            if not isinstance(packed_words, dict):
+                packed_words = {}
             stamps = stored.get("selector_observed_at")
             if not isinstance(stamps, dict):
                 stamps = {}
@@ -2586,8 +2649,24 @@ class RelayDiscovery:
                             or value is not None
                         ):
                             continue
+                        words = ()
+                        if name in catalog.packed_weekly_fields and status == "read":
+                            packed = packed_words.get(name)
+                            if (
+                                not isinstance(packed, list)
+                                or len(packed) != 3
+                                or packed[0] != value
+                                or any(
+                                    type(word) is not int
+                                    or not -(2**31) <= word < 2**31
+                                    for word in packed
+                                )
+                            ):
+                                # An old scalar-only checkpoint is not a day.
+                                continue
+                            words = tuple(packed)
                         snapshot.selector_hints[name] = ParameterObservation(
-                            index, value, status
+                            index, value, status, words
                         )
                         if stamp is not None:
                             snapshot.selector_observation_times[name] = stamp
@@ -3626,6 +3705,23 @@ def native_actor_physical_contracts(profile, name, index):
     }
 
 
+def native_weekly_read_layout(catalog, slot):
+    """Reuse the profile's allocated day indices, not just a Blob name."""
+    if not isinstance(catalog, Catalog) or type(slot) is not int or not 1 <= slot <= 50:
+        return {}
+    flags, days = WeeklyProgram.layout(slot)
+    return {
+        name: index
+        for name, index in days.items()
+        if catalog.packed_weekly_fields.get(name) == flags
+        and catalog.by_name[name].index == index
+        and all(
+            catalog.by_name[field].metadata.get("rpt_storage") == "preferences"
+            for field in (name, *flags)
+        )
+    }
+
+
 def reference_selector_layout(
     selectors,
     catalog,
@@ -3642,6 +3738,7 @@ def reference_selector_layout(
     roots = {}
     native_types = {}
     aliases = Counter()
+    additional = {}
     for slot, fields in catalog.function_inventory_fields.items():
         selector = fields.get("type")
         if selector is None:
@@ -3773,6 +3870,17 @@ def reference_selector_layout(
                             include_exact({condition.name: condition.index})
                         elif isinstance(condition, (AnyDependencies, PeerComparison)):
                             include_exact(condition.expected)
+        for function in additional.values():
+            if (
+                function["family"] == "weekly"
+                and function["status"] == "configured"
+                and function.get("initialized") is True
+            ):
+                for name, index in native_weekly_read_layout(
+                    catalog, function["slot"]
+                ).items():
+                    if name not in observed_settings:
+                        result.setdefault(name, index)
     return list(result.items())
 
 
@@ -3880,6 +3988,41 @@ def selector_read_turn(
     return batch, cursor
 
 
+def prepare_selector_read_batch(batch, catalog):
+    """Fit packed day reads and their guard rechecks in the same word budget."""
+    if not isinstance(catalog, Catalog):
+        return batch, {}, {}
+    selected, packed, stable = {}, {}, {}
+    cost = 0
+    for name, index in batch.items():
+        if name in selected:
+            continue
+        flags = catalog.packed_weekly_fields.get(name)
+        if flags is None:
+            extra = 1
+        else:
+            slot = int(name.split("_", 1)[0].removeprefix("Wsu"))
+            if native_weekly_read_layout(catalog, slot).get(name) != index:
+                continue
+            # One scalar and two subindices, missing flag reads, and one
+            # same-grant stability check for each flag not already guarded.
+            extra = (
+                3
+                + len(flags.keys() - selected.keys())
+                + len(flags.keys() - stable.keys())
+            )
+        if cost + extra > INITIAL_SELECTORS_PER_REFRESH:
+            break
+        if flags is not None:
+            selected.update(flags)
+            packed[name] = flags
+            for flag in flags:
+                stable.setdefault(flag, []).append(name)
+        selected[name] = index
+        cost += extra
+    return selected, packed, stable
+
+
 def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile=None):
     """Retain old companions only as historical after a native identity change."""
     if not isinstance(catalog, Catalog):
@@ -3935,7 +4078,12 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
             catalog, partial(selector_observed_value, {**hints, **fresh})
         )
         for slot, function in current.items():
-            if previous.get(slot, {}).get("status") != function["status"]:
+            old = previous.get(slot, {})
+            if (
+                old.get("status") != function["status"]
+                or function["family"] == "weekly"
+                and old.get("initialized") != function.get("initialized")
+            ):
                 prefix = slot + "_"
                 invalidated.update(name for name in hints if name.startswith(prefix))
     # A changed actor ID or role also withdraws its previously read companion
@@ -6446,6 +6594,13 @@ class RelayParameters:
                     and row.index == index
                     and type(row.value) is int
                     and -(2**31) <= row.value < 2**31
+                    and (
+                        exact_catalog is None
+                        or name not in exact_catalog.packed_weekly_fields
+                        or len(row.packed_words) == 3
+                        and row.packed_words[0] == row.value
+                        and all(type(word) is int for word in row.packed_words)
+                    )
                 }
                 selector_hints.update(historical)
                 cached_selectors = cached_selectors.union(historical)
@@ -6477,8 +6632,12 @@ class RelayParameters:
                     # Both planning paths have already positively checked
                     # Schema in this same grant. Retain the live changeset
                     # and exact selector index checks in the read primitive.
+                    batch, packed, stable = prepare_selector_read_batch(
+                        batch, exact_catalog
+                    )
                     fresh_selectors = _read_operational_observations(
-                        session, profile, changeset, batch, catalog
+                        session, profile, changeset, batch, catalog,
+                        **({"packed": packed, "stable": stable} if packed else {}),
                     )
                     cached_selectors = invalidate_native_function_context(
                         catalog,

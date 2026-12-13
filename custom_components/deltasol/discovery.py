@@ -1884,30 +1884,12 @@ class ConfigurationCapture:
 
     @cached_property
     def packed_days(self):
-        definitions = {d.name: d for d in self.base_candidates}
-        result = {}
-        for definition in self.base_candidates:
-            match = re.fullmatch(
-                r"(Wsu[0-9]+)_Schaltuhr_Woche_Tag(Mo|Di|Mi|Do|Fr|Sa|So)_Daten",
-                definition.name,
-            )
-            if (
-                not match
-                or "Blob" not in definition.metadata.get("type_chain", ())
-                or self.weekly_day_shape(definition)[0] != 12
-            ):
-                continue
-            flags = (
-                definitions.get(f"{match[1]}_Belegt"),
-                definitions.get(f"{match[1]}_Schaltuhr_Woche_Initialisiert"),
-            )
-            if not all(
-                flag and "Boolean" in flag.metadata.get("type_chain", ())
-                for flag in flags
-            ):
-                continue
-            result[definition.name] = {flag.name: flag.index for flag in flags}
-        return result
+        candidates = {definition.name for definition in self.base_candidates}
+        return {
+            name: flags
+            for name, flags in self.catalog.packed_weekly_fields.items()
+            if name in candidates and flags.keys() <= candidates
+        }
 
     def next_batch(self, limit=None):
         limit = BATCH_SIZE if limit is None else min(BATCH_SIZE, limit)

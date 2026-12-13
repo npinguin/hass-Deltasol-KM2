@@ -14379,6 +14379,68 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(functions["Solar_Sp1"]["activity_mode"], "disabled")
         self.assertEqual(functions["Wsu1"]["status"], "configured")
         self.assertFalse(functions["Wsu1"]["initialized"])
+        flags, days = config.WeeklyProgram.layout(1)
+        day_name, day_index = next(iter(days.items()))
+        weekly_definitions = tuple(
+            catalog.Definition(
+                field, index, "unspecified", "Boolean",
+                {"type_chain": ["Boolean"], "rpt_storage": "preferences"},
+            )
+            for field, index in flags.items()
+        ) + (
+            catalog.Definition(
+                day_name, day_index, "unspecified", "Blob",
+                {"type_chain": ["Blob"], "size_bytes": 12,
+                 "rpt_storage": "preferences"},
+            ),
+        )
+        weekly_catalog = catalog.Catalog(
+            source.digest,
+            tuple(d for d in definitions if d.name not in flags) + weekly_definitions,
+            source,
+        )
+        selected, packed, stable = parameters.prepare_selector_read_batch(
+            {day_name: day_index}, weekly_catalog
+        )
+        self.assertEqual(selected, {**flags, day_name: day_index})
+        self.assertEqual(packed, {day_name: flags})
+        self.assertEqual(stable, {flag: [day_name] for flag in flags})
+        words = config.parse_weekly_day("08:00-10:00")
+        weekly_snapshot = replace(
+            snapshot,
+            selector_hints={
+                **hints,
+                **{field: parameters.ParameterObservation(index, 1, "read")
+                   for field, index in flags.items()},
+                day_name: parameters.ParameterObservation(
+                    day_index, words[0], "read", words
+                ),
+            },
+        )
+        week = weekly_snapshot.native_functions(weekly_catalog)["Wsu1"]
+        self.assertTrue(week["initialized"])
+        self.assertIn(
+            day_name,
+            dict(parameters.reference_selector_layout(
+                (), weekly_catalog, weekly_snapshot.selector_hints, profile=profile
+            )),
+        )
+        self.assertEqual(
+            weekly_snapshot.native_readable_weekly_days(weekly_catalog, week)
+            [day_name]["value"],
+            "08:00-10:00",
+        )
+        self.assertEqual(
+            replace(weekly_snapshot, cached_selectors=frozenset({day_name}))
+            .native_readable_weekly_days(weekly_catalog, week)[day_name]["quality"],
+            "cached",
+        )
+        self.assertEqual(
+            weekly_snapshot.native_readable_weekly_days(
+                weekly_catalog, {**week, "initialized": False}
+            ),
+            {},
+        )
         self.assertEqual(functions["Wsu2"]["status"], "unused")
         self.assertIsNone(functions["Wsu2"]["initialized"])
         self.assertNotIn("Wsu0", functions)

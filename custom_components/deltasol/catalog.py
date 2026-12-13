@@ -586,6 +586,39 @@ class Catalog:
         return result
 
     @cached_property
+    def packed_weekly_fields(self):
+        """One native Blob shape and allocation layout for capture and live reads."""
+        result = {}
+        for definition in self.by_name.values():
+            match = re.fullmatch(
+                r"(Wsu[0-9]+)_Schaltuhr_Woche_Tag(Mo|Di|Mi|Do|Fr|Sa|So)_Daten",
+                definition.name,
+            )
+            metadata = definition.metadata
+            if (
+                not match
+                or definition.name not in self.exact_index_names
+                or definition.index in self.sensitive_indices
+                or "Blob" not in metadata.get("type_chain", ())
+                or metadata.get("size_bytes") != 12
+                or metadata.get("size_unverified")
+            ):
+                continue
+            flags = (
+                self.by_name.get(f"{match[1]}_Belegt"),
+                self.by_name.get(f"{match[1]}_Schaltuhr_Woche_Initialisiert"),
+            )
+            if all(
+                flag is not None
+                and flag.name in self.exact_index_names
+                and flag.index not in self.sensitive_indices
+                and "Boolean" in flag.metadata.get("type_chain", ())
+                for flag in flags
+            ):
+                result[definition.name] = {flag.name: flag.index for flag in flags}
+        return result
+
+    @cached_property
     def function_preference_fields(self):
         """Index menu preferences by their native function membership."""
         result = {}
