@@ -16109,6 +16109,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             base = 17260 + (meter - 1) * 133
             name = slot + "_Bezugsrelais1_Nr"
             flag = slot + "_OBezugsrelais1"
+            flow = slot + "_OVolumenstromSensor"
             # The pinned RPT descriptor establishes this exact ordinal field.
             ref_index = base + 113
             vendor = catalog.Catalog(
@@ -16142,6 +16143,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         },
                     ),
                     catalog.Definition(
+                        flow, base + 10, "preferences", "Boolean",
+                        {"type_chain": ["Boolean"], "rpt_storage": "preferences"},
+                    ),
+                    catalog.Definition(
                         flag,
                         base + 111,
                         "unspecified",
@@ -16163,6 +16168,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             hints = {
                 name: observation(ref_index, 15),
                 flag: observation(base + 111, 1),
+                flow: observation(base + 10, 1),
             }
             snapshot = parameters.RelayDiscovery(
                 parameters.PROFILES[0],
@@ -16184,6 +16190,16 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(
                 snapshot.native_verified_references(vendor, {slot: function}, stored),
                 stored,
+            )
+            # A fixed-flow HQM requires the reference relay regardless of
+            # the measured-flow optional relay flag.
+            fixed = replace(snapshot, selector_hints={
+                **hints, flow: observation(base + 10, 0), flag: observation(base + 111, 0),
+            })
+            self.assertEqual(fixed.native_verified_references(vendor, {slot: function}, stored), stored)
+            self.assertEqual(
+                replace(snapshot, cached_selectors=frozenset({flow, flag}))
+                .native_verified_references(vendor, {slot: function}, stored), {},
             )
             for raw in (0, 46, 257, 271, 513):
                 invalid = replace(

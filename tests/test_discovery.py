@@ -5723,6 +5723,36 @@ class DiscoveryTests(unittest.TestCase):
                     root, ordinal, timer.name, catalog=parsed
                 )
                 self.assertEqual(conditions[0].index, 6574 + offset)
+        for meter in range(1, 8):
+            slot = f"Wmz{meter}"
+            offset = (meter - 1) * 133
+            fields = parsed.function_preference_candidates(slot, "Wmz")
+            impulse = parsed.function_preference_candidates(slot, "Impulszaehler")
+            parent = fields[slot + "_Durchfluss"]
+            self.assertTrue(parent.metadata["compound_child_read_candidate"])
+            for ordinal, suffix in enumerate(("LpMin", "GpMin")):
+                selector, child = parsed.preference_variant(parent, ordinal)
+                self.assertEqual((selector.name, selector.index), ("FlowSelector", 61))
+                self.assertEqual(child.name, parent.name + "_" + suffix)
+                self.assertEqual(child.index, 17348 + offset + ordinal)
+                self.assertEqual(catalog.decoded_value(child, 123), 12.3)
+            factor = fields[slot + "_AlternativAnzeigeFaktor"]
+            self.assertEqual(catalog.decoded_value(factor, 5000000), 0.5)
+            self.assertIsNone(catalog.decoded_value(factor, 0))
+            self.assertIsNone(catalog.decoded_value(factor, 1000000001))
+            self.assertEqual(catalog.decoded_value(fields[slot + "_FrostschutzArt"], 1), "Propylenglykol")
+            for suffix in (
+                "OVolumenstromSensor", "OBezugsrelais1", "Durchfluss",
+                "FrostschutzArt", "FrostschutzGehalt", "OAlternativAnzeige",
+                "AlternativAnzeigeEinheit", "AlternativAnzeigeFaktor",
+            ):
+                name = slot + "_" + suffix
+                self.assertNotIn(name, impulse)
+                self.assertIsNotNone(bx_plus.bx_plus_reference_conditions(slot, 1, name, catalog=parsed))
+        self.assertEqual(catalog.native_time_unit(parsed.by_name["SDKarte_Logging_Intervall"]), "s")
+        self.assertEqual(catalog.native_time_unit(parsed.by_name["Blockierschutz_tStartzeit"]), "min")
+        for slot in range(1, 17):
+            self.assertEqual(catalog.native_time_unit(parsed.by_name[f"Heizung_Wf{slot}_Zirkulation_dtLaufzeit"]), "s")
         self.assertIn("Blockierschutz_dtLaufzeit", parsed.controller_preference_fields)
         self.assertIn("Solar_Pendelpause", parsed.controller_preference_fields)
         switch_type = definitions["Sensor_Modul1_S3_Type"]

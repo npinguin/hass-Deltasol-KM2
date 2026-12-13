@@ -43,6 +43,7 @@ from .catalog import (
     Catalog,
     CatalogError,
     decoded_value,
+    native_time_unit,
     ordinal_options,
 )
 from .configuration import (
@@ -1526,8 +1527,8 @@ class RelayDiscovery:
                 None if conflict or unresolved_proxy else decoded_value(codec, value)
             )
             unit = None if unresolved_proxy else codec.metadata.get("unit")
-            if decoded is not None and "Time" in codec.metadata.get("type_chain", ()):
-                unit = unit or "min"
+            if decoded is not None:
+                unit = unit or native_time_unit(codec)
             # Existing normalized Time/DayTime and other profile codecs may
             # establish a readable engineering value even without a writer.
             if (

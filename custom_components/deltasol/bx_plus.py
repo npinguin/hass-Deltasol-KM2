@@ -1180,8 +1180,44 @@ def bx_plus_reference_conditions(slot, type_value, name, *, catalog=None):
                 return (
                     Dependency(slot + "_OVolumenstromSensor", 17270 + offset, (1,)),
                 )
+            flow = Dependency(slot + "_OVolumenstromSensor", 17270 + offset, (1,))
             if suffix == "Bezugsrelais1_Nr":
-                return (Dependency(slot + "_OBezugsrelais1", 17371 + offset, (1,)),)
+                return (
+                    AnyDependencies((
+                        (Dependency(flow.name, flow.index, (0,)),),
+                        (flow, Dependency(slot + "_OBezugsrelais1", 17371 + offset, (1,))),
+                    )),
+                )
+            # Exact selected HQM preference menu; no dependency on editor
+            # admission or configured function activation.
+            properties = {
+                "OVolumenstromSensor": (17270, ()),
+                "OBezugsrelais1": (17371, (flow,)),
+                "Durchfluss": (17347, (Dependency(flow.name, flow.index, (0,)),)),
+                "FrostschutzArt": (17271, ()),
+                "FrostschutzGehalt": (17272, (
+                    Dependency(slot + "_FrostschutzArt", 17271 + offset, (1, 2)),
+                )),
+                "OAlternativAnzeige": (17273, ()),
+                "AlternativAnzeigeEinheit": (17274, (
+                    Dependency(slot + "_OAlternativAnzeige", 17273 + offset, (1,)),
+                )),
+                "AlternativAnzeigeFaktor": (17275, (
+                    Dependency(slot + "_OAlternativAnzeige", 17273 + offset, (1,)),
+                )),
+            }
+            if suffix in properties and catalog is not None:
+                index, conditions = properties[suffix]
+                definition = catalog.menu_preference_fields.get(name)
+                if (
+                    definition is not None
+                    and definition.index == index + offset
+                    and any(
+                        row.get("menu") == slot
+                        for row in definition.metadata.get("menu_refs", ())
+                    )
+                ):
+                    return conditions
         elif type_value == 2 and suffix == "Impulszaehler_Sensor1_Nr":
             return ()
         return None

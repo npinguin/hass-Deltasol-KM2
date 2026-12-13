@@ -532,7 +532,11 @@ class Catalog:
         options = set(ordinal_options(selector[2]).values()) - {"Frei"}
         if kind not in options:
             return fields
-        other_menus = {f"{slot}_{option}" for option in options - {kind}}
+        other_menus = {
+            slot if option == "Wmz" and "WmzX_Type" in selector[2].metadata.get("type_chain", ())
+            else f"{slot}_{option}"
+            for option in options - {kind}
+        }
         result = {}
         for name, row in fields.items():
             menus = row[1].metadata.get("menu_refs", ())
@@ -571,6 +575,7 @@ class Catalog:
                     or "Number" in chain
                     or "Time" in chain
                     or "DayTime" in chain
+                    or _hqm_display_factor(definition)
                     or bool(metadata.get("value_text"))
                 )
             )
@@ -733,7 +738,11 @@ class Catalog:
                 else ("K", "R") if "HysteresisProxy" in chain
                 else ()
             )
-        elif selector.name == "FlowSelector" and "FlowProxy" in chain:
+        elif (
+            selector.name == "FlowSelector"
+            and selector.index == 61
+            and "FlowProxy" in chain
+        ):
             suffixes = ("LpMin", "GpMin")
         elif (
             selector.name == "PressureSelector"
@@ -777,12 +786,17 @@ class Catalog:
         if kind not in options:
             return {}
         other = {f"{slot}_{option}" for option in options - {kind}}
+        other_menus = {
+            slot if option == "Wmz" and "WmzX_Type" in selector[2].metadata.get("type_chain", ())
+            else f"{slot}_{option}"
+            for option in options - {kind}
+        }
         return {
             name: definition
             for name, definition in fields.items()
             if not any(name.startswith(prefix + "_") for prefix in other)
             and not all(
-                ref.get("menu") in other
+                ref.get("menu") in other_menus
                 for ref in definition.metadata["menu_refs"]
             )
         }
@@ -1025,12 +1039,22 @@ def parse_menu(xml, digest):
                 and _integer(node.get("idHash")) == parameter_hash(name)
                 and index is not None
                 and 0 < index <= 65535
-                and metadata.get("selector_ref") == "PressureSelector"
-                and "PressureProxy" in metadata.get("type_chain", ())
-                and re.fullmatch(
-                    r"Solar_Wf(?:[1-9]|1[0-6])_Druckueberwachung_"
-                    r"(?:Ueberdruck|Minderdruck)_p(?:Ein|Aus)",
-                    name,
+                and (
+                    (
+                        metadata.get("selector_ref") == "PressureSelector"
+                        and "PressureProxy" in metadata.get("type_chain", ())
+                        and re.fullmatch(
+                            r"Solar_Wf(?:[1-9]|1[0-6])_Druckueberwachung_"
+                            r"(?:Ueberdruck|Minderdruck)_p(?:Ein|Aus)",
+                            name,
+                        )
+                    )
+                    or (
+                        metadata.get("selector_ref") == "FlowSelector"
+                        and "FlowProxy" in metadata.get("type_chain", ())
+                        and (meter := re.fullmatch(r"Wmz([1-7])_Durchfluss", name))
+                        and index == 17347 + (int(meter[1]) - 1) * 133
+                    )
                 )
             ):
                 # RPT transfer and both original SET exports establish the
@@ -1290,6 +1314,7 @@ ORDINAL_TYPES = frozenset(
         "Solar_Solar_Urlaubsfunktion_Vt{0}_Kuehlung",
         "SDKarte_Vt{0}_Logging_Methode",
         "Wmz_WmzX_Struct_Vt{0}_AlternativAnzeigeEinheit",
+        "Wmz_WmzX_Struct_Vt{0}_FrostschutzArt",
         # RPT 2.02 TypeInfo enum initialization (bytecode 1100–1203).
         "Sensor_Vt{0}_Type",
         "WfX_Status",
@@ -1387,6 +1412,46 @@ def _time_bound(text):
     return None
 
 
+def _hqm_display_factor(definition):
+    """Recognize the exact special native scalar without a Number ancestor."""
+    match = re.fullmatch(r"Wmz([1-7])_AlternativAnzeigeFaktor", definition.name)
+    metadata = definition.metadata
+    return bool(
+        match
+        and definition.index == 17275 + (int(match[1]) - 1) * 133
+        and "Wmz_WmzX_Struct_Vt{0}_AlternativAnzeigeFaktor"
+        in metadata.get("type_chain", ())
+        and not metadata.get("unresolved_base")
+        and _number(metadata.get("storeFactor")) == Decimal("0.0000001")
+        and _number(metadata.get("displayFactor")) == Decimal("0.0000001")
+        and _number(metadata.get("minimum")) == Decimal("0.0000001")
+        and _number(metadata.get("maximum")) == 100
+    )
+
+
+def native_time_unit(definition):
+    """Time is a base-60 wire format, not a universal minute unit."""
+    chain = definition.metadata.get("type_chain", ())
+    if "Time" not in chain:
+        return None
+    if (
+        definition.name == "SDKarte_Logging_Intervall"
+        and definition.index == 18234
+        and "SDKarte_Vt{0}_Logging_Intervall" in chain
+    ):
+        return "s"
+    circulation = re.fullmatch(
+        r"Heizung_Wf([1-9]|1[0-6])_Zirkulation_dtLaufzeit", definition.name
+    )
+    if (
+        circulation
+        and definition.index == 11406 + (int(circulation[1]) - 1) * 151
+        and "Heizung_Heizung_WfX_Struct_Vt{0}_Zirkulation_dtLaufzeit" in chain
+    ):
+        return "s"
+    return "min"
+
+
 def decoded_value(definition, raw):
     """Decode verified numeric scaling, time, booleans and enum mappings."""
     chain = definition.metadata.get("type_chain", [])
@@ -1414,6 +1479,8 @@ def decoded_value(definition, raw):
         return bool(raw) if raw in (0, 1) else None
     if "Handbetrieb" in chain:
         return {0: "Off", 1: "Min", 2: "Auto", 3: "Max", 4: "On"}.get(raw)
+    if _hqm_display_factor(definition):
+        return float(Decimal(raw) * Decimal("0.0000001")) if 1 <= raw <= 1000000000 else None
     if "Number" not in chain:
         explicit = explicit_options(definition)
         return (explicit or ordinal_options(definition)).get(raw)
