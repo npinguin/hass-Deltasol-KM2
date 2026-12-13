@@ -1304,15 +1304,18 @@ class DiscoveryStatusSensor(DiscoverySensor):
     def extra_state_attributes(self):
         capture = self.runtime.capture
         hardware = controller_discovery_summary(self.runtime, self.controller)
+        controller_settings = hardware.get("read_only_controller_settings", {})
         if not capture:
             return {
                 "checkpoint_error": self.runtime.checkpoint_error,
                 "hardware_discovery": hardware,
+                "rpt_settings": controller_settings,
             }
         return {
             **capture.summary(),
             "checkpoint_error": self.runtime.checkpoint_error,
             "hardware_discovery": hardware,
+            "rpt_settings": controller_settings,
             "last_error": ERROR_CODES.get(capture.error, "parameter_error")
             if capture.error
             else None,

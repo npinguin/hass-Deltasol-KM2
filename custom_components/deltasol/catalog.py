@@ -544,20 +544,21 @@ class Catalog:
         return result
 
     @cached_property
-    def function_preference_fields(self):
-        """Exact scalar menu preferences, independent of write contracts."""
+    def menu_preference_fields(self):
+        """Exact stored scalar or reviewed proxy reads; never write admission."""
         result = {}
         counts = Counter(definition.index for definition in self.definitions)
         for name, definition in self.by_name.items():
-            root = SOLAR_DEDICATED.match(name) or re.match(r"^(.+?[1-9][0-9]*)_", name)
             metadata = definition.metadata
             chain = metadata.get("type_chain", ())
             if (
-                root is None
-                or is_sensitive(definition)
+                is_sensitive(definition)
                 or definition.index in self.sensitive_indices
                 or not metadata.get("menu_refs")
                 or metadata.get("compound_ref")
+                or metadata.get("size_unverified")
+                or metadata.get("size_bytes", 0) > 4
+                or any(kind in chain for kind in ("Blob", "String", "Text"))
             ):
                 continue
             # struct_ref is membership in the native function, not a
@@ -568,8 +569,9 @@ class Catalog:
                 and (
                     "Boolean" in chain
                     or "Number" in chain
-                    or explicit_options(definition)
-                    or ordinal_options(definition)
+                    or "Time" in chain
+                    or "DayTime" in chain
+                    or bool(metadata.get("value_text"))
                 )
             )
             proxy = (
@@ -580,8 +582,32 @@ class Catalog:
                 and counts[definition.index] == 1
             )
             if scalar or proxy:
+                result[name] = definition
+        return result
+
+    @cached_property
+    def function_preference_fields(self):
+        """Index menu preferences by their native function membership."""
+        result = {}
+        for name, definition in self.menu_preference_fields.items():
+            root = SOLAR_DEDICATED.match(name) or re.match(r"^(.+?[1-9][0-9]*)_", name)
+            if root is not None:
                 result.setdefault(root[1], {})[name] = definition
         return result
+
+    @cached_property
+    def controller_preference_fields(self):
+        """The verified menu's non-structural installation preferences."""
+        return {
+            name: definition
+            for name, definition in self.menu_preference_fields.items()
+            if name != "Schema"
+            and not definition.metadata.get("struct_ref")
+            and any(
+                ref.get("menu") in ("Grundeinstellungen", "Inbetriebnahme", "SDKarte", "Status")
+                for ref in definition.metadata["menu_refs"]
+            )
+        }
 
     def preference_variant(self, definition, selected=None):
         """Resolve the exact unit selector and selected native proxy child.

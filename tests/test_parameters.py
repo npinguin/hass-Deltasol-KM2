@@ -14250,6 +14250,35 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(plan[proxy_name], 40010)
         self.assertEqual(plan[unit.name], 60)
         self.assertEqual(plan[child.name], 40011)
+        general = catalog.Definition(
+            "GeneralDuration", 40020, "unspecified", "Time",
+            {
+                "type_chain": ["Time"],
+                "rpt_storage": "preferences",
+                "menu_refs": [{"menu": "SDKarte"}],
+            },
+        )
+        general_catalog = catalog.Catalog(
+            source.digest, (*readable_catalog.definitions, general), source
+        )
+        self.assertIn(
+            general.name,
+            dict(parameters.reference_selector_layout(
+                (), general_catalog, readonly.selector_hints, profile=profile
+            )),
+        )
+        general_snapshot = replace(
+            readonly,
+            selector_hints={
+                **readonly.selector_hints,
+                general.name: parameters.ParameterObservation(40020, 60, "read"),
+            },
+        )
+        self.assertEqual(
+            general_snapshot.native_readable_controller_settings(general_catalog)
+            [general.name]["raw"],
+            60,
+        )
         settings = readonly.native_readable_function_settings(
             readable_catalog, functions
         )["Solar_Kol1"]
@@ -14294,6 +14323,36 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(row["quality"], "read")
         self.assertEqual(row["write_access"], "not_confirmed")
         self.assertEqual(row["applicability"], "not_confirmed")
+        condition = config.Dependency("Solar_Kol1_Sensor1_Nr", 3536, (1,))
+        contract = config.Setting(
+            name, 40001, "Test preference", "number", True,
+            limits=("0", "100", "0.1", "0.1"),
+            installed_by=condition,
+        )
+        self.assertEqual(
+            readonly.native_preference_applicability(
+                readable_catalog, preference, (contract,)
+            ),
+            "inactive",
+        )
+        enabled = replace(
+            readonly,
+            selector_hints={
+                **readonly.selector_hints,
+                condition.name: parameters.ParameterObservation(3536, 1, "read"),
+            },
+        )
+        self.assertEqual(
+            enabled.native_preference_applicability(
+                readable_catalog, preference, (contract,)
+            ),
+            "applicable",
+        )
+        self.assertEqual(
+            replace(enabled, cached_selectors=frozenset({condition.name}))
+            .native_preference_applicability(readable_catalog, preference, (contract,)),
+            "not_confirmed",
+        )
         cached = replace(readonly, cached_selectors=frozenset({name}))
         self.assertEqual(
             cached.native_readable_function_settings(

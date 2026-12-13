@@ -50,6 +50,7 @@ from .configuration import (
     DeviceIdentity,
     FunctionSelection,
     PeerComparison,
+    RangeDependency,
     Setting,
     SolarSelection,
     WeeklyOwner,
@@ -1223,6 +1224,164 @@ class RelayDiscovery:
             )
         return functions
 
+    def native_condition_values(self, catalog, expected):
+        """Use only positively observed exact current predicate words."""
+        return {
+            name: value
+            for name, index in expected.items()
+            if name not in self.cached_selectors
+            and (definition := catalog.by_name.get(name)) is not None
+            and definition.index == index
+            and name in catalog.exact_index_names
+            and index not in catalog.sensitive_indices
+            and (value := selector_observed_value(self.selector_hints, definition))
+            is not None
+        }
+
+    def native_preference_applicability(self, catalog, definition, contracts):
+        """Reuse profile read conditions; RPT menu masks are not predicates.
+
+        A positive observation of an inactive option is still readable.
+        A refused or missing condition is not evidence that it is inactive.
+        """
+        results = []
+        for setting in contracts:
+            if setting.index != definition.index:
+                continue
+            values = self.native_condition_values(catalog, setting.expected)
+            if setting.inactive(values):
+                results.append(False)
+            elif (
+                (setting.installed_by is None or setting.installed_by.matches(values))
+                and all(dep.matches(values) for dep in setting.dependencies)
+            ):
+                results.append(True)
+            else:
+                results.append(None)
+        if True in results:
+            return "applicable"
+        if results and all(result is False for result in results):
+            return "inactive"
+        return "not_confirmed"
+
+    def native_preference_contracts(self, catalog):
+        """Index existing exact profile codecs and predicates by property name."""
+        contracts = {}
+        if self.profile:
+            for setting in self.profile.settings_for(self.changeset, catalog):
+                contracts.setdefault(setting.name, []).append(setting)
+        return contracts
+
+    def native_readable_preferences(self, catalog, fields, contracts):
+        """One property projection for controller and functional read-only values."""
+        writable = {
+            cap.setting.name
+            for uid, cap in self.configuration.items()
+            if cap.controller == self.controller
+            and cap.changeset == self.changeset
+            and uid not in self.unverified_bindings
+        }
+        rows = {}
+        for name, definition in sorted(fields.items()):
+            if name in writable:
+                continue
+            variants = tuple(
+                setting for setting in contracts.get(name, ())
+                if setting.index == definition.index
+            )
+            observation = self.selector_hints.get(name)
+            raw = selector_observed_value(self.selector_hints, definition)
+            historical = name in self.cached_selectors
+            codec = definition
+            value = raw
+            source = name
+            conflict = False
+            selector, _ = catalog.preference_variant(definition)
+            if selector is not None:
+                selected = selector_observed_value(self.selector_hints, selector)
+                _, child = catalog.preference_variant(definition, selected)
+                if child is not None:
+                    child_raw = selector_observed_value(self.selector_hints, child)
+                    if child_raw is not None:
+                        codec, value, source = child, child_raw, child.name
+                        variant_cached = bool(
+                            {selector.name, child.name} & self.cached_selectors
+                        )
+                        conflict = (
+                            raw is not None
+                            and not historical
+                            and not variant_cached
+                            and raw != child_raw
+                        )
+                        historical = variant_cached
+            decoded = None if conflict else decoded_value(codec, value)
+            unit = codec.metadata.get("unit")
+            # Existing normalized Time/DayTime and other profile codecs may
+            # establish a readable engineering value even without a writer.
+            if decoded is None and not conflict and value is not None:
+                decoded_variants = {}
+                for setting in variants:
+                    target = setting.value_definition
+                    if setting.kind == "number":
+                        if target is None or (target.name, target.index) != (
+                            codec.name, codec.index
+                        ):
+                            continue
+                    elif codec.name != setting.name or setting.kind == "text":
+                        continue
+                    converted = setting.decode(value)
+                    if converted is not None:
+                        decoded_variants[
+                            (type(converted).__name__, converted, setting.unit)
+                        ] = (converted, setting.unit)
+                if len(decoded_variants) == 1:
+                    decoded, unit = next(iter(decoded_variants.values()))
+            if conflict:
+                quality = "value_conflict"
+            elif value is not None:
+                if historical:
+                    quality = "cached"
+                else:
+                    quality = "read" if decoded is not None else "raw_only"
+            elif observation is None:
+                quality = "not_confirmed"
+            elif observation.status == "read":
+                quality = "layout_mismatch"
+            else:
+                quality = observation.status
+            stamp = self.selector_observation_times.get(source)
+            labels = {setting.label for setting in variants}
+            rows[name] = {
+                "value": decoded,
+                "raw": value if decoded is None else None,
+                "unit": unit,
+                "quality": quality,
+                "observed_at": stamp.isoformat() if stamp else None,
+                "source_parameter": source,
+                "label": next(iter(labels)) if len(labels) == 1 else name,
+                "applicability": self.native_preference_applicability(
+                    catalog, definition, variants
+                ),
+                "write_access": "not_confirmed",
+            }
+            if conflict:
+                rows[name]["raw_candidates"] = {name: raw, source: value}
+        return rows
+
+    def native_readable_controller_settings(self, catalog):
+        """Read installation preferences under the existing physical controller."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
+        return self.native_readable_preferences(
+            catalog,
+            catalog.controller_preference_fields,
+            self.native_preference_contracts(catalog),
+        )
+
     def native_readable_function_settings(self, catalog, functions):
         """Native read-only menu values; historical evidence is never current."""
         if (
@@ -1231,13 +1390,7 @@ class RelayDiscovery:
             or not catalog.matches(self.controller.address, self.changeset)
         ):
             return {}
-        writable = {
-            cap.setting.name
-            for uid, cap in self.configuration.items()
-            if cap.controller == self.controller
-            and cap.changeset == self.changeset
-            and uid not in self.unverified_bindings
-        }
+        contracts = self.native_preference_contracts(catalog)
         result = {}
         for slot, function in functions.items():
             if function["status"] != "configured" or function.get("identity_conflict"):
@@ -1259,61 +1412,14 @@ class RelayDiscovery:
             if alias := function.get("native_alias"):
                 if activity := catalog.function_activity_field(alias):
                     identity.add(activity.name)
-            rows = {}
-            for name, definition in sorted(fields.items()):
-                if name in writable or name in references or name in identity:
-                    continue
-                observation = self.selector_hints.get(name)
-                raw = selector_observed_value(self.selector_hints, definition)
-                historical = name in self.cached_selectors
-                codec = definition
-                value = raw
-                source = name
-                conflict = False
-                selector, _ = catalog.preference_variant(definition)
-                if selector is not None:
-                    selected = selector_observed_value(self.selector_hints, selector)
-                    _, child = catalog.preference_variant(definition, selected)
-                    if child is not None:
-                        child_raw = selector_observed_value(self.selector_hints, child)
-                        if child_raw is not None:
-                            codec, value, source = child, child_raw, child.name
-                            variant_cached = bool(
-                                {selector.name, child.name} & self.cached_selectors
-                            )
-                            conflict = (
-                                raw is not None
-                                and not historical
-                                and not variant_cached
-                                and raw != child_raw
-                            )
-                            historical = variant_cached
-                decoded = None if conflict else decoded_value(codec, value)
-                if conflict:
-                    quality = "value_conflict"
-                elif value is not None:
-                    if historical:
-                        quality = "cached"
-                    else:
-                        quality = "read" if decoded is not None else "raw_only"
-                elif observation is None:
-                    quality = "not_confirmed"
-                elif observation.status == "read":
-                    quality = "layout_mismatch"
-                else:
-                    quality = observation.status
-                stamp = self.selector_observation_times.get(source)
-                rows[name] = {
-                    "value": decoded,
-                    "raw": raw if decoded is None else None,
-                    "unit": codec.metadata.get("unit"),
-                    "quality": quality,
-                    "observed_at": stamp.isoformat() if stamp else None,
-                    "source_parameter": source,
-                    # Menu membership is not proof of a conditional role.
-                    "applicability": "not_confirmed",
-                    "write_access": "not_confirmed",
-                }
+            rows = self.native_readable_preferences(
+                catalog,
+                {
+                    name: definition for name, definition in fields.items()
+                    if name not in references and name not in identity
+                },
+                contracts,
+            )
             if rows:
                 result[slot] = rows
         return result
@@ -1549,15 +1655,7 @@ class RelayDiscovery:
                     if isinstance(dep, PeerComparison)
                     else {dep.name: dep.index}
                 )
-                values = {
-                    name: selector_observed_value(self.selector_hints, definition)
-                    for name, index in expected.items()
-                    if name not in self.cached_selectors
-                    and (definition := catalog.by_name.get(name)) is not None
-                    and definition.index == index
-                    and name in catalog.exact_index_names
-                    and index not in catalog.sensitive_indices
-                }
+                values = self.native_condition_values(catalog, expected)
                 results.append(
                     dep.matches(values)
                     if all(type(values.get(name)) is int for name in expected)
@@ -3645,19 +3743,36 @@ def reference_selector_layout(
         # Use the same verified bounded read turn, after structural references.
         # Typed properties have their own existing live configuration read path.
         observed_settings = set(observed_settings)
+        candidates = dict(catalog.controller_preference_fields)
         for root, kind in sorted(roots.items()):
-            candidates = catalog.function_preference_candidates(root, kind)
-            for name, definition in candidates.items():
-                if name in observed_settings:
-                    continue
-                result.setdefault(name, definition.index)
-                selector, _ = catalog.preference_variant(definition)
-                if selector is not None:
-                    include_exact({selector.name: selector.index})
-                    selected = selector_observed_value(hints, selector)
-                    _, child = catalog.preference_variant(definition, selected)
-                    if child is not None:
-                        include_exact({child.name: child.index})
+            candidates.update(catalog.function_preference_candidates(root, kind))
+        for name, definition in candidates.items():
+            if name in observed_settings:
+                continue
+            result.setdefault(name, definition.index)
+            selector, _ = catalog.preference_variant(definition)
+            if selector is not None:
+                include_exact({selector.name: selector.index})
+                selected = selector_observed_value(hints, selector)
+                _, child = catalog.preference_variant(definition, selected)
+                if child is not None:
+                    include_exact({child.name: child.index})
+            if profile:
+                for setting in profile.dependent_settings(
+                    profile.configuration_changeset, name
+                ):
+                    if setting.name != name or setting.index != definition.index:
+                        continue
+                    # Exact scalar conditions can be read independently of
+                    # whether the full writer contract has been admitted.
+                    for condition in (
+                        *((setting.installed_by,) if setting.installed_by else ()),
+                        *setting.dependencies,
+                    ):
+                        if isinstance(condition, (Dependency, RangeDependency)):
+                            include_exact({condition.name: condition.index})
+                        elif isinstance(condition, (AnyDependencies, PeerComparison)):
+                            include_exact(condition.expected)
     return list(result.items())
 
 
