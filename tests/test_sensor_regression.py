@@ -2522,11 +2522,13 @@ class ConfigurationPresentationTests(unittest.TestCase):
             in (
                 "exclusive_entry_devices",
                 "native_setting_root",
+                "native_physical_matches",
                 "native_read_only_owner",
                 "native_function_publishable",
                 "current_function_matches",
                 "logical_function_device_info",
                 "native_function_device_plan",
+                "current_function_device",
                 "current_logical_device_info",
                 "native_function_devices",
                 "configuration_device_info",
@@ -2783,9 +2785,16 @@ class ConfigurationPresentationTests(unittest.TestCase):
             node for node in tree.body
             if isinstance(node, ast.FunctionDef) and node.name == "native_read_only_owner"
         )
+        physical_matches = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "native_physical_matches"
+        )
         namespace = {"DOMAIN": "deltasol"}
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            compile(
+                ast.Module(body=[physical_matches, method], type_ignores=[]),
+                str(path), "exec"
+            ),
             namespace,
         )
         resolve = namespace["native_read_only_owner"]
@@ -2912,7 +2921,13 @@ class ConfigurationPresentationTests(unittest.TestCase):
             node
             for node in tree.body
             if isinstance(node, ast.FunctionDef)
-            and node.name in ("native_meter_device", "configuration_meter_device")
+            and node.name in (
+                "configuration_meter_device", "current_function_device",
+                "native_setting_root", "native_function_publishable",
+                "current_function_matches", "native_function_device_plan",
+                "logical_function_device_info", "native_physical_matches",
+                "native_read_only_owner", "exclusive_entry_devices",
+            )
         ]
         entity = next(
             node
@@ -2936,6 +2951,12 @@ class ConfigurationPresentationTests(unittest.TestCase):
         target = SimpleNamespace(
             id="meter",
             identifiers={("deltasol", "vbus:gateway/00/7131")},
+            config_entry_id="entry",
+        )
+        parent = SimpleNamespace(
+            id="controller",
+            identifiers={("deltasol", "vbus:gateway/00/7112")},
+            config_entry_id="entry",
         )
         capability = SimpleNamespace(
             setting=setting,
@@ -2959,7 +2980,14 @@ class ConfigurationPresentationTests(unittest.TestCase):
             async_get=Mock(return_value=row),
             async_update_entity=Mock(side_effect=update),
         )
-        devices = Mock(return_value=[target])
+        devices = Mock(return_value=[parent, target])
+        device_registry = SimpleNamespace(
+            async_get_device=lambda *, identifiers: next(
+                (device for device in devices.return_value
+                 if identifiers & device.identifiers),
+                None,
+            )
+        )
         namespace = {
             "DOMAIN": "deltasol",
             "callback": lambda fn: fn,
@@ -2967,7 +2995,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             "find_profile": lambda inventory: (profile, controller),
             "er": SimpleNamespace(async_get=lambda hass: registry),
             "dr": SimpleNamespace(
-                async_get=lambda hass: "registry",
+                async_get=lambda hass: device_registry,
                 async_entries_for_config_entry=devices,
             ),
         }
@@ -2979,11 +3007,21 @@ class ConfigurationPresentationTests(unittest.TestCase):
             hass=None,
             last_update_success=True,
             telemetry=SimpleNamespace(
-                entry_id="entry", last_update_success=True, observed_inventory=(meter,)
+                entry_id="entry", last_update_success=True,
+                observed_inventory=(controller, meter),
             ),
             data=SimpleNamespace(
-                controller=controller, configuration={"activity": capability}
+                controller=controller, configuration={"activity": capability},
+                native_functions=lambda catalog: {
+                    "Wmz1": {
+                        "family": "heat_meter", "type": "HQM", "status": "configured",
+                        "slot": 1, "number": 1,
+                        "type_index": setting.installed_by.index,
+                        "type_value": next(iter(setting.installed_by.values)),
+                    },
+                },
             ),
+            _configuration_catalog=lambda: None,
         )
         control = SimpleNamespace(
             hass=None,
@@ -3003,14 +3041,25 @@ class ConfigurationPresentationTests(unittest.TestCase):
         registry.async_update_entity.assert_not_called()
         row.config_entry_id = "entry"
         devices.return_value = [
-            target,
-            SimpleNamespace(id="duplicate", identifiers=target.identifiers),
+            parent, target,
+            SimpleNamespace(
+                id="duplicate", identifiers={("deltasol", "gateway_HQM")},
+                config_entry_id="entry",
+            ),
         ]
         reconcile(control)
         registry.async_update_entity.assert_not_called()
-        devices.return_value = [target]
+        devices.return_value = [parent, target]
+        target.config_entry_id = "foreign"
         reconcile(control)
-        devices.assert_called_with("registry", "entry")
+        registry.async_update_entity.assert_not_called()
+        target.config_entry_id = "entry"
+        owner.telemetry.observed_inventory = (controller,)
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        owner.telemetry.observed_inventory = (controller, meter)
+        reconcile(control)
+        devices.assert_called_with(device_registry, "entry")
         registry.async_update_entity.assert_called_once_with(
             "select.activity", device_id="meter"
         )

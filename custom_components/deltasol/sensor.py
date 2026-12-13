@@ -1210,14 +1210,36 @@ def register_native_function_entities(entry, async_add_entities):
             registry = er.async_get(relay.hass)
             for slot, function in functions.items():
                 uid = f"{prefix}_function_{slot}_inventory"
-                if uid in registered and (
-                    function["status"] in ("unused", "unknown")
-                    or function.get("identity_conflict")
+                if slot in owners:
+                    continue
+                # A known slot without an admitted current owner must not
+                # expose current settings or relationships. Keep its original
+                # registry identity and explicitly report unresolved ownership.
+                entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+                row = registry.async_get(entity_id) if entity_id else None
+                if row is None or (
+                    row.config_entry_id != entry.entry_id
+                    or row.platform != DOMAIN
+                    or row.unique_id != uid
                 ):
-                    # Retain exact native slot identity for existing entities.
-                    # Unknown/conflicting allocation is not a current function
-                    # type, property set or relationship.
-                    active[uid] = (function, {}, [])
+                    continue
+                historical = function
+                if function["status"] == "configured":
+                    historical = {**function, "identity_conflict": True}
+                active[uid] = (historical, {}, [])
+                if uid not in registered:
+                    device = dr.async_get(relay.hass).async_get(row.device_id)
+                    if device is None:
+                        continue
+                    identifiers = {
+                        item for item in device.identifiers if item[0] == DOMAIN
+                    }
+                    if not identifiers:
+                        continue
+                    entity = NativeFunctionSensor(uid, min(identifiers), slot)
+                    registered[uid] = entity
+                    entity.update_function(*active[uid])
+                    new.append(entity)
             for slot, owner in owners.items():
                 uid = f"{prefix}_function_{slot}_inventory"
                 identifiers = {item for item in owner.identifiers if item[0] == DOMAIN}
@@ -1225,7 +1247,11 @@ def register_native_function_entities(entry, async_add_entities):
                 entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
                 row = registry.async_get(entity_id) if entity_id else None
                 if row is not None:
-                    if row.config_entry_id != entry.entry_id or row.platform != DOMAIN:
+                    if (
+                        row.config_entry_id != entry.entry_id
+                        or row.platform != DOMAIN
+                        or row.unique_id != uid
+                    ):
                         continue
                     if row.device_id != owner.id:
                         registry.async_update_entity(row.entity_id, device_id=owner.id)

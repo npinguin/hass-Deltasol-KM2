@@ -133,74 +133,6 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
     add_discovered()
 
 
-def native_meter_device(setting, binding, profile, inventory, visible_targets):
-    """Reuse the profile's exact HQM telemetry owner, not its command owner.
-
-    The HA mapper owns the unique registry target. This does not change
-    the controller command binding or create a synthetic meter.
-    """
-    if (
-        binding is None
-        or profile is None
-        or binding.controller.address != profile.address
-    ):
-        return None
-    addresses = {
-        candidate.owner_address
-        for candidate in profile.settings
-        if candidate.owner_address is not None
-        and candidate.native_slot == setting.native_slot
-        and candidate.installed_by == setting.installed_by
-    }
-    if len(addresses) != 1:
-        return None
-    address = next(iter(addresses))
-    controller = binding.controller
-    targets = {}
-    for native in set(inventory) | {binding.device}:
-        if (
-            native.address != address
-            or native.serial != controller.serial
-            or native.channel != controller.channel
-        ):
-            continue
-        for identifier in (
-            f"vbus:{native.native_key}",
-            f"{native.serial}_{native.source}",
-        ):
-            targets.update(visible_targets.get((DOMAIN, identifier), {}))
-    return next(iter(targets.values())) if len(targets) == 1 else None
-
-
-def configuration_meter_device(coordinator, capability):
-    """Resolve the current HQM property to its existing same-entry device."""
-    if capability is None:
-        return None
-    setting = capability.setting
-    if not setting.native_slot or setting.native_slot[1] != "Wmz":
-        return None
-    telemetry = coordinator.telemetry
-    snapshot = coordinator.data
-    if (
-        snapshot is None
-        or not coordinator.last_update_success
-        or not telemetry.last_update_success
-        or snapshot.configuration.get(capability.unique_id) != capability
-    ):
-        return None
-    inventory = telemetry.observed_inventory
-    profile, controller = find_profile(inventory)
-    if controller != capability.controller or snapshot.controller != controller:
-        return None
-    targets = {}
-    registry = dr.async_get(coordinator.hass)
-    for device in dr.async_entries_for_config_entry(registry, telemetry.entry_id):
-        for identifier in device.identifiers:
-            if identifier[0] == DOMAIN:
-                targets.setdefault(identifier, {})[device.id] = device
-    return native_meter_device(setting, capability, profile, inventory, targets)
-
-
 def exclusive_entry_devices(registry, entry_id):
     """Never migrate a shared or unrelated device registry entry."""
     return [
@@ -214,15 +146,23 @@ def exclusive_entry_devices(registry, entry_id):
     ]
 
 
-def native_read_only_owner(registry, local, physical):
-    """Use one unambiguous existing physical HA owner, including legacy aliases."""
-    native = (DOMAIN, f"vbus:{physical.native_key}")
-    legacy = (DOMAIN, f"{physical.serial}_{physical.source}")
+def native_physical_matches(registry, physical):
+    """Exact native and legacy registry claims, including nonlocal conflicts."""
+    identifiers = (
+        (DOMAIN, f"vbus:{physical.native_key}"),
+        (DOMAIN, f"{physical.serial}_{physical.source}"),
+    )
     matches = {
         device.id: device
-        for identifier in (native, legacy)
+        for identifier in identifiers
         if (device := registry.async_get_device(identifiers={identifier}))
     }
+    return identifiers, matches
+
+
+def native_read_only_owner(registry, local, physical):
+    """Use one unambiguous existing physical HA owner, including legacy aliases."""
+    (native, legacy), matches = native_physical_matches(registry, physical)
     if len(matches) != 1:
         return None
     device = next(iter(matches.values()))
@@ -344,12 +284,15 @@ def native_function_device_plan(
             ]
             if len(meters) != 1:
                 continue
-            meter = native_read_only_owner(registry, local, meters[0])
-            if meter is None:
-                continue
-            target, identifier = meter
-            info = DeviceInfo(identifiers={identifier})
-            identities = {("device", target.id), ("identifier", identifier)}
+            identifiers, matches = native_physical_matches(registry, meters[0])
+            identities = {
+                ("identifier", identifier) for identifier in identifiers
+            } | {("device", key) for key in matches}
+            target = next(iter(matches.values()), None) if len(matches) == 1 else None
+            info = None
+            if target is not None and target.id in local:
+                identifier = next(item for item in identifiers if item in target.identifiers)
+                info = DeviceInfo(identifiers={identifier})
         else:
             info, target, identities = logical_function_device_info(
                 registry, local, controller, slot, function
@@ -375,12 +318,14 @@ def native_function_device_plan(
     }
 
 
-def current_logical_device_info(coordinator, capability):
-    """Use the same identity even when a native control registers first."""
+def current_function_device(coordinator, capability):
+    """Use the same admitted owner even when a native control registers first."""
+    if capability is None:
+        return None, None
     setting = capability.setting
     root = native_setting_root(setting)
-    if root is None or (setting.native_slot and setting.native_slot[1] == "Wmz"):
-        return None
+    if root is None:
+        return None, None
     snapshot = coordinator.data
     telemetry = coordinator.telemetry
     if (
@@ -389,7 +334,7 @@ def current_logical_device_info(coordinator, capability):
         or not telemetry.last_update_success
         or snapshot.configuration.get(capability.unique_id) != capability
     ):
-        return None
+        return None, None
     profile, controller = find_profile(telemetry.observed_inventory)
     if (
         profile is None
@@ -397,7 +342,7 @@ def current_logical_device_info(coordinator, capability):
         or controller != capability.controller
         or snapshot.controller != controller
     ):
-        return None
+        return None, None
     functions = snapshot.native_functions(coordinator._configuration_catalog())
     matches = [
         (slot, function)
@@ -407,7 +352,7 @@ def current_logical_device_info(coordinator, capability):
         and current_function_matches(setting, slot, function)
     ]
     if len(matches) != 1:
-        return None
+        return None, None
     slot, _ = matches[0]
     registry = dr.async_get(coordinator.hass)
     local = {
@@ -416,8 +361,25 @@ def current_logical_device_info(coordinator, capability):
     plan = native_function_device_plan(
         registry, local, controller, profile, telemetry.observed_inventory, functions
     )
-    return plan.get(slot, (None, None))[0]
+    return plan.get(slot, (None, None))
 
+
+def current_logical_device_info(coordinator, capability):
+    """Non-meter controls use the common native function device plan."""
+    setting = capability.setting
+    if setting.native_slot and setting.native_slot[1] == "Wmz":
+        return None
+    return current_function_device(coordinator, capability)[0]
+
+
+def configuration_meter_device(coordinator, capability):
+    """HQM control ownership uses exactly the inventory admission decision."""
+    if capability is None:
+        return None
+    slot = capability.setting.native_slot
+    if not slot or slot[1] != "Wmz":
+        return None
+    return current_function_device(coordinator, capability)[1]
 
 def native_function_devices(
     hass, entry_id, controller, profile, inventory, functions, configuration
@@ -529,6 +491,7 @@ def configuration_device_info(coordinator, capability):
             physical_identifier(hass, physical, setting.kind, capability.unique_id)
         }
     )
+
 
 class ConfigurationEntity(CoordinatorEntity):
     """One native configuration projection of a positively discovered setting."""

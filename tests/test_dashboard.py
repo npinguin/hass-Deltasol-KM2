@@ -73,6 +73,7 @@ class DashboardTests(unittest.TestCase):
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
             "DOMAIN": "deltasol",
+            "DeviceInfo": dict,
             "CONF_DASHBOARD": "enable_dashboard",
             "CONF_ENGINEERING": "show_engineering",
             "CONF_KEEP_CONNECTED": "keep_connected",
@@ -126,7 +127,11 @@ class DashboardTests(unittest.TestCase):
         mapper_tree.body = [
             node
             for node in mapper_tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "native_meter_device"
+            if isinstance(node, ast.FunctionDef) and node.name in (
+                "native_function_device_plan", "native_physical_matches",
+                "native_read_only_owner", "native_function_publishable",
+                "logical_function_device_info",
+            )
         ]
         exec(compile(mapper_tree, str(mapper), "exec"), cls.ns)  # noqa: S102
 
@@ -1718,56 +1723,66 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(project({"physical_owner": None}, [program], (relation,)), {})
 
     def test_hqm_projection_keeps_controller_identity_and_requires_unique_owner(self):
-        from dataclasses import replace
-
-        project = self.ns["native_meter_device"]
+        plan = self.ns["native_function_device_plan"]
         setting = bx_plus.BX_PLUS_HQM_SETTINGS[0]
-        activity = replace(setting, owner_address=None)
         controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         meter = configuration.DeviceIdentity(0, 0x7131, "HQM", "gateway")
         other = configuration.DeviceIdentity(1, 0x7131, "Other HQM", "gateway")
-        physical = SimpleNamespace(id="controller")
-        logical = SimpleNamespace(id="meter")
-        duplicate = SimpleNamespace(id="duplicate")
-        profile = SimpleNamespace(address=0x7112, settings=(setting, activity))
-        binding = SimpleNamespace(controller=controller, device=controller)
-        key = ("deltasol", "vbus:gateway/00/7131")
-        legacy = ("deltasol", "gateway_HQM")
-        targets = {
-            ("deltasol", "vbus:gateway/00/7112"): {"controller": physical},
-            key: {"meter": logical},
-            legacy: {"meter": logical},
-        }
-        self.assertIs(
-            project(activity, binding, profile, (controller, meter), targets),
-            logical,
+        physical = SimpleNamespace(
+            id="controller",
+            identifiers={("deltasol", "vbus:" + controller.native_key)},
         )
-        self.assertIs(binding.device, controller)
-        self.assertIsNone(project(activity, binding, profile, (controller,), targets))
-        self.assertIsNone(project(activity, binding, profile, (other,), targets))
-        self.assertIsNone(project(activity, binding, profile, (meter,), {}))
-        self.assertIsNone(
-            project(
-                activity,
-                binding,
-                profile,
-                (meter,),
-                {**targets, legacy: {"duplicate": duplicate}},
+        logical = SimpleNamespace(
+            id="meter",
+            identifiers={("deltasol", "vbus:" + meter.native_key)},
+        )
+        duplicate = SimpleNamespace(
+            id="duplicate", identifiers={("deltasol", "gateway_HQM")}
+        )
+        profile = SimpleNamespace(
+            address=0x7112, settings=(setting,), native_function_alias=None
+        )
+        slot = setting.native_slot[0]
+        function = {
+            "family": "heat_meter", "type": "HQM", "status": "configured",
+            "slot": 1, "number": 1, "type_index": setting.installed_by.index,
+            "type_value": next(iter(setting.installed_by.values)),
+        }
+        devices = [physical, logical]
+        registry = SimpleNamespace(
+            async_get_device=lambda *, identifiers: next(
+                (device for device in devices if identifiers & device.identifiers), None
             )
         )
-        counter = replace(
-            activity,
-            installed_by=configuration.Dependency(
-                setting.installed_by.name, setting.installed_by.index, (2,)
-            ),
-        )
-        self.assertIsNone(project(counter, binding, profile, (meter,), targets))
-        # A retained meter-owned property stays on its original visible device.
-        meter_binding = SimpleNamespace(controller=controller, device=meter)
-        self.assertIs(
-            project(setting, meter_binding, profile, (), targets),
-            logical,
-        )
+        local = {"controller", "meter"}
+        functions = {slot: function}
+
+        def owners(inventory=(controller, meter)):
+            return plan(registry, local, controller, profile, inventory, functions)
+
+        self.assertIs(owners()[slot][1], logical)
+        self.assertFalse(owners((controller,)))
+        self.assertFalse(owners((controller, other)))
+        local.remove("meter")
+        self.assertFalse(owners())
+        local.add("meter")
+        devices.append(duplicate)
+        self.assertFalse(owners())
+        devices.remove(duplicate)
+        functions[slot] = {**function, "type_value": 255}
+        self.assertFalse(owners())
+        functions[slot] = function
+        # A logical alias claiming the physical HQM device conflicts with
+        # the heat-meter claim regardless of dashboard visibility.
+        root = "Anlage_Wf1"
+        logical.identifiers.add(("deltasol", "gateway_00_7112_function_" + root))
+        functions[root] = {
+            "family": "arrangement", "type": "Funktionsblock",
+            "status": "configured", "slot": 1, "number": 1,
+        }
+        self.assertFalse(owners())
+        functions.pop(root)
+        self.assertIs(owners()[slot][1], logical)
 
     def test_opt_in_and_admin_are_independent(self):
         entry = SimpleNamespace(

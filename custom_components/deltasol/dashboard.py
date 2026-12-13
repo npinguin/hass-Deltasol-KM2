@@ -658,13 +658,13 @@ def project_native_inventory(
             # The full native registry was checked before applying ACL.
             # A hidden owner cannot make a readable legacy alias authoritative.
             rejected.update(candidates - {owner})
-            candidates = {
-                owner
-                for key in (owner,)
-                if key in objects
-                and objects[key]["category"] == "logical"
-                and objects[key].get("physical_owner") in (None, physical.id)
-            }
+            candidates = (
+                {owner}
+                if owner in objects
+                and objects[owner]["category"] == "logical"
+                and objects[owner].get("physical_owner") in (None, physical.id)
+                else set()
+            )
         for key in candidates:
             claims.setdefault(key, set()).add(slot)
         if len(candidates) == 1 and not function.get("identity_conflict"):
@@ -1531,7 +1531,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             ) or ()
         )
         stored_assignments = {}
-        physical = visible_native_device(controller, visible_targets) if controller else None
+        physical = (
+            visible_native_device(controller, visible_targets) if controller else None
+        )
         for asset in objects.values():
             if asset.pop("_native_owner_conflict", False) or (
                 physical is not None
