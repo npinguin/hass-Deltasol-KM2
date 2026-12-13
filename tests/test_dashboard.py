@@ -53,7 +53,6 @@ class DashboardTests(unittest.TestCase):
             "pack_engineering_report",
             "object_kind",
             "network_object_status",
-            "network_activity",
             "observed_result",
             "action_error_code",
             "scoped_control",
@@ -1007,7 +1006,7 @@ class DashboardTests(unittest.TestCase):
         )
 
     def test_native_activity_reuses_positive_slot_contract(self):
-        activity = self.ns["network_activity"]
+        activity = configuration.configured_activity
         collector = bx_plus.BX_PLUS_SOLAR_COLLECTOR_SETTINGS[0]
         store = bx_plus.BX_PLUS_SOLAR_STORE_SETTINGS[0]
         cap = SimpleNamespace(raw=1)

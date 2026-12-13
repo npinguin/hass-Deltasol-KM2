@@ -47,11 +47,10 @@ from .backup import MAX_SET_SIZE, backup_report
 from .catalog import CatalogError, configuration_evidence, is_sensitive
 from .configuration import (
     ActorReferences,
-    AnyDependencies,
-    Dependency,
     WeeklyReview,
     capability_device_key,
     configuration_change_view,
+    configured_activity,
     format_weekly_day,
     is_operating_control,
     parse_weekly_day,
@@ -182,52 +181,6 @@ def object_kind(setting):
         "Heizung_Wf": "heating_function",
         "Wmz": "meter",
     }.get(family, "solar_function"), number
-
-
-def network_activity(setting, capability, availability, parameter_current):
-    """Reuse the accepted native setting contract as positive activity evidence."""
-    if not parameter_current:
-        return None
-    slot = setting.native_slot
-    name = f"{slot[0]}_Aktiviert_Modus" if slot else None
-    if name and setting.name == name and availability == "inactive":
-        return "inactive"
-    if capability is None or availability != "available":
-        return None
-    if setting.weekly_slot is not None and capability.owners:
-        return "active" if capability.active_owners else "inactive"
-    if not slot:
-        return None
-    if setting.name == name:
-        option = next(
-            (label for label, raw in setting.options if raw == capability.raw),
-            None,
-        )
-        if option in ("Deactivated", "Activated", "External switch"):
-            return "inactive" if option == "Deactivated" else "active"
-        return None
-
-    def requires_enabled(dependency):
-        if isinstance(dependency, Dependency):
-            return (
-                dependency.name == name
-                and bool(dependency.allowed)
-                and set(dependency.allowed) <= {1, 2}
-            )
-        if isinstance(dependency, AnyDependencies):
-            return bool(dependency.groups) and all(
-                any(requires_enabled(item) for item in group)
-                for group in dependency.groups
-            )
-        return False
-
-    # A collector's admitted native sensor assignment is its presence proof.
-    # Other slots require their own positive activity, never just a property.
-    if slot[1] == "Solar_Kol" or any(
-        requires_enabled(dependency) for dependency in setting.dependencies
-    ):
-        return "active"
-    return None
 
 
 def network_object_status(asset, telemetry_current, parameter_current):
@@ -1521,7 +1474,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                             physical_identifier(hass, owner)[1],
                         )
                     )
-                activity = network_activity(
+                activity = configured_activity(
                     setting, cap, availability, parameter_current
                 )
                 if activity is not None:

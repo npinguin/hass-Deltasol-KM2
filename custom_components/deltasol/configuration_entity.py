@@ -9,8 +9,9 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import physical_identifier
-from .configuration import is_operating_control
+from .configuration import configured_activity, is_operating_control
 from .const import DOMAIN
+from .parameters import find_profile
 
 # Exact existing profile parameter identities; presentation only.
 _CONFIGURATION_NAMES = {
@@ -232,6 +233,20 @@ class ConfigurationEntity(CoordinatorEntity):
                     self.unique_id, available=capability is not None
                 )
             )
+            current = (
+                self.coordinator.last_update_success
+                and self.coordinator.telemetry.last_update_success
+                and find_profile(self.coordinator.telemetry.observed_inventory)[1]
+                == snapshot.controller
+            )
+            activity = configured_activity(
+                self._native_setting,
+                capability,
+                attributes["observation_quality"],
+                current,
+            )
+            if activity is not None:
+                attributes["configured_activity"] = activity
         if self.setting.timer_reference:
             attributes["weekly_program_reference"] = (
                 capability.program_reference if capability else None

@@ -1309,6 +1309,52 @@ def bind_setting(setting, definitions):
     return setting
 
 
+def configured_activity(setting, capability, availability, parameter_current):
+    """Return configured activation evidence, never actual operation."""
+    if not parameter_current:
+        return None
+    slot = setting.native_slot
+    name = f"{slot[0]}_Aktiviert_Modus" if slot else None
+    if name and setting.name == name and availability == "inactive":
+        return "inactive"
+    if capability is None or availability != "available":
+        return None
+    if setting.weekly_slot is not None and capability.owners:
+        return "active" if capability.active_owners else "inactive"
+    if not slot:
+        return None
+    if setting.name == name:
+        option = next(
+            (label for label, raw in setting.options if raw == capability.raw),
+            None,
+        )
+        if option in ("Deactivated", "Activated", "External switch"):
+            return "inactive" if option == "Deactivated" else "active"
+        return None
+
+    def requires_enabled(dependency):
+        if isinstance(dependency, Dependency):
+            return (
+                dependency.name == name
+                and bool(dependency.allowed)
+                and set(dependency.allowed) <= {1, 2}
+            )
+        if isinstance(dependency, AnyDependencies):
+            return bool(dependency.groups) and all(
+                any(requires_enabled(item) for item in group)
+                for group in dependency.groups
+            )
+        return False
+
+    # A collector's admitted native sensor assignment is its presence proof.
+    # Other slots require their own positive activity, never just a property.
+    if slot[1] == "Solar_Kol" or any(
+        requires_enabled(dependency) for dependency in setting.dependencies
+    ):
+        return "active"
+    return None
+
+
 def project_assignments(
     observations,
     output_sources,
