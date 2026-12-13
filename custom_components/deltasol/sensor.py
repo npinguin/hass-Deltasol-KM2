@@ -245,6 +245,7 @@ def registry_reset_plan(
         row for row in rows
         if row.config_entry_id == entry_id and row.platform == DOMAIN
     )
+    devices = tuple(devices)
     by_id = {row.entity_id: row for row in rows}
     command = command_registry_candidates(
         rows, entry_id, current, profile, controller, references
@@ -346,6 +347,10 @@ def registry_reset_plan(
                 for key, value in registry_reset_metadata(row).items()
                 if key in (
                     "entity_id", "unique_id", "name", "icon", "area_id", "labels"
+                )
+                or (
+                    key in ("disabled_by", "hidden_by")
+                    and value not in (None, "integration")
                 )
             }
             for row in sorted(rows, key=lambda row: row.entity_id)
@@ -517,14 +522,12 @@ def registry_reset_readback(registry, device_registry, plan, result):
     reappeared_entities = []
     for item in plan["retained_entities"]:
         row = registry.async_get(item["entity_id"])
+        actual = registry_reset_metadata(row) if row is not None else {}
         if (
             row is None
             or row.config_entry_id != entry_id
             or row.platform != DOMAIN
-            or any(
-                registry_reset_metadata(row).get(key) != value
-                for key, value in item.items()
-            )
+            or any(actual.get(key) != value for key, value in item.items())
         ):
             missing_entities.append(item["entity_id"])
     removed = set(result["removed"])

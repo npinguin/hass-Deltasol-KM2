@@ -1378,6 +1378,7 @@ class RelayDiscovery:
             if cap.controller == self.controller
             and cap.changeset == self.changeset
             and uid not in self.unverified_bindings
+            and not self._binding_disproved(cap)
         }
         rows = {}
         for name, definition in sorted(fields.items()):
@@ -1587,6 +1588,7 @@ class RelayDiscovery:
             if cap.controller == self.controller
             and cap.changeset == self.changeset
             and uid not in self.unverified_bindings
+            and not self._binding_disproved(cap)
         }
         labels = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
         result = {}
