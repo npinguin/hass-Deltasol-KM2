@@ -1705,10 +1705,33 @@ def register_native_function_entities(entry, async_add_entities):
             and not registry_dirty
         ):
             return
+        functions = snapshot.native_functions(catalog) if current else {}
+        configuration = snapshot.configuration if current else {}
+        # The existing publisher always resolves current device admission.
+        # Only the property-to-device reconciliation can be narrowed when
+        # topology and registry context have not changed. Raw values and
+        # renewed observation timestamps never change a registry association.
+        if (
+            current
+            and last_current
+            and not registry_dirty
+            and catalog is last_catalog
+            and structure == last_structure
+            and snapshot.controller == last_snapshot.controller
+            and snapshot.profile is last_snapshot.profile
+            and snapshot.changeset == last_snapshot.changeset
+            and functions == last_snapshot.native_functions(catalog)
+        ):
+            configuration = {
+                uid: cap
+                for uid, cap in configuration.items()
+                if (prior := last_snapshot.configuration.get(uid)) is None
+                or cap.setting != prior.setting
+                or cap.controller != prior.controller
+            }
         registry_dirty = False
         last_snapshot, last_catalog = snapshot, catalog
         last_structure, last_current = structure, current
-        functions = snapshot.native_functions(catalog) if current else {}
         owners = (
             native_function_devices(
                 relay.hass,
@@ -1717,7 +1740,7 @@ def register_native_function_entities(entry, async_add_entities):
                 profile,
                 inventory,
                 functions,
-                snapshot.configuration,
+                configuration,
             )
             if current
             else {}
@@ -1874,6 +1897,11 @@ def register_native_function_entities(entry, async_add_entities):
     entry.async_on_unload(telemetry.async_add_listener(publish))
     entry.async_on_unload(
         relay.hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, registry_changed)
+    )
+    # A late native entity registration or a user registry edit can change
+    # association evidence without changing the parameter snapshot.
+    entry.async_on_unload(
+        relay.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, registry_changed)
     )
     publish()
 

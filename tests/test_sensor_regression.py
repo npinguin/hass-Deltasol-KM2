@@ -3574,6 +3574,124 @@ class TelemetryNamingTests(unittest.TestCase):
 
 
 class ConfigurationPresentationTests(unittest.TestCase):
+    def test_native_function_publication_reconciles_only_changed_property_owners(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "register_native_function_entities"
+        )
+        callbacks = {}
+        registry_callbacks = {}
+        mapper = Mock(return_value={})
+        controller = SimpleNamespace(serial="gateway", channel=0, address=0x7112)
+        profile = SimpleNamespace(groups=())
+        catalog = object()
+
+        def snapshot(configuration, functions=None):
+            return SimpleNamespace(
+                controller=controller,
+                profile=profile,
+                changeset=123,
+                configuration=configuration,
+                native_functions=lambda _catalog: functions or {},
+                native_readable_hardware_settings=lambda *_args: {},
+                native_function_relationship_report=lambda *_args: {},
+            )
+
+        def capability(setting, raw):
+            return SimpleNamespace(setting=setting, controller=controller, raw=raw)
+
+        original = capability("setting", 1)
+        telemetry = SimpleNamespace(
+            observed_inventory=(controller,),
+            structure_revision=1,
+            last_update_success=True,
+            async_add_listener=lambda callback: callbacks.setdefault(
+                "telemetry", callback
+            ),
+        )
+        relay = SimpleNamespace(
+            telemetry=telemetry,
+            data=snapshot({"existing": original}),
+            last_update_success=True,
+            defer_inventory_projection=False,
+            _configuration_catalog=lambda: catalog,
+            async_add_listener=lambda callback: callbacks.setdefault("relay", callback),
+            hass=SimpleNamespace(
+                bus=SimpleNamespace(
+                    async_listen=lambda event, callback: registry_callbacks.setdefault(
+                        event, callback
+                    )
+                )
+            ),
+        )
+        registry = SimpleNamespace(async_get_entity_id=Mock(return_value=None))
+        namespace = {
+            "callback": lambda fn: fn,
+            "DOMAIN": "deltasol",
+            "find_profile": lambda inventory: (profile, controller),
+            "native_function_devices": mapper,
+            "exclusive_entry_devices": lambda *_args: (),
+            "dr": SimpleNamespace(
+                async_get=lambda hass: registry,
+                EVENT_DEVICE_REGISTRY_UPDATED="device_registry_updated",
+            ),
+            "er": SimpleNamespace(
+                async_get=lambda hass: registry,
+                EVENT_ENTITY_REGISTRY_UPDATED="entity_registry_updated",
+            ),
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        entry = SimpleNamespace(
+            entry_id="entry",
+            runtime_data=SimpleNamespace(vbus_coordinator=relay),
+            async_on_unload=Mock(),
+        )
+        namespace["register_native_function_entities"](entry, Mock())
+        self.assertEqual(mapper.call_args.args[-1], {"existing": original})
+
+        renewed = capability("setting", 2)
+        relay.data = snapshot({"existing": renewed})
+        callbacks["relay"]()
+        self.assertEqual(mapper.call_args.args[-1], {})
+
+        changed = capability("different contract", 2)
+        added = capability("new setting", 1)
+        relay.data = snapshot({"existing": changed, "new": added})
+        callbacks["relay"]()
+        self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
+
+        # A late registry association or device change restores the complete
+        # reconciliation scope even without a new parameter snapshot.
+        for event in ("entity_registry_updated", "device_registry_updated"):
+            registry_callbacks[event](None)
+            callbacks["relay"]()
+            self.assertEqual(
+                mapper.call_args.args[-1], {"existing": changed, "new": added}
+            )
+
+        # A changed function can alter every setting's native owner.
+        relay.data = snapshot(
+            {"existing": changed, "new": added},
+            {"Wmz1": {"status": "configured"}},
+        )
+        callbacks["relay"]()
+        self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
+        relay.last_update_success = False
+        mapper.reset_mock()
+        callbacks["relay"]()
+        mapper.assert_not_called()
+        relay.last_update_success = True
+        callbacks["relay"]()
+        self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
+
     def test_native_function_device_registration_and_legacy_control_ownership(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
