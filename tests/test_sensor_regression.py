@@ -1946,11 +1946,28 @@ class TelemetryContinuityTests(unittest.TestCase):
         # ordering and removal of the default name are still protected.
         computed_name = object()
         namespace["er"].COMPUTED_NAME = computed_name
-        default = row("command", aliases=[computed_name])
+        default = row(
+            "command",
+            aliases=[computed_name],
+            options={"conversation": {"should_expose": False}},
+        )
         named = row("named", aliases=[computed_name, "User alias"])
         reordered = row("ordered", aliases=["First alias", computed_name])
         empty = row("empty", aliases=[])
-        current_rows = [default, named, reordered, empty]
+        exposed = row(
+            "exposed",
+            aliases=[computed_name],
+            options={"conversation": {"should_expose": True}},
+        )
+        customized_exposure = row(
+            "customized_exposure",
+            aliases=[computed_name],
+            options={
+                "conversation": {"should_expose": False},
+                "sensor": {"display_precision": 2},
+            },
+        )
+        current_rows = [default, named, reordered, empty, exposed, customized_exposure]
         new_plan = namespace["registry_reset_plan"](
             current_rows,
             "entry",
@@ -1967,9 +1984,19 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         self.assertEqual(
             {item["entity_id"] for item in new_plan["protected"]},
-            {named.entity_id, reordered.entity_id, empty.entity_id},
+            {
+                named.entity_id,
+                reordered.entity_id,
+                empty.entity_id,
+                exposed.entity_id,
+                customized_exposure.entity_id,
+            },
         )
         self.assertEqual(new_plan["remove"][0]["aliases"], [None])
+        self.assertEqual(
+            new_plan["remove"][0]["user_options_digest"],
+            sha256(b'{"conversation": {"should_expose": false}}').hexdigest(),
+        )
         metadata = namespace["registry_reset_metadata"]
         self.assertEqual(metadata(reordered)["aliases"], ["First alias", None])
         json.dumps(new_plan)
@@ -1982,6 +2009,11 @@ class TelemetryContinuityTests(unittest.TestCase):
             apply(registry, new_plan, "entry", new_plan["review"])
         registry.async_remove.assert_not_called()
         default.aliases.pop()
+        default.options["conversation"]["should_expose"] = True
+        with self.assertRaises(ValueError):
+            apply(registry, new_plan, "entry", new_plan["review"])
+        registry.async_remove.assert_not_called()
+        default.options["conversation"]["should_expose"] = False
         applied = apply(registry, new_plan, "entry", new_plan["review"])
         self.assertEqual(applied["removed"], [default.entity_id])
         current_rows.remove(default)

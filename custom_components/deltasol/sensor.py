@@ -326,6 +326,14 @@ def registry_reset_metadata(row):
         "options": dict(row.options.get(DOMAIN, {})),
         "device_class": getattr(row, "device_class", None),
         "aliases": aliases,
+        # HA persists the default non-exposure to Assist as an entity option.
+        # It is safe to remove a proven obsolete, non-exposed identity; HA
+        # retains the option in its deleted registry entry. All other options
+        # still protect removal, and the complete digest guards the review.
+        "has_protected_options": bool(
+            user_options
+            and user_options != {"conversation": {"should_expose": False}}
+        ),
         # Fingerprint user options instead of exporting other integrations'
         # private option values. Canonical alias/cleanup flags may change.
         "user_options_digest": sha256(
@@ -429,7 +437,7 @@ def registry_reset_plan(
             and not metadata["icon"]
             and not metadata["area_id"]
             and not metadata["labels"]
-            and metadata["user_options_digest"] == sha256(b"{}").hexdigest()
+            and not metadata["has_protected_options"]
             and metadata["device_class"] is None
             and metadata["aliases"]
             == ([None] if getattr(er, "COMPUTED_NAME", None) is not None else [])
