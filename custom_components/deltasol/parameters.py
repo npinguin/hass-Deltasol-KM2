@@ -1499,10 +1499,6 @@ class RelayDiscovery:
                 for setting in contracts.get(name, ())
                 if setting.index == definition.index
             )
-            observation = self.selector_hints.get(name)
-            raw = selector_observed_value(self.selector_hints, definition)
-            historical = name in self.cached_selectors
-            stamp = self.selector_observation_times.get(name)
             if name in input_fields:
                 # The existing hardware registry owns these observations;
                 # do not schedule or publish a competing parameter read.
@@ -1520,6 +1516,11 @@ class RelayDiscovery:
                 )
                 raw = selector_observed_value({name: observation}, definition)
                 historical = ("input", name) in self.cached_hardware
+            else:
+                observation = self.selector_hints.get(name)
+                raw = selector_observed_value(self.selector_hints, definition)
+                historical = name in self.cached_selectors
+                stamp = self.selector_observation_times.get(name)
             codec = definition
             value = raw
             source = name
@@ -2443,48 +2444,69 @@ class RelayDiscovery:
         if conditions is None:
             return None
 
+        # Exact observation validity is independent of the consuming predicate.
+        # Reuse it only within this synchronous evaluation of this snapshot.
+        observed = {}
+
         def evaluate(group):
-            results = []
+            unknown = False
             for dep in group:
                 if isinstance(dep, AnyDependencies):
-                    alternatives = [evaluate(option) for option in dep.groups]
-                    results.append(
-                        True
-                        if True in alternatives
-                        else False
-                        if all(value is False for value in alternatives)
-                        else None
+                    result = False
+                    for option in dep.groups:
+                        alternative = evaluate(option)
+                        if alternative is True:
+                            result = True
+                            break
+                        if alternative is None:
+                            result = None
+                else:
+                    expected = (
+                        dep.expected
+                        if isinstance(dep, PeerComparison)
+                        else {dep.name: dep.index}
                     )
-                    continue
-                expected = (
-                    dep.expected
-                    if isinstance(dep, PeerComparison)
-                    else {dep.name: dep.index}
-                )
-                values = self.native_condition_values(catalog, expected)
-                valid = all(type(values.get(name)) is int for name in expected)
-                if valid:
-                    for name in expected:
-                        definition = catalog.by_name.get(name)
-                        options = ordinal_options(definition) if definition else {}
-                        if options and values[name] not in options:
-                            valid = False
-                        if (
-                            definition is not None
-                            and "Boolean" in definition.metadata.get("type_chain", ())
-                            and values[name] not in (0, 1)
-                        ):
-                            valid = False
+                    missing = {
+                        name: index
+                        for name, index in expected.items()
+                        if (name, index) not in observed
+                    }
+                    if missing:
+                        values = self.native_condition_values(catalog, missing)
+                        for name, index in missing.items():
+                            value = values.get(name)
+                            definition = catalog.by_name.get(name)
+                            options = ordinal_options(definition) if definition else {}
+                            if (
+                                type(value) is not int
+                                or (options and value not in options)
+                                or (
+                                    definition is not None
+                                    and "Boolean" in definition.metadata.get(
+                                        "type_chain", ()
+                                    )
+                                    and value not in (0, 1)
+                                )
+                            ):
+                                value = None
+                            observed[name, index] = value
+                    values = {
+                        name: observed[name, index] for name, index in expected.items()
+                    }
+                    valid = all(value is not None for value in values.values())
                     if (
-                        isinstance(dep, Dependency)
+                        valid
+                        and isinstance(dep, Dependency)
                         and dep.known_values is not None
                         and values[dep.name] not in dep.known_values
                     ):
                         valid = False
-                results.append(dep.matches(values) if valid else None)
-            if False in results:
-                return False
-            return True if all(value is True for value in results) else None
+                    result = dep.matches(values) if valid else None
+                if result is False:
+                    return False
+                if result is not True:
+                    unknown = True
+            return None if unknown else True
 
         return evaluate(conditions)
 

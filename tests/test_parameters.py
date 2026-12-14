@@ -8599,6 +8599,20 @@ class ParameterTests(unittest.TestCase):
                         },
                     )
                     self.assertIsNone(projection(owner, M1_UID))
+                    live = projection(owner, UID)
+                    owner.data = replace(
+                        snapshot,
+                        capabilities={},
+                        retained_relays={UID: (current, stamp)},
+                    )
+                    self.assertEqual(projection(owner, UID), live)
+                    owner.data = replace(
+                        snapshot,
+                        retained_relays={
+                            UID: (replace(current, changeset=current.changeset + 1), stamp)
+                        },
+                    )
+                    self.assertEqual(projection(owner, UID), live)
                     owner.recent_relay_actions += ({**action, "outcome": "confirmed"},)
                     self.assertIsNone(projection(owner, UID))
                 else:
@@ -18390,6 +18404,61 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 ),
                 "not_confirmed",
             )
+
+    def test_native_condition_predicates_reuse_exact_observations(self):
+        config = parameters_configuration
+        dep = config.Dependency("A", 10, (1,), known_values=(0, 1))
+        peer = config.PeerComparison("A", 10, "B", 20, "eq")
+        alternate = config.Dependency("C", 30, (1,))
+        owner = SimpleNamespace()
+        catalogue = SimpleNamespace(by_name={})
+        evaluate = parameters.RelayDiscovery.native_conditions_applicable
+        for a in (None, 0, 1, 2):
+            for b in (None, 0, 1, 2):
+                for c in (None, 0, 1, 2):
+                    with self.subTest(a=a, b=b, c=c):
+                        source = {("A", 10): a, ("B", 20): b, ("C", 30): c}
+
+                        def current(_catalogue, expected):
+                            return {
+                                name: source[name, index]
+                                for name, index in expected.items()
+                                if source[name, index] is not None
+                            }
+
+                        owner.native_condition_values = Mock(side_effect=current)
+                        first = None if a not in (0, 1) else a == 1
+                        second = None if a is None or b is None else a == b
+                        third = None if c is None else c == 1
+                        pair = (first, second)
+                        left = (
+                            False if False in pair else None if None in pair else True
+                        )
+                        expected = (
+                            True
+                            if True in (left, third)
+                            else None
+                            if None in (left, third)
+                            else False
+                        )
+                        conditions = (
+                            config.AnyDependencies(((dep, peer, dep), (alternate,))),
+                        )
+                        self.assertIs(evaluate(owner, catalogue, conditions), expected)
+                        requests = [
+                            (name, index)
+                            for call in owner.native_condition_values.call_args_list
+                            for name, index in call.args[1].items()
+                        ]
+                        self.assertEqual(len(requests), len(set(requests)))
+        self.assertIs(evaluate(owner, catalogue, ()), True)
+        self.assertIs(evaluate(owner, catalogue, None), None)
+        self.assertIs(
+            evaluate(owner, catalogue, (config.AnyDependencies(()),)), False
+        )
+        self.assertIs(
+            evaluate(owner, catalogue, (config.AnyDependencies(((),)),)), True
+        )
 
     def test_preference_only_replan_keeps_structural_publication_context(self):
         plan = parameters.SelectorReadPlan(

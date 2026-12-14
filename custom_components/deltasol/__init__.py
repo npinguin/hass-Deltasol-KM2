@@ -6476,7 +6476,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
     def relay_recovery_observation(self, unique_id):
         """Project the existing exact recovery evidence for a native relay."""
-        known = self.data.known_relays.get(unique_id) if self.data else None
+        if self.data is None or not self.recent_relay_actions:
+            return None
+        known = self.data.capabilities.get(unique_id)
+        if known is None:
+            retained = self.data.retained_relays.get(unique_id)
+            known = retained[0] if retained else None
         if known is None:
             return None
         for action in reversed(self.recent_relay_actions):
