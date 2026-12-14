@@ -10070,9 +10070,7 @@ async def native_registry_rebuild_lifecycle(hass, entry, registry):
         assert response["success"], response
         plan = response["result"]["reset"]
         assert obsolete.entity_id in {row["entity_id"] for row in plan["remove"]}, [
-            row
-            for row in plan["protected"]
-            if row["entity_id"] == obsolete.entity_id
+            row for row in plan["protected"] if row["entity_id"] == obsolete.entity_id
         ]
         assert protected.entity_id in {row["entity_id"] for row in plan["protected"]}
         assert {"kind": "sensor", "unique_id": diagnostic_uid} in plan[
