@@ -602,6 +602,14 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(
                 group(slot, fn, f"{slot}_{suffix}")["function_group"], expected
             )
+        self.assertEqual(
+            group(slot, fn, slot + "_Funktionsblock_OVolumenstrom")["label"],
+            "Flow condition enabled",
+        )
+        self.assertEqual(
+            group(slot, fn, slot + "_Funktionsblock_TTh1Ein")["translation_key"],
+            "function_thermostat_on",
+        )
         self.assertEqual(group(slot, fn, "Anlage_Wf5_Sensor1_Nr"), {})
         self.assertEqual(
             group(slot, {**fn, "status": "unknown"}, slot + "_Sensor1_Nr"), {}

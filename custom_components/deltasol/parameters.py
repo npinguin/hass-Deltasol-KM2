@@ -1567,10 +1567,14 @@ class RelayDiscovery:
                             and (selector := catalog.preference_variant(definition)[0])
                             is not None
                             and selector.name not in self.cached_selectors
-                            and (child := catalog.preference_variant(
-                                definition,
-                                selector_observed_value(self.selector_hints, selector),
-                            )[1])
+                            and (
+                                child := catalog.preference_variant(
+                                    definition,
+                                    selector_observed_value(
+                                        self.selector_hints, selector
+                                    ),
+                                )[1]
+                            )
                             is not None
                             and cap.setting.value_definition is not None
                             and (

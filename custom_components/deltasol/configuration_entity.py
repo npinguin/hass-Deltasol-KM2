@@ -10,6 +10,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import physical_identifier
+from .bx_plus import bx_plus_function_property_name
 from .configuration import configured_activity, is_operating_control
 from .const import DOMAIN
 from .parameters import find_device, find_profile
@@ -33,6 +34,8 @@ def configuration_name(setting):
     """Localize exact everyday properties within their existing native device."""
     if key := _CONFIGURATION_NAMES.get(setting.name):
         return key, {}
+    if presentation := bx_plus_function_property_name(setting.name):
+        return presentation["translation_key"], presentation["translation_placeholders"]
     if re.fullmatch(r"Heizung_Heizkreis[2-7]_Betriebsart", setting.name):
         return "heating_mode", {}
     if re.fullmatch(r"Heizung_Heizkreis[1-7]_TVorlaufVorgabe", setting.name):
@@ -545,7 +548,7 @@ def native_function_devices(
             updates = {}
             if target.via_device_id != parent.id:
                 updates["via_device_id"] = parent.id
-            if target.name != info.get("name") and info.get("name"):
+            if getattr(target, "name", None) != info.get("name") and info.get("name"):
                 # HA name_by_user is a separate field and is never changed.
                 updates["name"] = info["name"]
             if updates:

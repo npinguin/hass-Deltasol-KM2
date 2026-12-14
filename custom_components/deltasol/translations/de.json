@@ -194,6 +194,12 @@
       },
       "coupled_heating_mode": {
         "name": "Eingestellte Heizbetriebsart (inklusive gekoppelter Heizkreise)"
+      },
+      "function_activity": {
+        "name": "Aktivität"
+      },
+      "function_reference_mode": {
+        "name": "Bezugslogik"
       }
     },
     "switch": {
@@ -202,6 +208,27 @@
       },
       "daylight_saving": {
         "name": "Automatische Sommer-/Winterzeit"
+      },
+      "function_thermostat_enabled": {
+        "name": "Thermostat {thermostat} aktiviert"
+      },
+      "function_differential_enabled": {
+        "name": "Differenzregelung aktiviert"
+      },
+      "function_flow_enabled": {
+        "name": "Durchflussbedingung aktiviert"
+      },
+      "function_reference_enabled": {
+        "name": "Bezugslogik aktiviert"
+      },
+      "function_restart_enabled": {
+        "name": "Wiedereinschaltverzögerung aktiviert"
+      },
+      "function_overrun_enabled": {
+        "name": "Nachlauf aktiviert"
+      },
+      "function_delay_enabled": {
+        "name": "Verzögerung aktiviert"
       }
     },
     "number": {
@@ -219,6 +246,33 @@
       },
       "holiday_remaining_days": {
         "name": "Verbleibende Urlaubstage (gesamter Regler)"
+      },
+      "function_thermostat_on": {
+        "name": "Thermostat {thermostat} Einschalttemperatur"
+      },
+      "function_thermostat_off": {
+        "name": "Thermostat {thermostat} Ausschalttemperatur"
+      },
+      "function_differential_on": {
+        "name": "Einschaltdifferenz"
+      },
+      "function_differential_off": {
+        "name": "Ausschaltdifferenz"
+      },
+      "function_differential_target": {
+        "name": "Solldifferenz"
+      },
+      "function_rise": {
+        "name": "Anstieg"
+      },
+      "function_restart_delay": {
+        "name": "Wiedereinschaltverzögerung"
+      },
+      "function_overrun": {
+        "name": "Nachlauf"
+      },
+      "function_delay": {
+        "name": "Verzögerung"
       }
     },
     "button": {

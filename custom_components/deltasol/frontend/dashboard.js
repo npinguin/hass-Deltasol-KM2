@@ -1294,10 +1294,11 @@ class ResolDashboard extends HTMLElement {
     if(row.renamed)return row.name;
     if(row.schedule&&row.program&&DAYS.includes(row.day))return this.t("program")+" "+row.program+" · "+this.t(row.day);
     if(row.translation_key){
-      const key="component.deltasol.entity."+row.kind+"."+row.translation_key+".name";
+      const key="component.deltasol.entity."+(row.translation_kind||row.kind)+"."+row.translation_key+".name";
       const localize=this.nativeLocalize||this._hass?.localize;
       const label=localize?.(key,row.translation_placeholders||{});
       if(label&&label!==key)return label;
+      if(row.label)return row.label;
       if(row.name)return row.name;
     }
     const label=row.native_label||this.state(row)?.attributes?.friendly_name||row.name||"RESOL";
@@ -1867,7 +1868,7 @@ class ResolDashboard extends HTMLElement {
   readOnlySettings(asset,rows=this.readOnlyRows(asset),wrapped=true){
     if(!rows.length)return "";
     const value=item=>item.value==null?(item.raw!=null?this.formatNumber(item.raw)+" · "+this.t(item.quality):this.t(item.quality)):typeof item.value==="boolean"?this.optionLabel(item.value?"On":"Off"):typeof item.value==="number"?this.formatNumber(item.value):String(item.value);
-    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small>'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small>'+ (item.technical_only||["status","history"].includes(item.value_kind)?'<small>'+escape(this.t("last_observed")+": "+(item.observed_at||this.t("not_confirmed")))+'</small>':"")+'</div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
+    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(item.translation_key?this.capabilityLabel(item):this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small style="display:block">'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small>'+ (item.technical_only||["status","history"].includes(item.value_kind)?'<small>'+escape(this.t("last_observed")+": "+(item.observed_at||this.t("not_confirmed")))+'</small>':"")+'</div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
     if(!wrapped)return rows.map(row=>line(row,row[1].applicability!=="applicable")).join("");
     const applicable=rows.filter(([,item])=>item.applicability==="applicable");
     const other=rows.filter(([,item])=>item.applicability!=="applicable");

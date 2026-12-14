@@ -3289,6 +3289,114 @@ def bx_plus_consumed_output_reference(slot, function, name, definition):
     )
 
 
+def bx_plus_function_property_name(name):
+    """Short native property names; the exact slot remains the identity."""
+    match = re.fullmatch(r"Anlage_Wf(?:[1-9]|1[0-6])_(.+)", name or "")
+    if match is None:
+        return {}
+    suffix = match[1]
+    thermostat = re.fullmatch(
+        r"Funktionsblock_(OThermostat([12])|TTh([12])(Ein|Aus))", suffix
+    )
+    placeholders = {}
+    if thermostat:
+        number = thermostat[2] or thermostat[3]
+        placeholders = {"thermostat": "A" if number == "1" else "B"}
+        if thermostat[2]:
+            kind, key, label = (
+                "switch",
+                "function_thermostat_enabled",
+                "Thermostat {thermostat} enabled",
+            )
+        elif thermostat[4] == "Ein":
+            kind, key, label = (
+                "number",
+                "function_thermostat_on",
+                "Thermostat {thermostat} switch-on temperature",
+            )
+        else:
+            kind, key, label = (
+                "number",
+                "function_thermostat_off",
+                "Thermostat {thermostat} switch-off temperature",
+            )
+    else:
+        property_name = {
+            "Aktiviert_Modus": ("select", "function_activity", "Activity"),
+            "Funktionsblock_ODifferenz": (
+                "switch",
+                "function_differential_enabled",
+                "Differential enabled",
+            ),
+            "Funktionsblock_dTEin": (
+                "number",
+                "function_differential_on",
+                "Switch-on differential",
+            ),
+            "Funktionsblock_dTAus": (
+                "number",
+                "function_differential_off",
+                "Switch-off differential",
+            ),
+            "Funktionsblock_dTSoll": (
+                "number",
+                "function_differential_target",
+                "Target differential",
+            ),
+            "Funktionsblock_Anstieg": ("number", "function_rise", "Rise"),
+            "Funktionsblock_OVolumenstrom": (
+                "switch",
+                "function_flow_enabled",
+                "Flow condition enabled",
+            ),
+            "Funktionsblock_OBezugsrelais": (
+                "switch",
+                "function_reference_enabled",
+                "Reference logic enabled",
+            ),
+            "Funktionsblock_Bezugsrelais_Modus": (
+                "select",
+                "function_reference_mode",
+                "Reference logic",
+            ),
+            "Funktionsblock_OMindestausschaltzeit": (
+                "switch",
+                "function_restart_enabled",
+                "Restart delay enabled",
+            ),
+            "Funktionsblock_dtMindestausschaltzeit": (
+                "number",
+                "function_restart_delay",
+                "Restart delay",
+            ),
+            "Parallelrelais_ONachlauf": (
+                "switch",
+                "function_overrun_enabled",
+                "Overrun enabled",
+            ),
+            "Parallelrelais_dtNachlauf": (
+                "number",
+                "function_overrun",
+                "Overrun",
+            ),
+            "Parallelrelais_OVerzoegerung": (
+                "switch",
+                "function_delay_enabled",
+                "Delay enabled",
+            ),
+            "Parallelrelais_dtVerzoegerung": ("number", "function_delay", "Delay"),
+        }.get(suffix)
+        if property_name is None:
+            return {}
+        kind, key, label = property_name
+    return {
+        "translation_kind": kind,
+        "translation_key": key,
+        "translation_placeholders": placeholders,
+        "label": label.format(**placeholders),
+    }
+
+
 def bx_plus_function_presentation(slot, function, name):
     """Native RPT groups for verified roles, never runtime predicate truth."""
     if function is None:
@@ -3757,6 +3865,7 @@ def bx_plus_function_presentation(slot, function, name):
         {
             **({"function_group": group} if group else {}),
             **({"function_role": role} if role else {}),
+            **bx_plus_function_property_name(name),
         }
         if group or role
         else {}

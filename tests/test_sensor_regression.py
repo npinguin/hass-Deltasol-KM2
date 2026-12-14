@@ -4739,12 +4739,24 @@ class ConfigurationPresentationTests(unittest.TestCase):
             )
             or (isinstance(node, ast.FunctionDef) and node.name == "configuration_name")
         ]
-        ns = {"re": re}
+        ns = {
+            "re": re,
+            "bx_plus_function_property_name": importlib.import_module(
+                f"{PACKAGE}.bx_plus"
+            ).bx_plus_function_property_name,
+        }
         exec(  # noqa: S102
             compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"),
             ns,
         )
         cases = (
+            ("Anlage_Wf6_Funktionsblock_dTEin", "number", "function_differential_on", {}),
+            (
+                "Anlage_Wf7_Funktionsblock_TTh1Aus",
+                "number",
+                "function_thermostat_off",
+                {"thermostat": "A"},
+            ),
             ("Heizung_Heizkreis1_Betriebsart", "select", "coupled_heating_mode", {}),
             ("Heizung_Heizkreis7_Betriebsart", "select", "heating_mode", {}),
             ("Heizung_Heizkreis3_TVorlaufVorgabe", "number", "flow_setpoint", {}),
@@ -4759,7 +4771,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         files = [path.with_name("strings.json")] + [
             path.parent / "translations" / f"{lang}.json"
-            for lang in ("en", "nl", "fr", "de")
+            for lang in ("en", "nl", "fr", "de", "it")
         ]
         for name, kind, key, placeholders in cases:
             with self.subTest(name=name):

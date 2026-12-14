@@ -19112,7 +19112,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             60,
             "persistent",
             "Selector",
-            {"type_chain": ["Selector"], "value_text": {0: "C", 1: "F"}},
+            {
+                "type_chain": ["VtTemperatureHysteresisSelector"],
+                "value_text": [{"id": "C"}, {"id": "F"}],
+            },
         )
         vendor = catalog.Catalog(source.digest, (parent, child, selector), source)
         setting = config.Setting(
