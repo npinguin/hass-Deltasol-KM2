@@ -9094,7 +9094,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # including any discovered during the selector bootstrap.
             known_controls = set(relay.data.configuration)
             make_relay_observations_due(relay)
-            before_admission = relay.api.parameter_transport_health()
+            pre_admission = relay.api.parameter_transport_health()
             mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
             started = time.monotonic()
             scopes = []
@@ -9144,7 +9144,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             ), scopes
             rotation = relay.api.parameter_transport_health()
             rotation_grants = rotation["sessions"] - before_rotation["sessions"]
-            admission_grants = before_rotation["sessions"] - before_admission["sessions"]
+            admission_grants = before_rotation["sessions"] - pre_admission["sessions"]
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             assert 0 < rotation_grants <= 6, rotation_grants
             assert rotation_grants < full_sessions
