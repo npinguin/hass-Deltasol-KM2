@@ -8682,8 +8682,6 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # success cooldown, not a synthetic shortened bus-gap benchmark.
             # Drain foreground dependency work before starting a NEW rotation.
             # An action refresh has higher priority and is not this benchmark.
-            from dataclasses import replace
-
             await relay.async_refresh()
             await hass.async_block_till_done()
             expected = set(relay.data.capabilities) | set(relay.data.configuration)
@@ -9089,79 +9087,203 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     "NATIVE_CONTRACT RES-02/03 native relationship parity PASS",
                     flush=True,
                 )
-            relay.data = replace(relay.data, inventory_cursor=None)
-            # The same coordinator must retain all installed capabilities,
-            # including any discovered during the selector bootstrap.
+            # Begin from the genuine converged snapshot, not an edited cursor.
+            assert relay.data.inventory_cursor is None
+            assert relay.data.inventory_pending is None
+            assert not relay.data.hardware_pending
             known_controls = set(relay.data.configuration)
+            identity = relay.data.controller
+            changeset = relay.data.changeset
             make_relay_observations_due(relay)
-            pre_admission = relay.api.parameter_transport_health()
             mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
             started = time.monotonic()
             scopes = []
-            batches = relay.api.relay_discovery_batches
+            turns = []
+            original_refresh = deltasol.refresh_relay_modes
 
-            def observe_rotation(*args, **kwargs):
-                scopes.append(args[4] if len(args) > 4 else kwargs.get("scope"))
-                return batches(*args, **kwargs)
+            def inventory_observations(snapshot):
+                rows = {}
+                for name, row in snapshot.selector_hints.items():
+                    stamp = snapshot.selector_observation_times.get(name)
+                    if stamp is not None:
+                        rows["selector", name] = (row.index, stamp)
+                for kind, roles in (
+                    ("input", snapshot.input_roles),
+                    ("output", snapshot.output_roles),
+                ):
+                    for name, (row, stamp) in roles.items():
+                        rows[kind, name] = (row.index, stamp)
+                for slot, flags in snapshot.module_flags.items():
+                    stamp = snapshot.module_flag_times.get(slot)
+                    if stamp is not None:
+                        for name, row in flags.items():
+                            rows["module", name] = (row.index, stamp)
+                for uid, cap in snapshot.configuration.items():
+                    stamp = snapshot.observation_times.get(uid)
+                    if stamp is not None:
+                        rows["property", cap.setting.name] = (cap.setting.index, stamp)
+                return rows
+
+            async def observe_rotation(*args, **kwargs):
+                scope = kwargs["scope"]
+                scopes.append(scope)
+                if not (
+                    scope
+                    and scope.routine
+                    and (scope.rotate_inventory or scope.hardware_only)
+                ):
+                    return await original_refresh(*args, **kwargs)
+                prior = kwargs["previous"]
+                metrics = kwargs["grant_metrics"]
+                before = metrics["sessions"]
+                trace = []
+                assert Peer.cadence_trace is None
+                Peer.cadence_trace = trace
+                try:
+                    result = await original_refresh(*args, **kwargs)
+                finally:
+                    Peer.cadence_trace = None
+                grants = metrics["sessions"] - before
+                assert 0 <= grants <= 6, (scope, grants)
+                reads = {index for row in trace for _, index in row["read_indices"]}
+                lookups = {value for row in trace for _, value in row["lookup_hashes"]}
+                pending = result.inventory_pending
+                pending_names = pending[0] if pending else frozenset()
+                prior_pending = prior.inventory_pending
+                resumed = prior_pending[0] - pending_names if prior_pending else set()
+                attempted = (
+                    result.inventory_attempted - prior.inventory_attempted
+                    if result.hardware_refresh_after == prior.hardware_refresh_after
+                    else result.inventory_attempted
+                )
+                attempted |= resumed & result.inventory_attempted
+                prior_rows = inventory_observations(prior)
+                current_rows = inventory_observations(result)
+                renewed = {
+                    (kind, name)
+                    for (kind, name), (index, stamp) in current_rows.items()
+                    if stamp is not None
+                    and (
+                        (kind, name) not in prior_rows
+                        or prior_rows[kind, name][1] is None
+                        or stamp > prior_rows[kind, name][1]
+                    )
+                    and (kind != "property" or name in attempted)
+                    and (
+                        index in reads
+                        or (kind != "output" and semantic_hash(name) in lookups)
+                    )
+                }
+                # The exact property cohort can include refused or packed
+                # values with no new live entity. Correlate actual attempts
+                # with independent wire indices or semantic lookups.
+                attempted_on_wire = {
+                    name for name in attempted if semantic_hash(name) in lookups
+                }
+                for cap in prior.known_settings.values():
+                    name = cap.setting.name
+                    if name in attempted and cap.setting.index in reads:
+                        attempted_on_wire.add(name)
+                attempted_on_wire.update(
+                    name for kind, name in renewed if kind == "property"
+                )
+                turn = {
+                    "rotate": scope.rotate_inventory,
+                    "hardware_only": scope.hardware_only,
+                    "grants": grants,
+                    "deferred": metrics["deferred"],
+                    "wire_grants": len(trace),
+                    "renewed": sorted(renewed),
+                    "attempted_on_wire": sorted(attempted_on_wire),
+                    "cursor": result.inventory_cursor,
+                    "pending": sorted(pending_names),
+                    "next_cursor": pending[1] if pending else None,
+                    "hardware_pending": result.hardware_pending,
+                    "selector_coverage": result.selector_coverage,
+                    "failed_objects": result.failed_objects,
+                }
+                turns.append(turn)
+                print(
+                    "DEVELOPER_ROTATION_TURN " + json.dumps(turn, default=str),
+                    flush=True,
+                )
+                return result
+
+            async def refresh_rotation():
+                first_turn = len(turns)
+                await relay.async_refresh()
+                assert relay.last_update_success, relay.last_exception
+                assert relay.data.controller == identity
+                assert relay.data.changeset == changeset
+                assert known_controls <= relay.data.configuration.keys()
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                grants = sum(turn["grants"] for turn in turns[first_turn:])
+                assert grants <= 6, turns[first_turn:]
 
             with (
                 patch.object(relay, "_last_full_attempt", overdue_inventory(relay)),
-                patch.object(
-                    relay.api, "relay_discovery_batches", new=observe_rotation
-                ),
+                patch.object(deltasol, "refresh_relay_modes", observe_rotation),
                 patch(
                     "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
                     1.5,
                 ),
                 patch.object(deltasol, "DISCOVERY_BATCH_GAP_SECONDS", normal_read_gap),
             ):
-                # A due P3 turn may follow legitimate higher-priority reads.
-                # Bound admission separately, as in the measurement fallback
-                # journey. Measure the first actual rotation turn, not P0-P2.
                 try:
                     async with asyncio.timeout(30):
                         while True:
-                            before_rotation = relay.api.parameter_transport_health()
-                            first_scope = len(scopes)
-                            await relay.async_refresh()
-                            assert relay.last_update_success, relay.last_exception
-                            assert known_controls <= relay.data.configuration.keys()
+                            await refresh_rotation()
                             if any(
-                                scope and scope.rotate_inventory and scope.routine
-                                for scope in scopes[first_scope:]
+                                turn["rotate"]
+                                and turn["grants"] > 0
+                                and (turn["renewed"] or turn["attempted_on_wire"])
+                                for turn in turns
                             ):
                                 break
                             await asyncio.sleep(0.1)
                 except TimeoutError as error:
                     raise AssertionError(
-                        "Due inventory rotation was not admitted within 30 seconds",
+                        "No wire-backed inventory progress within 30 seconds",
                         scopes,
-                        relay.api.parameter_transport_health(),
+                        turns,
                     ) from error
+
+                # If priority work deferred a property grant, prove the
+                # actual pending cohort resumes, not merely that a flag exists.
+                pending = relay.data.inventory_pending
+                if pending is not None:
+                    remaining = set(pending[0])
+                    try:
+                        async with asyncio.timeout(90):
+                            while remaining:
+                                first_turn = len(turns)
+                                await refresh_rotation()
+                                for turn in turns[first_turn:]:
+                                    remaining.difference_update(
+                                        turn["attempted_on_wire"]
+                                    )
+                                if remaining:
+                                    assert relay.data.inventory_pending is not None, (
+                                        remaining,
+                                        turns,
+                                    )
+                                    assert remaining <= relay.data.inventory_pending[0]
+                                    await asyncio.sleep(0.1)
+                    except TimeoutError as error:
+                        raise AssertionError(
+                            "Deferred inventory properties did not resume",
+                            sorted(remaining),
+                            turns,
+                        ) from error
+
             await hass.async_block_till_done()
-            assert any(
-                scope and scope.rotate_inventory and scope.routine for scope in scopes
-            ), scopes
-            rotation = relay.api.parameter_transport_health()
-            rotation_grants = rotation["sessions"] - before_rotation["sessions"]
-            admission_grants = before_rotation["sessions"] - pre_admission["sessions"]
-            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-            assert 0 < rotation_grants <= 6, rotation_grants
+            rotation_grants = sum(turn["grants"] for turn in turns)
+            assert rotation_grants > 0
             assert rotation_grants < full_sessions
-            assert relay.data.inventory_cursor is not None, {
-                "scopes": scopes,
-                "selector_coverage": relay.data.selector_coverage,
-                "failed_objects": relay.data.failed_objects,
-                "control_recovery": relay._control_recovery,
-                "pending_names": len(relay._pending_names),
-                "rotation_grants": rotation_grants,
-            }
-            assert known_controls <= relay.data.configuration.keys(), sorted(
-                known_controls - relay.data.configuration.keys()
-            )
+            assert known_controls <= relay.data.configuration.keys()
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             print(
                 f"DEVELOPER_PERFORMANCE periodic rotation grants={rotation_grants} "
-                f"admission_grants={admission_grants} "
                 f"controls={len(relay.data.configuration)} "
                 f"elapsed={time.monotonic() - started:.2f}s "
                 "(production cooldown, loopback peer)",
