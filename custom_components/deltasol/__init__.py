@@ -5228,17 +5228,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # Recovery is a normal coordinator refresh, not a second scheduler.
             # The deadline tracks attempts, not completion. An interrupted scan
             # retains its outstanding objects for targeted recovery.
+            inventory_backlog = previous is not None and (
+                previous.selector_coverage["pending"] > 0
+                or previous.selector_coverage.get("cached", 0) > 0
+                or previous.inventory_cursor is not None
+                or previous.inventory_pending is not None
+            )
             full_due = (
                 self._last_full_attempt is None
-                or (
-                    previous is not None
-                    and (
-                        previous.selector_coverage["pending"] > 0
-                        or previous.selector_coverage.get("cached", 0) > 0
-                        or previous.inventory_cursor is not None
-                        or previous.inventory_pending is not None
-                    )
-                )
+                or inventory_backlog
                 or monotonic() - self._last_full_attempt
                 >= getattr(
                     self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL
@@ -5360,14 +5358,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     operating_interval = self._operational_refresh_interval()
                     reserve = (
                         timed
+                        and not inventory_backlog
+                        and not previous.hardware_pending
                         and (
                             test.commissioning_status == "not_started" or test.due(now)
-                        )
-                        and (
-                            test.active
-                            or self._commissioning
-                            or test.commissioning_status == "not_started"
-                            or not previous.selector_coverage["pending"]
                         )
                         and not self._calibration_block_reason(previous)
                         and self.api.parameter_load_wait() <= 0

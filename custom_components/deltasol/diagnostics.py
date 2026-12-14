@@ -1010,8 +1010,6 @@ def selector_wait_reason(runtime):
         return "selectors_wait_controls"
     if relay._capture_waiting:
         return "selectors_wait_capture"
-    if relay._commissioning or runtime.performance_test.active:
-        return "selectors_wait_calibration"
     if api.parameter_load_wait() > 0:
         return "selectors_wait_budget"
     return None

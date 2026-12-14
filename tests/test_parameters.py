@@ -13038,6 +13038,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timed_startup",
             "timed_queued",
             "timed_pending_discovery",
+            "timed_active_discovery",
+            "timed_active_cached",
+            "timed_startup_discovery",
             "timed_active",
             "timed_capture",
             "timed_manual",
@@ -13858,7 +13861,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         None if phase == "timed_missing_context" else "owner"
                     )
                     test.commissioning_status = (
-                        "not_started" if phase == "timed_startup" else "deferred"
+                        "not_started"
+                        if phase in ("timed_startup", "timed_startup_discovery")
+                        else "deferred"
                     )
                     test.due = Mock(
                         return_value=phase
@@ -13876,7 +13881,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     if phase == "timed_capture":
                         owner.runtime.capture_task = Mock()
                         owner.runtime.capture_task.done.return_value = False
-                    owner._commissioning = phase == "timed_active"
+                    owner._commissioning = phase in (
+                        "timed_active",
+                        "timed_active_discovery",
+                        "timed_active_cached",
+                    )
+                    test.active = owner._commissioning
                     # Commissioning must yield when the early P1 deadline
                     # is reached. The subsequent optional grant sees the
                     # simulated renewed cohort's full observation interval.
@@ -13888,8 +13898,17 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     snapshot.due_scope.return_value = parameters.RefreshScope(
                         names=frozenset({"operating"})
                     )
-                    if phase == "timed_pending_discovery":
-                        snapshot.selector_coverage = {"pending": 153}
+                    if phase in (
+                        "timed_pending_discovery",
+                        "timed_active_discovery",
+                        "timed_active_cached",
+                        "timed_startup_discovery",
+                    ):
+                        snapshot.selector_coverage = (
+                            {"pending": 0, "cached": 153}
+                            if phase == "timed_active_cached"
+                            else {"pending": 153}
+                        )
                         snapshot.capabilities = {
                             "relay": snapshot.known_relays["relay"]
                         }
@@ -13911,7 +13930,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(order, ["P1", "P3"])
                             self.assertEqual(snapshot.selector_coverage["pending"], 137)
                             self.assertIsNone(owner._last_full_attempt)
-                            owner._async_performance_cycle.assert_awaited_once()
+                            if owner._commissioning:
+                                owner._async_performance_cycle.assert_not_awaited()
+                            else:
+                                owner._async_performance_cycle.assert_awaited_once()
                         finally:
                             snapshot.selector_coverage = {"pending": 0}
                             snapshot.capabilities = {}
