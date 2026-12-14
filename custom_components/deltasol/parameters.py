@@ -2475,11 +2475,13 @@ class RelayDiscovery:
                         values = self.native_condition_values(catalog, missing)
                         for name, index in missing.items():
                             value = values.get(name)
+                            if type(value) is not int:
+                                observed[name, index] = None
+                                continue
                             definition = catalog.by_name.get(name)
                             options = ordinal_options(definition) if definition else {}
                             if (
-                                type(value) is not int
-                                or (options and value not in options)
+                                (options and value not in options)
                                 or (
                                     definition is not None
                                     and "Boolean" in definition.metadata.get(

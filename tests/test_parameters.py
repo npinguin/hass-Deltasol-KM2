@@ -8606,11 +8606,9 @@ class ParameterTests(unittest.TestCase):
                         retained_relays={UID: (current, stamp)},
                     )
                     self.assertEqual(projection(owner, UID), live)
+                    changed = replace(current, changeset=current.changeset + 1)
                     owner.data = replace(
-                        snapshot,
-                        retained_relays={
-                            UID: (replace(current, changeset=current.changeset + 1), stamp)
-                        },
+                        snapshot, retained_relays={UID: (changed, stamp)}
                     )
                     self.assertEqual(projection(owner, UID), live)
                     owner.recent_relay_actions += ({**action, "outcome": "confirmed"},)
