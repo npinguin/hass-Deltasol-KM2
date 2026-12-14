@@ -10357,6 +10357,37 @@ async def native_temperature_fallback(hass, entry, registry):
         assert current.device_id == original.device_id
         assert current.entity_id == original.entity_id
 
+    async def await_measurement_read(counter, previous, entity_id, value, freshness):
+        """Observe actual wire progress and native publication, not turn count."""
+        try:
+            async with asyncio.timeout(30):
+                while True:
+                    state = hass.states.get(entity_id)
+                    if (
+                        counter() > previous
+                        and state.state not in ("unknown", "unavailable")
+                        and float(state.state) == value
+                        and state.attributes["source"] == "vbus"
+                        and state.attributes["freshness"] == freshness
+                    ):
+                        return
+                    await relay.async_refresh()
+                    assert relay.last_update_success, relay.last_exception
+                    await asyncio.sleep(0.1)
+        except TimeoutError as error:
+            state = hass.states.get(entity_id)
+            raise AssertionError(
+                "Missing measurement did not converge",
+                {
+                    "entity": entity_id,
+                    "reads": counter() - previous,
+                    "state": state.state,
+                    "source": state.attributes.get("source"),
+                    "freshness": state.attributes.get("freshness"),
+                    "transport": relay.api.parameter_transport_health(),
+                },
+            ) from error
+
     assert_same_native_entity()
     Peer.extra_lookups[semantic_hash("Sensor_Regler_S1_Wert_C")] = 225
     before = Peer.temperature_reads
@@ -10443,7 +10474,13 @@ async def native_temperature_fallback(hass, entry, registry):
         assert_same_native_entity()
         assert SENSOR_UID not in telemetry.data
         Peer.temperature_refused = True
-        await relay.async_refresh()
+        await await_measurement_read(
+            lambda: Peer.temperature_reads,
+            Peer.temperature_reads,
+            sensor,
+            43.7,
+            "stale_last_known",
+        )
         assert float(hass.states.get(sensor).state) == 43.7
         assert hass.states.get(sensor).attributes["freshness"] == "stale_last_known"
         assert_same_native_entity()
@@ -10473,7 +10510,9 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         assert SENSOR_UID in telemetry.data
         before = Peer.temperature_reads
-        await relay.async_refresh()
+        await await_measurement_read(
+            lambda: Peer.temperature_reads, before, sensor, 43.7, "current"
+        )
         assert Peer.temperature_reads > before
         assert float(hass.states.get(sensor).state) == 43.7
         assert hass.states.get(sensor).attributes["source"] == "vbus"
@@ -10900,7 +10939,9 @@ async def native_temperature_fallback(hass, entry, registry):
         assert Peer.module_temperature_reads == before
         Peer.module_temperature_packets.clear()
         await telemetry.async_refresh()
-        await relay.async_refresh()
+        await await_measurement_read(
+            lambda: Peer.module_temperature_reads, before, entity, 38.1, "current"
+        )
         assert Peer.module_temperature_reads == before + 1
         assert float(hass.states.get(entity).state) == 38.1
         assert hass.states.get(entity).attributes["source"] == "vbus"

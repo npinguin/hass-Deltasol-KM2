@@ -13041,6 +13041,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timed_active_discovery",
             "timed_active_cached",
             "timed_startup_discovery",
+            "timed_commissioning_idle",
+            "timed_commissioning_measurement",
+            "timed_commissioning_inventory",
             "timed_active",
             "timed_capture",
             "timed_manual",
@@ -13884,7 +13887,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._commissioning = phase in (
                         "timed_active",
                         "timed_active_discovery",
-                    )
+                    ) or phase.startswith("timed_commissioning_")
                     # An ordinary active benchmark need not be commissioning.
                     test.active = owner._commissioning or phase == "timed_active_cached"
                     # Commissioning must yield when the early P1 deadline
@@ -13898,6 +13901,42 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     snapshot.due_scope.return_value = parameters.RefreshScope(
                         names=frozenset({"operating"})
                     )
+                    if phase.startswith("timed_commissioning_"):
+                        # P1 is current; distinguish real optional work from
+                        # a harmless handoff to the commissioning probe.
+                        snapshot.operational_deadline = Mock(return_value=30)
+                        snapshot.due_scope.return_value = parameters.RefreshScope()
+                        owner._last_full_attempt = 99
+                        measurement_due = phase == "timed_commissioning_measurement"
+                        inventory_due = phase == "timed_commissioning_inventory"
+                        owner._due_measurement_plans.return_value = (
+                            {},
+                            {"T": 1} if measurement_due else {},
+                            None,
+                        )
+                        snapshot.selector_coverage = {"pending": int(inventory_due)}
+                        snapshot.capabilities = {
+                            "relay": snapshot.known_relays["relay"]
+                        }
+                        read = AsyncMock(return_value=snapshot)
+                        namespace["refresh_relay_modes"] = read
+                        try:
+                            self.assertIs(await refresh(owner), snapshot)
+                            if measurement_due or inventory_due:
+                                owner._async_refresh_missing_measurements.assert_awaited_once()
+                            else:
+                                owner._async_refresh_missing_measurements.assert_not_awaited()
+                            if inventory_due:
+                                self.assertTrue(
+                                    read.call_args.kwargs["scope"].rotate_inventory
+                                )
+                            else:
+                                read.assert_not_awaited()
+                            owner._async_performance_cycle.assert_not_awaited()
+                        finally:
+                            snapshot.selector_coverage = {"pending": 0}
+                            snapshot.capabilities = {}
+                        continue
                     if phase in (
                         "timed_pending_discovery",
                         "timed_active_discovery",

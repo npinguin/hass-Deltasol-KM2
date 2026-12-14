@@ -5168,23 +5168,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # the waiting capture. Do not start another ordinary turn
                 # ahead of it. New required recovery still takes precedence.
                 return self.data
-            if (
-                self._commissioning
-                and self.last_update_success
-                and self.data
-                and self.data.controller
-                == find_profile(self.telemetry.observed_inventory)[1]
-                and not self.has_priority_control_work()
-                and self.data.operational_deadline(
-                    datetime.now(UTC),
-                    self._operational_refresh_interval(),
-                    lead=self._operational_refresh_lead(),
-                )
-                > 0
-            ):
-                # Commissioning owns optional read capacity until the next
-                # grant boundary. No fabricated observation timestamp.
-                return self.data
             # A replaced controller or temporarily missing local archive can
             # recover on normal polling. No additional VBus session is opened.
             if (
@@ -5216,6 +5199,37 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._prioritize_control_recovery()
                 self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
                 raise UpdateFailed("Controller telemetry is unavailable")
+            inventory_backlog = previous is not None and (
+                previous.selector_coverage["pending"] > 0
+                or previous.selector_coverage.get("cached", 0) > 0
+                or previous.inventory_cursor is not None
+                or previous.inventory_pending is not None
+            )
+            # Commissioning may keep adjacent probe grants only while no
+            # actual higher-priority or unfinished inventory demand exists.
+            # Use the same backlog and retry-aware P2 planner as routine
+            # admission below, not an unconditional early return.
+            if (
+                self._commissioning
+                and self.last_update_success
+                and same_owner
+                and not self.has_priority_control_work()
+                and not inventory_backlog
+                and not previous.hardware_pending
+                and previous.operational_deadline(
+                    datetime.now(UTC),
+                    self._operational_refresh_interval(),
+                    lead=self._operational_refresh_lead(),
+                )
+                > 0
+                and not self._due_measurement_plans(
+                    identity,
+                    self.telemetry.data or {},
+                    self._configuration_catalog(),
+                    http_failed=False,
+                )[1]
+            ):
+                return previous
             self._sync_transport_timing(previous)
             inventory_revision = self._inventory_revision
             names = self._pending_names.copy()
@@ -5228,12 +5242,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # Recovery is a normal coordinator refresh, not a second scheduler.
             # The deadline tracks attempts, not completion. An interrupted scan
             # retains its outstanding objects for targeted recovery.
-            inventory_backlog = previous is not None and (
-                previous.selector_coverage["pending"] > 0
-                or previous.selector_coverage.get("cached", 0) > 0
-                or previous.inventory_cursor is not None
-                or previous.inventory_pending is not None
-            )
             full_due = (
                 self._last_full_attempt is None
                 or inventory_backlog
