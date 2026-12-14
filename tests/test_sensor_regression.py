@@ -4238,7 +4238,9 @@ class ConfigurationPresentationTests(unittest.TestCase):
                     )
                     coordinator.command_binding.return_value = None
                     self.assertFalse(
-                        project(entity, changed_only=True)[2]["command_identity_current"]
+                        project(entity, changed_only=True)[2][
+                            "command_identity_current"
+                        ]
                     )
 
     def test_select_metadata_follows_current_verified_contract(self):
