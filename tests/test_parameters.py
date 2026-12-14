@@ -13711,9 +13711,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     # or completed transport resync cannot keep the cutoff.
                     snapshot.hardware_pending = True
                     faulted = phase == "hardware_cycle_with_resync"
-                    snapshot.failed_objects = (
-                        () if faulted else (("device", 0x7112),)
-                    )
+                    snapshot.failed_objects = () if faulted else (("device", 0x7112),)
                     owner._hardware_refresh_after = datetime.now(UTC)
                     owner._configuration_hints = Mock(return_value={})
                     health.return_value = {"consecutive_transport_failures": 0}
@@ -18592,9 +18590,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         self.assertEqual(len(requests), len(set(requests)))
         self.assertIs(evaluate(owner, catalogue, ()), True)
         self.assertIs(evaluate(owner, catalogue, None), None)
-        self.assertIs(
-            evaluate(owner, catalogue, (config.AnyDependencies(()),)), False
-        )
+        self.assertIs(evaluate(owner, catalogue, (config.AnyDependencies(()),)), False)
         self.assertIs(
             evaluate(owner, catalogue, (config.AnyDependencies(((),)),)), True
         )
@@ -18632,7 +18628,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         registry = {
             "controller/R1": (
-                "Relais_Regler_R1_AktorFunktion", 1971, "controller", "output/R1"
+                "Relais_Regler_R1_AktorFunktion",
+                1971,
+                "controller",
+                "output/R1",
             ),
         }
         profile = SimpleNamespace(
@@ -20074,9 +20073,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertFalse(fields & vendor.controller_preference_fields.keys())
         contracts = parameters.controller_reference_contracts(profile, vendor)
-        self.assertEqual(
-            {name for rows in contracts.values() for name in rows}, fields
-        )
+        self.assertEqual({name for rows in contracts.values() for name in rows}, fields)
         with patch.object(
             parameters.ControllerProfile,
             "_controller_reference_contracts",

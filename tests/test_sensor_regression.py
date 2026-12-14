@@ -1199,11 +1199,10 @@ class TelemetryContinuityTests(unittest.TestCase):
                 output_roles={},
                 configuration=live,
                 capabilities={},
-                command_binding=lambda uid: (
-                    None if uid in withdrawn else live.get(uid)
-                ),
+                command_binding=lambda uid: None if uid in withdrawn else live.get(uid),
                 last_observation=lambda uid: (
-                    live.get(uid), UPDATE_TIME if uid in changed else INITIAL_TIME
+                    live.get(uid),
+                    UPDATE_TIME if uid in changed else INITIAL_TIME,
                 ),
                 retry_counts=dict.fromkeys(retry, 1),
                 property_reasons=dict.fromkeys(reasons, "inactive"),
@@ -1234,9 +1233,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(sum(c.call_count for c in controls.values()), 103)
         for uid in ("1", "2", "3"):
             self.assertEqual(controls[uid].call_count, 2)
-        third = snapshot(
-            changed=("1",), retry=("2",), reasons=("3",), withdrawn=("4",)
-        )
+        third = snapshot(changed=("1",), retry=("2",), reasons=("3",), withdrawn=("4",))
         publish(second, third)
         self.assertEqual(controls["4"].call_count, 2)
         fourth = snapshot(missing=("5",), withdrawn=("4",))

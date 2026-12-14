@@ -3961,8 +3961,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # not establish the next intermediate publication baseline.
                 seen_progress = False
                 update_callback()
-                seen_progress = (
-                    progress and self._progress_control_source_current(uid, kind)
+                seen_progress = progress and self._progress_control_source_current(
+                    uid, kind
                 )
 
             return super().async_add_listener(configuration_update, context)
@@ -3974,9 +3974,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if current is None or self.closing:
             return False
         relay = kind == "deltasol_relay"
-        if relay and (
-            self.recent_relay_actions or uid in self._pending_relay_recovery
-        ):
+        if relay and (self.recent_relay_actions or uid in self._pending_relay_recovery):
             return False
         live = current.capabilities if relay else current.configuration
         cap = live.get(uid)
@@ -4014,11 +4012,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if relay:
             return True
         name = cap.setting.name
-        return (
-            current.retry_counts.get(name, 0) == previous.retry_counts.get(name, 0)
-            and current.property_reasons.get(name)
-            == previous.property_reasons.get(name)
-        )
+        return current.retry_counts.get(name, 0) == previous.retry_counts.get(
+            name, 0
+        ) and current.property_reasons.get(name) == previous.property_reasons.get(name)
 
     def _notify_progress(self, previous):
         """Notify immediate controls; coalesce unchanged-context read-only reports."""

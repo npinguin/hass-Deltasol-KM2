@@ -344,9 +344,7 @@ def controller_discovery_summary(runtime, target):
     input_registry = {}
     catalog = relay._configuration_catalog() if current else None
     switch_observations = (
-        snapshot.native_switch_observations(catalog, inventory)
-        if exact_layout
-        else {}
+        snapshot.native_switch_observations(catalog, inventory) if exact_layout else {}
     )
     input_catalog_status = (
         snapshot.input_catalog_status if exact_layout else "not_confirmed"

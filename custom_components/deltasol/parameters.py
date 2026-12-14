@@ -1029,10 +1029,7 @@ def hardware_roles_due(names, observations, cached, kind, refresh_after=None):
         or (kind, name) in cached
         or (
             refresh_after is not None
-            and (
-                observations[name][1] is None
-                or observations[name][1] < refresh_after
-            )
+            and (observations[name][1] is None or observations[name][1] < refresh_after)
         )
     }
 
@@ -2540,15 +2537,11 @@ class RelayDiscovery:
                                 continue
                             definition = catalog.by_name.get(name)
                             options = ordinal_options(definition) if definition else {}
-                            if (
-                                (options and value not in options)
-                                or (
-                                    definition is not None
-                                    and "Boolean" in definition.metadata.get(
-                                        "type_chain", ()
-                                    )
-                                    and value not in (0, 1)
-                                )
+                            if (options and value not in options) or (
+                                definition is not None
+                                and "Boolean"
+                                in definition.metadata.get("type_chain", ())
+                                and value not in (0, 1)
                             ):
                                 value = None
                             observed[name, index] = value
@@ -4783,7 +4776,9 @@ def controller_reference_contracts(profile, catalog):
     if isinstance(catalog, Catalog) and catalog.matches(
         profile.address, profile.configuration_changeset
     ):
-        return catalog.bound_profile(profile, profile._bind_catalog).controller_references
+        return catalog.bound_profile(
+            profile, profile._bind_catalog
+        ).controller_references
     return profile._controller_reference_contracts(catalog)
 
 
