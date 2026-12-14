@@ -4950,7 +4950,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         async with parameter_read_slot(
             self._lock,
             self.api,
-            0 if commissioning else self._background_read_gap(),
+            None if commissioning else self._background_read_gap,
             budgeted=True,
             defer_budget=True,
             admission=admit_probe,

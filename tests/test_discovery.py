@@ -1041,6 +1041,49 @@ class HttpTimingTests(unittest.TestCase):
         changed.start("gateway", 2, self.now, duration=0.1)
         self.assertEqual(changed.candidate, 3)
 
+    def test_budget_exhaustion_resumes_measured_margin_without_publishing_it(self):
+        for reason in ("probe_budget_exhausted", "startup_budget_exhausted"):
+            with self.subTest(reason=reason):
+                timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                timing.start("gateway", 2, self.now, duration=4)
+                self.sample(timing, 5)
+                self.sample(timing, 5)
+                self.assertEqual(timing.candidate, 6)
+                timing.finish(self.now, reason)
+                self.assertIsNone(timing.latest)
+                self.assertEqual(timing.interval("gateway"), 5)
+                self.assertTrue(timing.last_result["confirmation_pending"])
+                due = timing.next_due()
+                restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                restored.restore(timing.checkpoint(), "gateway")
+                self.assertEqual(restored.next_due(), due)
+                self.assertTrue(restored.due(due))
+                self.assertTrue(restored.start("gateway", 2, due, duration=0.1))
+                self.assertEqual(restored.candidate, 6)
+                self.assertTrue(restored.confirming)
+                self.now = due
+                self.sample(restored, 6)
+                self.assertIsNone(restored.latest)
+                self.sample(restored, 6)
+                self.assertEqual(restored.interval("gateway"), 6)
+                self.assertFalse(restored.due(self.now))
+
+                changed = discovery.HttpTiming(minimum_interval=3, periodic=False)
+                changed.restore(timing.checkpoint(), "gateway")
+                self.assertIsNone(changed.recovery_at)
+                self.assertTrue(changed.start("gateway", 2, self.now, duration=0.1))
+                self.assertFalse(changed.confirming)
+                self.assertEqual(changed.candidate, 3)
+
+                failed = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                failed.restore(timing.checkpoint(), "gateway")
+                failed.start("gateway", 2, self.now, duration=0.1)
+                self.assertTrue(failed.confirming)
+                failed.finish(self.now, "probe_budget_exhausted")
+                self.assertFalse(failed.last_result.get("confirmation_pending"))
+                self.assertFalse(failed.due(self.now))
+                self.assertIsNone(failed.latest)
+
     def test_renewal_continuation_is_bounded_and_failed_margin_widens(self):
         timing = self.timing
         timing.periodic = False
@@ -2416,9 +2459,14 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             ("deadline_during_wait", "control_work_pending"),
             ("measurement_during_wait", "measurement_work_pending"),
             ("context_during_wait", "context_changed"),
+            ("startup_wait_exceeds_deadline", "control_work_pending"),
+            ("startup_deadline_during_wait", "control_work_pending"),
+            ("startup_eligible_after_wait", None),
         ):
             with self.subTest(condition=condition):
                 identity = object()
+                commissioning = condition.startswith("startup_")
+                condition = condition.removeprefix("startup_")
                 waiting = condition in (
                     "eligible_after_wait",
                     "deadline_during_wait",
@@ -2485,8 +2533,12 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
                 with patch.object(asyncio, "sleep", side_effect=wait_for_bus) as sleep:
                     await namespace["_async_performance_step"](
-                        owner, snapshot, snapshot
+                        owner, snapshot, snapshot, commissioning=commissioning
                     )
+                if commissioning:
+                    owner.api.parameter_cooldown_remaining.assert_called()
+                    calls = owner.api.parameter_cooldown_remaining.call_args_list
+                    self.assertTrue(all(not call.args and not call.kwargs for call in calls))
                 if waiting:
                     sleep.assert_awaited_once_with(1)
                 else:
