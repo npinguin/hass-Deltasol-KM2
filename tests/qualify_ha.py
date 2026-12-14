@@ -9180,12 +9180,48 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 attempted_on_wire = {
                     name for name in attempted if semantic_hash(name) in lookups
                 }
-                for cap in prior.known_settings.values():
-                    name = cap.setting.name
-                    if name in attempted and cap.setting.index in reads:
-                        attempted_on_wire.add(name)
+                # Refused, never-live properties also have exact catalogue
+                # contracts. Their direct-index reads must count as attempts.
+                contracts = prior.profile.settings_for(
+                    prior.changeset, relay._configuration_catalog()
+                )
+                for setting in contracts:
+                    if setting.name in attempted and setting.index in reads:
+                        attempted_on_wire.add(setting.name)
                 attempted_on_wire.update(
                     name for kind, name in renewed if kind == "property"
+                )
+                # A fixed output positively disproves a pump-speed contract.
+                # Require the actual same-grant mode and speed guard reads,
+                # independent peer values and the runtime inactive result.
+                inactive_on_wire = set()
+                for setting in contracts:
+                    name = setting.name
+                    if (
+                        name not in attempted
+                        or setting.owner_relay is None
+                        or result.property_reasons.get(name) != "inactive"
+                    ):
+                        continue
+                    group = next(
+                        group
+                        for group in prior.profile.groups
+                        if group.address == setting.owner_address
+                    )
+                    mode_index = group.indices[setting.owner_relay - 1]
+                    speed_index = mode_index - 4
+                    if (
+                        Peer.extra_values.get(mode_index) == 2
+                        and Peer.extra_values.get(speed_index) == 0
+                        and any(
+                            {mode_index, speed_index}
+                            <= {index for _, index in row["read_indices"]}
+                            for row in trace
+                        )
+                    ):
+                        inactive_on_wire.add(name)
+                assert not inactive_on_wire.intersection(
+                    cap.setting.name for cap in result.configuration.values()
                 )
                 turn = {
                     "rotate": scope.rotate_inventory,
@@ -9195,6 +9231,10 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     "wire_grants": len(trace),
                     "renewed": sorted(renewed),
                     "attempted_on_wire": sorted(attempted_on_wire),
+                    "inactive_on_wire": sorted(inactive_on_wire),
+                    "unproven_attempts": sorted(
+                        attempted - attempted_on_wire - inactive_on_wire
+                    ),
                     "cursor": result.inventory_cursor,
                     "pending": sorted(pending_names),
                     "next_cursor": pending[1] if pending else None,
@@ -9236,7 +9276,11 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             if any(
                                 turn["rotate"]
                                 and turn["grants"] > 0
-                                and (turn["renewed"] or turn["attempted_on_wire"])
+                                and (
+                                    turn["renewed"]
+                                    or turn["attempted_on_wire"]
+                                    or turn["inactive_on_wire"]
+                                )
                                 for turn in turns
                             ):
                                 break
@@ -9260,7 +9304,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
                                 await refresh_rotation()
                                 for turn in turns[first_turn:]:
                                     remaining.difference_update(
-                                        turn["attempted_on_wire"]
+                                        turn["attempted_on_wire"],
+                                        turn["inactive_on_wire"],
                                     )
                                 if remaining:
                                     assert relay.data.inventory_pending is not None, (
