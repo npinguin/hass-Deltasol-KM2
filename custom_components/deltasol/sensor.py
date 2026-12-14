@@ -1796,7 +1796,6 @@ def register_native_function_entities(entry, async_add_entities):
                     if not identifiers:
                         continue
                     entity = NativeFunctionSensor(uid, min(identifiers), slot)
-                    registered[uid] = entity
                     entity.update_function(*active[uid])
                     new.append(entity)
             for slot, owner in owners.items():
@@ -1825,12 +1824,10 @@ def register_native_function_entities(entry, async_add_entities):
                     )
                 else:
                     entity = NativeFunctionSensor(uid, identifier, slot)
-                    registered[uid] = entity
                     entity.update_function(*active[uid])
                     new.append(entity)
         for uid, entity in registered.items():
-            if entity not in new:
-                entity.update_function(*active.get(uid, (None, {}, [])))
+            entity.update_function(*active.get(uid, (None, {}, [])))
 
         active_hardware = {}
         if current and profile is not None:
@@ -1887,14 +1884,17 @@ def register_native_function_entities(entry, async_add_entities):
                     )
                 else:
                     entity = NativeFunctionSensor(uid, identifier, None)
-                    hardware_entities[uid] = entity
                     entity.update_hardware(*active_hardware[uid])
                     new.append(entity)
         for uid, entity in hardware_entities.items():
-            if entity not in new:
-                entity.update_hardware(*active_hardware.get(uid, (None, ())))
+            entity.update_hardware(*active_hardware.get(uid, (None, ())))
         if new:
+            # Do not mark an entity registered before HA accepts the
+            # handoff. A failed synchronous handoff must be retryable.
             async_add_entities(new)
+            for entity in new:
+                target = hardware_entities if entity.slot is None else registered
+                target[entity.unique_id] = entity
         last_snapshot, last_catalog = snapshot, catalog
         last_structure, last_current = structure, current
 

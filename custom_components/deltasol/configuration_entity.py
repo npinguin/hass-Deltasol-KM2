@@ -453,7 +453,8 @@ def current_function_device(coordinator, capability, *, registration=None):
     if "plan" not in registration:
         registry = dr.async_get(coordinator.hass)
         local = {
-            device.id for device in exclusive_entry_devices(registry, telemetry.entry_id)
+            device.id
+            for device in exclusive_entry_devices(registry, telemetry.entry_id)
         }
         registration["parent"] = native_read_only_owner(registry, local, controller)
         registration["plan"] = native_function_device_plan(

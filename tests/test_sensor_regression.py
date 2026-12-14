@@ -3596,6 +3596,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 changeset=123,
                 configuration=configuration,
                 native_functions=lambda _catalog: functions or {},
+                native_readable_function_settings=lambda *_args: {},
                 native_readable_hardware_settings=lambda *_args: {},
                 native_function_relationship_report=lambda *_args: {},
             )
@@ -3654,7 +3655,8 @@ class ConfigurationPresentationTests(unittest.TestCase):
             runtime_data=SimpleNamespace(vbus_coordinator=relay),
             async_on_unload=Mock(),
         )
-        namespace["register_native_function_entities"](entry, Mock())
+        add = Mock()
+        namespace["register_native_function_entities"](entry, add)
         self.assertEqual(mapper.call_args.args[-1], {"existing": original})
 
         renewed = capability("setting", 2)
@@ -3703,6 +3705,31 @@ class ConfigurationPresentationTests(unittest.TestCase):
         relay.last_update_success = True
         callbacks["relay"]()
         self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
+
+        # A failed handoff must not reserve an entity that HA never accepted.
+        # The next publication retries the same native identity exactly once.
+        meter = SimpleNamespace(identifiers={("deltasol", "meter")})
+        mapper.return_value = {"Wmz1": meter}
+        native = Mock(
+            return_value=SimpleNamespace(
+                slot="Wmz1",
+                unique_id="gateway_00_7112_function_Wmz1_inventory",
+                update_function=Mock(),
+            )
+        )
+        namespace["NativeFunctionSensor"] = native
+        namespace["DeviceInfo"] = dict
+        registry_callbacks["device_registry_updated"](None)
+        add.side_effect = RuntimeError("interrupted entity handoff")
+        with self.assertRaises(RuntimeError):
+            callbacks["relay"]()
+        add.side_effect = None
+        add.reset_mock()
+        callbacks["relay"]()
+        self.assertEqual(native.call_count, 2)
+        add.assert_called_once_with([native.return_value])
+        callbacks["relay"]()
+        add.assert_called_once()
 
     def test_native_function_device_registration_and_legacy_control_ownership(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
