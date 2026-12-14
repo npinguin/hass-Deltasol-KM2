@@ -7,7 +7,11 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import physical_identifier
-from .configuration_entity import ConfigurationEntity, register_configuration_entities
+from .configuration_entity import (
+    ConfigurationEntity,
+    control_publication_changed,
+    register_configuration_entities,
+)
 from .const import DOMAIN
 from .parameters import OBSERVED_MODES, device_inventory
 
@@ -85,6 +89,11 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
             },
         )
 
+    @callback
+    def _handle_coordinator_update(self):
+        if control_publication_changed(self):
+            super()._handle_coordinator_update()
+
     @property
     def capability(self):
         binding = self.coordinator.command_binding(self.unique_id)
@@ -108,17 +117,16 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
 
     @property
     def extra_state_attributes(self):
-        cap = self.capability
+        binding = self.coordinator.command_binding(self.unique_id)
         snapshot = self.coordinator.data
+        cap = snapshot.capabilities.get(self.unique_id) if binding else None
         known, stamp = (
             snapshot.last_observation(self.unique_id) if snapshot else (None, None)
         )
         evidence = {
             "last_observed_mode": OBSERVED_MODES.get(known.value) if known else None,
             "last_observed_at": stamp.isoformat() if stamp else None,
-            "command_identity_current": (
-                self.coordinator.command_binding(self.unique_id) is not None
-            ),
+            "command_identity_current": binding is not None,
         }
         if snapshot:
             evidence.update(

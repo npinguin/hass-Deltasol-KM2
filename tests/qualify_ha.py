@@ -8212,6 +8212,10 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # Measure the actual native refresh, including the failing case.
             # Inclusive stage times can overlap; do not sum them as CPU time.
             from custom_components.deltasol import parameters, sensor
+            from custom_components.deltasol.configuration_entity import (
+                ConfigurationEntity,
+            )
+            from custom_components.deltasol.select import DeltasolRelaySelect
 
             calls = Counter()
             elapsed = Counter()
@@ -8219,6 +8223,11 @@ async def representative_refresh(hass, entry, registry, directory, button):
 
             def measured(owner, name):
                 original = getattr(owner, name)
+                label = (
+                    f"{owner.__name__}.{name}"
+                    if name in ("_handle_coordinator_update", "async_write_ha_state")
+                    else name
+                )
 
                 def run(*args, **kwargs):
                     tick = time.perf_counter()
@@ -8229,8 +8238,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     try:
                         return original(*args, **kwargs)
                     finally:
-                        calls[name] += 1
-                        elapsed[name] += time.perf_counter() - tick
+                        calls[label] += 1
+                        elapsed[label] += time.perf_counter() - tick
 
                 return run
 
@@ -8271,6 +8280,14 @@ async def representative_refresh(hass, entry, registry, directory, button):
                         (relay, ("async_update_listeners",)),
                         (sensor, ("controller_discovery_summary",)),
                         (sensor.NativeFunctionSensor, ("_publish_inventory",)),
+                        (
+                            ConfigurationEntity,
+                            ("_handle_coordinator_update", "async_write_ha_state"),
+                        ),
+                        (
+                            DeltasolRelaySelect,
+                            ("_handle_coordinator_update", "async_write_ha_state"),
+                        ),
                     ):
                         for name in names:
                             stack.enter_context(

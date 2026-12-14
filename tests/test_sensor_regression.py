@@ -4076,6 +4076,55 @@ class ConfigurationPresentationTests(unittest.TestCase):
             (None, {}),
         )
 
+    def test_control_publication_tracks_binding_value_and_evidence(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "control_publication_changed"
+        )
+        namespace = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        changed = namespace["control_publication_changed"]
+        binding = SimpleNamespace(options=("Auto", "On"))
+        coordinator = SimpleNamespace(command_binding=Mock(return_value=binding))
+        entity = SimpleNamespace(
+            coordinator=coordinator,
+            unique_id="control",
+            capability=SimpleNamespace(value="Auto"),
+            extra_state_attributes={"observed_at": "original", "retry_count": 0},
+        )
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
+        for attributes in (
+            {"observed_at": "renewed", "retry_count": 0},
+            {"observed_at": "renewed", "retry_count": 1},
+        ):
+            entity.extra_state_attributes = attributes
+            self.assertTrue(changed(entity))
+            self.assertFalse(changed(entity))
+        coordinator.command_binding.return_value = SimpleNamespace(
+            options=("Auto", "Min", "Max")
+        )
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
+        entity.capability = None
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
+        coordinator.command_binding.return_value = None
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
+        coordinator.command_binding.return_value = binding
+        self.assertTrue(changed(entity))
+        entity.capability = SimpleNamespace(value="On")
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
+
     def test_select_metadata_follows_current_verified_contract(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))

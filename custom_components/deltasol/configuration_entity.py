@@ -553,6 +553,19 @@ def configuration_device_info(coordinator, capability):
     )
 
 
+def control_publication_changed(entity):
+    """Compare only native presentation; live command checks remain independent."""
+    projection = (
+        entity.coordinator.command_binding(entity.unique_id),
+        entity.capability,
+        entity.extra_state_attributes,
+    )
+    if projection == getattr(entity, "_last_control_publication", None):
+        return False
+    entity._last_control_publication = projection
+    return True
+
+
 class ConfigurationEntity(CoordinatorEntity):
     """One native configuration projection of a positively discovered setting."""
 
@@ -645,7 +658,8 @@ class ConfigurationEntity(CoordinatorEntity):
     @callback
     def _handle_coordinator_update(self):
         self._reconcile_meter_owner()
-        super()._handle_coordinator_update()
+        if control_publication_changed(self):
+            super()._handle_coordinator_update()
 
     @property
     def capability(self):
@@ -666,8 +680,9 @@ class ConfigurationEntity(CoordinatorEntity):
 
     @property
     def extra_state_attributes(self):
-        capability = self.capability
+        binding = self.coordinator.command_binding(self.unique_id)
         snapshot = self.coordinator.data
+        capability = snapshot.configuration.get(self.unique_id) if binding else None
         known, stamp = (
             snapshot.last_observation(self.unique_id) if snapshot else (None, None)
         )
@@ -684,9 +699,7 @@ class ConfigurationEntity(CoordinatorEntity):
                 if not snapshot or self.unique_id in snapshot.configuration
                 else snapshot.property_quality(self.unique_id)
             ),
-            "command_identity_current": (
-                self.coordinator.command_binding(self.unique_id) is not None
-            ),
+            "command_identity_current": binding is not None,
             "parameter": self.setting.name,
             "native_function_slot": (
                 self.setting.native_slot[0] if self.setting.native_slot else None
@@ -707,7 +720,7 @@ class ConfigurationEntity(CoordinatorEntity):
                 == snapshot.controller
             )
             activity = configured_activity(
-                self._native_setting,
+                binding.setting if binding else self.setting,
                 capability,
                 attributes["observation_quality"],
                 current,
