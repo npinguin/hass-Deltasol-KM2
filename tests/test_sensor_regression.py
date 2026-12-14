@@ -4130,6 +4130,86 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertTrue(changed(entity))
         self.assertFalse(changed(entity))
 
+    def test_native_control_projection_resolves_binding_once(self):
+        for filename, cls in (
+            ("configuration_entity.py", "ConfigurationEntity"),
+            ("select.py", "DeltasolRelaySelect"),
+        ):
+            with self.subTest(cls=cls):
+                path = SENSOR_SOURCE.with_name(filename)
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                owner = next(
+                    node
+                    for node in tree.body
+                    if isinstance(node, ast.ClassDef) and node.name == cls
+                )
+                method = next(
+                    node
+                    for node in owner.body
+                    if isinstance(node, ast.FunctionDef)
+                    and node.name == "_control_projection"
+                )
+                profile = Mock(return_value=(None, "controller"))
+                activity = Mock(return_value=None)
+                ns = {
+                    "OBSERVED_MODES": {},
+                    "find_profile": profile,
+                    "configured_activity": activity,
+                }
+                exec(  # noqa: S102
+                    compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+                    ns,
+                )
+                project = ns["_control_projection"]
+                setting = SimpleNamespace(
+                    name="setting",
+                    native_slot=None,
+                    save=True,
+                    timer_reference=False,
+                    weekly_slot=None,
+                )
+                snapshot = SimpleNamespace(
+                    controller="controller",
+                    configuration={},
+                    capabilities={},
+                    last_observation=Mock(return_value=(None, None)),
+                    source_attributes=Mock(return_value={}),
+                    property_quality=Mock(return_value="unknown"),
+                )
+                coordinator = SimpleNamespace(
+                    command_binding=Mock(return_value=None),
+                    data=snapshot,
+                    last_update_success=True,
+                    telemetry=SimpleNamespace(
+                        last_update_success=True, observed_inventory={}
+                    ),
+                    relay_recovery_observation=Mock(return_value=None),
+                )
+                entity = SimpleNamespace(
+                    coordinator=coordinator, unique_id="control", setting=setting
+                )
+                binding, capability, attributes = project(entity)
+                coordinator.command_binding.assert_called_once_with("control")
+                self.assertIsNone(binding)
+                self.assertIsNone(capability)
+                self.assertFalse(attributes["command_identity_current"])
+                self.assertNotIn("configured_activity", attributes)
+                profile.assert_not_called()
+                if cls == "ConfigurationEntity":
+                    activity.return_value = "active"
+                    coordinator.command_binding.reset_mock()
+                    coordinator.command_binding.return_value = SimpleNamespace(
+                        setting=setting
+                    )
+                    snapshot.configuration["control"] = SimpleNamespace(changeset=1)
+                    binding, capability, attributes = project(entity)
+                    coordinator.command_binding.assert_called_once_with("control")
+                    self.assertIs(capability, snapshot.configuration["control"])
+                    self.assertEqual(attributes["configured_activity"], "active")
+                    profile.assert_called_once()
+                    profile.return_value = (None, "different")
+                    self.assertNotIn("configured_activity", project(entity)[2])
+
     def test_select_metadata_follows_current_verified_contract(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
