@@ -5875,7 +5875,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and result.inventory_cursor is None
                     and result.inventory_pending is None
                     and not grant_metrics["deferred"]
-                    and not grant_metrics["faulted"]
                     and result.selector_coverage["pending"] == 0
                     and not result.cached_selectors
                     and inventory_revision == self._inventory_revision
@@ -5888,7 +5887,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and self._last_full_attempt is not None
                     and inventory_revision == self._inventory_revision
                     and not grant_metrics["deferred"]
-                    and not grant_metrics["faulted"]
                     and not result.inventory_cursor
                     and result.inventory_pending is None
                     and result.selector_coverage["pending"] == 0
@@ -5901,6 +5899,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._hardware_refresh_after = None
                     if (
                         self._last_reconciled_at is None
+                        and not grant_metrics["faulted"]
                         and not result.failed_objects
                         and not result.cached_hardware
                     ):

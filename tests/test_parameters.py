@@ -12971,6 +12971,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "inventory_cursor_pending",
             "hardware_pending",
             "hardware_cycle_with_failed_object",
+            "hardware_cycle_with_resync",
             "timed_startup",
             "timed_queued",
             "timed_pending_discovery",
@@ -13702,18 +13703,27 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(owner._last_full_attempt, 100)
                     owner._async_refresh_missing_measurements.assert_awaited_once()
                     continue
-                if phase == "hardware_cycle_with_failed_object":
+                if phase in (
+                    "hardware_cycle_with_failed_object",
+                    "hardware_cycle_with_resync",
+                ):
                     # Coverage and completion are distinct: a local refusal
-                    # cannot keep an earlier cycle's cutoff forever.
+                    # or completed transport resync cannot keep the cutoff.
                     snapshot.hardware_pending = True
-                    snapshot.failed_objects = (("device", 0x7112),)
+                    faulted = phase == "hardware_cycle_with_resync"
+                    snapshot.failed_objects = (
+                        () if faulted else (("device", 0x7112),)
+                    )
                     owner._hardware_refresh_after = datetime.now(UTC)
                     owner._configuration_hints = Mock(return_value={})
                     health.return_value = {"consecutive_transport_failures": 0}
                     snapshot.due_scope.return_value = parameters.RefreshScope()
 
-                    async def finish_hardware(*_, owner=owner, **kwargs):
+                    async def finish_hardware(
+                        *_, owner=owner, faulted=faulted, **kwargs
+                    ):
                         self.assertTrue(kwargs["scope"].hardware_only)
+                        kwargs["grant_metrics"]["faulted"] = faulted
                         self.assertEqual(
                             kwargs["scope"].hardware_refresh_after,
                             owner._hardware_refresh_after,
