@@ -18558,7 +18558,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                     with self.subTest(a=a, b=b, c=c):
                         source = {("A", 10): a, ("B", 20): b, ("C", 30): c}
 
-                        def current(_catalogue, expected):
+                        def current(_catalogue, expected, source=source):
                             return {
                                 name: source[name, index]
                                 for name, index in expected.items()
