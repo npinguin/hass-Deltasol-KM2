@@ -1730,8 +1730,11 @@ def register_native_function_entities(entry, async_add_entities):
                 or cap.controller != prior.controller
             }
         registry_dirty = False
-        last_snapshot, last_catalog = snapshot, catalog
-        last_structure, last_current = structure, current
+        # The incremental baseline describes completed publication, not
+        # intent. A failed registry edit or entity publication must leave
+        # the next callback eligible for full reconciliation, even when
+        # the parameter snapshot and topology have not changed.
+        last_snapshot = last_current = None
         owners = (
             native_function_devices(
                 relay.hass,
@@ -1892,6 +1895,8 @@ def register_native_function_entities(entry, async_add_entities):
                 entity.update_hardware(*active_hardware.get(uid, (None, ())))
         if new:
             async_add_entities(new)
+        last_snapshot, last_catalog = snapshot, catalog
+        last_structure, last_current = structure, current
 
     entry.async_on_unload(relay.async_add_listener(publish))
     entry.async_on_unload(telemetry.async_add_listener(publish))

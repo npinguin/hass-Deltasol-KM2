@@ -3677,6 +3677,18 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 mapper.call_args.args[-1], {"existing": changed, "new": added}
             )
 
+        # An interrupted same-snapshot registry reconciliation must not
+        # establish an incremental baseline or suppress the next callback.
+        registry_callbacks["entity_registry_updated"](None)
+        mapper.side_effect = RuntimeError("interrupted registry publication")
+        with self.assertRaises(RuntimeError):
+            callbacks["relay"]()
+        mapper.side_effect = None
+        mapper.reset_mock()
+        callbacks["relay"]()
+        mapper.assert_called_once()
+        self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
+
         # A changed function can alter every setting's native owner.
         relay.data = snapshot(
             {"existing": changed, "new": added},
