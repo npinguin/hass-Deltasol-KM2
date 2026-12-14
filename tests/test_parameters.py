@@ -1675,6 +1675,55 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(other.output_roles)
         self.session.write_verified.assert_not_called()
 
+    def test_full_hardware_cycle_reads_each_role_once_before_new_reconciliation(self):
+        self.session.read.return_value = 0x2734DABC
+        first = self.api.discover(telemetry())
+        for _ in range(8):
+            first = self.api.discover(telemetry(), previous=first)
+        self.assertFalse(first.hardware_pending)
+        cutoff = datetime.now(UTC)
+        scope = parameters.RefreshScope(
+            hardware_only=True, routine=True, hardware_refresh_after=cutoff
+        )
+        current = first
+        for _ in range(12):
+            current = self.api.discover(telemetry(), previous=current, scope=scope)
+            if not current.hardware_pending:
+                break
+        self.assertFalse(current.hardware_pending)
+        self.assertEqual(set(current.output_roles), set(first.output_roles))
+        self.assertTrue(
+            all(stamp >= cutoff for _, stamp in current.output_roles.values())
+        )
+        self.assertTrue(
+            all(stamp >= cutoff for stamp in current.module_flag_times.values())
+        )
+        self.assertEqual(current.capabilities, first.capabilities)
+        self.assertEqual(current.configuration, first.configuration)
+        self.session.read_parameter_observations.reset_mock()
+        settled = parameters.read_hardware_registry(
+            self.session,
+            current.profile,
+            current.changeset,
+            None,
+            current,
+            refresh_after=cutoff,
+        )
+        self.assertEqual(settled["output_roles"], current.output_roles)
+        self.session.read_parameter_observations.assert_not_called()
+        next_cutoff = datetime.now(UTC)
+        renewed = parameters.read_hardware_registry(
+            self.session,
+            current.profile,
+            current.changeset,
+            None,
+            current,
+            refresh_after=next_cutoff,
+        )
+        self.assertNotEqual(renewed["output_roles"], current.output_roles)
+        self.assertEqual(set(renewed["output_roles"]), set(current.output_roles))
+        self.session.write_verified.assert_not_called()
+
     def test_hardware_checkpoint_resumes_missing_roles_as_history(self):
         self.session.read.return_value = 0x2734DABC
         self.values["Relais_Virtuell_R1_AktorFunktion"] = (2517, 0x103)
@@ -12894,6 +12943,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "http_outage_relay",
             "http_outage_dependencies",
             "http_outage_no_owner",
+            "recovered_http_same_owner",
             "identity_missing",
             "identity_lost_during_recovery",
             "replacement",
@@ -12975,6 +13025,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _inventory_revision=0,
                     _last_full_attempt=99,
                     _last_reconciled_at=None,
+                    _hardware_refresh_after=None,
                     _pending_names=set(),
                     _pending_weekly_owners=set(),
                     _pending_relay_recovery=set(),
@@ -13260,6 +13311,41 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(owner.update_interval, timedelta(seconds=5))
                     owner._prioritize_control_recovery.assert_not_called()
+                    continue
+                if phase == "recovered_http_same_owner":
+                    owner.last_update_success = False
+                    owner.last_exception = RuntimeError(
+                        "Controller telemetry is unavailable"
+                    )
+                    owner.last_exception.__cause__ = parameters.VBusTransientError(
+                        "Controller telemetry is unavailable", "telemetry"
+                    )
+                    owner._configuration_hints = Mock(return_value={})
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    relay = SimpleNamespace(current_option="On")
+                    owner.data = replace_snapshot = SimpleNamespace(
+                        **{**vars(snapshot), "known_relays": {"relay": relay}}
+                    )
+                    result = SimpleNamespace(
+                        **{**vars(replace_snapshot), "capabilities": {"relay": relay}}
+                    )
+                    result.reconcile = Mock(return_value=result)
+
+                    def prioritize(owner=owner):
+                        owner._control_recovery = True
+                        owner._pending_relay_recovery.add("relay")
+
+                    owner._prioritize_control_recovery.side_effect = prioritize
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    read = AsyncMock(return_value=result)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), result)
+                    scope = read.call_args.kwargs["scope"]
+                    self.assertTrue(scope.control_recovery)
+                    self.assertEqual(scope.recovery_relays, {"relay"})
+                    self.assertFalse(scope.rotate_inventory)
+                    self.assertEqual(owner._last_full_attempt, 99)
+                    owner._prioritize_control_recovery.assert_called_once()
                     continue
                 if phase in (
                     "identity_missing",

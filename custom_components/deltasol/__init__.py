@@ -3620,6 +3620,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._pending_weekly_owners = set()
         self._last_full_attempt = None
         self._last_reconciled_at = None
+        self._hardware_refresh_after = None
         self._inventory_revision = 0
         self._measurement_retries = {}
         self._operating_timing_context = None
@@ -3688,6 +3689,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._inventory_revision += 1
         self._last_full_attempt = None
         self._last_reconciled_at = None
+        self._hardware_refresh_after = None
         self._measurement_retries.clear()
 
     def _sync_transport_timing(self, snapshot):
@@ -5105,13 +5107,21 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # Use the existing HTTP outage cadence; do not drive a
                     # second bulk poll loop while control recovery is blocked.
                     self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
-                    raise UpdateFailed("Controller telemetry is unavailable")
+                    raise UpdateFailed("Controller telemetry is unavailable") from (
+                        VBusTransientError(
+                            "Controller telemetry is unavailable", "telemetry"
+                        )
+                    )
 
         async with self._lock:
             if self.runtime.closing or self.closing:
                 raise UpdateFailed("Parameter owner is unloading")
             if not self.telemetry.last_update_success:
-                raise UpdateFailed("Controller telemetry is unavailable")
+                raise UpdateFailed("Controller telemetry is unavailable") from (
+                    VBusTransientError(
+                        "Controller telemetry is unavailable", "telemetry"
+                    )
+                )
             if (
                 self._capture_waiting
                 and self._capture_turn.is_set()
@@ -5216,12 +5226,22 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     owners.update(self._pending_weekly_owners)
                     requested_names.update(names)
                     requested_owners.update(owners)
-                elif not was_current and (
-                    self._control_recovery
-                    or _parameter_grant_failed(self.last_exception)
-                ):
-                    self._prioritize_control_recovery()
+                elif not was_current:
+                    cause = getattr(self.last_exception, "__cause__", None)
+                    if (
+                        self._control_recovery
+                        or _parameter_grant_failed(self.last_exception)
+                        or (
+                            previous.known_relays
+                            and isinstance(cause, VBusTransientError)
+                            and cause.phase == "telemetry"
+                        )
+                    ):
+                        # An ended HTTP outage with the same owner needs
+                        # exact relay recovery, not another broad bootstrap.
+                        self._prioritize_control_recovery()
             else:
+                self._hardware_refresh_after = None
                 self._control_recovery = False
                 self._pending_relay_recovery.clear()
                 if previous and previous.controller:
@@ -5347,6 +5367,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     )
                     rotate = full_due and inventory_admitted
                     hardware_only = inventory_admitted and not full_due
+                    if rotate and self._hardware_refresh_after is None:
+                        self._hardware_refresh_after = now
                     disabled = disabled_settings(previous)
                     resumed = {
                         name
@@ -5397,6 +5419,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         ),
                         rotate_inventory=rotate,
                         hardware_only=hardware_only,
+                        hardware_refresh_after=(
+                            self._hardware_refresh_after
+                            if rotate or hardware_only
+                            else None
+                        ),
                         monitoring_disabled=disabled,
                         routine=True,
                     )
@@ -5440,6 +5467,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         relays=scope.relays and not due.relays,
                         rotate_inventory=scope.rotate_inventory,
                         hardware_only=scope.hardware_only,
+                        hardware_refresh_after=scope.hardware_refresh_after,
                         monitoring_disabled=scope.monitoring_disabled,
                         routine=True,
                     )
@@ -5807,6 +5835,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             async with self._lock:
                 guard()
                 if scope is None:
+                    self._hardware_refresh_after = None
                     # Initial readiness is bounded; it is not a full discovery.
                     # On restart, the next ordinary refresh must revalidate the
                     # retained inventory before switching to due-only polling.
@@ -5846,6 +5875,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and result.inventory_cursor is None
                     and result.inventory_pending is None
                     and not grant_metrics["deferred"]
+                    and not grant_metrics["faulted"]
                     and result.selector_coverage["pending"] == 0
                     and not result.cached_selectors
                     and inventory_revision == self._inventory_revision
@@ -5871,6 +5901,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # A final hardware-only turn can finish an already
                     # attempted property rotation. Do not restart its deadline.
                     self._last_reconciled_at = datetime.now(UTC)
+                    self._hardware_refresh_after = None
                 if getattr(self, "_pending_relay_actions", None):
                     self._reconcile_relay_actions(result)
                 scoped_demand = bool(

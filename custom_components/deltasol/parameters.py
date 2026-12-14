@@ -1017,6 +1017,24 @@ class RefreshScope:
     control_recovery: bool = False
     # Subset of due names selected by static age, not operational urgency.
     static_names: frozenset[str] = frozenset()
+    hardware_refresh_after: datetime | None = None
+
+
+def hardware_roles_due(names, observations, cached, kind, refresh_after=None):
+    """Select missing, retained or earlier-cycle hardware observations."""
+    return {
+        name
+        for name in names
+        if name not in observations
+        or (kind, name) in cached
+        or (
+            refresh_after is not None
+            and (
+                observations[name][1] is None
+                or observations[name][1] < refresh_after
+            )
+        )
+    }
 
 
 @dataclass(frozen=True)
@@ -1084,6 +1102,8 @@ class RelayDiscovery:
     cached_hardware: frozenset[tuple[str, str]] = frozenset()
     input_catalog_digest: str | None = None
     inventory_reconciled_at: datetime | None = None
+    # Current full-scan boundary; never serialized or used for command admission.
+    hardware_refresh_after: datetime | None = None
     # Actual completed selector-read timestamps; old checkpoints and capture
     # hints can lack a timestamp. This is provenance, not live authority.
     selector_observation_times: dict[str, datetime] = field(default_factory=dict)
@@ -1125,7 +1145,10 @@ class RelayDiscovery:
 
     @property
     def pending_module_registry(self):
-        """Exact module pairs without a complete dated observation."""
+        return self.module_registry_due(self.hardware_refresh_after)
+
+    def module_registry_due(self, refresh_after=None):
+        """Exact module pairs requiring a dated observation this cycle."""
         if (
             self.profile is None
             or self.controller is None
@@ -1135,7 +1158,8 @@ class RelayDiscovery:
         return {
             slot: flags
             for slot, flags in self.profile.module_registry.items()
-            if self.module_flag_times.get(slot) is None
+            if (stamp := self.module_flag_times.get(slot)) is None
+            or (refresh_after is not None and stamp < refresh_after)
             or any(name not in self.module_flags.get(slot, {}) for name, _ in flags)
         }
 
@@ -1154,13 +1178,25 @@ class RelayDiscovery:
             for kind, _ in self.cached_hardware
         ):
             return True
-        if profile.native_output_registry and (
-            profile.native_output_registry().keys() - self.output_roles.keys()
+        outputs = (
+            profile.native_output_registry() if profile.native_output_registry else {}
+        )
+        if hardware_roles_due(
+            outputs,
+            self.output_roles,
+            self.cached_hardware,
+            "output",
+            self.hardware_refresh_after,
         ):
             return True
-        return self.input_catalog_status == "catalog_verified" and any(
-            row[4] is not None and name not in self.input_roles
-            for name, row in self.input_layout.items()
+        return self.input_catalog_status == "catalog_verified" and bool(
+            hardware_roles_due(
+                (name for name, row in self.input_layout.items() if row[4] is not None),
+                self.input_roles,
+                self.cached_hardware,
+                "input",
+                self.hardware_refresh_after,
+            )
         )
 
     def discovery_suspended(self, name):
@@ -4189,10 +4225,20 @@ HARDWARE_ROLES_PER_REFRESH = 6
 
 
 def read_hardware_registry(
-    session, profile, changeset, catalog, previous=None, *, pending_only=False
+    session,
+    profile,
+    changeset,
+    catalog,
+    previous=None,
+    *,
+    pending_only=False,
+    refresh_after=None,
 ):
     """One bounded read-only hardware turn in the existing discovery grant."""
+    if refresh_after is None and previous is not None:
+        refresh_after = previous.hardware_refresh_after
     result = {
+        "hardware_refresh_after": refresh_after,
         "output_roles": {},
         "output_cursor": 0,
         "input_layout": {},
@@ -4275,9 +4321,17 @@ def read_hardware_registry(
             name for name in outputs if ("output", name) in result["cached_hardware"]
         }
         if not pending_inputs and not pending_outputs:
-            if pending_only:
+            if refresh_after is not None:
+                pending_inputs = hardware_roles_due(
+                    inputs, result["input_roles"], (), "input", refresh_after
+                )
+                pending_outputs = hardware_roles_due(
+                    outputs, result["output_roles"], (), "output", refresh_after
+                )
+            elif not pending_only:
+                pending_inputs, pending_outputs = inputs.keys(), outputs.keys()
+            if not pending_inputs and not pending_outputs:
                 return result
-            pending_inputs, pending_outputs = inputs.keys(), outputs.keys()
 
     def turn(keys, cursor, count, pending):
         keys = tuple(keys)
@@ -8133,9 +8187,13 @@ class RelayParameters:
                 and changeset == profile.configuration_changeset
                 and previous.profile == profile
             ):
-                registry = previous.pending_module_registry
+                registry = previous.module_registry_due(
+                    scope.hardware_refresh_after or previous.hardware_refresh_after
+                )
                 if (
                     not registry
+                    and scope.hardware_refresh_after is None
+                    and previous.hardware_refresh_after is None
                     and scope.rotate_inventory
                     and previous.inventory_pending is None
                     and (
@@ -8455,6 +8513,7 @@ class RelayParameters:
                     catalog,
                     previous,
                     pending_only=scope.hardware_only,
+                    refresh_after=scope.hardware_refresh_after,
                 )
             snapshot = replace(
                 previous,

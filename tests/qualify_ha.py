@@ -11361,6 +11361,8 @@ async def refresh_external_inventory(relay, *changed_indices):
                         or relay.data.inventory_cursor is not None
                         or getattr(relay.data, "inventory_pending", None) is not None
                         or relay.data.selector_coverage["pending"] > 0
+                        or bool(relay.data.cached_selectors)
+                        or relay.data.hardware_pending
                     )
                 if not pending:
                     break
