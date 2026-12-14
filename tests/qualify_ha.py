@@ -8526,6 +8526,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
 
             print("DEVELOPER_ARCHIVE_PHASE setup/discovery PASS", flush=True)
             archive_watchdog.reschedule(asyncio.get_running_loop().time() + 300)
+
             # Archive-specific restoration and production-pacing checks.
             # The general partial-readback journey runs on the packaged upgrade.
             async def dependency(label, action, *args, **kwargs):
