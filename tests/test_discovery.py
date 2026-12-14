@@ -2469,18 +2469,17 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                         )
                     ),
                 )
-                async def wait_for_bus(_delay):
+
+                async def wait_for_bus(
+                    _delay, owner=owner, snapshot=snapshot, condition=condition
+                ):
                     # The slot must release the owner while waiting, then
                     # recheck new demand before opening a benchmark grant.
                     self.assertFalse(owner._lock.locked())
                     if condition == "deadline_during_wait":
                         snapshot.operational_deadline.return_value = 0
                     elif condition == "measurement_during_wait":
-                        owner._due_measurement_plans.return_value = (
-                            {},
-                            {"T": 1},
-                            None,
-                        )
+                        owner._due_measurement_plans.return_value = ({}, {"T": 1}, None)
                     elif condition == "context_during_wait":
                         owner.data = object()
 
