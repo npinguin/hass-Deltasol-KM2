@@ -12,6 +12,7 @@ import struct
 from collections import Counter
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager, nullcontext
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property, partial
@@ -1868,6 +1869,11 @@ class RelayDiscovery:
                 result.setdefault(group, {}).update(rows)
         return result
 
+    @cached_property
+    def _native_function_read_projection(self):
+        """One snapshot-local presentation derivation, never live authority."""
+        return {}
+
     def native_readable_function_settings(self, catalog, functions):
         """Native read-only menu values; historical evidence is never current."""
         if (
@@ -1876,12 +1882,24 @@ class RelayDiscovery:
             or not catalog.matches(self.controller.address, self.changeset)
         ):
             return {}
-        contracts = self.native_preference_contracts(catalog)
-        writable = self.native_observed_setting_names(catalog)
+        reusable = (
+            self.selector_plan is not None and self.selector_plan.catalog is catalog
+        )
+        contracts = None
+        writable = None
         result = {}
         for slot, function in functions.items():
             if function["status"] != "configured" or function.get("identity_conflict"):
                 continue
+            if reusable:
+                cached = self._native_function_read_projection.get(slot)
+                if cached is not None and cached[0] == function:
+                    if cached[1]:
+                        result[slot] = deepcopy(cached[1])
+                    continue
+            if contracts is None:
+                contracts = self.native_preference_contracts(catalog)
+                writable = self.native_observed_setting_names(catalog)
             fields = {
                 **catalog.function_preference_candidates(slot, function["type"]),
                 **catalog.function_preference_candidates(
@@ -1959,6 +1977,11 @@ class RelayDiscovery:
                             if setting.index == definition.index
                         ),
                     )
+            if reusable:
+                self._native_function_read_projection[slot] = (
+                    deepcopy(function),
+                    deepcopy(rows),
+                )
             if rows:
                 result[slot] = rows
         return result

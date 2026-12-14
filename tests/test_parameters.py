@@ -15513,6 +15513,36 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(settings[proxy_name]["source_parameter"], child.name)
         self.assertEqual(settings[proxy_name]["unit"], "°C")
         self.assertNotIn(child.name, settings)
+        planned = replace(
+            readonly, selector_plan=SimpleNamespace(catalog=readable_catalog)
+        )
+        projected = planned.native_readable_function_settings(readable_catalog, functions)
+        self.assertEqual(projected["Solar_Kol1"], settings)
+        projected["Solar_Kol1"][proxy_name]["value"] = -1
+        with patch.object(
+            parameters.RelayDiscovery,
+            "native_readable_preferences",
+            side_effect=AssertionError("identical snapshot must reuse projection"),
+        ):
+            self.assertEqual(
+                planned.native_readable_function_settings(
+                    readable_catalog, {"Solar_Kol1": functions["Solar_Kol1"]}
+                )["Solar_Kol1"],
+                settings,
+            )
+        renewed = replace(
+            planned,
+            selector_hints={
+                **planned.selector_hints,
+                child.name: parameters.ParameterObservation(40011, 660, "read"),
+            },
+        )
+        self.assertEqual(
+            renewed.native_readable_function_settings(readable_catalog, functions)[
+                "Solar_Kol1"
+            ][proxy_name]["quality"],
+            "value_conflict",
+        )
         for missing in (unit.name, child.name):
             incomplete = replace(
                 readonly,
