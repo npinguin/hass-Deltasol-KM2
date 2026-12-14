@@ -4476,6 +4476,7 @@ async def qualify(directory, phase):
             )
             assert float(hass.states.get(target).state) == value
 
+        before_mixer = Peer.saves
         await number("Anlage_Wf1_Mischer_dtIntervall", 5)
         mixer_device = registry.async_get(
             entity("Anlage_Wf1_Mischer_dtIntervall", "number")
@@ -4489,19 +4490,22 @@ async def qualify(directory, phase):
         # Do not present arrangement slot 1 as a confirmed instance number.
         assert mixer.name == "Mixer (slot 1)", mixer.name
         await number("Heizung_Heizkreis1_Heizkurve", 1.5)
+        assert Peer.saves == before_mixer + 2
         await native_hqm_dependencies(hass, registry)
         await native_pump_dependencies(hass, registry)
-        assert Peer.saves == 11
 
+        before_unit = Peer.saves
         await native_unit_dependencies(hass, registry)
-        assert Peer.saves == 15
+        assert Peer.saves == before_unit + 4
 
         # The local relay has no resolved volatile role. Native speed control
         # and exact Auto/registration/readback still authorize its own bounds.
+        before_speed = Peer.saves
         await number("Relais_Regler_R1_MinDrehzahl", 40)
         await number("Relais_Regler_R1_MaxDrehzahl", 70)
         assert Peer.settings[1974] == 40 and Peer.settings[1975] == 70
-        assert Peer.saves == 17
+        assert Peer.saves == before_speed + 2
+        before_limits = Peer.saves
         await set_mode(display, "°C")
         minimum = "Anlage_Wf2_Feststoffkessel_TMin"
         maximum = "Anlage_Wf2_Feststoffkessel_TMax"
@@ -4514,15 +4518,16 @@ async def qualify(directory, phase):
         assert entity(minimum, "number") == minimum_entity
         assert float(hass.states.get(minimum_entity).state) == 158
         assert float(hass.states.get(entity(maximum, "number")).state) == 194
-        assert Peer.saves == 21
+        assert Peer.saves == before_limits + 4
 
         # Solar settings require the observed native store, collector and output.
         # Removing a native assignment cannot leave a writable stale control.
         solar_name = "Solar_Sp1_dTein"
         solar = entity(solar_name, "number")
         assert solar and float(hass.states.get(solar).state) == 12
+        before_solar = Peer.saves
         await number(solar_name, 14)
-        assert Peer.settings[3579] == 70 and Peer.saves == 22
+        assert Peer.settings[3579] == 70 and Peer.saves == before_solar + 1
         await native_solar_assignment_dependencies(hass, registry, entry)
         assert entity(solar_name, "number") == solar
         assert float(await observed_state(solar, 14)) == 14
@@ -4532,8 +4537,9 @@ async def qualify(directory, phase):
         name = "Heizung_Wf1_Zirkulation_TEin"
         circulation = entity(name, "number")
         assert circulation and float(hass.states.get(circulation).state) == 104
+        before_circulation = Peer.saves
         await number(name, 122)
-        assert Peer.settings[11408] == 500 and Peer.saves == 23
+        assert Peer.settings[11408] == 500 and Peer.saves == before_circulation + 1
         Peer.extra_values[11405] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 11405)
         assert hass.states.get(circulation).state == "unavailable"
@@ -4541,8 +4547,10 @@ async def qualify(directory, phase):
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 11405)
         assert entity(name, "number") == circulation
         assert float(await observed_state(circulation, 122)) == 122
+        assert Peer.saves == before_circulation + 1
 
         # Native solar sequence settings remain tied to live topology/flags.
+        before_sequence = Peer.saves
         for name, value in (
             ("Solar_Pendelpause", 3),
             ("Solar_Umwaelzzeit", 20),
@@ -4550,7 +4558,7 @@ async def qualify(directory, phase):
             ("Solar_Pumpenverzoegerung", 25),
         ):
             await number(name, value)
-        assert Peer.saves == 27
+        assert Peer.saves == before_sequence + 4
         sequence = entity("Solar_Pendelpause", "number")
         Peer.extra_values[3612] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3612)
@@ -4559,14 +4567,15 @@ async def qualify(directory, phase):
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3612)
         assert entity("Solar_Pendelpause", "number") == sequence
         assert float(await observed_state(sequence, 3)) == 3
-        assert Peer.saves == 27
+        assert Peer.saves == before_sequence + 4
 
         # Return mixing uses the selected-unit parent and live assignments.
         mixing = "Anlage_Wf3_RLBeimischung_dTEin"
         target = entity(mixing, "number")
         assert target and float(hass.states.get(target).state) == 10
+        before_mixing = Peer.saves
         await number(mixing, 11)
-        assert Peer.settings[7261] == 55 and Peer.saves == 28
+        assert Peer.settings[7261] == 55 and Peer.saves == before_mixing + 1
         try:
             await number(mixing, 6)
         except HomeAssistantError:
@@ -4580,7 +4589,7 @@ async def qualify(directory, phase):
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 7102)
         assert entity(mixing, "number") == target
         assert float(await observed_state(target, 11)) == 11
-        assert Peer.saves == 28
+        assert Peer.saves == before_mixing + 1
         for suffix, value in (
             ("dTSoll", -20),
             ("Mischerlaufzeit", 120),
@@ -4588,13 +4597,14 @@ async def qualify(directory, phase):
         ):
             await number(f"Anlage_Wf3_RLBeimischung_{suffix}", value)
         assert Peer.settings[7267] == -100 and Peer.settings[7273] == 120
-        assert Peer.settings[7274] == 5 and Peer.saves == 31
+        assert Peer.settings[7274] == 5 and Peer.saves == before_mixing + 4
 
         # Dedicated solar functions have their own assignments, not the
         # generic optional Type slot. All actions use native Number services.
         bypass = "Solar_Wf1_Bypass_dTein"
         target = entity(bypass, "number")
         assert target and float(hass.states.get(target).state) == 12
+        before_bypass = Peer.saves
         await number(bypass, 14)
         Peer.extra_values[3550] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3550)
@@ -4612,11 +4622,12 @@ async def qualify(directory, phase):
             await number(name, value)
         assert Peer.settings[3908] == 70 and Peer.settings[3991] == 250
         assert Peer.settings[3992] == 150 and Peer.settings[4344] == 700
-        assert Peer.settings[4347] == 30 and Peer.saves == 36
+        assert Peer.settings[4347] == 30 and Peer.saves == before_bypass + 5
 
         # Independently exercise both newly added native Solar families.
         tube = "Solar_Wf1_Roehrenkollektor"
         exchanger = "Solar_Wf1_ExtWT"
+        before_solar_families = Peer.saves
         for suffix, value in (
             ("tBeginn", 390),
             ("tEnde", 450),
@@ -4633,7 +4644,7 @@ async def qualify(directory, phase):
             ("dTAnstieg", 6),
         ):
             await number(exchanger + "_" + suffix, value)
-        assert Peer.saves == 46
+        assert Peer.saves == before_solar_families + 10
         for name, value in ((tube + "_tBeginn", 450), (exchanger + "_dTein", 10)):
             try:
                 await number(name, value)
@@ -4641,7 +4652,7 @@ async def qualify(directory, phase):
                 pass
             else:
                 raise AssertionError("Invalid Solar pair accepted")
-        assert Peer.saves == 46
+        assert Peer.saves == before_solar_families + 10
         await native_solar_topology_dependencies(
             hass, registry, entry, full_rotation=True
         )
@@ -14476,30 +14487,88 @@ async def developer_smoke(directory, phase):
             assert prior["entry_id"] == entry.entry_id and prior["sensor"] == sensor
             print("COMMUNICATION_TIMED fixed startup start", flush=True)
             runtime = entry.runtime_data
-            # As for the Automatic reload below, prove native readiness
-            # independently of the optional commissioning/capture task.
-            # Keep the 30s native deadline and existing 60s capture budget.
-            async with asyncio.timeout(60):
-                await await_native_control_recovery(
-                    vbus_owner(runtime), {SELECT_UID}, timeout=30
-                )
-                assert runtime.coordinator.last_update_success
-                assert entry.runtime_data is runtime
-                print("COMMUNICATION_TIMED fixed native owner ready", flush=True)
-                if runtime.parameter_start_task is not None:
-                    await asyncio.shield(runtime.parameter_start_task)
-                # Independent applied profile from this actual paced run,
-                # never a retained report from the accelerated preparation.
-                relay = vbus_owner(runtime)
-                test = runtime.performance_test
-                while (
-                    test.commissioning_status != "profile_verified"
-                    or not test.latest
-                    or test.latest["finished_at"] == prior["vbus_report"]
-                    or relay.api.parameter_timing().get("report")
-                    != test.latest["finished_at"]
-                ):
-                    await asyncio.sleep(0.1)
+            # Prove native readiness, an independently applied paced report
+            # and the restored capture, not a particular task interleaving.
+            # Keep the 30s native deadline and the existing 60s boundary.
+            relay = vbus_owner(runtime)
+            test = runtime.performance_test
+            try:
+                async with asyncio.timeout(60):
+                    await await_native_control_recovery(relay, {SELECT_UID}, timeout=30)
+                    assert runtime.coordinator.last_update_success
+                    assert entry.runtime_data is runtime
+                    print("COMMUNICATION_TIMED fixed native owner ready", flush=True)
+                    last_state = None
+                    while True:
+                        task = runtime.parameter_start_task
+                        if task is not None and task.done():
+                            task.result()
+                        timing = relay.api.parameter_timing()
+                        applied = timing.get("report")
+                        capture = runtime.capture
+                        state = (
+                            test.commissioning_status,
+                            test.wait_reason,
+                            len(test.samples),
+                            applied,
+                            task is None or task.done(),
+                            capture.status if capture else None,
+                        )
+                        if state != last_state:
+                            print("COMMUNICATION_FIXED_VBUS " + repr(state), flush=True)
+                            last_state = state
+                        # The applied report can be retained while another
+                        # trial runs. Require an actual completed measurement
+                        # begun in THIS process, not a restored report or flag.
+                        report = next(
+                            (
+                                row
+                                for row in (
+                                    test.latest,
+                                    *test.verified_reports,
+                                    test.previous,
+                                )
+                                if row
+                                and row["status"] == "complete"
+                                and row["finished_at"] == applied
+                                and applied != prior["vbus_report"]
+                                and datetime.fromisoformat(
+                                    row["started_at"]
+                                ).timestamp()
+                                >= phase_started
+                            ),
+                            None,
+                        )
+                        if (
+                            report
+                            and capture
+                            and capture.status == "complete"
+                            and not runtime.capture_needs_confirmation
+                        ):
+                            break
+                        await asyncio.sleep(0.1)
+            except TimeoutError as error:
+                snapshot = relay.data
+                raise AssertionError(
+                    "Fixed-policy paced VBus profile or capture not verified",
+                    {
+                        "previous_report": prior["vbus_report"],
+                        "phase_started": phase_started,
+                        "timing": relay.api.parameter_timing(),
+                        "commissioning": test.report(),
+                        "startup_task_done": runtime.parameter_start_task is None
+                        or runtime.parameter_start_task.done(),
+                        "capture": runtime.capture.status if runtime.capture else None,
+                        "capture_needs_confirmation": (
+                            runtime.capture_needs_confirmation
+                        ),
+                        "inventory_cursor": (
+                            snapshot.inventory_cursor if snapshot else None
+                        ),
+                        "selectors": snapshot.selector_coverage if snapshot else None,
+                        "transport": relay.api.parameter_transport_health(),
+                    },
+                ) from error
             assert (
                 runtime.coordinator.http_timing_evidence(
                     runtime.coordinator.data or {}
