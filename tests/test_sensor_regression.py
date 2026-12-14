@@ -4300,7 +4300,17 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         self.assertEqual(control._attr_device_info["identifiers"], target.identifiers)
         self.assertIs(capability.device, controller)
-        reconcile(control)
+        # Repeated value-only callbacks must not rebuild the complete
+        # ownership plan for an already attached native meter.
+        with patch.dict(
+            namespace,
+            native_function_device_plan=Mock(
+                wraps=namespace["native_function_device_plan"]
+            ),
+        ):
+            for _ in range(10):
+                reconcile(control)
+            namespace["native_function_device_plan"].assert_not_called()
         registry.async_update_entity.assert_called_once()
         registry.async_update_entity.reset_mock()
         row.device_id = "foreign-device"
@@ -4310,6 +4320,18 @@ class ConfigurationPresentationTests(unittest.TestCase):
         reconcile(control)
         registry.async_update_entity.assert_not_called()
         row.device_id = None
+        reconcile(control)
+        registry.async_update_entity.assert_called_once_with(
+            "select.activity", device_id="meter"
+        )
+        # Reattachment to a legacy controller must not reuse the no-op
+        # decision; current positive evidence is required again.
+        registry.async_update_entity.reset_mock()
+        row.device_id = parent.id
+        owner.telemetry.observed_inventory = (controller,)
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        owner.telemetry.observed_inventory = (controller, meter)
         reconcile(control)
         registry.async_update_entity.assert_called_once_with(
             "select.activity", device_id="meter"

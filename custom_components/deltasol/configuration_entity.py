@@ -653,7 +653,29 @@ class ConfigurationEntity(CoordinatorEntity):
             or row.unique_id != self.unique_id
         ):
             return
-        info, meter = current_function_device(self.coordinator, self.capability)
+        capability = self.capability
+        if capability is None:
+            return
+        # The registry is the association owner. Once the entity's existing
+        # device metadata names that same non-controller device, another
+        # full function plan cannot authorize a different association: the
+        # admission rule permits only detached or exact legacy controller
+        # rows to move. Keep all current checks when either identity changes
+        # or when the structural mapper has just attached a new owner.
+        if row.device_id is not None:
+            devices = dr.async_get(self.hass)
+            identifiers = (getattr(self, "_attr_device_info", None) or {}).get(
+                "identifiers", ()
+            )
+            if identifiers:
+                attached = devices.async_get_device(identifiers=identifiers)
+                if attached is not None and attached.id == row.device_id:
+                    _, controller_claims = native_physical_matches(
+                        devices, capability.controller
+                    )
+                    if controller_claims and row.device_id not in controller_claims:
+                        return
+        info, meter = current_function_device(self.coordinator, capability)
         if meter is None:
             return
         self._attr_device_info = info
