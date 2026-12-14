@@ -2710,6 +2710,8 @@ class TelemetryContinuityTests(unittest.TestCase):
             platform="deltasol",
             config_entry_id="entry",
             device_id="old",
+            options={},
+            name=None,
         )
         registry = SimpleNamespace(
             async_get_entity_id=lambda platform, domain, uid: row.entity_id,
@@ -2723,6 +2725,13 @@ class TelemetryContinuityTests(unittest.TestCase):
             row.entity_id, device_id="native"
         )
         registry.async_update_entity.reset_mock()
+        row.options = {"deltasol": {"canonical_alias_of": "primary"}}
+        for name in (None, "Historical input"):
+            row.name = name
+            reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_not_called()
+        row.options = {}
+        row.name = None
         old.name_by_user = "User device"
         reconcile(registry, [old, target], "entry", bindings, {"uid"})
         old.name_by_user = None

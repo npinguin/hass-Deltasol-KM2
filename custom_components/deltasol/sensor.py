@@ -1352,6 +1352,11 @@ def reconcile_native_sensor_owners(registry, entry_devices, entry_id, bindings, 
         old = devices.get(row.device_id)
         if old is None:
             continue
+        # The preceding presentation reconciliation positively established
+        # this compatibility alias. Its historical registry device link is
+        # part of the retained identity, not an incorrect primary owner.
+        if row.options.get(DOMAIN, {}).get("canonical_alias_of"):
+            continue
         # A legacy source must not silently broaden a device/area assignment.
         # Keep customized or conflicting associations for explicit review.
         if (
