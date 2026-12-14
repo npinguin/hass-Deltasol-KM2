@@ -2,7 +2,7 @@
 
 import re
 from collections import Counter
-from copy import copy
+from copy import copy, deepcopy
 from hashlib import sha256
 from math import isfinite
 from types import SimpleNamespace
@@ -281,6 +281,36 @@ def controller_discovery_summary(runtime, target):
                     properties[name] = quality
             break
 
+    # The capture, HTTP and parameter listeners may request the same large
+    # diagnostic projection in the same immutable discovery snapshot. Reuse
+    # the existing snapshot-local presentation derivation only when all
+    # independent physical-source and reported-I/O evidence is identical.
+    # No observation timestamp, registry authority or command is cached.
+    catalog = relay._configuration_catalog() if current else None
+    projection = (
+        snapshot._native_read_projection
+        if current
+        and isinstance(snapshot, RelayDiscovery)
+        and (
+            catalog is None
+            or (
+                snapshot.selector_plan is not None
+                and snapshot.selector_plan.catalog is catalog
+            )
+        )
+        else None
+    )
+    key = ("controller_discovery_summary",)
+    context = (
+        inventory,
+        source_status,
+        observed_io,
+        getattr(relay, "_last_reconciled_at", None),
+    )
+    cached = projection.get(key) if projection is not None else None
+    if cached is not None and cached[0] is catalog and cached[1] == context:
+        return deepcopy(cached[2])
+
     def read_evidence(row, index, lower, upper):
         if row is None:
             return "not_confirmed", None
@@ -342,7 +372,6 @@ def controller_discovery_summary(runtime, target):
             }
 
     input_registry = {}
-    catalog = relay._configuration_catalog() if current else None
     switch_observations = (
         snapshot.native_switch_observations(catalog, inventory) if exact_layout else {}
     )
@@ -715,7 +744,7 @@ def controller_discovery_summary(runtime, target):
     )
     selector_coverage = snapshot.selector_coverage if current else {}
 
-    return {
+    result = {
         "status": (
             "snapshot_observed"
             if current and not snapshot.incomplete
@@ -797,6 +826,9 @@ def controller_discovery_summary(runtime, target):
         "input_registry": input_registry,
         "groups": {group.key: group_details(group) for group in profile.groups},
     }
+    if projection is not None:
+        projection[key] = (catalog, deepcopy(context), deepcopy(result))
+    return result
 
 
 def communication_error_rates(successful, failed, recent):

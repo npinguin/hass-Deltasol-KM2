@@ -5629,7 +5629,20 @@ class DiscoveryTests(unittest.TestCase):
         inventory = parameters.device_inventory(endpoints)
         _, controller = parameters.find_profile(inventory)
         snapshot = replace(
-            snapshot, controller=controller, changeset=profile.configuration_changeset
+            snapshot,
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_plan=parameters.selector_read_plan(
+                parameters.selector_layout(
+                    profile,
+                    profile.settings_for(profile.configuration_changeset, parsed),
+                    parsed,
+                ),
+                parsed,
+                snapshot.selector_hints,
+                profile=profile,
+                hardware_groups={"controller"},
+            ),
         )
         relay = SimpleNamespace(
             data=snapshot,
@@ -5687,6 +5700,48 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(report["native_function_inventory"]["relationships"], {})
         self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
         self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)
+        with patch.object(
+            parameters.RelayDiscovery,
+            "native_function_relationship_report",
+            side_effect=AssertionError("identical diagnostic context recomputed"),
+        ):
+            duplicate = diagnostics.controller_discovery_summary(runtime, controller)
+            self.assertEqual(duplicate, report)
+            duplicate["groups"]["controller"]["ports"].clear()
+            self.assertEqual(
+                diagnostics.controller_discovery_summary(runtime, controller), report
+            )
+
+        # A same-snapshot HTTP source-quality change is not the same
+        # diagnostic context. Do not retain the earlier report.
+        telemetry = runtime.coordinator
+        endpoint = next(iter(endpoints))
+        telemetry.capability_identities[endpoint] = (
+            controller.key_for_address(controller.address) + "/input/S1/value"
+        )
+        current_report = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            current_report["groups"]["controller"]["reported_io_properties"][
+                "input/S1/value"
+            ],
+            "reported_current",
+        )
+        telemetry.stale_http_keys.add(endpoint)
+        cached_report = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            cached_report["groups"]["controller"]["reported_io_properties"][
+                "input/S1/value"
+            ],
+            "reported_cached",
+        )
+        telemetry.stale_http_keys.clear()
+        telemetry.capability_identities.clear()
+        relay._last_reconciled_at = datetime.now(UTC)
+        reconciled = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            reconciled["structural_reconciliation"]["last_reconciled_at"],
+            relay._last_reconciled_at.isoformat(),
+        )
         _, stamp = snapshot.input_roles[refused]
         relay.data = replace(
             snapshot,

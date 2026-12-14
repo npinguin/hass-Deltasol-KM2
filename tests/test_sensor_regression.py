@@ -1085,6 +1085,51 @@ class TelemetryContinuityTests(unittest.TestCase):
         ns["_notify_progress"](relay, previous)
         diagnostic.async_write_ha_state.assert_not_called()
 
+        # Dated renewal of the same role is presentation-only at an
+        # intermediate boundary. A changed role, first dated evidence, or
+        # historical withdrawal must still publish immediately.
+        row = parameters.ParameterObservation(10, 1, "read")
+        stamp = INITIAL_TIME
+        dated = {
+            **evidence,
+            "input_roles": {"S1": (row, stamp)},
+            "output_roles": {"R1": (row, stamp)},
+        }
+        prior = SimpleNamespace(**dated)
+        for changes, deferred in (
+            (
+                {
+                    "input_roles": {"S1": (row, stamp + timedelta(seconds=1))},
+                    "output_roles": {"R1": (row, stamp + timedelta(seconds=1))},
+                },
+                True,
+            ),
+            ({"input_roles": {"S1": (row, None)}}, False),
+            (
+                {
+                    "output_roles": {
+                        "R1": (parameters.ParameterObservation(10, 2, "read"), stamp)
+                    }
+                },
+                False,
+            ),
+            ({"cached_hardware": frozenset({("input", "S1")})}, False),
+        ):
+            with self.subTest(role_renewal=changes):
+                diagnostic.async_write_ha_state.reset_mock()
+                controls.reset_mock()
+                relay.data = SimpleNamespace(**{**dated, **changes})
+                ns["_notify_progress"](relay, prior)
+                controls.assert_called_once()
+                self.assertEqual(
+                    diagnostic.async_write_ha_state.call_count, int(not deferred)
+                )
+                listeners()
+                self.assertEqual(
+                    diagnostic.async_write_ha_state.call_count, 1 + int(not deferred)
+                )
+
+        diagnostic.async_write_ha_state.reset_mock()
         relay.data = SimpleNamespace(**evidence)
         relay.telemetry.observed_inventory = object()
         ns["_notify_progress"](relay, previous)

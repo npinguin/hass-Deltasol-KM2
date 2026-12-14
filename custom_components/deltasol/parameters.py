@@ -4880,7 +4880,21 @@ class SelectorReadPlan:
     structural_inputs: tuple = ()
 
     def same_inventory_structure(self, other, current, previous):
-        """Preference-only replan may defer a read-only intermediate report."""
+        """Defer only unchanged structure and timestamp-only read-only renewal."""
+
+        def same_roles(left, right):
+            # A new or withdrawn observation, different value/status/index,
+            # or first dated confirmation changes actual structural evidence.
+            # An equal row with a newer timestamp is still published at the
+            # final boundary; operational listeners are not deferred here.
+            if left is right or left == right:
+                return True
+            return left.keys() == right.keys() and all(
+                row == right[name][0]
+                and (stamp is None) == (right[name][1] is None)
+                for name, (row, stamp) in left.items()
+            )
+
         if (
             not isinstance(other, SelectorReadPlan)
             or self.catalog is None
@@ -4888,8 +4902,8 @@ class SelectorReadPlan:
             or self.profile is not other.profile
             or self.structural != other.structural
             or self.structural_inputs != other.structural_inputs
-            or current.input_roles != previous.input_roles
-            or current.output_roles != previous.output_roles
+            or not same_roles(current.input_roles, previous.input_roles)
+            or not same_roles(current.output_roles, previous.output_roles)
         ):
             return False
         if (
