@@ -20091,7 +20091,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             contracts,
         )
         with self.assertRaises(TypeError):
-            contracts[holiday][actor] = None
+            contracts[actor.removesuffix("_Nr")][actor] = None
         admitted, stored = snapshot.native_controller_relationships(vendor)
         self.assertEqual({name for _, name, _ in stored}, fields)
         self.assertEqual(
