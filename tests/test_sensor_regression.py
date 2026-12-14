@@ -3930,8 +3930,17 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 identifiers=kwargs["identifiers"],
                 via_device_id=parent.id,
                 config_entry_id="entry",
+                name=kwargs["name"],
+                name_by_user=None,
             )
             devices.append(target)
+            return target
+
+        def update_device(device_id, **kwargs):
+            target = next(device for device in devices if device.id == device_id)
+            self.assertNotIn("name_by_user", kwargs)
+            for key, value in kwargs.items():
+                setattr(target, key, value)
             return target
 
         registry = SimpleNamespace(
@@ -3942,7 +3951,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 )
             ),
             async_get_or_create=Mock(side_effect=create),
-            async_update_device=Mock(),
+            async_update_device=Mock(side_effect=update_device),
         )
         entry = SimpleNamespace(
             entity_id="number.threshold",
@@ -4099,7 +4108,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertEqual(registry.async_get_or_create.call_count, 3)
         self.assertEqual(
             registry.async_get_or_create.call_args.kwargs["name"],
-            "RESOL Funktionsblock (slot 6)",
+            "Function block (slot 6)",
         )
         self.assertEqual(entry.device_id, result["Anlage_Wf1"].id)
         entities.async_update_entity.assert_called_once_with(
@@ -4107,10 +4116,18 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         # The second function has no setting at all and still has a native device.
         self.assertNotEqual(result["Anlage_Wf1"].id, result["Anlage_Wf2"].id)
+        existing = result["Anlage_Wf1"]
+        existing.name = "RESOL Arrangement function 1"
+        existing.name_by_user = "Fireplace pump"
         again = mapper(
             None, "entry", controller, profile, (controller,), functions, config
         )
         self.assertEqual(again, result)
+        self.assertEqual(existing.name, "Function block 1")
+        self.assertEqual(existing.name_by_user, "Fireplace pump")
+        registry.async_update_device.assert_called_once_with(
+            existing.id, name="Function block 1"
+        )
         self.assertEqual(registry.async_get_or_create.call_count, 3)
         entities.async_update_entity.assert_called_once()
         # A control registering later must reuse that same native owner.

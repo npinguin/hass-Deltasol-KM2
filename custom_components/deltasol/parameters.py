@@ -1554,8 +1554,39 @@ class RelayDiscovery:
                 or (
                     (definition := catalog.by_name.get(cap.setting.name)) is not None
                     and definition.index == cap.setting.index
-                    and definition.name in catalog.exact_index_names
                     and definition.index not in catalog.sensitive_indices
+                    and (
+                        definition.name in catalog.exact_index_names
+                        or (
+                            catalog.menu_preference_fields.get(definition.name)
+                            is definition
+                            and definition.metadata.get(
+                                "compound_parent_read_candidate"
+                            )
+                            is True
+                            and (selector := catalog.preference_variant(definition)[0])
+                            is not None
+                            and selector.name not in self.cached_selectors
+                            and (child := catalog.preference_variant(
+                                definition,
+                                selector_observed_value(self.selector_hints, selector),
+                            )[1])
+                            is not None
+                            and cap.setting.value_definition is not None
+                            and (
+                                cap.setting.value_definition.name,
+                                cap.setting.value_definition.index,
+                            )
+                            == (child.name, child.index)
+                            and (
+                                definition.name,
+                                definition.index,
+                                child.name,
+                                child.index,
+                            )
+                            in cap.setting.compound_mirrors
+                        )
+                    )
                 )
             )
         }

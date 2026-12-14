@@ -19073,6 +19073,89 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 rows(unresolved)[setting.name]["write_access"], "not_confirmed"
             )
 
+    def test_verified_compound_preference_has_one_native_property_owner(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        root = "Anlage_Wf6_Funktionsblock"
+        name = root + "_dTEin"
+        parent = catalog.Definition(
+            name,
+            7962,
+            "abstract",
+            "HysteresisProxy",
+            {
+                "type_chain": ["HysteresisProxy"],
+                "rpt_storage": "abstract",
+                "compound_parent_read_candidate": True,
+                "selector_ref": "TemperatureHysteresisSelector",
+                "struct_ref": root,
+                "menu_refs": [{"menu": root}],
+            },
+            "abstract",
+        )
+        child = catalog.Definition(
+            name + "_K",
+            7963,
+            "unspecified",
+            "Number",
+            {
+                "type_chain": ["HysteresisKelvin", "Number"],
+                "rpt_storage": "preferences",
+                "compound_ref": name,
+                "struct_ref": root,
+            },
+        )
+        selector = catalog.Definition(
+            "TemperatureHysteresisSelector",
+            60,
+            "persistent",
+            "Selector",
+            {"type_chain": ["Selector"], "value_text": {0: "C", 1: "F"}},
+        )
+        vendor = catalog.Catalog(source.digest, (parent, child, selector), source)
+        setting = config.Setting(
+            name,
+            parent.index,
+            "Differential",
+            "number",
+            True,
+            compound_mirrors=((name, parent.index, child.name, child.index),),
+            value_definition=child,
+        )
+        capability = config.ConfigurationCapability(
+            setting, controller, controller, 0x2734DABC, 50
+        )
+        state = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=controller,
+            changeset=0x2734DABC,
+            configuration={capability.unique_id: capability},
+            selector_hints={
+                selector.name: parameters.ParameterObservation(60, 0, "read"),
+                child.name: parameters.ParameterObservation(7963, 50, "read"),
+            },
+        )
+        self.assertNotIn(name, vendor.exact_index_names)
+        self.assertEqual(vendor.preference_variant(parent, 0), (selector, child))
+        self.assertEqual(state.native_observed_setting_names(vendor), {name})
+        self.assertEqual(
+            state.native_readable_preferences(vendor, {name: parent}, {}), {}
+        )
+        for unresolved in (
+            replace(state, cached_selectors=frozenset({selector.name})),
+            replace(state, unverified_bindings=frozenset({capability.unique_id})),
+            replace(state, selector_hints={}),
+        ):
+            self.assertNotIn(name, unresolved.native_observed_setting_names(vendor))
+            self.assertIn(
+                name,
+                unresolved.native_readable_preferences(vendor, {name: parent}, {}),
+            )
+
     def test_native_protection_reads_follow_exact_installed_menu_and_options(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.source_for(0x7112, 0x2734DABC)

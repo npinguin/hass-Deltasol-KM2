@@ -286,7 +286,39 @@ def logical_function_device_info(registry, local, controller, slot, function):
         )
         number = function.get("number")
         suffix = str(number) if number is not None else f"(slot {function['slot']})"
-        name = f"RESOL {function['type']} {suffix}"
+        label = {
+            "Parallelrelais": "Parallel relay",
+            "Mischer": "Mixer",
+            "Boilerladung": "Zone loading",
+            "Fehlerrelais": "Error relay",
+            "Waermeaustausch": "Heat exchange",
+            "Feststoffkessel": "Solid fuel boiler",
+            "ZirkulationDeprecated": "Circulation",
+            "Ruecklaufanhebung": "Return temperature boost",
+            "Funktionsblock": "Function block",
+            "Strahlungsschalter": "Irradiation switch",
+            "RLBeimischung": "Return mixing",
+            "Volumenstromueberwachung": "Flow monitoring",
+            "ThDesinfektion": "Thermal disinfection",
+            "ThBwErwaermung": "DHW heating",
+            "BwVorerwaermung": "DHW preheating",
+            "Zirkulation": "Circulation",
+            "Intern": "Heating circuit",
+            "Roehrenkollektor": "Tube collector",
+            "CsBypass": "CS bypass",
+            "Zieltemperatur": "Target temperature",
+            "Frostschutz": "Frost protection",
+            "NhUnterdrueckung": "Supplementary heating suppression",
+            "Bereitschaft": "Standby",
+            "ExtWT": "External heat exchanger",
+            "Zwillingspumpe": "Twin pump",
+            "Ueberwaerme": "Excess heat dissipation",
+            "Druckueberwachung": "Pressure monitoring",
+            "heating_demand": "Heating demand",
+            "heating_pump": "Heating pump",
+            "heating_valve": "Heating valve",
+        }.get(function["type"], function["type"])
+        name = f"{label} {suffix}"
     matches = {
         device.id: device
         for identifier in identifiers
@@ -300,7 +332,7 @@ def logical_function_device_info(registry, local, controller, slot, function):
     target = next(iter(matches.values()), None)
     if target is not None:
         identifier = next(item for item in identifiers if item in target.identifiers)
-        return DeviceInfo(identifiers={identifier}), target, claims
+        return DeviceInfo(identifiers={identifier}, name=name), target, claims
     return (
         DeviceInfo(
             identifiers={identifiers[0]},
@@ -473,6 +505,9 @@ def current_function_device(coordinator, capability, *, registration=None):
         target.id if target is not None else None,
     ):
         return None, None
+    # Existing entities only claim the already reconciled device identity.
+    if target is not None:
+        info = DeviceInfo(identifiers=info["identifiers"])
     return info, target
 
 
@@ -506,8 +541,15 @@ def native_function_devices(
             )
         elif target.id == parent.id:
             continue
-        elif target.via_device_id != parent.id:
-            target = registry.async_update_device(target.id, via_device_id=parent.id)
+        else:
+            updates = {}
+            if target.via_device_id != parent.id:
+                updates["via_device_id"] = parent.id
+            if target.name != info.get("name") and info.get("name"):
+                # HA name_by_user is a separate field and is never changed.
+                updates["name"] = info["name"]
+            if updates:
+                target = registry.async_update_device(target.id, **updates)
         result[slot] = target
         local.add(target.id)
 
