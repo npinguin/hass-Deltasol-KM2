@@ -1082,7 +1082,12 @@ class TelemetryContinuityTests(unittest.TestCase):
             node
             for node in owner.body
             if isinstance(node, ast.FunctionDef)
-            and node.name in ("async_add_listener", "_unchanged_progress_control")
+            and node.name
+            in (
+                "async_add_listener",
+                "_unchanged_progress_control",
+                "_notify_progress",
+            )
         ]
 
         class NativeCoordinator:
@@ -1090,9 +1095,15 @@ class TelemetryContinuityTests(unittest.TestCase):
                 self.listeners.append((update_callback, context))
                 return lambda: self.listeners.remove((update_callback, context))
 
+            def async_update_listeners(self):
+                for listener, _context in tuple(self.listeners):
+                    listener()
+
         ns = {
             "callback": lambda function: function,
             "DataUpdateCoordinator": NativeCoordinator,
+            "SelectorReadPlan": type("SelectorReadPlan", (), {}),
+            "find_profile": lambda inventory: (None, inventory),
         }
         owner.body = methods
         exec(  # noqa: S102
@@ -1104,6 +1115,12 @@ class TelemetryContinuityTests(unittest.TestCase):
         relay.closing = False
         relay._progress_control_context = None
         controller = object()
+        profile = object()
+        plan = object()
+        relay.last_update_success = True
+        relay.telemetry = SimpleNamespace(
+            last_update_success=True, observed_inventory=controller
+        )
         caps = {
             str(i): SimpleNamespace(
                 device=controller, setting=SimpleNamespace(name=str(i))
@@ -1115,6 +1132,15 @@ class TelemetryContinuityTests(unittest.TestCase):
             live = {uid: cap for uid, cap in caps.items() if uid not in missing}
             return SimpleNamespace(
                 controller=controller,
+                profile=profile,
+                changeset=123,
+                selector_plan=plan,
+                group_status={},
+                module_flags={},
+                input_catalog_digest="exact",
+                input_catalog_status="verified",
+                input_layout={},
+                cached_hardware=frozenset(),
                 configuration=live,
                 command_binding=lambda uid: (
                     None if uid in withdrawn else live.get(uid)
@@ -1136,10 +1162,12 @@ class TelemetryContinuityTests(unittest.TestCase):
 
         def publish(previous, current, *, scoped=True):
             relay.data = current
-            relay._progress_control_context = (previous, current) if scoped else None
-            for listener, _context in tuple(relay.listeners):
-                listener()
-            relay._progress_control_context = None
+            if scoped:
+                relay._notify_progress(previous)
+            else:
+                relay.async_update_listeners()
+            self.assertIsNone(relay._progress_control_context)
+            self.assertFalse(relay.defer_inventory_projection)
 
         first = snapshot()
         publish(first, first)
@@ -1167,6 +1195,50 @@ class TelemetryContinuityTests(unittest.TestCase):
         removers["0"]()
         publish(fourth, fourth, scoped=False)
         self.assertEqual(controls["0"].call_count, 3)
+
+        def total():
+            return sum(control.call_count for control in controls.values())
+
+        # Independent source loss and identity/layout changes must never
+        # suppress a native callback, even with identical property evidence.
+        for target, attr, value in (
+            (relay, "last_update_success", False),
+            (relay.telemetry, "last_update_success", False),
+            (relay.telemetry, "observed_inventory", object()),
+            (relay, "closing", True),
+        ):
+            with self.subTest(attr=attr):
+                previous_value = getattr(target, attr)
+                setattr(target, attr, value)
+                before = total()
+                publish(fourth, fourth)
+                self.assertEqual(total() - before, 99)
+                setattr(target, attr, previous_value)
+                publish(fourth, fourth)
+        fifth = snapshot()
+        fifth.changeset = 124
+        before = total()
+        publish(fourth, fifth)
+        self.assertEqual(total() - before, 99)
+        module = snapshot()
+        module.configuration["6"] = SimpleNamespace(
+            device=object(), setting=caps["6"].setting
+        )
+        publish(fifth, module)
+        before = controls["6"].call_count
+        publish(module, module)
+        self.assertEqual(controls["6"].call_count, before + 1)
+        controls["7"].side_effect = RuntimeError("listener")
+        changed = snapshot(changed=("7",))
+        relay.data = changed
+        with self.assertRaises(RuntimeError):
+            relay._notify_progress(module)
+        self.assertIsNone(relay._progress_control_context)
+        self.assertFalse(relay.defer_inventory_projection)
+        controls["7"].side_effect = None
+        before = controls["7"].call_count
+        publish(changed, changed)
+        self.assertEqual(controls["7"].call_count, before + 1)
 
     def test_inventory_invalidation_requires_complete_revalidation(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())

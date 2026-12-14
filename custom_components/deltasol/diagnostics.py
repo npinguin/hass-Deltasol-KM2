@@ -259,11 +259,15 @@ def controller_discovery_summary(runtime, target):
     # Existing semantic identity map is the sole meaning of a reported I/O.
     # A missing property is unconfirmed, not necessarily physically absent.
     observed_io = {group.address: {} for group in profile.groups}
+    owner_prefixes = {
+        controller.key_for_address(address) + "/": properties
+        for address, properties in observed_io.items()
+    }
+    current_data = telemetry.data or {}
     for key, identity in telemetry.capability_identities.items():
-        if key not in (telemetry.data or {}) or key in telemetry.unobserved_module_keys:
+        if key not in current_data or key in telemetry.unobserved_module_keys:
             continue
-        for address, properties in observed_io.items():
-            prefix = controller.key_for_address(address) + "/"
+        for prefix, properties in owner_prefixes.items():
             if not identity.startswith(prefix):
                 continue
             name = identity.removeprefix(prefix)
@@ -275,6 +279,7 @@ def controller_discovery_summary(runtime, target):
                 )
                 if properties.get(name) != "reported_current":
                     properties[name] = quality
+            break
 
     def read_evidence(row, index, lower, upper):
         if row is None:
@@ -337,8 +342,9 @@ def controller_discovery_summary(runtime, target):
             }
 
     input_registry = {}
+    catalog = relay._configuration_catalog() if current else None
     switch_observations = (
-        snapshot.native_switch_observations(relay._configuration_catalog(), inventory)
+        snapshot.native_switch_observations(catalog, inventory)
         if exact_layout
         else {}
     )
@@ -695,7 +701,6 @@ def controller_discovery_summary(runtime, target):
         else "observed"
     )
 
-    catalog = relay._configuration_catalog() if current else None
     functions = snapshot.native_functions(catalog) if current else {}
     relationships = (
         snapshot.native_function_relationship_report(catalog, functions)
@@ -710,6 +715,7 @@ def controller_discovery_summary(runtime, target):
     controller_settings = (
         snapshot.native_readable_controller_settings(catalog) if current else {}
     )
+    selector_coverage = snapshot.selector_coverage if current else {}
 
     return {
         "status": (
@@ -737,7 +743,7 @@ def controller_discovery_summary(runtime, target):
             if current and snapshot.observed_at is not None
             else None
         ),
-        "selector_coverage": snapshot.selector_coverage if current else {},
+        "selector_coverage": selector_coverage,
         "structural_reconciliation": {
             "last_reconciled_at": (
                 stamp.isoformat()
@@ -758,7 +764,7 @@ def controller_discovery_summary(runtime, target):
                 bool(
                     snapshot.inventory_cursor
                     or snapshot.inventory_pending
-                    or snapshot.selector_coverage["pending"]
+                    or selector_coverage["pending"]
                     or snapshot.cached_selectors
                     or snapshot.hardware_pending
                 )

@@ -1222,6 +1222,42 @@ class DashboardTests(unittest.TestCase):
         telemetry.stale_http_keys.clear()
         observed = project(runtime, controller)
         self.assertEqual(observed["profile_status"], "verified_layout")
+        # A current route wins over a cached alias. Unknown and foreign
+        # owners, absent keys and unobserved modules never become I/O.
+        first_key, second_key = current
+        controller_prefix = controller.key_for_address(controller.address)
+        module_prefix = controller.key_for_address(0x6651)
+        telemetry.data = {
+            **current,
+            "cached_alias": current[first_key],
+            "foreign": current[first_key],
+            "not_io": current[first_key],
+        }
+        telemetry.capability_identities = {
+            first_key: f"{controller_prefix}/input/S1/temperature",
+            "cached_alias": f"{controller_prefix}/input/S1/temperature",
+            second_key: f"{module_prefix}/output/R1/state",
+            "foreign": "other/00/7112/input/S2/temperature",
+            "not_io": f"{controller_prefix}/device/status",
+            "absent": f"{controller_prefix}/input/S3/temperature",
+        }
+        telemetry.stale_http_keys = {"cached_alias", second_key}
+        telemetry.unobserved_module_keys = {second_key}
+        report = project(runtime, controller)
+        self.assertEqual(
+            report["groups"]["controller"]["reported_io_properties"],
+            {"input/S1/temperature": "reported_current"},
+        )
+        self.assertEqual(report["groups"]["M1"]["reported_io_properties"], {})
+        telemetry.unobserved_module_keys.clear()
+        report = project(runtime, controller)
+        self.assertEqual(
+            report["groups"]["M1"]["reported_io_properties"],
+            {"output/R1/state": "reported_cached"},
+        )
+        telemetry.data = current
+        telemetry.capability_identities = {}
+        telemetry.stale_http_keys.clear()
         self.assertEqual(observed["protocol_capability"]["status"], "not_confirmed")
         from dataclasses import replace
         from datetime import UTC, datetime
