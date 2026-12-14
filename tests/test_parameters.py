@@ -8222,7 +8222,13 @@ class ParameterTests(unittest.TestCase):
                     [call.args[1] for call in session.resolve.call_args_list],
                     ["Schema", first.name, "Schema", second.name],
                 )
-                self.assertEqual(session.read.call_count, 10)
+                # Each property grant verifies its own exact Schema and
+                # brackets the live value with changeset reads. No separate
+                # redundant changeset read or cross-grant proof is needed.
+                self.assertEqual(
+                    [call.args[1] for call in session.read.call_args_list],
+                    [0, profile.schema_index, 100, 0, 0, profile.schema_index, 200, 0],
+                )
                 for name in (first.name, second.name):
                     self.assertEqual(current.configuration[by_name[name]].raw, 1)
                 self.assertEqual(
@@ -8286,24 +8292,31 @@ class ParameterTests(unittest.TestCase):
                             self.api.discover(
                                 telemetry(), previous=initial, scope=demand
                             )
-                        self.assertTrue(session.read.call_args_list)
-                        self.assertTrue(
-                            all(
-                                call.args[1] == 0
-                                for call in session.read.call_args_list
-                            )
+                        self.assertEqual(
+                            [call.args[1] for call in session.read.call_args_list],
+                            [0] if demand == empty_scope else [],
                         )
                         session.resolve.assert_called_once_with(
                             profile.address, "Schema"
                         )
                         indices["Schema"] = profile.schema_index
                         session.resolve.reset_mock()
+                        session.read.reset_mock()
                         values[0] = changeset + 1
                         with self.assertRaisesRegex(parameters.VBusError, "changeset"):
                             self.api.discover(
                                 telemetry(), previous=initial, scope=demand
                             )
-                        session.resolve.assert_not_called()
+                        # Ordinary property grants resolve exact indices before
+                        # the entry changeset check, but read no property value.
+                        self.assertEqual(
+                            [call.args[1] for call in session.read.call_args_list],
+                            [0],
+                        )
+                        self.assertEqual(
+                            [call.args[1] for call in session.resolve.call_args_list],
+                            [] if demand == empty_scope else ["Schema", first.name],
+                        )
                         values[0] = changeset
             self.session.write_verified.assert_not_called()
 

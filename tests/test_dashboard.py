@@ -10,6 +10,7 @@ import re
 import sys
 import types
 import unittest
+from dataclasses import replace
 from math import isclose
 from pathlib import Path
 from types import SimpleNamespace
@@ -1884,8 +1885,8 @@ class DashboardTests(unittest.TestCase):
         duplicate = SimpleNamespace(
             id="duplicate", identifiers={("deltasol", "gateway_HQM")}
         )
-        profile = SimpleNamespace(
-            address=0x7112, settings=(setting,), native_function_alias=None
+        profile = replace(
+            parameters.PROFILES[0], settings=(setting,), native_function_alias=None
         )
         slot = setting.native_slot[0]
         function = {
