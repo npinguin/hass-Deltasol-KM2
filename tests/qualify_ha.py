@@ -4485,7 +4485,9 @@ async def qualify(directory, phase):
 
         mixer = dr.async_get(hass).async_get(mixer_device)
         assert mixer.via_device_id == registry.async_get(sensor).device_id
-        assert mixer.name == "RESOL Arrangement function 1"
+        # This peer verifies Mixer type but does not supply Anlage_Wf1_Nr.
+        # Do not present arrangement slot 1 as a confirmed instance number.
+        assert mixer.name == "Mixer (slot 1)", mixer.name
         await number("Heizung_Heizkreis1_Heizkurve", 1.5)
         await native_hqm_dependencies(hass, registry)
         await native_pump_dependencies(hass, registry)
