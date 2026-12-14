@@ -4742,7 +4742,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         ns = {
             "re": re,
             "bx_plus_function_property_name": importlib.import_module(
-                f"{PACKAGE}.bx_plus"
+                f"{package.__name__}.bx_plus"
             ).bx_plus_function_property_name,
         }
         exec(  # noqa: S102
