@@ -985,7 +985,10 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "_publish_relay_inventory"
         )
-        ns = {"callback": lambda function: function}
+        ns = {
+            "callback": lambda function: function,
+            "SelectorReadPlan": type("SelectorReadPlan", (), {}),
+        }
         exec(  # noqa: S102
             compile(
                 ast.Module(body=[notify, publish], type_ignores=[]),
@@ -4157,7 +4160,9 @@ class ConfigurationPresentationTests(unittest.TestCase):
                     "configured_activity": activity,
                 }
                 exec(  # noqa: S102
-                    compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+                    compile(
+                        ast.Module(body=[method], type_ignores=[]), str(path), "exec"
+                    ),
                     ns,
                 )
                 project = ns["_control_projection"]

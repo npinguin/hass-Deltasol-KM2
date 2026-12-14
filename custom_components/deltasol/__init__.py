@@ -112,6 +112,7 @@ from .parameters import (
     ConfigurationWriteUncertain,
     RefreshScope,
     RelayDiscovery,
+    SelectorReadPlan,
     device_inventory,
     equivalent_packet_groups,
     find_device,
@@ -3943,7 +3944,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             and current.profile is previous.profile
             and current.changeset == previous.changeset
             and current.selector_plan is not None
-            and current.selector_plan is previous.selector_plan
+            and (
+                current.selector_plan is previous.selector_plan
+                or (
+                    isinstance(current.selector_plan, SelectorReadPlan)
+                    and current.selector_plan.same_inventory_structure(
+                        previous.selector_plan, current, previous
+                    )
+                )
+            )
             and current.group_status == previous.group_status
             and current.module_flags == previous.module_flags
             and current.input_catalog_digest == previous.input_catalog_digest

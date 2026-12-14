@@ -4697,6 +4697,29 @@ class SelectorReadPlan:
     observed_settings: frozenset
     hardware_groups: frozenset | None
     include_preferences: bool
+    structural_inputs: tuple = ()
+
+    def same_inventory_structure(self, other, current, previous):
+        """Preference-only replan may defer a read-only intermediate report."""
+        if (
+            not isinstance(other, SelectorReadPlan)
+            or self.catalog is None
+            or self.catalog is not other.catalog
+            or self.profile is not other.profile
+            or self.structural != other.structural
+            or self.structural_inputs != other.structural_inputs
+            or current.input_roles != previous.input_roles
+            or current.output_roles != previous.output_roles
+        ):
+            return False
+        names = {name for name, _ in self.structural}
+        names.update(name for name, _ in self.structural_inputs)
+        return all(
+            current.selector_hints.get(name) == previous.selector_hints.get(name)
+            and (name in current.cached_selectors)
+            == (name in previous.cached_selectors)
+            for name in names
+        )
 
     def matches(self, hints):
         return all(hints.get(name) == row for name, row in self.inputs)
@@ -4922,6 +4945,7 @@ def selector_read_plan(
                 include_exact(owners[name].expected)
     references = tuple(result.items())
     structural = with_base()
+    structural_inputs = tuple(inputs.items())
     if include_preferences:
         # Use the same verified bounded read turn, after structural references.
         # Typed properties have their own existing live configuration read path.
@@ -5028,7 +5052,12 @@ def selector_read_plan(
                     if name not in observed_settings:
                         result.setdefault(name, index)
     return SelectorReadPlan(
-        structural, with_base(), references, tuple(inputs.items()), *context
+        structural,
+        with_base(),
+        references,
+        tuple(inputs.items()),
+        *context,
+        structural_inputs=structural_inputs,
     )
 
 

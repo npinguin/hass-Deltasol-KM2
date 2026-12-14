@@ -15516,7 +15516,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         planned = replace(
             readonly, selector_plan=SimpleNamespace(catalog=readable_catalog)
         )
-        projected = planned.native_readable_function_settings(readable_catalog, functions)
+        projected = planned.native_readable_function_settings(
+            readable_catalog, functions
+        )
         self.assertEqual(projected["Solar_Kol1"], settings)
         projected["Solar_Kol1"][proxy_name]["value"] = -1
         with patch.object(
@@ -18388,6 +18390,47 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 ),
                 "not_confirmed",
             )
+
+    def test_preference_only_replan_keeps_structural_publication_context(self):
+        plan = parameters.SelectorReadPlan(
+            structural=(("role", 1),),
+            selectors=(("role", 1), ("preference", 2)),
+            references=(),
+            inputs=(("role", 4), ("preference", 1)),
+            catalog=object(),
+            profile=object(),
+            base=(("role", 1),),
+            observed_settings=frozenset(),
+            hardware_groups=None,
+            include_preferences=True,
+            structural_inputs=(("role", 4),),
+        )
+        old = SimpleNamespace(
+            selector_hints={"role": 4, "preference": 1},
+            cached_selectors=frozenset(),
+            input_roles={},
+            output_roles={},
+        )
+        new = SimpleNamespace(
+            **{**vars(old), "selector_hints": {"role": 4, "preference": 2}}
+        )
+        next_plan = replace(plan, inputs=(("role", 4), ("preference", 2)))
+        self.assertTrue(next_plan.same_inventory_structure(plan, new, old))
+        for changed in (
+            replace(next_plan, catalog=object()),
+            replace(next_plan, profile=object()),
+            replace(next_plan, structural=(("role", 3),)),
+            replace(next_plan, structural_inputs=(("role", 5),)),
+        ):
+            self.assertFalse(changed.same_inventory_structure(plan, new, old))
+        for changed in (
+            {"selector_hints": {"role": 5, "preference": 2}},
+            {"cached_selectors": frozenset({"role"})},
+            {"input_roles": {"S1": 1}},
+            {"output_roles": {"R1": 1}},
+        ):
+            candidate = SimpleNamespace(**{**vars(new), **changed})
+            self.assertFalse(next_plan.same_inventory_structure(plan, candidate, old))
 
     def test_read_only_selector_plan_reuses_existing_scalar_owners(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
