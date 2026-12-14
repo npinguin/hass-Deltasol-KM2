@@ -1455,9 +1455,7 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(first.names, frozenset(names))
         self.assertEqual(first.static_names, {"Display", "Logging"})
         # Only completed reads renew timestamps; deferred work stays due.
-        snapshot.observation_times.update(
-            dict.fromkeys(first.names - {"Logging"}, now)
-        )
+        snapshot.observation_times.update(dict.fromkeys(first.names - {"Logging"}, now))
         second = snapshot.due_scope(now + interval, interval, static_interval)
         self.assertTrue(second.relays)
         self.assertEqual(second.names, frozenset(names[:6] + ["Logging"]))
@@ -8178,8 +8176,7 @@ class ParameterTests(unittest.TestCase):
     def test_due_static_cohort_reuses_one_bounded_property_grant(self):
         setting = parameters_configuration.Setting
         properties = tuple(
-            setting(f"Static{i}", 100 + i, "Static", "switch", True)
-            for i in range(5)
+            setting(f"Static{i}", 100 + i, "Static", "switch", True) for i in range(5)
         )
         profile = replace(parameters.PROFILES[0], settings=properties)
         self.session.read.return_value = profile.configuration_changeset
@@ -8201,9 +8198,7 @@ class ParameterTests(unittest.TestCase):
                     ),
                 },
             )
-            scope = previous.due_scope(
-                now, timedelta(seconds=5), timedelta(minutes=1)
-            )
+            scope = previous.due_scope(now, timedelta(seconds=5), timedelta(minutes=1))
             self.assertFalse(scope.relays)
             self.assertEqual(scope.static_names, names)
             self.values.update({row.name: (row.index, 1) for row in properties})
