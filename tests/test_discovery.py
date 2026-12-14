@@ -2810,15 +2810,29 @@ class DiscoveryTests(unittest.TestCase):
         relay._capture_waiting = True
         self.assertEqual(reason(runtime), "selectors_wait_capture")
         relay._capture_waiting = False
-        runtime.performance_test.active = True
-        self.assertEqual(reason(runtime), "selectors_wait_calibration")
+        # Calibration is optional, not an admission blocker for unfinished
+        # discovery. Real load/control restrictions still take precedence.
+        for commissioning in (False, True):
+            relay._commissioning = commissioning
+            runtime.performance_test.active = True
+            self.assertIsNone(reason(runtime))
+            relay.has_priority_control_work.return_value = True
+            self.assertEqual(reason(runtime), "selectors_wait_controls")
+            relay.has_priority_control_work.return_value = False
+            api.parameter_load_wait.return_value = 10
+            self.assertEqual(reason(runtime), "selectors_wait_budget")
+            api.parameter_load_wait.return_value = 0
+        relay._commissioning = False
         runtime.performance_test.active = False
         api.parameter_load_wait.return_value = 10
         self.assertEqual(reason(runtime), "selectors_wait_budget")
         relay.data.selector_coverage["pending"] = 0
         self.assertIsNone(reason(runtime))
         relay.data.selector_coverage["cached"] = 1
+        runtime.performance_test.active = True
         self.assertEqual(reason(runtime), "selectors_wait_budget")
+        api.parameter_load_wait.return_value = 0
+        self.assertIsNone(reason(runtime))
         runtime.command_only = True
         relay._command_only_bootstrapped = True
         self.assertEqual(reason(runtime), "monitoring_disabled")

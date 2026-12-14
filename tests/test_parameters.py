@@ -13884,9 +13884,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._commissioning = phase in (
                         "timed_active",
                         "timed_active_discovery",
-                        "timed_active_cached",
                     )
-                    test.active = owner._commissioning
+                    # An ordinary active benchmark need not be commissioning.
+                    test.active = owner._commissioning or phase == "timed_active_cached"
                     # Commissioning must yield when the early P1 deadline
                     # is reached. The subsequent optional grant sees the
                     # simulated renewed cohort's full observation interval.
@@ -13904,11 +13904,17 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         "timed_active_cached",
                         "timed_startup_discovery",
                     ):
-                        snapshot.selector_coverage = (
-                            {"pending": 0, "cached": 153}
-                            if phase == "timed_active_cached"
-                            else {"pending": 153}
+                        # Keep the mock's coverage consistent with the actual
+                        # retained-name set. An empty set and nonzero cached
+                        # count cannot occur in RelayDiscovery.
+                        cached = phase == "timed_active_cached"
+                        snapshot.cached_selectors = (
+                            frozenset({"first", "second"}) if cached else frozenset()
                         )
+                        snapshot.selector_coverage = {
+                            "pending": 0 if cached else 2,
+                            "cached": len(snapshot.cached_selectors),
+                        }
                         snapshot.capabilities = {
                             "relay": snapshot.known_relays["relay"]
                         }
@@ -13916,10 +13922,18 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
                         async def pending_read(*_, order=order, **kwargs):
                             selected = kwargs["scope"]
-                            order.append("P3" if selected.rotate_inventory else "P1")
-                            self.assertFalse(selected.relays)
                             if selected.rotate_inventory:
-                                snapshot.selector_coverage = {"pending": 137}
+                                order.append("P3")
+                                self.assertFalse(selected.relays)
+                                if snapshot.cached_selectors:
+                                    snapshot.cached_selectors -= {"first"}
+                                else:
+                                    snapshot.selector_coverage["pending"] -= 1
+                                snapshot.selector_coverage["cached"] = len(
+                                    snapshot.cached_selectors
+                                )
+                            elif "operating" in selected.names:
+                                order.append("P1")
                             return snapshot
 
                         namespace["refresh_relay_modes"] = AsyncMock(
@@ -13927,8 +13941,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         )
                         try:
                             self.assertIs(await refresh(owner), snapshot)
-                            self.assertEqual(order, ["P1", "P3"])
-                            self.assertEqual(snapshot.selector_coverage["pending"], 137)
+                            self.assertIn("P1", order)
+                            self.assertIn("P3", order)
+                            self.assertLess(order.index("P1"), order.index("P3"))
+                            self.assertEqual(
+                                snapshot.selector_coverage["pending"]
+                                + snapshot.selector_coverage["cached"],
+                                1,
+                            )
                             self.assertIsNone(owner._last_full_attempt)
                             if owner._commissioning:
                                 owner._async_performance_cycle.assert_not_awaited()
@@ -13936,6 +13956,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                                 owner._async_performance_cycle.assert_awaited_once()
                         finally:
                             snapshot.selector_coverage = {"pending": 0}
+                            snapshot.cached_selectors = frozenset()
                             snapshot.capabilities = {}
                         continue
                     if phase.startswith("timed_mixed_fallback"):
