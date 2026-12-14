@@ -1199,6 +1199,14 @@ def canonical_sensor_primary(rows):
     )
 
 
+def canonical_sensor_display_name(rows, primary):
+    """Reuse an unambiguous readable user label without moving the primary."""
+    if primary.name:
+        return primary.name
+    names = {row.name for row in rows if row.name}
+    return next(iter(names)) if len(names) == 1 else None
+
+
 def reconcile_sensor_presentation(registry, groups):
     """Hide redundant presentations without retiring historical entities.
 

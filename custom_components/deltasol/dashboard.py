@@ -98,6 +98,7 @@ from .parameters import (
 from .sensor import (
     apply_command_registry_cleanup,
     async_reset_registry,
+    canonical_sensor_display_name,
     canonical_sensor_groups,
     canonical_sensor_primary,
     command_registry_candidates,
@@ -1048,6 +1049,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         # visibility filtering. A denied primary cannot disclose its state.
         current = telemetry.data or {} if telemetry_current else {}
         duplicates = set()
+        display_names = {}
         if target_entity is None:
             for group in canonical_sensor_groups(
                 (row for row, *_ in visible_rows),
@@ -1056,6 +1058,11 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 equivalent_identity_groups,
             ):
                 primary = canonical_sensor_primary(group)
+                # The cohort already passed ACL and visibility checks. A user
+                # label on an equivalent alias is not a new identity or value.
+                name = canonical_sensor_display_name(group, primary)
+                if name:
+                    display_names[primary.entity_id] = name
                 duplicates.update(row.entity_id for row in group if row != primary)
         visible_targets = {}
         for row, device, *_ in visible_rows:
@@ -1413,8 +1420,11 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             asset["capabilities"].append(
                 {
                     "entity_id": row.entity_id,
-                    "name": row.name or row.original_name or "RESOL",
-                    "renamed": bool(row.name),
+                    "name": display_names.get(row.entity_id)
+                    or row.name
+                    or row.original_name
+                    or "RESOL",
+                    "renamed": bool(display_names.get(row.entity_id) or row.name),
                     "kind": row.entity_id.split(".", 1)[0],
                     "section": section,
                     "depth": depth,

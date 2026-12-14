@@ -1899,7 +1899,7 @@ class DashboardTests(unittest.TestCase):
         slot = setting.native_slot[0]
         function = {
             "family": "heat_meter",
-            "type": "HQM",
+            "type": "Wmz",
             "status": "configured",
             "slot": 1,
             "number": 1,
@@ -1919,6 +1919,7 @@ class DashboardTests(unittest.TestCase):
             return plan(registry, local, controller, profile, inventory, functions)
 
         self.assertIs(owners()[slot][1], logical)
+        self.assertEqual(owners()[slot][0]["name"], "Heat meter 1")
         self.assertFalse(owners((controller,)))
         self.assertFalse(owners((controller, other)))
         local.remove("meter")

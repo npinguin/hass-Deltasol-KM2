@@ -2352,6 +2352,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         names = {
             "canonical_sensor_groups",
             "canonical_sensor_primary",
+            "canonical_sensor_display_name",
             "reconcile_sensor_presentation",
             "module_command_field",
             "command_registry_candidates",
@@ -2416,6 +2417,16 @@ class TelemetryContinuityTests(unittest.TestCase):
         equivalent = dict.fromkeys(("direct", "aggregate"), ("direct", "aggregate"))
         group_rows = ns["canonical_sensor_groups"]
         select = ns["canonical_sensor_primary"]
+        display_name = ns["canonical_sensor_display_name"]
+        legacy.name = "Buffer temperature"
+        self.assertEqual(display_name((primary, legacy), primary), legacy.name)
+        self.assertIs(select((primary, legacy)), primary)
+        aggregate.name = "Other temperature"
+        self.assertIsNone(display_name((primary, legacy, aggregate), primary))
+        self.assertIsNone(display_name((primary,), primary))
+        primary.name = "Primary temperature"
+        self.assertEqual(display_name((primary, legacy, aggregate), primary), primary.name)
+        primary.name = legacy.name = aggregate.name = None
         reconcile = ns["reconcile_sensor_presentation"]
 
         def update(entity_id, **changes):
@@ -4750,7 +4761,12 @@ class ConfigurationPresentationTests(unittest.TestCase):
             ns,
         )
         cases = (
-            ("Anlage_Wf6_Funktionsblock_dTEin", "number", "function_differential_on", {}),
+            (
+                "Anlage_Wf6_Funktionsblock_dTEin",
+                "number",
+                "function_differential_on",
+                {},
+            ),
             (
                 "Anlage_Wf7_Funktionsblock_TTh1Aus",
                 "number",

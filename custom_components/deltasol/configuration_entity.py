@@ -396,6 +396,11 @@ def native_function_device_plan(
                     item for item in identifiers if item in target.identifiers
                 )
                 info = DeviceInfo(identifiers={identifier})
+                label = {"Wmz": "Heat meter", "Impulszaehler": "Impulse counter"}.get(
+                    function["type"]
+                )
+                if label and function.get("number") is not None:
+                    info["name"] = f"{label} {function['number']}"
         else:
             info, target, identities = logical_function_device_info(
                 registry, local, controller, slot, function
@@ -534,6 +539,10 @@ def native_function_devices(
     )
     for slot, (info, target) in plan.items():
         if functions[slot]["family"] == "heat_meter":
+            # The meter retains its physical VBus identity and gateway link.
+            # Only the verified native default name is reconciled here.
+            if info.get("name") and target.name != info["name"]:
+                target = registry.async_update_device(target.id, name=info["name"])
             result[slot] = target
             continue
         if target is None:

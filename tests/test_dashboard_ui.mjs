@@ -1872,6 +1872,19 @@ test("room thermostat instances group exact inputs and existing controls separat
   assert.ok(html.includes("Thermostat switch"));
 });
 
+test("optional reference positions stay in native assignments when a reference is linked",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const role={kind:"output_reference",function_group:"function_reference_logic",function_role:"function_reference_relay",function_applicable:true};
+  const linked={...role,resolution:"linked",number:1};
+  const empty={...role,resolution:"unassigned",number:0};
+  const unresolved={...role,resolution:"unresolved",number:2};
+  const asset={id:"wf2",category:"logical",capabilities:[],relations:[linked,empty,unresolved]};
+  assert.deepEqual(p.operationalRelations(asset),[linked,unresolved]);
+  assert.ok(asset.relations.includes(empty));
+  asset.relations=[empty,unresolved];
+  assert.deepEqual(p.operationalRelations(asset),[empty,unresolved]);
+});
+
 test("operational RPT view keeps inactive and raw candidates in technical assignments",()=>{
   const p=model(true,true);p._hass.language="en";p.tab="devices";
   const asset={id:"wf1",name:"Solid fuel",category:"logical",capabilities:[],relations:[
