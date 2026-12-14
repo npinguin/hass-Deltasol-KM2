@@ -1540,6 +1540,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 snapshot.incomplete = False
                 snapshot.failed_objects = ()
                 snapshot.known_relays = {}
+                snapshot.operational_deadline = MagicMock(return_value=30)
                 transport = {
                     "minimum_cooldown_seconds": 0,
                     "default_idle_seconds": 10,
@@ -1582,6 +1583,11 @@ class VBusPerformanceTests(unittest.TestCase):
                     _pending_weekly_owners=set(),
                     has_priority_control_work=MagicMock(return_value=False),
                     _background_read_gap=MagicMock(return_value=5),
+                    _operational_refresh_interval=MagicMock(
+                        return_value=timedelta(seconds=30)
+                    ),
+                    _configuration_catalog=MagicMock(return_value=None),
+                    _due_measurement_plans=MagicMock(return_value=({}, {}, None)),
                     _prioritize_control_recovery=MagicMock(),
                 )
                 namespace = {
@@ -1646,6 +1652,7 @@ class VBusPerformanceTests(unittest.TestCase):
         snapshot.incomplete = False
         snapshot.failed_objects = ()
         snapshot.known_relays = {}
+        snapshot.operational_deadline = MagicMock(return_value=30)
         test = discovery.VBusPerformanceTest(periodic=False, keep_connected=False)
         test.request_recalibration()
         transport = {
@@ -1728,6 +1735,11 @@ class VBusPerformanceTests(unittest.TestCase):
             _pending_weekly_owners=set(),
             has_priority_control_work=MagicMock(return_value=False),
             _background_read_gap=MagicMock(return_value=5),
+            _operational_refresh_interval=MagicMock(
+                return_value=timedelta(seconds=30)
+            ),
+            _configuration_catalog=MagicMock(return_value=None),
+            _due_measurement_plans=MagicMock(return_value=({}, {}, None)),
             _operating_ids=MagicMock(return_value=set(snapshot.capabilities)),
             _operating_timing_context=None,
             _reset_operating_timing=MagicMock(),
