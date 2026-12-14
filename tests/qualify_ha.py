@@ -9140,9 +9140,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 # Only completed grants contribute. The wire trace is the
                 # independent source; scheduler bookkeeping is not proof.
                 completed = [row for row in trace if row["end"] is not None]
-                reads = {
-                    index for row in completed for _, index in row["read_indices"]
-                }
+                reads = {index for row in completed for _, index in row["read_indices"]}
                 lookups = {
                     value for row in completed for _, value in row["lookup_hashes"]
                 }
