@@ -1941,6 +1941,55 @@ class TelemetryContinuityTests(unittest.TestCase):
             readback(registry, device_registry, plan, result)["status"], "incomplete"
         )
 
+        # HA 2026.12 has an ordered alias list with a computed-name sentinel.
+        # The default name is not a user customization. Explicit aliases,
+        # ordering and removal of the default name are still protected.
+        computed_name = object()
+        namespace["er"].COMPUTED_NAME = computed_name
+        default = row("command", aliases=[computed_name])
+        named = row("named", aliases=[computed_name, "User alias"])
+        reordered = row("ordered", aliases=["First alias", computed_name])
+        empty = row("empty", aliases=[])
+        current_rows = [default, named, reordered, empty]
+        new_plan = namespace["registry_reset_plan"](
+            current_rows,
+            "entry",
+            current,
+            profile,
+            controller,
+            groups,
+            references,
+            obsolete={("sensor", item.unique_id) for item in current_rows[1:]},
+        )
+        self.assertEqual(
+            [item["entity_id"] for item in new_plan["remove"]],
+            [default.entity_id],
+        )
+        self.assertEqual(
+            {item["entity_id"] for item in new_plan["protected"]},
+            {named.entity_id, reordered.entity_id, empty.entity_id},
+        )
+        self.assertEqual(new_plan["remove"][0]["aliases"], [None])
+        metadata = namespace["registry_reset_metadata"]
+        self.assertEqual(metadata(reordered)["aliases"], ["First alias", None])
+        json.dumps(new_plan)
+        registry.async_get = lambda eid: next(
+            (item for item in current_rows if item.entity_id == eid), None
+        )
+        registry.async_remove.reset_mock()
+        default.aliases.append("Added after preview")
+        with self.assertRaises(ValueError):
+            apply(registry, new_plan, "entry", new_plan["review"])
+        registry.async_remove.assert_not_called()
+        default.aliases.pop()
+        applied = apply(registry, new_plan, "entry", new_plan["review"])
+        self.assertEqual(applied["removed"], [default.entity_id])
+        current_rows.remove(default)
+        applied["reload_succeeded"] = True
+        reordered.aliases.reverse()
+        evidence = readback(registry, device_registry, new_plan, applied)
+        self.assertEqual(evidence["retained_entities_changed"], [reordered.entity_id])
+
     def test_rebuild_cohort_requires_reconciled_current_discovery(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         method = next(

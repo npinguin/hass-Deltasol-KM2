@@ -303,6 +303,15 @@ def registry_reset_metadata(row):
         native_options.pop(name, None)
     if native_options:
         user_options[DOMAIN] = native_options
+    computed_name = getattr(er, "COMPUTED_NAME", None)
+    aliases = getattr(row, "aliases", ()) or ()
+    # HA 2026.12 stores the automatic name as a non-string alias sentinel.
+    # Preserve user aliases and their order; older HA uses ordinary strings.
+    aliases = (
+        [None if alias is computed_name else alias for alias in aliases]
+        if computed_name is not None
+        else sorted(aliases)
+    )
     return {
         "entity_id": row.entity_id,
         "unique_id": row.unique_id,
@@ -316,7 +325,7 @@ def registry_reset_metadata(row):
         "hidden_by": str(row.hidden_by) if row.hidden_by is not None else None,
         "options": dict(row.options.get(DOMAIN, {})),
         "device_class": getattr(row, "device_class", None),
-        "aliases": sorted(getattr(row, "aliases", ()) or ()),
+        "aliases": aliases,
         # Fingerprint user options instead of exporting other integrations'
         # private option values. Canonical alias/cleanup flags may change.
         "user_options_digest": sha256(
@@ -422,7 +431,8 @@ def registry_reset_plan(
             and not metadata["labels"]
             and metadata["user_options_digest"] == sha256(b"{}").hexdigest()
             and metadata["device_class"] is None
-            and not metadata["aliases"]
+            and metadata["aliases"]
+            == ([None] if getattr(er, "COMPUTED_NAME", None) is not None else [])
             and row.disabled_by in (None, er.RegistryEntryDisabler.INTEGRATION)
             and row.hidden_by in (None, er.RegistryEntryHider.INTEGRATION)
         )
