@@ -2425,7 +2425,9 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertIsNone(display_name((primary, legacy, aggregate), primary))
         self.assertIsNone(display_name((primary,), primary))
         primary.name = "Primary temperature"
-        self.assertEqual(display_name((primary, legacy, aggregate), primary), primary.name)
+        self.assertEqual(
+            display_name((primary, legacy, aggregate), primary), primary.name
+        )
         primary.name = legacy.name = aggregate.name = None
         reconcile = ns["reconcile_sensor_presentation"]
 
