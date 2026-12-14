@@ -5134,9 +5134,12 @@ class ParameterTests(unittest.TestCase):
         )
         previous = initial.invalidate_configuration(names)
         for speed, mode, inactive in (
+            (0, 0, True),
             (0, 2, True),
             (0, 4, True),
+            (0, 42, False),
             (None, 2, False),
+            (None, 4, False),
             (1, 3, False),
             (1, 2, False),
         ):

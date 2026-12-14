@@ -9213,12 +9213,17 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     )
                     mode_index = group.indices[setting.owner_relay - 1]
                     speed_index = mode_index - 4
-                    # R4 and EM1 use dedicated peer state rather than
-                    # extra_values. Use the actual positive scalar replies
-                    # for every output, including refusal and grant boundaries.
-                    expected = {(mode_index, 2, False), (speed_index, 0, False)}
-                    if any(expected <= set(row["read_responses"]) for row in trace):
-                        inactive_on_wire.add(name)
+                    # The fixed output contract is independent of its valid
+                    # Off/Auto/On mode. R4 starts On in the independent peer.
+                    # Both exact positive replies must belong to one grant.
+                    for row in trace:
+                        responses = set(row["read_responses"])
+                        if (speed_index, 0, False) in responses and any(
+                            (mode_index, mode, False) in responses
+                            for mode in (0, 2, 4)
+                        ):
+                            inactive_on_wire.add(name)
+                            break
                 assert not inactive_on_wire.intersection(
                     cap.setting.name for cap in result.configuration.values()
                 )
