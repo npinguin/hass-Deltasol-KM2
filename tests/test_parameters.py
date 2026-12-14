@@ -18642,6 +18642,95 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             evaluate(owner, catalogue, (config.AnyDependencies(((),)),)), True
         )
 
+    def test_bound_native_predicates_share_only_exact_snapshot_evidence(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        profile = parameters.PROFILES[0]
+        controller = config.DeviceIdentity(0, profile.address, "Controller", "gateway")
+        name, index = "NativeOption", 41000
+        definition = catalog.Definition(
+            name,
+            index,
+            "persistent",
+            "Boolean",
+            {"type_chain": ["Boolean"], "rpt_storage": "persistent"},
+        )
+        vendor = catalog.Catalog(source.digest, (definition,), source)
+        stamp = datetime.now(UTC)
+        old = stamp - timedelta(seconds=1)
+        plan = parameters.selector_read_plan((), vendor, {}, profile=profile)
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints={name: parameters.ParameterObservation(index, 1, "read")},
+            selector_observation_times={name: stamp},
+            selector_plan=plan,
+        )
+        expected = {name: index}
+        self.assertEqual(state.native_condition_values(vendor, expected), {name: 1})
+        self.assertEqual(
+            state.native_condition_values(vendor, expected, after=old), {name: 1}
+        )
+        self.assertEqual(
+            state.native_condition_values(vendor, expected, after=stamp), {}
+        )
+        self.assertEqual(state.native_condition_values(vendor, {name: index + 1}), {})
+        yes = (config.Dependency(name, index, (1,)),)
+        no = (config.Dependency(name, index, (0,)),)
+        with patch.object(
+            parameters.RelayDiscovery,
+            "native_condition_values",
+            wraps=state.native_condition_values,
+        ) as observe:
+            self.assertIs(state.native_conditions_applicable(vendor, yes), True)
+            self.assertIs(state.native_conditions_applicable(vendor, no), False)
+            self.assertIs(state.native_conditions_applicable(vendor, yes), True)
+            observe.assert_called_once_with(vendor, expected)
+        for changed, wanted in (
+            (
+                replace(
+                    state,
+                    selector_hints={
+                        name: parameters.ParameterObservation(index, 0, "read")
+                    },
+                ),
+                False,
+            ),
+            (replace(state, cached_selectors=frozenset({name})), None),
+            (
+                replace(
+                    state,
+                    selector_hints={
+                        name: parameters.ParameterObservation(index, 9, "read")
+                    },
+                ),
+                None,
+            ),
+        ):
+            self.assertIs(changed.native_conditions_applicable(vendor, yes), wanted)
+        # A conflicting same-time live typed control must not become a
+        # positive scalar or predicate via the earlier snapshot's projection.
+        setting = config.Setting(name, index, "Option", "switch", True)
+        cap = config.ConfigurationCapability(
+            setting, controller, controller, profile.configuration_changeset, 0
+        )
+        conflict = replace(
+            state,
+            configuration={cap.unique_id: cap},
+            observation_times={cap.unique_id: stamp},
+        )
+        self.assertIsNone(conflict.native_conditions_applicable(vendor, yes))
+        newer = replace(
+            conflict, observation_times={cap.unique_id: stamp + timedelta(seconds=1)}
+        )
+        self.assertIs(newer.native_conditions_applicable(vendor, yes), False)
+        other = replace(vendor, definitions=(replace(definition, index=index + 1),))
+        self.assertEqual(state.native_condition_values(other, expected), {})
+
     def test_native_reference_quality_resolves_unique_exact_fields_together(self):
         snapshot = SimpleNamespace(
             selector_hints={},
@@ -18855,6 +18944,15 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 vendor, {definition.name: definition}, {}
             )
 
+        state = replace(
+            state,
+            selector_plan=parameters.selector_read_plan(
+                (), vendor, state.selector_hints, profile=state.profile
+            ),
+        )
+        names = state.native_observed_setting_names(vendor)
+        self.assertEqual(names, {setting.name})
+        names.clear()
         self.assertEqual(state.native_observed_setting_names(vendor), {setting.name})
         self.assertEqual(rows(state), {})
         wrong = replace(capability, setting=replace(setting, index=41001))
@@ -20592,9 +20690,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            changed.native_readable_controller_settings(vendor)[
-                "Solar_Pausendrehzahl"
-            ]["applicability"],
+            changed.native_readable_controller_settings(vendor)["Solar_Pausendrehzahl"][
+                "applicability"
+            ],
             "inactive",
         )
         reviewed = [

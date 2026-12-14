@@ -1362,6 +1362,11 @@ class RelayDiscovery:
         ):
             return {}
         result = {}
+        resolved = (
+            self._native_read_projection.setdefault(("condition_values",), {})
+            if self.selector_plan is not None and self.selector_plan.catalog is catalog
+            else None
+        )
         for name, index in expected.items():
             definition = catalog.by_name.get(name)
             if (
@@ -1370,6 +1375,16 @@ class RelayDiscovery:
                 or name not in catalog.exact_index_names
                 or index in catalog.sensitive_indices
             ):
+                continue
+            # Reuse only the derived scalar and its actual newest confirming
+            # timestamp. The caller's newer-than cutoff is evaluated afresh.
+            key = (name, index)
+            if resolved is not None and key in resolved:
+                value, newest = resolved[key]
+                if value is not None and (
+                    after is None or (newest is not None and newest > after)
+                ):
+                    result[name] = value
                 continue
             candidates = [
                 (value if observed_index == index else None, stamp)
@@ -1396,22 +1411,27 @@ class RelayDiscovery:
                         stamp,
                     )
                 )
-            if not candidates:
-                continue
             values = {value for value, _ in candidates}
             if len(values) > 1 and all(stamp is not None for _, stamp in candidates):
                 latest = max(stamp for _, stamp in candidates)
                 values = {value for value, stamp in candidates if stamp == latest}
-            if (
-                len(values) == 1
-                and (value := next(iter(values))) is not None
-                and (
-                    after is None
-                    or any(
-                        observed == value and stamp is not None and stamp > after
+            value = next(iter(values)) if len(values) == 1 else None
+            newest = (
+                max(
+                    (
+                        stamp
                         for observed, stamp in candidates
-                    )
+                        if observed == value and stamp is not None
+                    ),
+                    default=None,
                 )
+                if value is not None
+                else None
+            )
+            if resolved is not None:
+                resolved[key] = (value, newest)
+            if value is not None and (
+                after is None or (newest is not None and newest > after)
             ):
                 result[name] = value
         return result
@@ -1516,7 +1536,13 @@ class RelayDiscovery:
 
     def native_observed_setting_names(self, catalog):
         """Use the same exact native setting owner for read planning and projection."""
-        return {
+        reusable = (
+            self.selector_plan is not None and self.selector_plan.catalog is catalog
+        )
+        key = ("observed_setting_names",)
+        if reusable and key in self._native_read_projection:
+            return set(self._native_read_projection[key])
+        names = {
             cap.setting.name
             for uid, cap in self.configuration.items()
             if cap.controller == self.controller
@@ -1533,6 +1559,9 @@ class RelayDiscovery:
                 )
             )
         }
+        if reusable:
+            self._native_read_projection[key] = frozenset(names)
+        return names
 
     def native_readable_preferences(
         self,
@@ -2548,8 +2577,14 @@ class RelayDiscovery:
             return None
 
         # Exact observation validity is independent of the consuming predicate.
-        # Reuse it only within this synchronous evaluation of this snapshot.
-        observed = {}
+        # Share enum/Boolean validation within the same bound immutable snapshot;
+        # alternate/unbound catalogues retain invocation-local evaluation.
+        plan = getattr(self, "selector_plan", None)
+        observed = (
+            self._native_read_projection.setdefault(("predicate_values",), {})
+            if plan is not None and plan.catalog is catalog
+            else {}
+        )
 
         def evaluate(group):
             unknown = False

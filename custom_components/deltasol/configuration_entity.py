@@ -326,7 +326,9 @@ def native_function_device_plan(
             selector = slot + "_Type"
             addresses = {
                 setting.owner_address
-                for setting in profile.settings
+                for setting in profile.dependent_settings(
+                    profile.configuration_changeset, selector
+                )
                 if setting.owner_address is not None
                 and setting.native_slot
                 and setting.native_slot[0] == slot

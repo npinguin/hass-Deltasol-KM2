@@ -4285,7 +4285,15 @@ class ConfigurationPresentationTests(unittest.TestCase):
         reconcile(control)
         registry.async_update_entity.assert_not_called()
         owner.data.native_functions = live_functions
-        reconcile(control)
+        with patch.object(
+            parameters.ControllerProfile,
+            "dependent_settings",
+            wraps=profile.dependent_settings,
+        ) as indexed:
+            reconcile(control)
+            indexed.assert_called_once_with(
+                profile.configuration_changeset, setting.installed_by.name
+            )
         devices.assert_called_with(device_registry, "entry")
         registry.async_update_entity.assert_called_once_with(
             "select.activity", device_id="meter"
