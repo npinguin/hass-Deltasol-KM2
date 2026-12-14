@@ -252,6 +252,7 @@ def controller_discovery_summary(runtime, target):
         "observed_at": stamp.isoformat() if stamp is not None else None,
     }
     previous = device_inventory(telemetry.historical_data)
+    groups_by_key = {group.key: group for group in profile.groups}
     source_status = {
         group.key: module_source_status(inventory, previous, controller, group.address)
         for group in profile.groups
@@ -341,9 +342,7 @@ def controller_discovery_summary(runtime, target):
             if historical:
                 status = "historical"
             assigned = not historical and ActorReferences.assigned_role(raw)
-            group = next(
-                (group for group in profile.groups if group.key == group_key), None
-            )
+            group = groups_by_key.get(group_key)
             output_registry[slot] = {
                 "parameter": name,
                 "index": index,
@@ -476,6 +475,20 @@ def controller_discovery_summary(runtime, target):
                 ),
             }
 
+    # Each exact registry row already carries its physical group. Index
+    # these presentation rows once instead of rescanning every virtual and
+    # physical slot for every group. Keep the original row objects and order.
+    grouped_outputs = {}
+    grouped_inputs = {}
+    grouped_relays = {}
+    for slot, record in output_registry.items():
+        grouped_outputs.setdefault(record["physical_group"], []).append((slot, record))
+    for slot, record in input_registry.items():
+        grouped_inputs.setdefault(record["physical_group"], []).append((slot, record))
+    if current:
+        for uid, cap in snapshot.capabilities.items():
+            grouped_relays.setdefault(cap.group.key, []).append((uid, cap))
+
     def group_details(group):
         source = source_status[group.key]
         limits, declared = (
@@ -494,7 +507,7 @@ def controller_discovery_summary(runtime, target):
                 "properties"
             ][field] = quality
         if current and source == "source_observed":
-            for uid, cap in snapshot.capabilities.items():
+            for uid, cap in grouped_relays.get(group.key, ()):
                 if (
                     cap.group != group
                     or cap.controller != controller
@@ -512,16 +525,14 @@ def controller_discovery_summary(runtime, target):
                     "speed_control": cap.speed_control,
                     "registration_source": cap.registration_source,
                 }
-        for slot, record in output_registry.items():
-            if record["physical_group"] == group.key:
-                port = ports.get(record["physical_port"])
-                if port is not None:
-                    port["native_output_slot"] = slot
-        for slot, record in input_registry.items():
-            if record["physical_group"] == group.key:
-                port = ports.get(record["physical_port"])
-                if port is not None:
-                    port.setdefault("native_input_slots", []).append(slot)
+        for slot, record in grouped_outputs.get(group.key, ()):
+            port = ports.get(record["physical_port"])
+            if port is not None:
+                port["native_output_slot"] = slot
+        for slot, record in grouped_inputs.get(group.key, ()):
+            port = ports.get(record["physical_port"])
+            if port is not None:
+                port.setdefault("native_input_slots", []).append(slot)
         for port in ports.values():
             slots = port.get("native_input_slots", [])
             if len(slots) == 1:
@@ -575,7 +586,7 @@ def controller_discovery_summary(runtime, target):
     # Registry slots do not imply physical addresses or supported control groups.
     module_registry = {}
     for slot, expected_flags in profile.module_registry.items():
-        group = next((group for group in profile.groups if group.key == slot), None)
+        group = groups_by_key.get(slot)
         observed = snapshot.module_flags.get(slot, {}) if exact_layout else {}
         stamp = snapshot.module_flag_times.get(slot) if exact_layout else None
         historical = (
