@@ -1245,10 +1245,11 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(unscoped.call_count, 5)
         self.assertEqual(controls["0"].call_count, 2)
         publish(fourth, fourth)
-        self.assertEqual(controls["0"].call_count, 3)
+        # The successful full publication is an exact progress baseline.
+        self.assertEqual(controls["0"].call_count, 2)
         removers["0"]()
         publish(fourth, fourth, scoped=False)
-        self.assertEqual(controls["0"].call_count, 3)
+        self.assertEqual(controls["0"].call_count, 2)
 
         def total():
             return sum(control.call_count for control in controls.values())

@@ -1072,6 +1072,9 @@ class RelayDiscovery:
     # Unexecuted property names and the proposed next cursor of a paused turn.
     # This is scheduling evidence, never authority or persisted controller state.
     inventory_pending: tuple[frozenset[str], str | None] | None = None
+    # Actual property attempts in the current hardware/reconciliation cohort.
+    # This is transient scheduling evidence, never authority or a checkpoint.
+    inventory_attempted: frozenset[str] = frozenset()
     # Runtime-only consecutive unresolved property observations. Transport
     # failures and unattempted/deferred work have their own existing evidence.
     retry_counts: dict[str, int] = field(default_factory=dict)
@@ -1228,6 +1231,13 @@ class RelayDiscovery:
         ):
             return {}
 
+        reusable = (
+            self.selector_plan is not None and self.selector_plan.catalog is catalog
+        )
+        key = ("functions",)
+        if reusable and key in self._native_read_projection:
+            return deepcopy(self._native_read_projection[key])
+
         def observed(definition, *, retained=False):
             if definition is None or (
                 (definition.name in self.cached_selectors) != retained
@@ -1286,6 +1296,8 @@ class RelayDiscovery:
             functions.update(
                 self.profile.additional_function_inventory(catalog, observed)
             )
+        if reusable:
+            self._native_read_projection[key] = deepcopy(functions)
         return functions
 
     @cached_property
@@ -1711,7 +1723,16 @@ class RelayDiscovery:
             or not catalog.matches(self.controller.address, self.changeset)
         ):
             return {}
-        return self.native_readable_preferences(
+        reusable = (
+            contracts is None
+            and writable is None
+            and self.selector_plan is not None
+            and self.selector_plan.catalog is catalog
+        )
+        key = ("controller_settings",)
+        if reusable and key in self._native_read_projection:
+            return deepcopy(self._native_read_projection[key])
+        rows = self.native_readable_preferences(
             catalog,
             self.native_controller_preference_fields(catalog),
             self.native_preference_contracts(catalog)
@@ -1719,6 +1740,9 @@ class RelayDiscovery:
             else contracts,
             writable=writable,
         )
+        if reusable:
+            self._native_read_projection[key] = deepcopy(rows)
+        return rows
 
     def native_controller_preference_fields(self, catalog):
         """Exact controller-wide candidates, independent of value projection."""
@@ -1875,6 +1899,18 @@ class RelayDiscovery:
         if not sources:
             return {}
         groups, layout = sources
+        reusable = (
+            self.selector_plan is not None
+            and self.selector_plan.catalog is catalog
+            and (
+                controller_settings is None
+                or controller_settings
+                == self.native_readable_controller_settings(catalog)
+            )
+        )
+        key = ("hardware_settings", frozenset(groups))
+        if reusable and key in self._native_read_projection:
+            return deepcopy(self._native_read_projection[key])
         contracts = self.native_preference_contracts(catalog)
         writable = self.native_observed_setting_names(catalog)
         # The controller's global preferences and local I/O share one native
@@ -1883,9 +1919,7 @@ class RelayDiscovery:
         result = {}
         if "controller" in groups:
             rows = (
-                self.native_readable_controller_settings(
-                    catalog, contracts=contracts, writable=writable
-                )
+                self.native_readable_controller_settings(catalog)
                 if controller_settings is None
                 else controller_settings
             )
@@ -1913,11 +1947,13 @@ class RelayDiscovery:
                         row["applicability"] = "not_confirmed"
             if rows:
                 result.setdefault(group, {}).update(rows)
+        if reusable:
+            self._native_read_projection[key] = deepcopy(result)
         return result
 
     @cached_property
-    def _native_function_read_projection(self):
-        """One snapshot-local presentation derivation, never live authority."""
+    def _native_read_projection(self):
+        """Shared snapshot-local presentation, never a second observation store."""
         return {}
 
     def native_readable_function_settings(self, catalog, functions):
@@ -1938,7 +1974,7 @@ class RelayDiscovery:
             if function["status"] != "configured" or function.get("identity_conflict"):
                 continue
             if reusable:
-                cached = self._native_function_read_projection.get(slot)
+                cached = self._native_read_projection.get(("function_settings", slot))
                 if cached is not None and cached[0] == function:
                     if cached[1]:
                         result[slot] = deepcopy(cached[1])
@@ -2024,7 +2060,7 @@ class RelayDiscovery:
                         ),
                     )
             if reusable:
-                self._native_function_read_projection[slot] = (
+                self._native_read_projection[("function_settings", slot)] = (
                     deepcopy(function),
                     deepcopy(rows),
                 )
@@ -2194,6 +2230,13 @@ class RelayDiscovery:
         """Shared native relation evidence, without HA permission-dependent links."""
         if not functions:
             return {}
+        reusable = (
+            self.selector_plan is not None and self.selector_plan.catalog is catalog
+        )
+        key = ("function_relationships",)
+        cached = self._native_read_projection.get(key) if reusable else None
+        if cached is not None and cached[0] == functions:
+            return deepcopy(cached[1])
         admitted, stored = self.native_function_relationships(catalog, functions)
         sources = native_reference_sources(
             {
@@ -2206,7 +2249,7 @@ class RelayDiscovery:
             {},
             functions=functions,
         )
-        return {
+        result = {
             slot: project_assignments(
                 admitted.get(slot, ()),
                 {},
@@ -2225,6 +2268,9 @@ class RelayDiscovery:
             for slot in sorted(admitted.keys() | stored.keys())
             if not functions[slot].get("identity_conflict")
         }
+        if reusable:
+            self._native_read_projection[key] = (deepcopy(functions), deepcopy(result))
+        return result
 
     def native_function_reference_fields(self, catalog, slot, function):
         """One exact field inventory for native references and property projection."""
@@ -5623,13 +5669,20 @@ def inventory_rotation(
     new_names,
     *,
     selector_backlog=False,
+    attempted=None,
 ):
     """Select one background batch, without I/O or advancing live state."""
     inactive = inactive_rotation_names(contracts, hints, previous.property_reasons)
+    # A full reconciliation may span many read-only selector turns. Once a
+    # property has been attempted, do not restart its broad rotation merely
+    # because the remaining preference cohort is still being read.
+    done = set() if attempted is None else attempted - new_names
     ordinary = []
     weekly = {}
     linked = weekly_rotation_slots(previous, profile.weekly_owners, hints)
     for setting in contracts:
+        if setting.name in done:
+            continue
         if setting.weekly_slot is not None:
             if setting.weekly_slot in linked:
                 weekly.setdefault(setting.weekly_slot, set()).add(setting.name)
@@ -5653,17 +5706,23 @@ def inventory_rotation(
         else None
     )
     if first is not None:
+        if attempted is not None:
+            cursor = (cursor or first) if len(rotation) > 1 else None
         return rotation[first], cursor
     if cursor is None and selector_backlog:
-        # None is both the start and end of a property pass. Wait for the
-        # outstanding selector cohort before starting another broad pass.
-        # Newly discovered dependencies and already-started work still run.
+        # Wait for the structural cohort; newly discovered dependencies and
+        # already-started work still run independently of preferences.
         return set(), None
     remaining = [key for key in rotation if cursor is None or key > cursor]
     if not remaining:
-        return set(), None
+        if attempted is None or not rotation:
+            return set(), None
+        # Newly admitted names can sort before the saved cursor. Visit them
+        # before closing the cohort instead of skipping them or restarting it.
+        remaining = list(rotation)
     first = min(remaining)
-    return rotation[first], first if len(remaining) > 1 else None
+    pending = len(rotation) if attempted is not None else len(remaining)
+    return rotation[first], first if pending > 1 else None
 
 
 def routine_settings_batch(
@@ -5712,10 +5771,13 @@ def routine_settings_batch(
     # A stable selector turn with named static demand can use the same
     # bounded dependency-complete grant as its selected rotation properties.
 
-    if scope.relays and scope.names:
-        combined = bounded_batch(settings, SETTINGS_PER_GRANT)
-        if combined is not None:
-            return combined
+    limit = (
+        SETTINGS_PER_GRANT if scope.relays and scope.names else ROUTINE_NAMES_PER_GRANT
+    )
+    combined = bounded_batch(settings, limit)
+    if combined is not None:
+        return combined
+    if scope.names:
         # Coalesce the oldest bounded prefix of due properties, irrespective
         # of their everyday or static refresh frequency. Keep variants together.
         stamps = {}
@@ -5734,13 +5796,13 @@ def routine_settings_batch(
             selected.add(name)
             trial = bounded_batch(
                 tuple(setting for setting in settings if setting.name in selected),
-                SETTINGS_PER_GRANT,
+                limit,
             )
             if trial is None:
                 break
             chosen = trial
         return chosen
-    return bounded_batch(settings, ROUTINE_NAMES_PER_GRANT)
+    return None
 
 
 def planned_setting_grants(
@@ -6381,6 +6443,7 @@ def _read_weekly_settings(
     reasons=None,
     known_owners=(),
     catalog=None,
+    schema_verified=False,
 ):
     """Read live program context through the same owner; full proof on mutation."""
     slots = {setting.weekly_slot for setting in settings}
@@ -6407,7 +6470,11 @@ def _read_weekly_settings(
             changeset,
             expected,
             None if complete else catalog,
-            schema=profile.schema_index if complete or first else None,
+            schema=(
+                profile.schema_index
+                if complete or (first and not schema_verified)
+                else None
+            ),
             packed=packed,
         )
 
@@ -7662,7 +7729,10 @@ class RelayParameters:
                     address, acquire=False, reuse=True, probe_gap=probe_gap
                 ) as session:
                     try:
-                        with session.bus(address), session.read_only_lookup_cache():
+                        with (
+                            session.bus(address),
+                            session.read_only_lookup_cache(coalesce_checks=True),
+                        ):
                             return operation(session)
                     except VBusTransientError as error:
                         resync = (
@@ -7684,7 +7754,10 @@ class RelayParameters:
             with self._session(
                 address, acquire=False, reuse=True, probe_gap=probe_gap
             ) as session:
-                with session.bus(address), session.read_only_lookup_cache():
+                with (
+                    session.bus(address),
+                    session.read_only_lookup_cache(coalesce_checks=True),
+                ):
                     result = operation(session)
                 session.read_resync_successes += 1
                 return result
@@ -8263,6 +8336,12 @@ class RelayParameters:
             selector_total = previous.selector_total
             selector_plan = previous.selector_plan
             inventory_cursor = previous.inventory_cursor
+            inventory_attempted = (
+                set(previous.inventory_attempted)
+                if scope.hardware_refresh_after is None
+                or scope.hardware_refresh_after == previous.hardware_refresh_after
+                else set()
+            )
             invalidated = set()
             new_names = set()
             fresh = {}
@@ -8374,6 +8453,7 @@ class RelayParameters:
                 and status == previous.group_status
                 and module_flags == previous.module_flags
             )
+            inventory_attempted.difference_update(invalidated | new_names)
             if resume is not None:
                 rotating, inventory_cursor = resume
                 names.update(rotating - scope.monitoring_disabled)
@@ -8387,6 +8467,11 @@ class RelayParameters:
                     hints,
                     new_names,
                     selector_backlog=selector_backlog,
+                    attempted=(
+                        inventory_attempted
+                        if scope.hardware_refresh_after is not None
+                        else None
+                    ),
                 )
                 names.update(rotating)
             selected_names = {
@@ -8536,6 +8621,7 @@ class RelayParameters:
                 selector_total=selector_total,
                 selector_plan=selector_plan,
                 inventory_cursor=inventory_cursor,
+                inventory_attempted=frozenset(inventory_attempted),
                 **hardware,
                 inventory_pending=(
                     None if scope.rotate_inventory else previous.inventory_pending
@@ -8820,14 +8906,13 @@ class RelayParameters:
                     )
 
         def checked_read(session, batch, weekly=False):
-            if session.read(profile.address, 0) != changeset:
-                raise VBusError("Controller changeset changed during discovery")
-            # Ordinary properties always verify Schema in _read_settings.
-            # Relay/weekly eligibility can stop before that first property
-            # read, so those grants retain their entry layout check.
-            if (
-                weekly or any(setting.owner_relay is not None for setting in batch)
-            ) and "Schema" not in _checked_parameters(
+            # Ordinary reads already verify the changeset and Schema before
+            # values and again at the end. Relay/weekly eligibility can stop
+            # before that read, so retain their independent entry anchor.
+            entry_anchor = weekly or any(
+                setting.owner_relay is not None for setting in batch
+            )
+            if entry_anchor and "Schema" not in _checked_parameters(
                 session, profile, changeset, {"Schema": profile.schema_index}
             ):
                 raise VBusError("Unrecognized controller parameter layout")
@@ -8845,6 +8930,7 @@ class RelayParameters:
                         reasons=quality,
                         known_owners=known_weekly_owners.get(batch[0].weekly_slot, ()),
                         catalog=catalog,
+                        schema_verified=entry_anchor,
                     ),
                     quality,
                 )
@@ -8856,6 +8942,7 @@ class RelayParameters:
                 controller,
                 inventory,
                 reasons=quality,
+                schema_verified=entry_anchor,
                 catalog=catalog,
             )
             return observed, quality
@@ -8911,6 +8998,7 @@ class RelayParameters:
         invalidated = set()
         invalidated_bindings = set()
         attempted = set()
+        cohort_attempted = set(snapshot.inventory_attempted)
         transport_failed = set()
 
         def invalidate(changed):
@@ -8919,6 +9007,7 @@ class RelayParameters:
             dependents, _, _ = dependency_previous.affected_configuration(*changed)
             affected = dependents | changed
             invalidated.update(affected)
+            cohort_attempted.difference_update(affected)
             for name in affected:
                 retry_counts.pop(name, None)
             return dependents
@@ -9004,6 +9093,7 @@ class RelayParameters:
                 inventory_cursor=(
                     previous.inventory_cursor if previous is not None else None
                 ),
+                inventory_attempted=frozenset(cohort_attempted),
                 inventory_pending=(
                     (frozenset(pending_names), snapshot.inventory_cursor)
                     if deferred and scoped and scope.rotate_inventory
@@ -9097,6 +9187,8 @@ class RelayParameters:
                 observed_names = {cap.setting.name for cap in observed.values()}
                 batch_names = {setting.name for setting in batch}
                 attempted.update(batch_names)
+                if snapshot.hardware_refresh_after is not None:
+                    cohort_attempted.update(batch_names)
                 for name in batch_names & known_names:
                     if name in observed_names or reasons.get(name) in (
                         "inactive",
@@ -9136,6 +9228,7 @@ class RelayParameters:
             observation_times=times,
             incomplete=bool(remaining),
             failed_objects=remaining,
+            inventory_attempted=frozenset(cohort_attempted),
             retry_counts=retry_counts,
             property_reasons=reasons,
             unverified_bindings=(

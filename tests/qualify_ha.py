@@ -8320,6 +8320,30 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             },
                             "selectors": relay.data.selector_coverage,
                             "controls": len(relay.data.configuration),
+                            "inventory": {
+                                "cursor": relay.data.inventory_cursor,
+                                "pending_names": sorted(
+                                    (relay.data.inventory_pending or ((), None))[0]
+                                ),
+                                "hardware_pending": relay.data.hardware_pending,
+                                "last_full_attempt": (
+                                    relay._last_full_attempt is not None
+                                ),
+                                "attempted_properties": sorted(
+                                    relay.data.inventory_attempted
+                                ),
+                                "failed_objects": relay.data.failed_objects,
+                                "live_names": sorted(
+                                    cap.setting.name
+                                    for cap in relay.data.configuration.values()
+                                ),
+                                "retained_names": sorted(
+                                    cap.setting.name
+                                    for cap, _ in relay.data.retained_settings.values()
+                                ),
+                                "property_reasons": relay.data.property_reasons,
+                                "retry_counts": relay.data.retry_counts,
+                            },
                             "grants": Peer.sessions - before,
                             "notifications": dict(notifications),
                             "wire": wire,

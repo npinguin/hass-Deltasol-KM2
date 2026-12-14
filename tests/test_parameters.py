@@ -9826,6 +9826,45 @@ class ParameterTests(unittest.TestCase):
                 ({settings[0].name}, settings[0].name),
             )
 
+    def test_full_cohort_does_not_repeat_attempted_properties_or_skip_earlier_names(
+        self,
+    ):
+        setting = parameters_configuration.Setting
+        settings = tuple(
+            setting(f"Test_{name}", 100 + index, name, "switch", True)
+            for index, name in enumerate(("A", "B", "C"))
+        )
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        snapshot = parameters.RelayDiscovery(profile, {}, {})
+        scope = parameters.RefreshScope(rotate_inventory=True, routine=True)
+        a, b, c = (row.name for row in settings)
+        candidates = {a, b, c}
+
+        def plan(cursor, attempted, new_names=()):
+            return parameters.inventory_rotation(
+                profile,
+                settings,
+                candidates,
+                replace(snapshot, inventory_cursor=cursor),
+                scope,
+                {},
+                set(new_names),
+                attempted=set(attempted),
+            )
+
+        with patch.object(parameters, "SETTINGS_PER_GRANT", 1):
+            self.assertEqual(plan(None, ()), ({a}, a))
+            self.assertEqual(plan(a, (a,)), ({b}, b))
+            self.assertEqual(plan(b, (a, b)), ({c}, None))
+            self.assertEqual(plan(None, (a, b, c)), (set(), None))
+            # New applicable names are visited even before the saved cursor.
+            self.assertEqual(plan(b, (b,), (a,)), ({a}, b))
+            self.assertEqual(plan(b, (a, b)), ({c}, None))
+            self.assertEqual(plan(c, (c,)), ({a}, a))
+            # Changed dependency evidence reopens an already attempted name.
+            self.assertEqual(plan(None, (a, b, c), (b,)), ({b}, None))
+            self.assertEqual(plan(None, ()), ({a}, a))
+
     def test_budget_deferred_rotation_resumes_without_repeating_planning(self):
         setting = parameters_configuration.Setting
         settings = tuple(
@@ -14938,6 +14977,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         for name in names:
             setattr(owner, name, types.MethodType(namespace[name], owner))
+        owner.action_binding = Mock(wraps=owner.action_binding)
+        self.assertTrue(owner.has_action_identity(capability))
+        self.assertTrue(owner.has_action_identity(capability))
+        owner.action_binding.assert_called_once_with(capability)
+        previous_observations = owner.telemetry_observations
+        owner.telemetry_observations = {}
+        self.assertFalse(owner.has_action_identity(capability))
+        owner.telemetry_observations = previous_observations
         self.assertTrue(owner.has_action_identity(capability))
         self.assertFalse(owner.has_action_identity(capability, current))
         self.assertEqual(await owner.async_action_telemetry(capability), full)
@@ -20515,6 +20562,41 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             )
 
         state = snapshot(current)
+        planned = replace(
+            state,
+            selector_plan=parameters.selector_read_plan(
+                (), vendor, state.selector_hints, profile=profile
+            ),
+        )
+        with patch.object(
+            parameters.RelayDiscovery,
+            "native_readable_preferences",
+            wraps=planned.native_readable_preferences,
+        ) as project:
+            first = planned.native_readable_controller_settings(vendor)
+            self.assertTrue(first)
+            expected = planned.native_readable_controller_settings(vendor)
+            self.assertEqual(first, expected)
+            first.clear()
+            self.assertEqual(
+                planned.native_readable_controller_settings(vendor), expected
+            )
+            project.assert_called_once()
+        changed = replace(
+            planned,
+            selector_hints={
+                **planned.selector_hints,
+                "Solar_OPausendrehzahl": parameters.ParameterObservation(
+                    indices["Solar_OPausendrehzahl"], 0, "read"
+                ),
+            },
+        )
+        self.assertEqual(
+            changed.native_readable_controller_settings(vendor)[
+                "Solar_Pausendrehzahl"
+            ]["applicability"],
+            "inactive",
+        )
         reviewed = [
             name
             for name, _, _, menu in specs

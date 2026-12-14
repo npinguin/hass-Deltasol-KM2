@@ -775,6 +775,51 @@ class VBusTests(unittest.TestCase):
         self.assertEqual(session.read_requests, 0)
         self.assertEqual(session.lookup_cache_hits, 0)
 
+    def test_read_only_adjacent_checks_preserve_live_values_and_final_guard(self):
+        conn = Mock()
+        conn.recv.side_effect = [
+            response(0x0500),
+            response(0x0100, 0, 123),
+            response(0x1101, 10, vbus.parameter_hash("Value")),
+            response(0x0100, 0, 123),
+            response(0x0100, 10, 7),
+            response(0x0100, 0, 123),
+            response(0x0100, 10, 8),
+            response(0x0100, 0, 123),
+            response(0x1101, 11, vbus.parameter_hash("Other")),
+            response(0x0100, 0, 123),
+            response(0x0100, 11, 9),
+            response(0x0100, 0, 124),
+            live_packet(),
+        ]
+        session = vbus.VBusSession(conn)
+        names = {"Value": 10}
+        with (
+            session.bus(ADDRESS),
+            session.read_only_lookup_cache(coalesce_checks=True),
+        ):
+            for value in (7, 8):
+                observed = session.read_parameter_observations(
+                    ADDRESS, names, 123, expected=names
+                )
+                self.assertEqual(observed["Value"].value, value)
+            # A different lookup breaks adjacency; a changed final anchor
+            # must reject even a positively read value.
+            with self.assertRaisesRegex(vbus.VBusError, "changeset changed"):
+                session.read_parameter_observations(
+                    ADDRESS, {"Other": 11}, 123, expected={"Other": 11}
+                )
+        sent = [
+            vbus.Datagram.decode(call.args[0]) for call in conn.sendall.call_args_list
+        ]
+        self.assertEqual(
+            [packet.index for packet in sent if packet.command == 0x0300],
+            [0, 0, 10, 0, 10, 0, 0, 11, 0],
+        )
+        self.assertIsNone(session._adjacent_read_changeset)
+        self.assertFalse(session._coalesce_read_checks)
+        self.assertEqual(session.mutation_requests, 0)
+
     def test_verified_direct_index_reads_keep_live_schema_and_fallback(self):
         connection = Mock()
         connection.recv.return_value = b"".join(

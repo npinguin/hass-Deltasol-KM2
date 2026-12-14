@@ -2588,9 +2588,30 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
 
     def has_action_identity(self, capability, data=None):
         """Identity admission is separate from fresh packet renewal evidence."""
-        if data is None:
+        if data is not None:
+            return identity_telemetry(data, {}, capability) is not None
+        if not self.last_update_success:
+            return False
+        # The activation-only exception has time-dependent packet evidence.
+        # Neither it nor the independent write preflight uses this projection.
+        if (
+            getattr(capability, "registration_source", None)
+            == "activation_and_observed_module"
+        ):
             return self.action_binding(capability) is not None
-        return identity_telemetry(data, {}, capability) is not None
+        inventory = self.observed_inventory
+        observations = self.telemetry_observations
+        projection = getattr(self, "_identity_projection", None)
+        if (
+            projection is None
+            or projection[0] is not inventory
+            or projection[1] is not observations
+        ):
+            projection = self._identity_projection = (inventory, observations, {})
+        key = (capability.controller, capability.device)
+        if key not in projection[2]:
+            projection[2][key] = self.action_binding(capability) is not None
+        return projection[2][key]
 
     def post_write_packet_baseline(self, capability):
         """Keep only timed packets belonging to the actual mutation owner."""
@@ -3945,25 +3966,34 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             and context[0] in ("deltasol_configuration", "deltasol_relay")
         ):
             kind, uid = context
-            seen_progress = False
+            published_snapshot = None
+            published_inventory = None
 
             @callback
             def configuration_update():
-                nonlocal seen_progress
-                progress = self._progress_control_context is not None
+                nonlocal published_snapshot, published_inventory
+                progress = self._progress_control_context
+                inventory = self.telemetry.observed_inventory
                 if (
-                    seen_progress
-                    and progress
+                    progress is not None
+                    and published_snapshot is progress[0]
+                    and published_inventory is inventory
                     and self._unchanged_progress_control(uid, kind)
                 ):
+                    published_snapshot = progress[1]
                     return
-                # A failed callback or an independent full notification must
-                # not establish the next intermediate publication baseline.
-                seen_progress = False
+                # A successful full publication is also an exact baseline.
+                # A failed callback, source change or missed snapshot is not.
+                published_snapshot = published_inventory = None
+                snapshot = self.data
                 update_callback()
-                seen_progress = progress and self._progress_control_source_current(
-                    uid, kind
-                )
+                if (
+                    self.data is snapshot
+                    and self.telemetry.observed_inventory is inventory
+                    and self._progress_control_source_current(uid, kind)
+                ):
+                    published_snapshot = snapshot
+                    published_inventory = inventory
 
             return super().async_add_listener(configuration_update, context)
         return super().async_add_listener(update_callback, context)
@@ -3971,7 +4001,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     def _progress_control_source_current(self, uid, kind):
         """A missing source or recovery must not establish a skip baseline."""
         current = self.data
-        if current is None or self.closing:
+        if (
+            current is None
+            or self.closing
+            or not self.last_update_success
+            or not self.telemetry.last_update_success
+        ):
             return False
         relay = kind == "deltasol_relay"
         if relay and (self.recent_relay_actions or uid in self._pending_relay_recovery):
@@ -3981,7 +4016,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if cap is None:
             return False
         if cap.device == current.controller:
-            return True
+            return self.telemetry.has_action_identity(cap)
         # Do not suppress a module relay's independent presence/recovery
         # checks, or rely on retained module identity for a setting.
         return (
@@ -4002,11 +4037,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         live = current.capabilities if relay else current.configuration
         prior = previous.capabilities if relay else previous.configuration
         cap = live[uid]
+        old = prior.get(uid)
         if (
-            cap != prior.get(uid)
-            or current.command_binding(uid) != cap
-            or previous.command_binding(uid) != cap
-            or current.last_observation(uid) != previous.last_observation(uid)
+            old is None
+            or (cap is not old and cap != old)
+            or current.command_binding(uid) is not cap
+            or previous.command_binding(uid) is not old
+            or current.last_observation(uid)[1] != previous.last_observation(uid)[1]
         ):
             return False
         if relay:
