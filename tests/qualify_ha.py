@@ -9094,7 +9094,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
             # including any discovered during the selector bootstrap.
             known_controls = set(relay.data.configuration)
             make_relay_observations_due(relay)
-            before_rotation = relay.api.parameter_transport_health()
+            before_admission = relay.api.parameter_transport_health()
+            mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
             started = time.monotonic()
             scopes = []
             batches = relay.api.relay_discovery_batches
@@ -9114,14 +9115,37 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 ),
                 patch.object(deltasol, "DISCOVERY_BATCH_GAP_SECONDS", normal_read_gap),
             ):
-                await relay.async_refresh()
-                assert relay.last_update_success
+                # A due P3 turn may follow legitimate higher-priority reads.
+                # Bound admission separately, as in the measurement fallback
+                # journey. Measure the first actual rotation turn, not P0-P2.
+                try:
+                    async with asyncio.timeout(30):
+                        while True:
+                            before_rotation = relay.api.parameter_transport_health()
+                            first_scope = len(scopes)
+                            await relay.async_refresh()
+                            assert relay.last_update_success, relay.last_exception
+                            assert known_controls <= relay.data.configuration.keys()
+                            if any(
+                                scope and scope.rotate_inventory and scope.routine
+                                for scope in scopes[first_scope:]
+                            ):
+                                break
+                            await asyncio.sleep(0.1)
+                except TimeoutError as error:
+                    raise AssertionError(
+                        "Due inventory rotation was not admitted within 30 seconds",
+                        scopes,
+                        relay.api.parameter_transport_health(),
+                    ) from error
             await hass.async_block_till_done()
             assert any(
                 scope and scope.rotate_inventory and scope.routine for scope in scopes
             ), scopes
             rotation = relay.api.parameter_transport_health()
             rotation_grants = rotation["sessions"] - before_rotation["sessions"]
+            admission_grants = before_rotation["sessions"] - before_admission["sessions"]
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             assert 0 < rotation_grants <= 6, rotation_grants
             assert rotation_grants < full_sessions
             assert relay.data.inventory_cursor is not None, {
@@ -9137,6 +9161,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
             print(
                 f"DEVELOPER_PERFORMANCE periodic rotation grants={rotation_grants} "
+                f"admission_grants={admission_grants} "
                 f"controls={len(relay.data.configuration)} "
                 f"elapsed={time.monotonic() - started:.2f}s "
                 "(production cooldown, loopback peer)",
