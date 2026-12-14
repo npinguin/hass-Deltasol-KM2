@@ -927,7 +927,7 @@ class TelemetryContinuityTests(unittest.TestCase):
                 entity = SimpleNamespace(unique_id="uid")
                 factory = Mock(return_value=entity)
                 register(entry, add, kind, factory)
-                factory.assert_called_once_with(owner, capability)
+                factory.assert_called_once_with(owner, capability, registration={})
                 add.assert_called_once_with([entity])
                 listener = owner.async_add_listener.call_args.args[0]
                 listener()
@@ -4463,6 +4463,31 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         self.assertEqual(control._attr_device_info["identifiers"], target.identifiers)
         self.assertIs(capability.device, controller)
+        # One synchronous registration turn derives the same global claim
+        # plan once. Individual row admission must still be checked each time.
+        registration = {}
+        resolve = namespace["current_function_device"]
+        with patch.dict(
+            namespace,
+            native_function_device_plan=Mock(
+                wraps=namespace["native_function_device_plan"]
+            ),
+        ):
+            self.assertIs(
+                resolve(owner, capability, registration=registration)[1], target
+            )
+            self.assertIs(
+                resolve(owner, capability, registration=registration)[1], target
+            )
+            namespace["native_function_device_plan"].assert_called_once()
+            row.device_id = "foreign-device"
+            self.assertEqual(
+                resolve(owner, capability, registration=registration), (None, None)
+            )
+            row.device_id = target.id
+            # A separate registration turn must not inherit the plan.
+            resolve(owner, capability, registration={})
+            self.assertEqual(namespace["native_function_device_plan"].call_count, 2)
         # Repeated value-only callbacks must not rebuild the complete
         # ownership plan for an already attached native meter.
         with patch.dict(

@@ -106,6 +106,9 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
         obsolete, _ = obsolete_native_registrations(coordinator)
         registry = er.async_get(coordinator.hass)
         new = []
+        # A synchronous registration turn has one native topology and
+        # registry context. Resolve it once, not once per added property.
+        registration = {}
         for uid, capability in candidates:
             entity_id = registry.async_get_entity_id(kind, DOMAIN, uid)
             row = registry.async_get(entity_id) if entity_id else None
@@ -121,7 +124,9 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
                 uid not in coordinator.data.configuration or (kind, uid) in obsolete
             ):
                 continue
-            new.append(entity_type(coordinator, capability))
+            new.append(
+                entity_type(coordinator, capability, registration=registration)
+            )
         registered.update(entity.unique_id for entity in new)
         if new:
             async_add_entities(new)
@@ -391,8 +396,8 @@ def configuration_owner_admitted(row, entry_id, uid, controller_id, owner_id):
     )
 
 
-def current_function_device(coordinator, capability):
-    """Use the same admitted owner even when a native control registers first."""
+def current_function_device(coordinator, capability, *, registration=None):
+    """Resolve native ownership; share only the synchronous registration turn."""
     if capability is None:
         return None, None
     setting = capability.setting
@@ -408,7 +413,8 @@ def current_function_device(coordinator, capability):
         or snapshot.configuration.get(capability.unique_id) != capability
     ):
         return None, None
-    profile, controller = find_profile(telemetry.observed_inventory)
+    inventory = telemetry.observed_inventory
+    profile, controller = find_profile(inventory)
     if (
         profile is None
         or controller is None
@@ -416,7 +422,24 @@ def current_function_device(coordinator, capability):
         or snapshot.controller != controller
     ):
         return None, None
-    functions = snapshot.native_functions(coordinator._configuration_catalog())
+    catalog = coordinator._configuration_catalog()
+    # The caller owns this temporary derivation only until async_add_entities.
+    # No registry writes or awaits occur during the entity constructors.
+    # Independent reconciliation always starts from current registry evidence.
+    registration = {} if registration is None else registration
+    if (
+        registration.get("snapshot") is not snapshot
+        or registration.get("inventory") is not inventory
+        or registration.get("catalog") is not catalog
+    ):
+        registration.clear()
+        registration.update(
+            snapshot=snapshot,
+            inventory=inventory,
+            catalog=catalog,
+            functions=snapshot.native_functions(catalog),
+        )
+    functions = registration["functions"]
     matches = [
         (slot, function)
         for slot, function in functions.items()
@@ -427,18 +450,18 @@ def current_function_device(coordinator, capability):
     if len(matches) != 1:
         return None, None
     slot, _ = matches[0]
-    registry = dr.async_get(coordinator.hass)
-    local = {
-        device.id for device in exclusive_entry_devices(registry, telemetry.entry_id)
-    }
-    plan = native_function_device_plan(
-        registry, local, controller, profile, telemetry.observed_inventory, functions
-    )
-    info, target = plan.get(slot, (None, None))
-    if info is None:
-        return None, None
-    parent = native_read_only_owner(registry, local, controller)
-    if parent is None:
+    if "plan" not in registration:
+        registry = dr.async_get(coordinator.hass)
+        local = {
+            device.id for device in exclusive_entry_devices(registry, telemetry.entry_id)
+        }
+        registration["parent"] = native_read_only_owner(registry, local, controller)
+        registration["plan"] = native_function_device_plan(
+            registry, local, controller, profile, inventory, functions
+        )
+    info, target = registration["plan"].get(slot, (None, None))
+    parent = registration["parent"]
+    if info is None or parent is None:
         return None, None
     entities = er.async_get(coordinator.hass)
     entity_id = entities.async_get_entity_id(setting.kind, DOMAIN, capability.unique_id)
@@ -571,7 +594,7 @@ class ConfigurationEntity(CoordinatorEntity):
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
 
-    def __init__(self, coordinator, capability):
+    def __init__(self, coordinator, capability, *, registration=None):
         slot = capability.setting.native_slot
         context = (
             ("deltasol_configuration", capability.unique_id)
@@ -604,7 +627,9 @@ class ConfigurationEntity(CoordinatorEntity):
                 self._attr_name = self.setting.label
         else:
             self._attr_name = self.setting.label
-        info, _ = current_function_device(coordinator, capability)
+        info, _ = current_function_device(
+            coordinator, capability, registration=registration
+        )
         self._attr_device_info = info or configuration_device_info(
             coordinator, capability
         )
