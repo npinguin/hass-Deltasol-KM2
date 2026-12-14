@@ -4180,6 +4180,8 @@ class ConfigurationPresentationTests(unittest.TestCase):
                     last_observation=Mock(return_value=(None, None)),
                     source_attributes=Mock(return_value={}),
                     property_quality=Mock(return_value="unknown"),
+                    retry_counts={},
+                    property_reasons={},
                 )
                 coordinator = SimpleNamespace(
                     command_binding=Mock(return_value=None),
@@ -4214,6 +4216,30 @@ class ConfigurationPresentationTests(unittest.TestCase):
                     profile.assert_called_once()
                     profile.return_value = (None, "different")
                     self.assertNotIn("configured_activity", project(entity)[2])
+                    # An unrelated update must not rebuild native attributes.
+                    snapshot.source_attributes.reset_mock()
+                    self.assertIsNotNone(project(entity, changed_only=True))
+                    self.assertIsNone(project(entity, changed_only=True))
+                    snapshot.source_attributes.assert_called_once()
+                    # Observation, retry and actual controller changes must
+                    # still produce a new projection immediately.
+                    known = SimpleNamespace(value=1, setting=setting)
+                    snapshot.last_observation.return_value = (known, None)
+                    self.assertIsNotNone(project(entity, changed_only=True))
+                    self.assertIsNone(project(entity, changed_only=True))
+                    snapshot.retry_counts[setting.name] = 1
+                    self.assertIsNotNone(project(entity, changed_only=True))
+                    snapshot.property_reasons[setting.name] = "inactive"
+                    self.assertIsNotNone(project(entity, changed_only=True))
+                    profile.return_value = (None, "controller")
+                    self.assertEqual(
+                        project(entity, changed_only=True)[2]["configured_activity"],
+                        "active",
+                    )
+                    coordinator.command_binding.return_value = None
+                    self.assertFalse(
+                        project(entity, changed_only=True)[2]["command_identity_current"]
+                    )
 
     def test_select_metadata_follows_current_verified_contract(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")

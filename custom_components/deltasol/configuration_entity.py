@@ -553,9 +553,10 @@ def configuration_device_info(coordinator, capability):
     )
 
 
-def control_publication_changed(entity):
+def control_publication_changed(entity, *, projection=None):
     """Compare only native presentation; live command checks remain independent."""
-    projection = entity._control_projection()
+    if projection is None:
+        projection = entity._control_projection()
     if projection == getattr(entity, "_last_control_publication", None):
         return False
     entity._last_control_publication = projection
@@ -654,7 +655,10 @@ class ConfigurationEntity(CoordinatorEntity):
     @callback
     def _handle_coordinator_update(self):
         self._reconcile_meter_owner()
-        if control_publication_changed(self):
+        projection = self._control_projection(changed_only=True)
+        if projection is not None and control_publication_changed(
+            self, projection=projection
+        ):
             super()._handle_coordinator_update()
 
     @property
@@ -678,26 +682,58 @@ class ConfigurationEntity(CoordinatorEntity):
     def extra_state_attributes(self):
         return self._control_projection()[2]
 
-    def _control_projection(self):
+    def _control_projection(self, *, changed_only=False):
         binding = self.coordinator.command_binding(self.unique_id)
         snapshot = self.coordinator.data
         capability = snapshot.configuration.get(self.unique_id) if binding else None
         known, stamp = (
             snapshot.last_observation(self.unique_id) if snapshot else (None, None)
         )
+        quality = (
+            "available"
+            if capability
+            else "parameter_unavailable"
+            if not self.coordinator.last_update_success
+            or not self.coordinator.telemetry.last_update_success
+            else "requirements_not_confirmed"
+            if not snapshot or self.unique_id in snapshot.configuration
+            else snapshot.property_quality(self.unique_id)
+        )
+        activity = None
+        if snapshot:
+            activity = configured_activity(
+                binding.setting if binding else self.setting,
+                capability,
+                quality,
+                True,
+            )
+            if activity is not None and not (
+                self.coordinator.last_update_success
+                and self.coordinator.telemetry.last_update_success
+                and find_profile(self.coordinator.telemetry.observed_inventory)[1]
+                == snapshot.controller
+            ):
+                activity = None
+        if changed_only:
+            name = getattr(getattr(known, "setting", None), "name", None)
+            inputs = (
+                snapshot is not None,
+                self.setting,
+                binding,
+                capability,
+                known,
+                stamp,
+                quality,
+                activity,
+                snapshot.retry_counts.get(name, 0) if name else 0,
+                snapshot.property_reasons.get(name) if name else None,
+            )
+            if inputs == getattr(self, "_last_control_inputs", None):
+                return None
         attributes = {
             "last_observed_value": known.value if known else None,
             "last_observed_at": stamp.isoformat() if stamp else None,
-            "observation_quality": (
-                "available"
-                if capability
-                else "parameter_unavailable"
-                if not self.coordinator.last_update_success
-                or not self.coordinator.telemetry.last_update_success
-                else "requirements_not_confirmed"
-                if not snapshot or self.unique_id in snapshot.configuration
-                else snapshot.property_quality(self.unique_id)
-            ),
+            "observation_quality": quality,
             "command_identity_current": binding is not None,
             "parameter": self.setting.name,
             "native_function_slot": (
@@ -712,19 +748,7 @@ class ConfigurationEntity(CoordinatorEntity):
                     self.unique_id, available=capability is not None
                 )
             )
-            activity = configured_activity(
-                binding.setting if binding else self.setting,
-                capability,
-                attributes["observation_quality"],
-                True,
-            )
-            if (
-                activity is not None
-                and self.coordinator.last_update_success
-                and self.coordinator.telemetry.last_update_success
-                and find_profile(self.coordinator.telemetry.observed_inventory)[1]
-                == snapshot.controller
-            ):
+            if activity is not None:
                 attributes["configured_activity"] = activity
         if self.setting.timer_reference:
             attributes["weekly_program_reference"] = (
@@ -737,6 +761,8 @@ class ConfigurationEntity(CoordinatorEntity):
                 active_references=list(capability.active_owners) if capability else [],
                 reference_coverage="known_live_links_full_check_on_edit",
             )
+        if changed_only:
+            self._last_control_inputs = inputs
         return binding, capability, attributes
 
     async def async_set_value(self, value):

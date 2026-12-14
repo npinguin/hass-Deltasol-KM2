@@ -81,7 +81,7 @@ if [[ "$phase" == developer-prepare || "$phase" == developer-run || "$phase" == 
     developer-prepare)
       mkdir -p "$Q/config/custom_components"
       cp -a custom_components/deltasol "$Q/config/custom_components/"
-      docker pull "$HA_IMAGE"
+      docker pull "$HA_IMAGE" || { sleep 2; docker pull "$HA_IMAGE"; }
       ;;
     developer-cleanup)
       bash "$0" browser-stop "$Q"
@@ -177,7 +177,7 @@ if [[ "$phase" == prepare || "$phase" == verify-inputs ]]; then
     curl --fail --location --retry 1 --connect-timeout 10 --max-time 30 \
       https://raw.githubusercontent.com/danielwippermann/resol-vbus/ca988669c4bdb4f264f1432075523e77c6740d84/src/vbus_specification.vsf -o "$Q/vbus_specification.vsf"
     echo "5895a28248adc88c099a562d2754f61c0dac5c3106f3cfc53c76351b367a8cbe  $Q/vbus_specification.vsf" | sha256sum -c -
-    docker pull "$HA_IMAGE"
+    docker pull "$HA_IMAGE" || { sleep 2; docker pull "$HA_IMAGE"; }
   fi
   exit 0
 fi
