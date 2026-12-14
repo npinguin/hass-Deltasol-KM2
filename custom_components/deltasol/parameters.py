@@ -4385,9 +4385,7 @@ def native_reference_sources(
     )
     addresses = {group.key: group.address for group in profile.groups}
     outputs = profile.native_output_registry() if profile.native_output_registry else {}
-    outputs_by_parameter = {}
-    for slot, output in outputs.items():
-        outputs_by_parameter.setdefault((output[0], output[1]), []).append((slot, output))
+    outputs_by_parameter = None
     result = {}
     for kind, name, number in observations:
         if type(number) is not int:
@@ -4434,6 +4432,11 @@ def native_reference_sources(
             if native is None:
                 continue
             expected = ActorReferences.output_layout(native)
+            if outputs_by_parameter is None:
+                outputs_by_parameter = {}
+                for slot, output in outputs.items():
+                    key = (output[0], output[1])
+                    outputs_by_parameter.setdefault(key, []).append((slot, output))
             matches = [
                 match
                 for name_index in expected.items()

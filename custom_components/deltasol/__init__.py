@@ -3959,15 +3959,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # not establish the next intermediate publication baseline.
                 seen_progress = False
                 update_callback()
-                seen_progress = progress
+                seen_progress = (
+                    progress and self._progress_control_source_current(uid, kind)
+                )
 
             return super().async_add_listener(configuration_update, context)
         return super().async_add_listener(update_callback, context)
 
-    def _unchanged_progress_control(self, uid, kind):
-        """Prove unchanged live presentation, never reuse action authority."""
-        previous, current = self._progress_control_context
-        if self.data is not current or self.closing:
+    def _progress_control_source_current(self, uid, kind):
+        """A missing source or recovery must not establish a skip baseline."""
+        current = self.data
+        if current is None or self.closing:
             return False
         relay = kind == "deltasol_relay"
         if relay and (
@@ -3975,26 +3977,38 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         ):
             return False
         live = current.capabilities if relay else current.configuration
-        prior = previous.capabilities if relay else previous.configuration
         cap = live.get(uid)
+        if cap is None:
+            return False
+        if cap.device == current.controller:
+            return True
+        # Do not suppress a module relay's independent presence/recovery
+        # checks, or rely on retained module identity for a setting.
+        return (
+            not relay
+            and find_device(self.telemetry.observed_inventory, cap.device.address)
+            == cap.device
+            and self.telemetry.has_action_identity(cap)
+        )
+
+    def _unchanged_progress_control(self, uid, kind):
+        """Prove unchanged live presentation, never reuse action authority."""
+        previous, current = self._progress_control_context
+        if self.data is not current or not self._progress_control_source_current(
+            uid, kind
+        ):
+            return False
+        relay = kind == "deltasol_relay"
+        live = current.capabilities if relay else current.configuration
+        prior = previous.capabilities if relay else previous.configuration
+        cap = live[uid]
         if (
-            cap is None
-            or cap != prior.get(uid)
+            cap != prior.get(uid)
             or current.command_binding(uid) != cap
             or previous.command_binding(uid) != cap
             or current.last_observation(uid) != previous.last_observation(uid)
         ):
             return False
-        if cap.device != current.controller:
-            # Do not suppress a module relay's independent presence/recovery
-            # checks, or rely on retained module identity for a setting.
-            if (
-                relay
-                or find_device(self.telemetry.observed_inventory, cap.device.address)
-                != cap.device
-                or not self.telemetry.has_action_identity(cap)
-            ):
-                return False
         if relay:
             return True
         name = cap.setting.name

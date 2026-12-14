@@ -1085,6 +1085,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             and node.name
             in (
                 "async_add_listener",
+                "_progress_control_source_current",
                 "_unchanged_progress_control",
                 "_notify_progress",
             )
@@ -1264,6 +1265,11 @@ class TelemetryContinuityTests(unittest.TestCase):
         relay.telemetry.has_action_identity.return_value = False
         publish(observed, observed)
         self.assertEqual(controls["6"].call_count, before + 1)
+        relay.telemetry.has_action_identity.return_value = True
+        publish(observed, observed)
+        self.assertEqual(controls["6"].call_count, before + 2)
+        publish(observed, observed)
+        self.assertEqual(controls["6"].call_count, before + 2)
 
         # Controller relays with no action history can skip the expensive
         # projection; pending recovery and any action history cannot.
@@ -1289,8 +1295,13 @@ class TelemetryContinuityTests(unittest.TestCase):
         relay.recent_relay_actions = ({"outcome": "confirmed"},)
         publish(observed, observed)
         self.assertEqual(control.call_count, 3)
-        publish(observed, observed, scoped=False)
+        relay.recent_relay_actions = ()
+        publish(observed, observed)
         self.assertEqual(control.call_count, 4)
+        publish(observed, observed)
+        self.assertEqual(control.call_count, 4)
+        publish(observed, observed, scoped=False)
+        self.assertEqual(control.call_count, 5)
 
     def test_inventory_invalidation_requires_complete_revalidation(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
