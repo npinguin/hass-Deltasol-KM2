@@ -7329,10 +7329,20 @@ async def native_pump_dependencies(hass, registry, *, restore=False):
     async def number(target, index, value, *, changed):
         before = (Peer.writes, Peer.saves)
         started = time.monotonic()
-        await hass.services.async_call(
-            "number", "set_value", {"entity_id": target, "value": value}, blocking=True
-        )
-        durations.append(time.monotonic() - started)
+        completed = False
+        try:
+            await hass.services.async_call(
+                "number", "set_value", {"entity_id": target, "value": value}, blocking=True
+            )
+            completed = True
+        finally:
+            elapsed = time.monotonic() - started
+            print(
+                f"DEVELOPER_PUMP_ACTION index={index} value={value} "
+                f"completed={completed} seconds={elapsed:.3f}",
+                flush=True,
+            )
+        durations.append(elapsed)
         assert Peer.settings[index] == value
         assert float(hass.states.get(target).state) == value
         assert float(hass.states.get(minimum).state) == Peer.settings[2170]
@@ -7360,13 +7370,23 @@ async def native_pump_dependencies(hass, registry, *, restore=False):
     for option in ("Off", "Auto"):
         before = (Peer.writes, Peer.saves)
         started = time.monotonic()
-        await hass.services.async_call(
-            "select",
-            "select_option",
-            {"entity_id": em, "option": option},
-            blocking=True,
-        )
-        durations.append(time.monotonic() - started)
+        completed = False
+        try:
+            await hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": em, "option": option},
+                blocking=True,
+            )
+            completed = True
+        finally:
+            elapsed = time.monotonic() - started
+            print(
+                f"DEVELOPER_PUMP_ACTION relay={option} "
+                f"completed={completed} seconds={elapsed:.3f}",
+                flush=True,
+            )
+        durations.append(elapsed)
         assert hass.states.get(em).state == option
         assert (Peer.writes, Peer.saves) == (before[0] + 1, before[1])
         if option == "Off":
@@ -8502,19 +8522,70 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
             # Archive-specific restoration and production-pacing checks.
             # The general partial-readback journey runs on the packaged upgrade.
-            await native_solar_assignment_dependencies(hass, registry, entry)
-            await native_solar_topology_dependencies(hass, registry, entry)
-            await native_heating_room_dependencies(hass, registry, entry)
-            await native_hqm_dependencies(hass, registry, restore=True)
-            await native_dashboard_hqm_owner(hass, registry, entry)
-            await native_unit_dependencies(hass, registry, restore=True)
-            await native_weekly_dependencies(hass, registry, entry, restore=True)
+            async def dependency(label, action, *args, **kwargs):
+                tick = time.monotonic()
+                completed = False
+                try:
+                    result = await action(*args, **kwargs)
+                    completed = True
+                    return result
+                finally:
+                    now = time.monotonic()
+                    print(
+                        "DEVELOPER_ARCHIVE_DEPENDENCY "
+                        + json.dumps(
+                            {
+                                "journey": label,
+                                "completed": completed,
+                                "seconds": round(now - tick, 3),
+                                "aggregate_seconds": round(now - phase_started, 3),
+                            }
+                        ),
+                        flush=True,
+                    )
+
+            await dependency(
+                "solar_assignment",
+                native_solar_assignment_dependencies,
+                hass,
+                registry,
+                entry,
+            )
+            await dependency(
+                "solar_topology",
+                native_solar_topology_dependencies,
+                hass,
+                registry,
+                entry,
+            )
+            await dependency(
+                "heating_room", native_heating_room_dependencies, hass, registry, entry
+            )
+            await dependency(
+                "hqm", native_hqm_dependencies, hass, registry, restore=True
+            )
+            await dependency(
+                "hqm_owner", native_dashboard_hqm_owner, hass, registry, entry
+            )
+            await dependency(
+                "unit", native_unit_dependencies, hass, registry, restore=True
+            )
+            await dependency(
+                "weekly",
+                native_weekly_dependencies,
+                hass,
+                registry,
+                entry,
+                restore=True,
+            )
             started = time.monotonic()
             before = relay.api.parameter_transport_health()["sessions"]
             with patch(
                 "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5
             ):
-                durations = await native_pump_dependencies(hass, registry, restore=True)
+                durations = await dependency(
+                    "pump", native_pump_dependencies, hass, registry, restore=True
+                )
             grants = relay.api.parameter_transport_health()["sessions"] - before
             print(
                 f"DEVELOPER_VBUS sequential dependency recovery PASS grants={grants} "
