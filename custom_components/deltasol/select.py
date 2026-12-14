@@ -56,9 +56,9 @@ async def async_setup_entry(hass, entry, async_add_entities):
             for key, capability in coordinator.data.known_relays.items()
             if key not in registered
         ]
-        registered.update(entity.unique_id for entity in new)
         if new:
             async_add_entities(new)
+            registered.update(entity.unique_id for entity in new)
 
     entry.async_on_unload(coordinator.async_add_listener(discover_entities))
     discover_entities()

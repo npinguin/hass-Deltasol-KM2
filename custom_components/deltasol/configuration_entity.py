@@ -127,9 +127,9 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
             new.append(
                 entity_type(coordinator, capability, registration=registration)
             )
-        registered.update(entity.unique_id for entity in new)
         if new:
             async_add_entities(new)
+            registered.update(entity.unique_id for entity in new)
 
     entry.async_on_unload(coordinator.async_add_listener(add_discovered))
     add_discovered()

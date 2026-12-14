@@ -935,6 +935,18 @@ class TelemetryContinuityTests(unittest.TestCase):
                 entry.async_on_unload.assert_called_once_with(
                     owner.async_add_listener.return_value
                 )
+                # A rejected synchronous handoff must not reserve the UID.
+                add.reset_mock()
+                add.side_effect = RuntimeError("interrupted entity handoff")
+                with self.assertRaises(RuntimeError):
+                    register(entry, add, kind, factory)
+                listener = owner.async_add_listener.call_args.args[0]
+                add.side_effect = None
+                add.reset_mock()
+                listener()
+                add.assert_called_once_with([entity])
+                listener()
+                add.assert_called_once()
         # Reset must not recreate checkpoint-only registrations before the
         # corresponding live capability is discovered again.
         owner.data.configuration = {}
@@ -960,6 +972,47 @@ class TelemetryContinuityTests(unittest.TestCase):
         add.reset_mock()
         register(entry, add, "select", factory)
         add.assert_not_called()
+
+    def test_relay_registration_retries_interrupted_handoff(self):
+        path = SENSOR_SOURCE.with_name("select.py")
+        setup = next(
+            node
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "async_setup_entry"
+        )
+        entity = SimpleNamespace(unique_id="relay")
+        namespace = {
+            "callback": lambda fn: fn,
+            "register_configuration_entities": Mock(),
+            "ConfigurationSelect": object(),
+            "DeltasolRelaySelect": Mock(return_value=entity),
+            "relay_name": Mock(return_value="Relay"),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[setup], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = SimpleNamespace(
+            data=SimpleNamespace(known_relays={"relay": object()}),
+            async_add_listener=Mock(),
+        )
+        entry = SimpleNamespace(
+            runtime_data=SimpleNamespace(
+                coordinator=SimpleNamespace(data={}), vbus_coordinator=owner
+            ),
+            async_on_unload=Mock(),
+        )
+        add = Mock(side_effect=RuntimeError("interrupted relay handoff"))
+        with self.assertRaises(RuntimeError):
+            asyncio.run(namespace["async_setup_entry"](None, entry, add))
+        listener = owner.async_add_listener.call_args.args[0]
+        add.side_effect = None
+        add.reset_mock()
+        listener()
+        add.assert_called_once_with([entity])
+        listener()
+        add.assert_called_once()
 
     def test_progress_notification_defers_only_read_only_inventory(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
