@@ -7332,7 +7332,10 @@ async def native_pump_dependencies(hass, registry, *, restore=False):
         completed = False
         try:
             await hass.services.async_call(
-                "number", "set_value", {"entity_id": target, "value": value}, blocking=True
+                "number",
+                "set_value",
+                {"entity_id": target, "value": value},
+                blocking=True,
             )
             completed = True
         finally:
@@ -8520,6 +8523,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"controls={len(relay.data.configuration)}",
                 flush=True,
             )
+
             # Archive-specific restoration and production-pacing checks.
             # The general partial-readback journey runs on the packaged upgrade.
             async def dependency(label, action, *args, **kwargs):

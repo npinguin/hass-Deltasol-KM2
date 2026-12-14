@@ -4890,8 +4890,7 @@ class SelectorReadPlan:
             if left is right or left == right:
                 return True
             return left.keys() == right.keys() and all(
-                row == right[name][0]
-                and (stamp is None) == (right[name][1] is None)
+                row == right[name][0] and (stamp is None) == (right[name][1] is None)
                 for name, (row, stamp) in left.items()
             )
 

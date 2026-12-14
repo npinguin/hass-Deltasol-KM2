@@ -124,9 +124,7 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
                 uid not in coordinator.data.configuration or (kind, uid) in obsolete
             ):
                 continue
-            new.append(
-                entity_type(coordinator, capability, registration=registration)
-            )
+            new.append(entity_type(coordinator, capability, registration=registration))
         if new:
             async_add_entities(new)
             registered.update(entity.unique_id for entity in new)
