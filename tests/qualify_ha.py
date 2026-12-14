@@ -8630,7 +8630,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             before = Peer.sessions
             saves = Peer.saves
             # An overdue periodic scan must not replace a local action.
-            with patch.object(relay, "_last_full_attempt", 0.0):
+            with patch.object(relay, "_last_full_attempt", overdue_inventory(relay)):
                 await select_option(heating, "Day")
                 # Preserve the due normal refresh, irrespective of whether
                 # the current measured profile enables faster scheduling.
@@ -9104,7 +9104,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 return batches(*args, **kwargs)
 
             with (
-                patch.object(relay, "_last_full_attempt", 0.0),
+                patch.object(relay, "_last_full_attempt", overdue_inventory(relay)),
                 patch.object(
                     relay.api, "relay_discovery_batches", new=observe_rotation
                 ),
@@ -10285,7 +10285,7 @@ async def native_temperature_fallback(hass, entry, registry):
             return result
 
         with (
-            patch.object(relay, "_last_full_attempt", 0.0),
+            patch.object(relay, "_last_full_attempt", overdue_inventory(relay)),
             patch.object(deltasol, "refresh_relay_modes", verify_routine),
             patch.object(
                 relay,
@@ -11532,6 +11532,11 @@ async def refresh_external_inventory(relay, *changed_indices):
         f"selectors={relay.data.selector_coverage}",
         flush=True,
     )
+
+
+def overdue_inventory(relay):
+    """Age the fixture against its actual configured structural interval."""
+    return time.monotonic() - relay.structural_refresh_interval.total_seconds() - 1
 
 
 def make_relay_observations_due(relay):
