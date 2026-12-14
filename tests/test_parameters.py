@@ -9876,12 +9876,18 @@ class ParameterTests(unittest.TestCase):
             ).reconcile(paused)
             self.assertEqual(updated.inventory_pending, paused.inventory_pending)
             before = self.api.transport_health()["sessions"]
+            cutoff = datetime.now(UTC)
             resumed = self.api.discover(
-                telemetry(), previous=updated, scope=scope
+                telemetry(),
+                previous=updated,
+                scope=replace(scope, hardware_refresh_after=cutoff),
             ).reconcile(updated)
             self.assertEqual(self.api.transport_health()["sessions"], before + 1)
             self.assertIsNone(resumed.inventory_pending)
             self.assertEqual(resumed.inventory_cursor, settings[0].name)
+            self.assertEqual(resumed.hardware_refresh_after, cutoff)
+            self.assertTrue(resumed.hardware_pending)
+            self.assertEqual(resumed.output_roles, updated.output_roles)
             self.assertEqual(
                 {cap.setting.name: cap.raw for cap in resumed.configuration.values()},
                 {settings[0].name: 1, settings[1].name: 1, settings[2].name: 0},
@@ -12879,6 +12885,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             controller=identity,
             changeset=123,
             cached_selectors=frozenset(),
+            cached_hardware=frozenset(),
             selector_coverage={"pending": 0},
             inventory_cursor=None,
             inventory_pending=None,

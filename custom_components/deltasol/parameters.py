@@ -8500,7 +8500,14 @@ class RelayParameters:
                 selector_total = len(
                     dict(selector_plan.selectors).keys() | selector_hints.keys()
                 )
-            hardware = {}
+            # A resumed property-only turn may be the first turn after
+            # explicit invalidation. Retain the new cycle's hardware demand
+            # even when this particular turn performs no hardware read.
+            hardware = (
+                {"hardware_refresh_after": scope.hardware_refresh_after}
+                if scope.hardware_refresh_after is not None
+                else {}
+            )
             if (
                 (scope.rotate_inventory or scope.hardware_only)
                 and resume is None
