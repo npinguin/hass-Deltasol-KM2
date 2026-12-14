@@ -12975,9 +12975,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     has_priority_control_work=Mock(return_value=False),
                     _configuration_catalog=Mock(return_value=None),
-                    _due_measurement_plans=Mock(
-                        return_value=({"T": 1}, {"T": 1}, None)
-                    ),
+                    _due_measurement_plans=Mock(return_value=({"T": 1}, {"T": 1}, None)),
                     _background_read_gap=Mock(return_value=2),
                     _operational_refresh_interval=Mock(
                         return_value=timedelta(seconds=30)

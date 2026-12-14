@@ -219,8 +219,7 @@ class HttpTiming:
                         if sample["interval"] == base
                     ]
                     pending_margin = len(samples) >= 2 and all(
-                        sample["passed"] is True
-                        and self.supported(sample, base, count)
+                        sample["passed"] is True and self.supported(sample, base, count)
                         for sample in samples[-2:]
                     )
                 except (KeyError, TypeError, ValueError):

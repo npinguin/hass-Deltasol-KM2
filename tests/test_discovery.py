@@ -1041,6 +1041,52 @@ class HttpTimingTests(unittest.TestCase):
         changed.start("gateway", 2, self.now, duration=0.1)
         self.assertEqual(changed.candidate, 3)
 
+    def test_field_probe_window_limit_retains_only_pending_confirmation(self):
+        timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        timing.start("gateway", 2, self.now, duration=0.1)
+        for spacing, renewed in (
+            (1, 0),
+            (2, 0),
+            (4, 0),
+            (8, 2),
+            (8, 2),
+            (10, 0),
+            (20, 2),
+            (20, 2),
+        ):
+            self.sample(timing, spacing, renewed=renewed)
+        self.assertEqual(len(timing.samples), 8)
+        self.assertEqual(timing.candidate, 23)
+        self.assertFalse(timing.budget_available(self.now))
+        self.sample(timing, 23)
+        self.assertIsNone(timing.latest)
+        self.assertEqual(timing.last_result["status"], "probe_budget_exhausted")
+        self.assertTrue(timing.last_result["confirmation_pending"])
+        self.assertEqual(timing.next_due(), self.now + timedelta(minutes=5))
+
+        checkpoint = timing.checkpoint()
+        invalid = {
+            **checkpoint,
+            "last_result": {
+                **checkpoint["last_result"],
+                "samples": checkpoint["last_result"]["samples"][:-1],
+            },
+        }
+        for stored, context in ((invalid, "gateway"), (checkpoint, "replacement")):
+            restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+            restored.restore(stored, context)
+            restored.start(context, 2, self.now, duration=0.1)
+            self.assertFalse(restored.confirming)
+            self.assertEqual(restored.candidate, 1)
+
+        self.now = timing.next_due()
+        timing.start("gateway", 2, self.now, duration=0.1)
+        self.assertTrue(timing.confirming)
+        self.sample(timing, 23)
+        self.assertIsNone(timing.latest)
+        self.sample(timing, 23)
+        self.assertEqual(timing.interval("gateway"), 23)
+
     def test_budget_exhaustion_resumes_measured_margin_without_publishing_it(self):
         for reason in ("probe_budget_exhausted", "startup_budget_exhausted"):
             with self.subTest(reason=reason):
@@ -2538,7 +2584,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 if commissioning:
                     owner.api.parameter_cooldown_remaining.assert_called()
                     calls = owner.api.parameter_cooldown_remaining.call_args_list
-                    self.assertTrue(all(not call.args and not call.kwargs for call in calls))
+                    self.assertTrue(
+                        all(not call.args and not call.kwargs for call in calls)
+                    )
                 if waiting:
                     sleep.assert_awaited_once_with(1)
                 else:
