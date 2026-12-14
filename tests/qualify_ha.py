@@ -10370,7 +10370,9 @@ async def native_temperature_fallback(hass, entry, registry):
         assert current.device_id == original.device_id
         assert current.entity_id == original.entity_id
 
-    async def await_measurement_read(counter, previous, entity_id, value, freshness):
+    async def await_measurement_read(
+        counter, previous, entity_id, value, freshness, *, mapping=None
+    ):
         """Observe actual wire progress and native publication, not turn count."""
         try:
             async with asyncio.timeout(30):
@@ -10382,6 +10384,12 @@ async def native_temperature_fallback(hass, entry, registry):
                         and float(state.state) == value
                         and state.attributes["source"] == "vbus"
                         and state.attributes["freshness"] == freshness
+                        and (
+                            mapping is None
+                            or state.attributes.get("source_mapping", "").endswith(
+                                mapping
+                            )
+                        )
                     ):
                         return
                     await relay.async_refresh()
@@ -10389,14 +10397,23 @@ async def native_temperature_fallback(hass, entry, registry):
                     await asyncio.sleep(0.1)
         except TimeoutError as error:
             state = hass.states.get(entity_id)
+            snapshot = relay.data
             raise AssertionError(
                 "Missing measurement did not converge",
                 {
                     "entity": entity_id,
                     "reads": counter() - previous,
+                    "expected": (value, freshness, mapping),
                     "state": state.state,
                     "source": state.attributes.get("source"),
+                    "source_mapping": state.attributes.get("source_mapping"),
                     "freshness": state.attributes.get("freshness"),
+                    "priority_work": relay.has_priority_control_work(),
+                    "pending_names": sorted(relay._pending_names),
+                    "pending_relays": sorted(relay._pending_relay_recovery),
+                    "inventory_cursor": snapshot.inventory_cursor if snapshot else None,
+                    "selectors": snapshot.selector_coverage if snapshot else None,
+                    "commissioning": relay._commissioning,
                     "transport": relay.api.parameter_transport_health(),
                 },
             ) from error
@@ -11110,18 +11127,35 @@ async def native_temperature_fallback(hass, entry, registry):
                 assert Peer.temperature_parent_reads == before
                 Peer.temperature_missing = True
                 await telemetry.async_refresh()
-                await relay.async_refresh()
-                assert float(hass.states.get(sensor).state) == 43
-                assert hass.states.get(sensor).attributes["source"] == "vbus"
+                assert SENSOR_UID not in telemetry.data
+                # A P1/control or transport turn can defer the parent read.
+                # Require the actual new parent observation, not one refresh.
+                await await_measurement_read(
+                    lambda: Peer.temperature_parent_reads,
+                    before,
+                    sensor,
+                    43,
+                    "unknown",
+                    mapping="/224",
+                )
+                assert_same_native_entity()
                 endpoint, _ = telemetry.telemetry_observations[SENSOR_UID]
                 assert endpoint.parameter_mapping.endswith("/224")
-                Peer.temperature_parent_vbus = 8888
-                await relay.async_refresh()
-                assert float(hass.states.get(sensor).state) == 43
-                assert (
-                    hass.states.get(sensor).attributes["freshness"]
-                    == "stale_last_known"
+                # Change the peer response only outside an admitted grant.
+                # The invalid parent must be read and rejected, not merely
+                # remain unobserved while displaying a previous good value.
+                async with relay._lock:
+                    before = Peer.temperature_parent_reads
+                    Peer.temperature_parent_vbus = 8888
+                await await_measurement_read(
+                    lambda: Peer.temperature_parent_reads,
+                    before,
+                    sensor,
+                    43,
+                    "stale_last_known",
+                    mapping="/224",
                 )
+                assert_same_native_entity()
                 Peer.temperature_parent_vbus = live_raw
                 Peer.deny_http_data = True
                 await telemetry.async_refresh()
