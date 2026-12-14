@@ -18458,6 +18458,80 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             evaluate(owner, catalogue, (config.AnyDependencies(((),)),)), True
         )
 
+    def test_native_reference_quality_resolves_unique_exact_fields_together(self):
+        snapshot = SimpleNamespace(
+            selector_hints={},
+            cached_selectors=frozenset(),
+            profile=None,
+            native_condition_values=Mock(return_value={"A": 0, "B": 0}),
+        )
+        catalogue = SimpleNamespace(
+            by_name={
+                "A": SimpleNamespace(index=10),
+                "B": SimpleNamespace(index=20),
+            }
+        )
+        observations = (
+            ("weekly_reference", "A", 0),
+            ("weekly_reference", "B", 0),
+            ("weekly_reference", "A", 1),
+            ("weekly_reference", "unknown", 0),
+        )
+        result = parameters.RelayDiscovery.native_reference_quality(
+            snapshot, catalogue, iter(observations)
+        )
+        self.assertEqual(result, {"A": "read", "B": "read"})
+        snapshot.native_condition_values.assert_called_once_with(
+            catalogue, {"A": 10, "B": 20}
+        )
+
+    def test_native_output_reference_index_preserves_ambiguity(self):
+        controller = parameters_configuration.DeviceIdentity(
+            0, 0x7112, "Controller", "gateway"
+        )
+        registry = {
+            "controller/R1": (
+                "Relais_Regler_R1_AktorFunktion", 1971, "controller", "output/R1"
+            ),
+        }
+        profile = SimpleNamespace(
+            native_sensor_sources=None,
+            groups=(SimpleNamespace(key="controller", address=0x7112),),
+            native_output_registry=lambda: registry,
+        )
+        snapshot = SimpleNamespace(
+            controller=controller,
+            profile=profile,
+            changeset=1,
+            input_catalog_status="not_confirmed",
+            input_catalog_digest=None,
+        )
+        catalogue = SimpleNamespace(
+            matches=lambda address, changeset: True, digest="exact"
+        )
+        reference = ("relay_assignment", "Actor", 1)
+        source = ("controller", "switch.relay")
+        identities = {f"{controller.native_key}/output/R1/actual_speed": {source}}
+
+        def project():
+            return parameters.native_reference_sources(
+                (reference,), snapshot, catalogue, identities
+            )
+
+        self.assertEqual(
+            project(),
+            {
+                reference: {
+                    "source_slot": "controller/R1",
+                    "source_port": "output/R1",
+                    "source_object": source[0],
+                    "source_entity": source[1],
+                }
+            },
+        )
+        registry["duplicate"] = registry["controller/R1"]
+        self.assertEqual(project(), {})
+
     def test_preference_only_replan_keeps_structural_publication_context(self):
         plan = parameters.SelectorReadPlan(
             structural=(("role", 1),),

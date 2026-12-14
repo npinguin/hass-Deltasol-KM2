@@ -1104,6 +1104,9 @@ class TelemetryContinuityTests(unittest.TestCase):
             "DataUpdateCoordinator": NativeCoordinator,
             "SelectorReadPlan": type("SelectorReadPlan", (), {}),
             "find_profile": lambda inventory: (None, inventory),
+            "find_device": lambda inventory, address: (
+                module_device if address == module_device.address else None
+            ),
         }
         owner.body = methods
         exec(  # noqa: S102
@@ -1117,11 +1120,16 @@ class TelemetryContinuityTests(unittest.TestCase):
         relay.closing = False
         relay._progress_control_context = None
         controller = object()
+        module_device = SimpleNamespace(address=0x6651)
         profile = object()
         plan = object()
         relay.last_update_success = True
+        relay.recent_relay_actions = ()
+        relay._pending_relay_recovery = set()
         relay.telemetry = SimpleNamespace(
-            last_update_success=True, observed_inventory=controller
+            last_update_success=True,
+            observed_inventory=controller,
+            has_action_identity=Mock(return_value=True),
         )
         caps = {
             str(i): SimpleNamespace(
@@ -1144,6 +1152,7 @@ class TelemetryContinuityTests(unittest.TestCase):
                 input_layout={},
                 cached_hardware=frozenset(),
                 configuration=live,
+                capabilities={},
                 command_binding=lambda uid: (
                     None if uid in withdrawn else live.get(uid)
                 ),
@@ -1224,7 +1233,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(total() - before, 99)
         module = snapshot()
         module.configuration["6"] = SimpleNamespace(
-            device=object(), setting=caps["6"].setting
+            device=SimpleNamespace(address=0x6652), setting=caps["6"].setting
         )
         publish(fifth, module)
         before = controls["6"].call_count
@@ -1241,6 +1250,47 @@ class TelemetryContinuityTests(unittest.TestCase):
         before = controls["7"].call_count
         publish(changed, changed)
         self.assertEqual(controls["7"].call_count, before + 1)
+
+        # A current module setting may skip an unchanged projection, but
+        # retained/missing or denied module identity never does.
+        observed = snapshot()
+        observed.configuration["6"] = SimpleNamespace(
+            device=module_device, setting=caps["6"].setting
+        )
+        publish(changed, observed)
+        before = controls["6"].call_count
+        publish(observed, observed)
+        self.assertEqual(controls["6"].call_count, before)
+        relay.telemetry.has_action_identity.return_value = False
+        publish(observed, observed)
+        self.assertEqual(controls["6"].call_count, before + 1)
+
+        # Controller relays with no action history can skip the expensive
+        # projection; pending recovery and any action history cannot.
+        cap = SimpleNamespace(device=controller)
+        observed.capabilities["relay"] = cap
+        original_binding = observed.command_binding
+        original_observation = observed.last_observation
+        observed.command_binding = lambda uid: (
+            cap if uid == "relay" else original_binding(uid)
+        )
+        observed.last_observation = lambda uid: (
+            (cap, INITIAL_TIME) if uid == "relay" else original_observation(uid)
+        )
+        control = Mock()
+        relay.async_add_listener(control, ("deltasol_relay", "relay"))
+        publish(observed, observed)
+        publish(observed, observed)
+        control.assert_called_once()
+        relay._pending_relay_recovery.add("relay")
+        publish(observed, observed)
+        self.assertEqual(control.call_count, 2)
+        relay._pending_relay_recovery.clear()
+        relay.recent_relay_actions = ({"outcome": "confirmed"},)
+        publish(observed, observed)
+        self.assertEqual(control.call_count, 3)
+        publish(observed, observed, scoped=False)
+        self.assertEqual(control.call_count, 4)
 
     def test_inventory_invalidation_requires_complete_revalidation(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())

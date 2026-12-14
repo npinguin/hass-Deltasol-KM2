@@ -70,7 +70,7 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
     _attr_has_entity_name = True
 
     def __init__(self, coordinator, capability, name):
-        super().__init__(coordinator)
+        super().__init__(coordinator, context=("deltasol_relay", capability.unique_id))
         self._attr_unique_id = capability.unique_id
         self._attr_translation_placeholders = {"number": str(capability.number)}
         suffix = f" (R{capability.number}) mode"

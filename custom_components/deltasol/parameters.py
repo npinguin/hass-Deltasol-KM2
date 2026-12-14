@@ -2247,15 +2247,27 @@ class RelayDiscovery:
 
     def native_reference_quality(self, catalog, observations):
         """Independent read provenance, not admission or source authority."""
+        observations = tuple(observations)
+        definitions = {
+            name: definition
+            for _, name, _ in observations
+            if (definition := catalog.by_name.get(name)) is not None
+        }
+        values = (
+            self.native_condition_values(
+                catalog,
+                {name: definition.index for name, definition in definitions.items()},
+            )
+            if definitions
+            else {}
+        )
         result = {}
         for kind, name, _ in observations:
-            definition = catalog.by_name.get(name)
+            definition = definitions.get(name)
             if definition is None:
                 continue
             row = self.selector_hints.get(name)
-            current = self.native_condition_values(
-                catalog, {name: definition.index}
-            ).get(name)
+            current = values.get(name)
             result[name] = (
                 "read"
                 if current is not None
@@ -4373,6 +4385,9 @@ def native_reference_sources(
     )
     addresses = {group.key: group.address for group in profile.groups}
     outputs = profile.native_output_registry() if profile.native_output_registry else {}
+    outputs_by_parameter = {}
+    for slot, output in outputs.items():
+        outputs_by_parameter.setdefault((output[0], output[1]), []).append((slot, output))
     result = {}
     for kind, name, number in observations:
         if type(number) is not int:
@@ -4420,9 +4435,9 @@ def native_reference_sources(
                 continue
             expected = ActorReferences.output_layout(native)
             matches = [
-                (slot, output)
-                for slot, output in outputs.items()
-                if expected.get(output[0]) == output[1]
+                match
+                for name_index in expected.items()
+                for match in outputs_by_parameter.get(name_index, ())
             ]
             if len(matches) != 1:
                 continue

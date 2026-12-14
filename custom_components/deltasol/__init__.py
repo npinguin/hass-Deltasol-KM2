@@ -3940,16 +3940,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if (
             isinstance(context, tuple)
             and len(context) == 2
-            and context[0] == "deltasol_configuration"
+            and context[0] in ("deltasol_configuration", "deltasol_relay")
         ):
-            uid = context[1]
+            kind, uid = context
             seen_progress = False
 
             @callback
             def configuration_update():
                 nonlocal seen_progress
                 progress = self._progress_control_context is not None
-                if seen_progress and progress and self._unchanged_progress_control(uid):
+                if (
+                    seen_progress
+                    and progress
+                    and self._unchanged_progress_control(uid, kind)
+                ):
                     return
                 # A failed callback or an independent full notification must
                 # not establish the next intermediate publication baseline.
@@ -3960,26 +3964,44 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return super().async_add_listener(configuration_update, context)
         return super().async_add_listener(update_callback, context)
 
-    def _unchanged_progress_control(self, uid):
-        """Prove unchanged live controller presentation, not action authority."""
+    def _unchanged_progress_control(self, uid, kind):
+        """Prove unchanged live presentation, never reuse action authority."""
         previous, current = self._progress_control_context
         if self.data is not current or self.closing:
             return False
-        cap = current.configuration.get(uid)
-        if (
-            cap is None
-            or cap.device != current.controller
-            or cap != previous.configuration.get(uid)
-            or current.command_binding(uid) != cap
-            or previous.command_binding(uid) != cap
+        relay = kind == "deltasol_relay"
+        if relay and (
+            self.recent_relay_actions or uid in self._pending_relay_recovery
         ):
             return False
+        live = current.capabilities if relay else current.configuration
+        prior = previous.capabilities if relay else previous.configuration
+        cap = live.get(uid)
+        if (
+            cap is None
+            or cap != prior.get(uid)
+            or current.command_binding(uid) != cap
+            or previous.command_binding(uid) != cap
+            or current.last_observation(uid) != previous.last_observation(uid)
+        ):
+            return False
+        if cap.device != current.controller:
+            # Do not suppress a module relay's independent presence/recovery
+            # checks, or rely on retained module identity for a setting.
+            if (
+                relay
+                or find_device(self.telemetry.observed_inventory, cap.device.address)
+                != cap.device
+                or not self.telemetry.has_action_identity(cap)
+            ):
+                return False
+        if relay:
+            return True
         name = cap.setting.name
-        reason = current.property_reasons.get(name)
         return (
-            current.last_observation(uid) == previous.last_observation(uid)
-            and current.retry_counts.get(name, 0) == previous.retry_counts.get(name, 0)
-            and reason == previous.property_reasons.get(name)
+            current.retry_counts.get(name, 0) == previous.retry_counts.get(name, 0)
+            and current.property_reasons.get(name)
+            == previous.property_reasons.get(name)
         )
 
     def _notify_progress(self, previous):
