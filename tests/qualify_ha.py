@@ -10511,7 +10511,7 @@ async def native_temperature_fallback(hass, entry, registry):
         assert SENSOR_UID in telemetry.data
         before = Peer.temperature_reads
         await await_measurement_read(
-            lambda: Peer.temperature_reads, before, sensor, 43.7, "current"
+            lambda: Peer.temperature_reads, before, sensor, 43.7, "unknown"
         )
         assert Peer.temperature_reads > before
         assert float(hass.states.get(sensor).state) == 43.7
@@ -10940,7 +10940,7 @@ async def native_temperature_fallback(hass, entry, registry):
         Peer.module_temperature_packets.clear()
         await telemetry.async_refresh()
         await await_measurement_read(
-            lambda: Peer.module_temperature_reads, before, entity, 38.1, "current"
+            lambda: Peer.module_temperature_reads, before, entity, 38.1, "unknown"
         )
         assert Peer.module_temperature_reads == before + 1
         assert float(hass.states.get(entity).state) == 38.1
