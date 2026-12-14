@@ -12924,6 +12924,85 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await namespace["_async_update_data"](owner)
         self.assertEqual(owner.api.mock_calls, [])
 
+    async def test_measurement_slot_preserves_current_control_priority(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_refresh_missing_measurements"
+        )
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "parameter_read_slot": parameters.parameter_read_slot,
+            "VBusError": parameters.VBusError,
+            "find_profile": lambda inventory: (None, inventory),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        for condition in ("deadline", "priority_during_wait", "owner_during_wait"):
+            with self.subTest(condition=condition):
+                identity = object()
+                snapshot = SimpleNamespace(
+                    controller=identity,
+                    changeset=1,
+                    operational_deadline=Mock(
+                        return_value=1 if condition == "deadline" else 10
+                    ),
+                )
+                telemetry = SimpleNamespace(
+                    last_update_success=True,
+                    http_revision=1,
+                    data={},
+                    fallback_keys=set(),
+                    telemetry_observations={"T": (object(), object())},
+                    withdraw_parameter_fallbacks=Mock(),
+                )
+                owner = SimpleNamespace(
+                    runtime=SimpleNamespace(closing=False),
+                    data=snapshot,
+                    telemetry=telemetry,
+                    _lock=asyncio.Lock(),
+                    api=SimpleNamespace(
+                        parameter_cooldown_remaining=Mock(side_effect=[2, 0]),
+                        parameter_load_wait=Mock(return_value=0),
+                    ),
+                    has_priority_control_work=Mock(return_value=False),
+                    _configuration_catalog=Mock(return_value=None),
+                    _due_measurement_plans=Mock(
+                        return_value=({"T": 1}, {"T": 1}, None)
+                    ),
+                    _background_read_gap=Mock(return_value=2),
+                    _operational_refresh_interval=Mock(
+                        return_value=timedelta(seconds=30)
+                    ),
+                    _check_open=Mock(),
+                )
+
+                async def wait_for_bus(_delay, owner=owner, condition=condition):
+                    self.assertFalse(owner._lock.locked())
+                    if condition == "priority_during_wait":
+                        owner.has_priority_control_work.return_value = True
+                    elif condition == "owner_during_wait":
+                        owner.data = None
+
+                with patch.object(asyncio, "sleep", side_effect=wait_for_bus) as sleep:
+                    await namespace["_async_refresh_missing_measurements"](
+                        owner, identity
+                    )
+                if condition == "deadline":
+                    sleep.assert_not_awaited()
+                else:
+                    sleep.assert_awaited_once_with(2)
+                owner._check_open.assert_not_called()
+                self.assertFalse(owner._lock.locked())
+
     async def test_refresh_uses_completed_action_health(self):
         path = (
             Path(__file__).resolve().parents[1]

@@ -4660,13 +4660,36 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 and telemetry.telemetry_observations.get(key) == prior_observations[key]
             }
 
+        def admit_measurement(wait):
+            if (
+                self.runtime.closing
+                or telemetry.last_update_success == http_failed
+                or not self.data
+                or self.data.controller != identity
+                or self.data.changeset != changeset
+            ):
+                return False
+            if http_failed:
+                return telemetry.http_revision == revision
+            if control_pending():
+                return False
+            # Ordinary P2 cannot consume the remaining P1 interval in a
+            # transport wait. Keep the explicit scoped-recovery fair turn.
+            return attempted is not None or (
+                self.data.operational_deadline(
+                    datetime.now(UTC), self._operational_refresh_interval()
+                )
+                > wait
+            )
+
         try:
             async with parameter_read_slot(
                 self._lock,
                 self.api,
-                0 if http_failed else self._background_read_gap,
+                None if http_failed else self._background_read_gap,
                 budgeted=not http_failed,
                 defer_budget=not http_failed,
+                admission=admit_measurement,
             ) as admitted:
                 if not admitted:
                     return
