@@ -9100,235 +9100,153 @@ async def representative_refresh(hass, entry, registry, directory, button):
             make_relay_observations_due(relay)
             mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
             started = time.monotonic()
-            scopes = []
-            turns = []
-            original_refresh = deltasol.refresh_relay_modes
+            # Observe the real peer for the whole scenario. Background work
+            # may complete on either side of an explicit HA refresh.
+            trace = []
+            before = Peer.sessions
+            requested = set()
+            catalog = relay._configuration_catalog()
+            contracts = relay.data.profile.settings_for(changeset, catalog)
+            groups = {group.address: group for group in relay.data.profile.groups}
 
             def inventory_observations(snapshot):
-                rows = {}
-                for name, row in snapshot.selector_hints.items():
-                    stamp = snapshot.selector_observation_times.get(name)
-                    if stamp is not None:
-                        rows["selector", name] = (row.index, stamp)
+                rows = {
+                    ("selector", name): (row.index, stamp)
+                    for name, row in snapshot.selector_hints.items()
+                    if (stamp := snapshot.selector_observation_times.get(name))
+                    is not None
+                }
                 for kind, roles in (
                     ("input", snapshot.input_roles),
                     ("output", snapshot.output_roles),
                 ):
-                    for name, (row, stamp) in roles.items():
-                        rows[kind, name] = (row.index, stamp)
+                    rows.update(
+                        ((kind, name), (row.index, stamp))
+                        for name, (row, stamp) in roles.items()
+                        if stamp is not None
+                    )
                 for slot, flags in snapshot.module_flags.items():
                     stamp = snapshot.module_flag_times.get(slot)
                     if stamp is not None:
-                        for name, row in flags.items():
-                            rows["module", name] = (row.index, stamp)
-                for uid, cap in snapshot.configuration.items():
-                    stamp = snapshot.observation_times.get(uid)
-                    if stamp is not None:
-                        rows["property", cap.setting.name] = (cap.setting.index, stamp)
+                        rows.update(
+                            (("module", name), (row.index, stamp))
+                            for name, row in flags.items()
+                        )
                 return rows
 
-            async def observe_rotation(*args, **kwargs):
-                scope = kwargs["scope"]
-                scopes.append(scope)
-                if not (
-                    scope
-                    and scope.routine
-                    and (scope.rotate_inventory or scope.hardware_only)
-                ):
-                    return await original_refresh(*args, **kwargs)
-                prior = kwargs["previous"]
-                metrics = kwargs["grant_metrics"]
-                before = metrics["sessions"]
-                trace = []
-                assert Peer.cadence_trace is None
-                Peer.cadence_trace = trace
-                try:
-                    result = await original_refresh(*args, **kwargs)
-                finally:
-                    Peer.cadence_trace = None
-                grants = metrics["sessions"] - before
-                assert 0 <= grants <= 6, (scope, grants)
-                reads = {index for row in trace for _, index in row["read_indices"]}
-                lookups = {value for row in trace for _, value in row["lookup_hashes"]}
-                pending = result.inventory_pending
-                pending_names = pending[0] if pending else frozenset()
-                prior_pending = prior.inventory_pending
-                resumed = prior_pending[0] - pending_names if prior_pending else set()
-                attempted = (
-                    result.inventory_attempted - prior.inventory_attempted
-                    if result.hardware_refresh_after == prior.hardware_refresh_after
-                    else result.inventory_attempted
-                )
-                attempted |= resumed & result.inventory_attempted
-                prior_rows = inventory_observations(prior)
-                current_rows = inventory_observations(result)
+            initial_rows = inventory_observations(relay.data)
+
+            def evidence():
+                # Only completed grants contribute. The wire trace is the
+                # independent source; scheduler bookkeeping is not proof.
+                completed = [row for row in trace if row["end"] is not None]
+                reads = {
+                    index for row in completed for _, index in row["read_indices"]
+                }
+                lookups = {
+                    value for row in completed for _, value in row["lookup_hashes"]
+                }
+                responses = [set(row["read_responses"]) for row in completed]
+                current = relay.data
+                live_names = {
+                    cap.setting.name for cap in current.configuration.values()
+                }
+                settled = set()
+                for setting in contracts:
+                    name = setting.name
+                    if name not in requested:
+                        continue
+                    if setting.index in reads or semantic_hash(name) in lookups:
+                        settled.add(name)
+                    if (
+                        setting.owner_relay is None
+                        or current.property_reasons.get(name) != "inactive"
+                    ):
+                        continue
+                    group = groups[setting.owner_address]
+                    mode = group.indices[setting.owner_relay - 1]
+                    if any(
+                        (mode - 4, 0, False) in reply
+                        and any((mode, value, False) in reply for value in (0, 2, 4))
+                        for reply in responses
+                    ):
+                        assert name not in live_names
+                        settled.add(name)
                 renewed = {
                     (kind, name)
-                    for (kind, name), (index, stamp) in current_rows.items()
-                    if stamp is not None
-                    and (
-                        (kind, name) not in prior_rows
-                        or prior_rows[kind, name][1] is None
-                        or stamp > prior_rows[kind, name][1]
+                    for (kind, name), (index, stamp) in inventory_observations(
+                        current
+                    ).items()
+                    if (
+                        (kind, name) not in initial_rows
+                        or stamp > initial_rows[kind, name][1]
                     )
-                    and (kind != "property" or name in attempted)
                     and (
                         index in reads
                         or (kind != "output" and semantic_hash(name) in lookups)
                     )
                 }
-                # The exact property cohort can include refused or packed
-                # values with no new live entity. Correlate actual attempts
-                # with independent wire indices or semantic lookups.
-                attempted_on_wire = {
-                    name for name in attempted if semantic_hash(name) in lookups
-                }
-                # Refused, never-live properties also have exact catalogue
-                # contracts. Their direct-index reads must count as attempts.
-                contracts = prior.profile.settings_for(
-                    prior.changeset, relay._configuration_catalog()
-                )
-                for setting in contracts:
-                    if setting.name in attempted and setting.index in reads:
-                        attempted_on_wire.add(setting.name)
-                attempted_on_wire.update(
-                    name for kind, name in renewed if kind == "property"
-                )
-                # A fixed output positively disproves a pump-speed contract.
-                # Require the actual same-grant mode and speed guard reads,
-                # independent peer values and the runtime inactive result.
-                inactive_on_wire = set()
-                for setting in contracts:
-                    name = setting.name
-                    if (
-                        name not in attempted
-                        or setting.owner_relay is None
-                        or result.property_reasons.get(name) != "inactive"
-                    ):
-                        continue
-                    group = next(
-                        group
-                        for group in prior.profile.groups
-                        if group.address == setting.owner_address
-                    )
-                    mode_index = group.indices[setting.owner_relay - 1]
-                    speed_index = mode_index - 4
-                    # The fixed output contract is independent of its valid
-                    # Off/Auto/On mode. R4 starts On in the independent peer.
-                    # Both exact positive replies must belong to one grant.
-                    for row in trace:
-                        responses = set(row["read_responses"])
-                        if (speed_index, 0, False) in responses and any(
-                            (mode_index, mode, False) in responses
-                            for mode in (0, 2, 4)
-                        ):
-                            inactive_on_wire.add(name)
-                            break
-                assert not inactive_on_wire.intersection(
-                    cap.setting.name for cap in result.configuration.values()
-                )
-                turn = {
-                    "rotate": scope.rotate_inventory,
-                    "hardware_only": scope.hardware_only,
-                    "grants": grants,
-                    "deferred": metrics["deferred"],
-                    "wire_grants": len(trace),
-                    "renewed": sorted(renewed),
-                    "attempted_on_wire": sorted(attempted_on_wire),
-                    "inactive_on_wire": sorted(inactive_on_wire),
-                    "unproven_attempts": sorted(
-                        attempted - attempted_on_wire - inactive_on_wire
-                    ),
-                    "cursor": result.inventory_cursor,
-                    "pending": sorted(pending_names),
-                    "next_cursor": pending[1] if pending else None,
-                    "hardware_pending": result.hardware_pending,
-                    "selector_coverage": result.selector_coverage,
-                    "failed_objects": result.failed_objects,
-                }
-                turns.append(turn)
-                print(
-                    "DEVELOPER_ROTATION_TURN " + json.dumps(turn, default=str),
-                    flush=True,
-                )
-                return result
+                return renewed, settled
 
             async def refresh_rotation():
-                first_turn = len(turns)
                 await relay.async_refresh()
                 assert relay.last_update_success, relay.last_exception
                 assert relay.data.controller == identity
                 assert relay.data.changeset == changeset
                 assert known_controls <= relay.data.configuration.keys()
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-                grants = sum(turn["grants"] for turn in turns[first_turn:])
-                assert grants <= 6, turns[first_turn:]
+                if relay.data.inventory_pending is not None:
+                    requested.update(relay.data.inventory_pending[0])
 
-            with (
-                patch.object(relay, "_last_full_attempt", overdue_inventory(relay)),
-                patch.object(deltasol, "refresh_relay_modes", observe_rotation),
-                patch(
-                    "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
-                    1.5,
-                ),
-                patch.object(deltasol, "DISCOVERY_BATCH_GAP_SECONDS", normal_read_gap),
-            ):
-                try:
+            assert Peer.cadence_trace is None
+            Peer.cadence_trace = trace
+            try:
+                with (
+                    patch.object(relay, "_last_full_attempt", overdue_inventory(relay)),
+                    patch(
+                        "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
+                        1.5,
+                    ),
+                    patch.object(
+                        deltasol, "DISCOVERY_BATCH_GAP_SECONDS", normal_read_gap
+                    ),
+                ):
                     async with asyncio.timeout(30):
                         while True:
                             await refresh_rotation()
-                            if any(
-                                turn["rotate"]
-                                and turn["grants"] > 0
-                                and (
-                                    turn["renewed"]
-                                    or turn["attempted_on_wire"]
-                                    or turn["inactive_on_wire"]
-                                )
-                                for turn in turns
-                            ):
+                            renewed, settled = evidence()
+                            if renewed or settled:
                                 break
                             await asyncio.sleep(0.1)
-                except TimeoutError as error:
-                    raise AssertionError(
-                        "No wire-backed inventory progress within 30 seconds",
-                        scopes,
-                        turns,
-                    ) from error
-
-                # If priority work deferred a property grant, prove the
-                # actual pending cohort resumes, not merely that a flag exists.
-                pending = relay.data.inventory_pending
-                if pending is not None:
-                    remaining = set(pending[0])
-                    try:
-                        async with asyncio.timeout(90):
-                            while remaining:
-                                first_turn = len(turns)
-                                await refresh_rotation()
-                                for turn in turns[first_turn:]:
-                                    remaining.difference_update(
-                                        turn["attempted_on_wire"],
-                                        turn["inactive_on_wire"],
-                                    )
-                                if remaining:
-                                    assert relay.data.inventory_pending is not None, (
-                                        remaining,
-                                        turns,
-                                    )
-                                    assert remaining <= relay.data.inventory_pending[0]
-                                    await asyncio.sleep(0.1)
-                    except TimeoutError as error:
-                        raise AssertionError(
-                            "Deferred inventory properties did not resume",
-                            sorted(remaining),
-                            turns,
-                        ) from error
-
-            await hass.async_block_till_done()
-            rotation_grants = sum(turn["grants"] for turn in turns)
-            assert rotation_grants > 0
-            assert rotation_grants < full_sessions
+                    # Prove observed deferred work eventually reaches the
+                    # wire, even if a concurrent refresh clears its flag.
+                    async with asyncio.timeout(90):
+                        while requested - settled:
+                            await refresh_rotation()
+                            renewed, settled = evidence()
+                            if requested - settled:
+                                await asyncio.sleep(0.1)
+                await hass.async_block_till_done()
+            finally:
+                Peer.cadence_trace = None
+                renewed, settled = evidence()
+                print(
+                    "DEVELOPER_ROTATION_EVIDENCE "
+                    + json.dumps(
+                        {
+                            "renewed": sorted(renewed),
+                            "attempted": sorted(settled),
+                            "unproven": sorted(requested - settled),
+                            "grants": len(trace),
+                        }
+                    ),
+                    flush=True,
+                )
+            assert not requested - settled, requested - settled
+            rotation_grants = Peer.sessions - before
+            assert 0 < rotation_grants < full_sessions
+            assert relay.data.controller == identity
+            assert relay.data.changeset == changeset
             assert known_controls <= relay.data.configuration.keys()
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             print(
