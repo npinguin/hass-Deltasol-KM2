@@ -331,8 +331,7 @@ def registry_reset_metadata(row):
         # retains the option in its deleted registry entry. All other options
         # still protect removal, and the complete digest guards the review.
         "has_protected_options": bool(
-            user_options
-            and user_options != {"conversation": {"should_expose": False}}
+            user_options and user_options != {"conversation": {"should_expose": False}}
         ),
         # Fingerprint user options instead of exporting other integrations'
         # private option values. Canonical alias/cleanup flags may change.
