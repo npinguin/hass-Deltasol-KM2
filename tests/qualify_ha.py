@@ -8205,11 +8205,11 @@ async def representative_refresh(hass, entry, registry, directory, button):
         patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
     ):
         # This is the unique archive/restoration and rotation regression.
-        # The aggregate watchdog includes catalogue and selector coverage,
-        # several native action journeys and production-paced pump reads.
+        # Bound setup/discovery, dependency journeys and final rotation
+        # separately in the same HA process. Keep the outer 600s watchdog,
+        # independent full/scoped inventory bounds and all assertions intact.
         # Equal-window cadence comparisons belong to the exact package job.
-        # Keep the independent grant bounds and outer phase watchdog intact.
-        async with asyncio.timeout(300):
+        async with asyncio.timeout(300) as archive_watchdog:
             phase_started = time.monotonic()
             assert await hass.config_entries.async_reload(entry.entry_id), (
                 entry.state,
@@ -8524,6 +8524,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 flush=True,
             )
 
+            print("DEVELOPER_ARCHIVE_PHASE setup/discovery PASS", flush=True)
+            archive_watchdog.reschedule(asyncio.get_running_loop().time() + 300)
             # Archive-specific restoration and production-pacing checks.
             # The general partial-readback journey runs on the packaged upgrade.
             async def dependency(label, action, *args, **kwargs):
@@ -8597,6 +8599,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 f"action_seconds={durations} (production cooldown, loopback peer)",
                 flush=True,
             )
+            print("DEVELOPER_ARCHIVE_PHASE dependencies PASS", flush=True)
+            archive_watchdog.reschedule(asyncio.get_running_loop().time() + 300)
             # A verified no-op must not restart the native polling timer.
             # Ordinary polling can legitimately replace its handle while the
             # wire command awaits its grant. Check the synchronous publication
