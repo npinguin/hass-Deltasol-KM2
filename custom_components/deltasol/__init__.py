@@ -3600,6 +3600,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self.closing = False
         self.initial_refresh = True
         self.defer_inventory_projection = False
+        self._progress_control_context = None
         self._command_only_bootstrapped = False
         self._protocol_test_stop = None
         self._protocol_test_task = None
@@ -3933,6 +3934,53 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             interval = min(interval, MIN_SCAN_INTERVAL)
         return timedelta(seconds=max(1, interval))
 
+    @callback
+    def async_add_listener(self, update_callback, context=None):
+        """Keep HA subscription lifecycle; narrow verified progress callbacks."""
+        if (
+            isinstance(context, tuple)
+            and len(context) == 2
+            and context[0] == "deltasol_configuration"
+        ):
+            uid = context[1]
+            seen_progress = False
+
+            @callback
+            def configuration_update():
+                nonlocal seen_progress
+                progress = self._progress_control_context is not None
+                if seen_progress and progress and self._unchanged_progress_control(uid):
+                    return
+                # A failed callback or an independent full notification must
+                # not establish the next intermediate publication baseline.
+                seen_progress = False
+                update_callback()
+                seen_progress = progress
+
+            return super().async_add_listener(configuration_update, context)
+        return super().async_add_listener(update_callback, context)
+
+    def _unchanged_progress_control(self, uid):
+        """Prove unchanged live controller presentation, not action authority."""
+        previous, current = self._progress_control_context
+        if self.data is not current or self.closing:
+            return False
+        cap = current.configuration.get(uid)
+        if (
+            cap is None
+            or cap.device != current.controller
+            or cap != previous.configuration.get(uid)
+            or current.command_binding(uid) != cap
+            or previous.command_binding(uid) != cap
+        ):
+            return False
+        name = cap.setting.name
+        return (
+            current.last_observation(uid) == previous.last_observation(uid)
+            and current.retry_counts.get(name, 0) == previous.retry_counts.get(name, 0)
+            and current.property_reasons.get(name) == previous.property_reasons.get(name)
+        )
+
     def _notify_progress(self, previous):
         """Notify immediate controls; coalesce unchanged-context read-only reports."""
         current = self.data
@@ -3960,11 +4008,25 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             and current.input_layout == previous.input_layout
             and current.cached_hardware == previous.cached_hardware
         )
+        self._progress_control_context = (
+            (previous, current)
+            if previous
+            and not self.closing
+            and self.last_update_success
+            and self.telemetry.last_update_success
+            and current.controller == previous.controller
+            and current.profile is previous.profile
+            and current.changeset == previous.changeset
+            and current.controller is not None
+            and find_profile(self.telemetry.observed_inventory)[1] == current.controller
+            else None
+        )
         try:
             self.async_update_listeners()
         finally:
             # Final coordinator notification and unrelated source events
             # always publish the actual latest inventory.
+            self._progress_control_context = None
             self.defer_inventory_projection = False
 
     def _publish_action(self, snapshot):

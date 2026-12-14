@@ -570,7 +570,13 @@ class ConfigurationEntity(CoordinatorEntity):
     _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, coordinator, capability):
-        super().__init__(coordinator)
+        slot = capability.setting.native_slot
+        context = (
+            ("deltasol_configuration", capability.unique_id)
+            if not slot or slot[1] != "Wmz"
+            else None
+        )
+        super().__init__(coordinator, context=context)
         self.setting = capability.setting
         if is_operating_control(self.setting):
             self._attr_entity_category = None

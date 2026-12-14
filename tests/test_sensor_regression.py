@@ -988,6 +988,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         ns = {
             "callback": lambda function: function,
             "SelectorReadPlan": type("SelectorReadPlan", (), {}),
+            "find_profile": lambda inventory: (None, inventory),
         }
         exec(  # noqa: S102
             compile(
@@ -1016,7 +1017,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         relay = SimpleNamespace(
             data=SimpleNamespace(**evidence),
             last_update_success=True,
-            telemetry=SimpleNamespace(last_update_success=True),
+            telemetry=SimpleNamespace(
+                last_update_success=True, observed_inventory=controller
+            ),
+            closing=False,
             defer_inventory_projection=False,
         )
         diagnostic = SimpleNamespace(
@@ -1034,6 +1038,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         controls.assert_called_once()
         diagnostic.async_write_ha_state.assert_not_called()
         self.assertFalse(relay.defer_inventory_projection)
+        self.assertIsNone(relay._progress_control_context)
         listeners()
         diagnostic.async_write_ha_state.assert_called_once()
 
@@ -1065,6 +1070,103 @@ class TelemetryContinuityTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             ns["_notify_progress"](relay, previous)
         self.assertFalse(relay.defer_inventory_projection)
+
+    def test_progress_filters_only_unchanged_live_controller_callbacks(self):
+        tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
+        owner = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolVBusCoordinator"
+        )
+        methods = [
+            node
+            for node in owner.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("async_add_listener", "_unchanged_progress_control")
+        ]
+
+        class NativeCoordinator:
+            def async_add_listener(self, update_callback, context=None):
+                self.listeners.append((update_callback, context))
+                return lambda: self.listeners.remove((update_callback, context))
+
+        ns = {
+            "callback": lambda function: function,
+            "DataUpdateCoordinator": NativeCoordinator,
+        }
+        owner.body = methods
+        exec(  # noqa: S102
+            compile(ast.Module(body=[owner], type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            ns,
+        )
+        relay = ns["DeltasolVBusCoordinator"]()
+        relay.listeners = []
+        relay.closing = False
+        relay._progress_control_context = None
+        controller = object()
+        caps = {
+            str(i): SimpleNamespace(
+                device=controller, setting=SimpleNamespace(name=str(i))
+            )
+            for i in range(100)
+        }
+
+        def snapshot(*, changed=(), missing=(), retry=(), reasons=(), withdrawn=()):
+            live = {uid: cap for uid, cap in caps.items() if uid not in missing}
+            return SimpleNamespace(
+                controller=controller,
+                configuration=live,
+                command_binding=lambda uid: (
+                    None if uid in withdrawn else live.get(uid)
+                ),
+                last_observation=lambda uid: (
+                    live.get(uid), UPDATE_TIME if uid in changed else INITIAL_TIME
+                ),
+                retry_counts=dict.fromkeys(retry, 1),
+                property_reasons=dict.fromkeys(reasons, "inactive"),
+            )
+
+        controls = {uid: Mock() for uid in caps}
+        removers = {
+            uid: relay.async_add_listener(control, ("deltasol_configuration", uid))
+            for uid, control in controls.items()
+        }
+        unscoped = Mock()
+        relay.async_add_listener(unscoped)
+
+        def publish(previous, current, *, scoped=True):
+            relay.data = current
+            relay._progress_control_context = (previous, current) if scoped else None
+            for listener, _context in tuple(relay.listeners):
+                listener()
+            relay._progress_control_context = None
+
+        first = snapshot()
+        publish(first, first)
+        self.assertEqual(sum(c.call_count for c in controls.values()), 100)
+        second = snapshot(changed=("1",), retry=("2",), reasons=("3",))
+        publish(first, second)
+        self.assertEqual(sum(c.call_count for c in controls.values()), 103)
+        for uid in ("1", "2", "3"):
+            self.assertEqual(controls[uid].call_count, 2)
+        third = snapshot(
+            changed=("1",), retry=("2",), reasons=("3",), withdrawn=("4",)
+        )
+        publish(second, third)
+        self.assertEqual(controls["4"].call_count, 2)
+        fourth = snapshot(missing=("5",), withdrawn=("4",))
+        publish(third, fourth)
+        self.assertEqual(controls["5"].call_count, 2)
+        self.assertEqual(unscoped.call_count, 4)
+        # Full source/action/final updates always reach every subscription.
+        publish(fourth, fourth, scoped=False)
+        self.assertEqual(unscoped.call_count, 5)
+        self.assertEqual(controls["0"].call_count, 2)
+        publish(fourth, fourth)
+        self.assertEqual(controls["0"].call_count, 3)
+        removers["0"]()
+        publish(fourth, fourth, scoped=False)
+        self.assertEqual(controls["0"].call_count, 3)
 
     def test_inventory_invalidation_requires_complete_revalidation(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
