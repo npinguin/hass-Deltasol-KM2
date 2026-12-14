@@ -139,15 +139,19 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
             evidence["relay_recovery"] = recovery
         if cap is None:
             return binding, cap, evidence
-        return binding, cap, {
-            **evidence,
-            "observed_mode": OBSERVED_MODES[cap.value],
-            "observed_mode_value": cap.value,
-            "speed_control": cap.speed_control,
-            "registration_source": cap.registration_source,
-            "changeset": f"{cap.changeset & 0xFFFFFFFF:08X}",
-            "parameter": cap.name,
-        }
+        return (
+            binding,
+            cap,
+            {
+                **evidence,
+                "observed_mode": OBSERVED_MODES[cap.value],
+                "observed_mode_value": cap.value,
+                "speed_control": cap.speed_control,
+                "registration_source": cap.registration_source,
+                "changeset": f"{cap.changeset & 0xFFFFFFFF:08X}",
+                "parameter": cap.name,
+            },
+        )
 
     async def async_select_option(self, option):
         await self.coordinator.async_set_mode(self.unique_id, option)
