@@ -4776,9 +4776,7 @@ class SelectorReadPlan:
 
     @cached_property
     def structural_observation_names(self):
-        return frozenset(
-            name for name, _ in self.structural + self.structural_inputs
-        )
+        return frozenset(name for name, _ in self.structural + self.structural_inputs)
 
     def matches(self, hints):
         return all(hints.get(name) == row for name, row in self.inputs)
@@ -5283,6 +5281,11 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
     """Retain old companions only as historical after a native identity change."""
     if not isinstance(catalog, Catalog):
         return cached.difference(fresh)
+    changed_names = {name for name, row in fresh.items() if hints.get(name) != row}
+    if not changed_names:
+        # A same-value live read renews its evidence, not the native graph.
+        return cached.difference(fresh)
+    merged = {**hints, **fresh}
     invalidated = set()
     for slot, fields in catalog.function_inventory_fields.items():
         selector = fields.get("type")
@@ -5290,9 +5293,7 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
             continue
         number = fields.get("number")
         changed = any(
-            definition is not None
-            and definition.name in fresh
-            and hints.get(definition.name) != fresh[definition.name]
+            definition is not None and definition.name in changed_names
             for definition in (selector, number)
         )
         if not changed:
@@ -5304,7 +5305,7 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
         roots = {slot}
         if profile and profile.native_function_alias:
             _, family, _ = catalog.function_selectors[slot]
-            for observations in (hints, {**hints, **fresh}):
+            for observations in (hints, merged):
                 kind = ordinal_options(selector).get(
                     selector_observed_value(observations, selector)
                 )
@@ -5331,7 +5332,7 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
             catalog, partial(selector_observed_value, hints)
         )
         current = profile.additional_function_inventory(
-            catalog, partial(selector_observed_value, {**hints, **fresh})
+            catalog, partial(selector_observed_value, merged)
         )
         for slot, function in current.items():
             old = previous.get(slot, {})
@@ -5353,25 +5354,16 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
             if kind != "actor_reference":
                 continue
             role = name.removesuffix("_Nr") + "_Funktion"
-            if name in invalidated or any(
-                field in fresh and hints.get(field) != fresh[field]
-                for field in (name, role)
-            ):
+            if name in invalidated or name in changed_names or role in changed_names:
                 invalidated.add(role)
-                for observations in (hints, {**hints, **fresh}):
+                for observations in (hints, merged):
                     number = selector_observed_value(observations, definition)
                     invalidated.update(ActorReferences.actor_layout(number))
     # A changed unit selector invalidates the previously selected variant
     # even when its native raw word happens to be numerically identical.
-    changed_units = {
-        name
-        for name in (
-            "TemperatureHysteresisSelector",
-            "FlowSelector",
-            "PressureSelector",
-        )
-        if name in fresh and hints.get(name) != fresh[name]
-    }
+    changed_units = changed_names.intersection(
+        ("TemperatureHysteresisSelector", "FlowSelector", "PressureSelector")
+    )
     if changed_units:
         for name in hints:
             definition = catalog.by_name.get(name)

@@ -8253,6 +8253,10 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     calls["run_parameter_job"] += 1
                     elapsed["run_parameter_job"] += time.perf_counter() - tick
 
+            trace = []
+            initial_grant_active = Peer.owner.locked()
+            assert Peer.cadence_trace is None
+            Peer.cadence_trace = trace
             try:
                 with ExitStack() as stack:
                     stack.enter_context(
@@ -8296,11 +8300,16 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     await refresh_external_inventory(relay)
                     await hass.async_block_till_done()
             finally:
+                Peer.cadence_trace = None
+                finished = time.monotonic()
+                wire = archive_wire_summary(trace, finished)
+                wire["initial_grant_active"] = initial_grant_active
+                wire["untraced_grants"] = max(0, Peer.sessions - before - len(trace))
                 print(
                     "DEVELOPER_DISCOVERY_STAGE_COST "
                     + json.dumps(
                         {
-                            "wall_seconds": round(time.monotonic() - started, 3),
+                            "wall_seconds": round(finished - started, 3),
                             "stages": {
                                 name: {
                                     "calls": count,
@@ -8312,6 +8321,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             "controls": len(relay.data.configuration),
                             "grants": Peer.sessions - before,
                             "notifications": dict(notifications),
+                            "wire": wire,
                         },
                         sort_keys=True,
                     ),
