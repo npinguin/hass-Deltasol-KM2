@@ -937,6 +937,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                 "end": None,
                 "lookup_hashes": [],
                 "read_indices": [],
+                "read_responses": [],
             }
             trace.append(self.cadence_grant)
 
@@ -1063,6 +1064,8 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     else:
                         refused = True
                         Peer.refused_dependency_reads += 1
+                if self.cadence_grant is not None:
+                    self.cadence_grant["read_responses"].append((index, value, refused))
                 response = datagram(
                     source, ADDRESS, 0x4300 if refused else 0x0100, index, value
                 )
@@ -9210,15 +9213,11 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     )
                     mode_index = group.indices[setting.owner_relay - 1]
                     speed_index = mode_index - 4
-                    if (
-                        Peer.extra_values.get(mode_index) == 2
-                        and Peer.extra_values.get(speed_index) == 0
-                        and any(
-                            {mode_index, speed_index}
-                            <= {index for _, index in row["read_indices"]}
-                            for row in trace
-                        )
-                    ):
+                    # R4 and EM1 use dedicated peer state rather than
+                    # extra_values. Use the actual positive scalar replies
+                    # for every output, including refusal and grant boundaries.
+                    expected = {(mode_index, 2, False), (speed_index, 0, False)}
+                    if any(expected <= set(row["read_responses"]) for row in trace):
                         inactive_on_wire.add(name)
                 assert not inactive_on_wire.intersection(
                     cap.setting.name for cap in result.configuration.values()
