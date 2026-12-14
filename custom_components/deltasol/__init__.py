@@ -3975,10 +3975,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         ):
             return False
         name = cap.setting.name
+        reason = current.property_reasons.get(name)
         return (
             current.last_observation(uid) == previous.last_observation(uid)
             and current.retry_counts.get(name, 0) == previous.retry_counts.get(name, 0)
-            and current.property_reasons.get(name) == previous.property_reasons.get(name)
+            and reason == previous.property_reasons.get(name)
         )
 
     def _notify_progress(self, previous):

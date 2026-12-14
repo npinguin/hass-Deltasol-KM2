@@ -1107,7 +1107,9 @@ class TelemetryContinuityTests(unittest.TestCase):
         }
         owner.body = methods
         exec(  # noqa: S102
-            compile(ast.Module(body=[owner], type_ignores=[]), str(SENSOR_SOURCE), "exec"),
+            compile(
+                ast.Module(body=[owner], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
             ns,
         )
         relay = ns["DeltasolVBusCoordinator"]()
