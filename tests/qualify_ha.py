@@ -10630,6 +10630,7 @@ async def native_temperature_fallback(hass, entry, registry):
         original_slot = deltasol.parameter_read_slot
         fallback_tasks = set()
         admitted_tasks = set()
+        slot_results = []
 
         async def observe_fallback(*args, **kwargs):
             task = asyncio.current_task()
@@ -10649,11 +10650,16 @@ async def native_temperature_fallback(hass, entry, registry):
 
         @asynccontextmanager
         async def hold_admitted_slot(owner, *args, **kwargs):
-            if owner is relay._lock and asyncio.current_task() in admitted_tasks:
+            measurement = (
+                owner is relay._lock and asyncio.current_task() in admitted_tasks
+            )
+            if measurement:
                 planned.set()
                 await resume.wait()
                 entering.set()
             async with original_slot(owner, *args, **kwargs) as admitted:
+                if measurement:
+                    slot_results.append(admitted)
                 yield admitted
 
         async def drive_refresh():
@@ -10667,6 +10673,7 @@ async def native_temperature_fallback(hass, entry, registry):
             planned.clear()
             resume.clear()
             entering.clear()
+            slot_results.clear()
             queued = None
             with (
                 patch.object(
@@ -10711,6 +10718,7 @@ async def native_temperature_fallback(hass, entry, registry):
                     resume.set()
                     if queued is not None:
                         await queued
+            assert slot_results in ([True], [False]), slot_results
             if recover:
                 assert Peer.temperature_reads == before, (
                     before,
@@ -10719,7 +10727,14 @@ async def native_temperature_fallback(hass, entry, registry):
                     sorted(telemetry.stale_http_keys),
                 )
             else:
-                assert Peer.temperature_reads > before
+                # A due plan can lose admission while waiting for the owner.
+                # Only a genuinely deferred grant may continue on a later turn.
+                if slot_results == [False]:
+                    assert Peer.temperature_reads == before
+                    await await_measurement_read(
+                        lambda: Peer.temperature_reads, before, sensor, 43.7, "unknown"
+                    )
+                assert Peer.temperature_reads > before, slot_results
                 assert float(hass.states.get(sensor).state) == 43.7
                 assert hass.states.get(sensor).attributes["source"] == "vbus"
                 Peer.packet_timestamp = Peer.snapshot_timestamp
