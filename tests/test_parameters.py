@@ -8274,12 +8274,17 @@ class ParameterTests(unittest.TestCase):
                 # layout once, without observing or renewing another property.
                 grants.reset_mock()
                 session.resolve.reset_mock()
+                session.read.reset_mock()
                 empty_scope = replace(explicit_scope, names=frozenset({"Missing"}))
                 empty = self.api.discover(
                     telemetry(), previous=initial, scope=empty_scope
                 ).reconcile(initial)
                 self.assertEqual(grants.call_count, 1)
                 session.resolve.assert_called_once_with(profile.address, "Schema")
+                self.assertEqual(
+                    [call.args[1] for call in session.read.call_args_list],
+                    [0, 0, profile.schema_index, 0],
+                )
                 self.assertEqual(empty.configuration, initial.configuration)
                 self.assertEqual(empty.observation_times, initial.observation_times)
                 for demand in (scope, explicit_scope, empty_scope):
@@ -8294,7 +8299,10 @@ class ParameterTests(unittest.TestCase):
                             )
                         self.assertEqual(
                             [call.args[1] for call in session.read.call_args_list],
-                            [0] if demand == empty_scope else [],
+                            # Empty demand uses an independent entry check
+                            # and a strict Schema-only observation. A wrong
+                            # Schema index is rejected after its closing guard.
+                            [0, 0, 0] if demand == empty_scope else [],
                         )
                         session.resolve.assert_called_once_with(
                             profile.address, "Schema"

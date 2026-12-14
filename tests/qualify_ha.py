@@ -8187,6 +8187,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
         # Equal-window cadence comparisons belong to the exact package job.
         # Keep the independent grant bounds and outer phase watchdog intact.
         async with asyncio.timeout(300):
+            phase_started = time.monotonic()
             assert await hass.config_entries.async_reload(entry.entry_id), (
                 entry.state,
                 entry.reason,
@@ -8197,7 +8198,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 await runtime.auto_start_task
             assert runtime.capture is None
             assert runtime.checkpoint_error == "checkpoint_incompatible"
+            reload_ready = time.monotonic()
             await independent_inventory_recovery(hass, entry)
+            recovery_ready = time.monotonic()
             await hass.services.async_call(
                 "button", "press", {"entity_id": button}, blocking=True
             )
@@ -8212,7 +8215,11 @@ async def representative_refresh(hass, entry, registry, directory, button):
             started = time.monotonic()
             # Measure the actual native refresh, including the failing case.
             # Inclusive stage times can overlap; do not sum them as CPU time.
-            from custom_components.deltasol import parameters, sensor
+            from custom_components.deltasol import (
+                configuration_entity,
+                parameters,
+                sensor,
+            )
             from custom_components.deltasol.configuration_entity import (
                 ConfigurationEntity,
             )
@@ -8226,7 +8233,13 @@ async def representative_refresh(hass, entry, registry, directory, button):
                 original = getattr(owner, name)
                 label = (
                     f"{owner.__name__}.{name}"
-                    if name in ("_handle_coordinator_update", "async_write_ha_state")
+                    if name
+                    in (
+                        "_handle_coordinator_update",
+                        "_reconcile_meter_owner",
+                        "_control_projection",
+                        "async_write_ha_state",
+                    )
                     else name
                 )
 
@@ -8258,6 +8271,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             initial_grant_active = Peer.owner.locked()
             assert Peer.cadence_trace is None
             Peer.cadence_trace = trace
+            refresh_completed = False
             try:
                 with ExitStack() as stack:
                     stack.enter_context(
@@ -8283,11 +8297,23 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             ),
                         ),
                         (relay, ("async_update_listeners",)),
-                        (sensor, ("controller_discovery_summary",)),
+                        (
+                            sensor,
+                            ("controller_discovery_summary", "native_function_devices"),
+                        ),
                         (sensor.NativeFunctionSensor, ("_publish_inventory",)),
                         (
+                            configuration_entity,
+                            ("native_function_device_plan", "current_function_device"),
+                        ),
+                        (
                             ConfigurationEntity,
-                            ("_handle_coordinator_update", "async_write_ha_state"),
+                            (
+                                "_handle_coordinator_update",
+                                "_reconcile_meter_owner",
+                                "_control_projection",
+                                "async_write_ha_state",
+                            ),
                         ),
                         (
                             DeltasolRelaySelect,
@@ -8299,6 +8325,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                                 patch.object(owner, name, measured(owner, name))
                             )
                     await refresh_external_inventory(relay)
+                    refresh_completed = True
                     await hass.async_block_till_done()
             finally:
                 Peer.cadence_trace = None
@@ -8311,6 +8338,19 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     + json.dumps(
                         {
                             "wall_seconds": round(finished - started, 3),
+                            "refresh_completed": refresh_completed,
+                            "phase_seconds": {
+                                "reload_and_ready": round(
+                                    reload_ready - phase_started, 3
+                                ),
+                                "native_recovery": round(
+                                    recovery_ready - reload_ready, 3
+                                ),
+                                "capture": round(started - recovery_ready, 3),
+                                "archive_refresh_and_drain": round(
+                                    finished - started, 3
+                                ),
+                            },
                             "stages": {
                                 name: {
                                     "calls": count,
