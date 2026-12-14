@@ -9528,10 +9528,10 @@ async def native_registry_cleanup_prepare(hass, entry, registry, controller_devi
     from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 
     from custom_components.deltasol import dashboard
-    from custom_components.deltasol import sensor as sensor_platform
 
-    if not hasattr(dashboard, "ws_registry_cleanup"):
-        return None
+    # This journey runs only against the current candidate, never the
+    # published predecessor. A removed mandatory API must fail, not skip.
+    assert callable(dashboard.ws_registry_cleanup)
     assert dashboard.enabled(entry) and entry.options.get("show_engineering")
     key = "00_6651_7112_0200__000_1_0"
     legacy = registry.async_get_or_create(
@@ -9552,17 +9552,9 @@ async def native_registry_cleanup_prepare(hass, entry, registry, controller_devi
     fresh = registry.async_get_entity_id(
         "sensor", "deltasol", "isolated-gateway_00_6651_7112_0200__001_3_0"
     )
-    if hasattr(sensor_platform, "native_registry_reset_plan"):
-        # The new native admission contract does not create transport-only
-        # registrations at all; previously retained identities still work.
-        assert fresh is None
-    else:
-        # Keep the older installed predecessor contract for comparison.
-        assert fresh and fresh != legacy.entity_id
-        fresh_row = registry.async_get(fresh)
-        assert fresh_row.disabled_by is not None
-        assert fresh_row.entity_category.value == "diagnostic"
-        assert hass.states.get(fresh) is None
+    # The current native admission contract must not create transport-only
+    # registrations; previously retained identities still work.
+    assert fresh is None
     admin = await hass.auth.async_create_user(
         "Registry cleanup administrator", group_ids=[GROUP_ID_ADMIN]
     )
@@ -9755,8 +9747,7 @@ async def native_registry_rebuild_lifecycle(hass, entry, registry):
 
     from custom_components.deltasol import sensor as sensor_platform
 
-    if not hasattr(sensor_platform, "native_registry_reset_plan"):
-        return
+    assert callable(sensor_platform.native_registry_reset_plan)
     admin = await hass.auth.async_create_user(
         "Registry rebuild administrator", group_ids=[GROUP_ID_ADMIN]
     )
