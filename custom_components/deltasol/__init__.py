@@ -4923,22 +4923,41 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 transport["minimum_cooldown_seconds"],
                 transport["default_idle_seconds"],
             )
+        admission_reason = None
+
+        def admit_probe(wait):
+            nonlocal admission_reason
+            if self.runtime.closing or self.data is not expected_snapshot:
+                admission_reason = "context_changed"
+            elif reason := self._calibration_block_reason(snapshot):
+                admission_reason = reason
+            elif (
+                snapshot.operational_deadline(
+                    datetime.now(UTC), self._operational_refresh_interval()
+                )
+                <= wait
+            ):
+                admission_reason = "control_work_pending"
+            elif self._due_measurement_plans(
+                snapshot.controller,
+                self.telemetry.data or {},
+                self._configuration_catalog(),
+                http_failed=False,
+            )[1]:
+                admission_reason = "measurement_work_pending"
+            return admission_reason is None
+
         async with parameter_read_slot(
             self._lock,
             self.api,
             0 if commissioning else self._background_read_gap(),
             budgeted=True,
             defer_budget=True,
+            admission=admit_probe,
             **({"probe_gap": candidate} if candidate is not None else {}),
         ) as admitted:
             if not admitted:
-                test.wait_reason = "communication_load_limit"
-                return
-            if (
-                self.runtime.closing
-                or self.data is not expected_snapshot
-                or self._calibration_block_reason(snapshot)
-            ):
+                test.wait_reason = admission_reason or "communication_load_limit"
                 return
             # This is read-only and the native VBus batch independently
             # verifies controller, schema and exact parameter indices. A

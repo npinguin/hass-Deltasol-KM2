@@ -2370,6 +2370,92 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 await namespace["_async_performance_cycle"](owner, snapshot, snapshot)
                 self.assertEqual(owner._async_performance_step.await_count, expected)
 
+    async def test_probe_admission_rechecks_live_priority_at_grant_boundary(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_performance_step"
+        )
+        from datetime import timedelta
+
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "parameter_read_slot": parameters.parameter_read_slot,
+            "device_inventory": lambda data: data,
+            "find_profile": lambda inventory: (None, inventory["controller"]),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        for condition, expected in (
+            ("eligible", None),
+            ("due_control", "control_work_pending"),
+            ("wait_exceeds_deadline", "control_work_pending"),
+            ("due_measurement", "measurement_work_pending"),
+            ("changed_snapshot", "context_changed"),
+            ("load_limit", "communication_load_limit"),
+        ):
+            with self.subTest(condition=condition):
+                identity = object()
+                snapshot = SimpleNamespace(
+                    controller=identity,
+                    operational_deadline=MagicMock(
+                        return_value=0 if condition == "due_control" else 3
+                    ),
+                )
+                test = SimpleNamespace(
+                    due=MagicMock(return_value=True),
+                    wait_reason=None,
+                    plan=MagicMock(return_value={}),
+                )
+                owner = SimpleNamespace(
+                    _lock=asyncio.Lock(),
+                    runtime=SimpleNamespace(closing=False, performance_test=test),
+                    data=object() if condition == "changed_snapshot" else snapshot,
+                    telemetry=SimpleNamespace(
+                        last_update_success=True, data={"controller": identity}
+                    ),
+                    api=SimpleNamespace(
+                        parameter_timing=MagicMock(return_value={}),
+                        parameter_load_wait=MagicMock(
+                            return_value=1 if condition == "load_limit" else 0
+                        ),
+                        parameter_cooldown_remaining=MagicMock(
+                            return_value=5
+                            if condition == "wait_exceeds_deadline"
+                            else 0
+                        ),
+                    ),
+                    _calibration_block_reason=MagicMock(return_value=None),
+                    _background_read_gap=MagicMock(return_value=1),
+                    _operational_refresh_interval=MagicMock(
+                        return_value=timedelta(seconds=30)
+                    ),
+                    _configuration_catalog=MagicMock(return_value=None),
+                    _due_measurement_plans=MagicMock(
+                        return_value=(
+                            {},
+                            {"T": 1} if condition == "due_measurement" else {},
+                            None,
+                        )
+                    ),
+                )
+                await namespace["_async_performance_step"](owner, snapshot, snapshot)
+                self.assertEqual(test.wait_reason, expected)
+                if expected is None:
+                    test.plan.assert_called_once()
+                else:
+                    test.plan.assert_not_called()
+                self.assertFalse(owner._lock.locked())
+
     async def test_real_startup_path_prioritizes_existing_probe(self):
         path = (
             Path(__file__).resolve().parents[1]
