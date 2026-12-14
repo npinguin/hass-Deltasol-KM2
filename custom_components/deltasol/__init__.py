@@ -5516,8 +5516,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         )
                     )
 
-            # Static age alone is not operational urgency. Keep one oldest
-            # static demand in the existing P3 rotation, deduplicated against
+            # Static age alone is not operational urgency. Keep the bounded
+            # oldest static cohort in the existing P3 rotation, deduplicated against
             # the selected inventory properties. Explicit restoration/retry
             # still takes precedence, regardless of the property's kind.
             fallback_first = False

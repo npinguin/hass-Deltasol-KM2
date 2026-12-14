@@ -1452,9 +1452,12 @@ class ParameterTests(unittest.TestCase):
         )
         first = snapshot.due_scope(now, interval, static_interval)
         self.assertFalse(first.relays)
-        self.assertEqual(first.names, frozenset(names[:6] + ["Display"]))
-        self.assertEqual(first.static_names, {"Display"})
-        snapshot.observation_times.update(dict.fromkeys(first.names, now))
+        self.assertEqual(first.names, frozenset(names))
+        self.assertEqual(first.static_names, {"Display", "Logging"})
+        # Only completed reads renew timestamps; deferred work stays due.
+        snapshot.observation_times.update(
+            dict.fromkeys(first.names - {"Logging"}, now)
+        )
         second = snapshot.due_scope(now + interval, interval, static_interval)
         self.assertTrue(second.relays)
         self.assertEqual(second.names, frozenset(names[:6] + ["Logging"]))
@@ -1545,6 +1548,50 @@ class ParameterTests(unittest.TestCase):
         snapshot.observation_times.update(dict.fromkeys(first.names, now))
         second = snapshot.due_scope(now + interval, interval, static_interval)
         self.assertEqual(second.names, frozenset((*names[8:], *names[:4])))
+
+    def test_due_static_cohort_bounds_backlog_and_resumes_oldest_unread(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        static_interval = timedelta(minutes=1)
+        names = [f"Static{i:02}" for i in range(20)]
+        stamps = {
+            name: now - static_interval - timedelta(seconds=i)
+            for i, name in enumerate(names)
+        }
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            observed_at=now,
+            configuration={
+                name: SimpleNamespace(
+                    setting=SimpleNamespace(name=name, save=True, kind="select")
+                )
+                for name in names
+            },
+            observation_times=stamps.copy(),
+        )
+        limit = parameters.ROUTINE_NAMES_PER_GRANT
+        excluded = {names[-1]}
+        first = snapshot.due_scope(
+            now, interval, static_interval, excluded_names=excluded
+        )
+        self.assertEqual(first.static_names, frozenset(names[-limit - 1 : -1]))
+        self.assertEqual(first.names, first.static_names)
+        self.assertEqual(snapshot.observation_times, stamps)
+
+        # A partial P3 turn completes only its oldest two properties.
+        renewed = set(names[-3:-1])
+        snapshot.observation_times.update(dict.fromkeys(renewed, now))
+        second = snapshot.due_scope(
+            now, interval, static_interval, excluded_names=excluded
+        )
+        self.assertEqual(
+            second.static_names,
+            frozenset(name for name in names[-limit - 3 : -3]),
+        )
+        self.assertFalse(second.names & (renewed | excluded))
+        self.assertEqual(snapshot.observation_times[names[0]], stamps[names[0]])
 
     def test_due_scope_does_not_renew_unread_properties(self):
         now = datetime.now(UTC)
@@ -8128,6 +8175,55 @@ class ParameterTests(unittest.TestCase):
                 self.assertEqual(ordered.configuration, combined.configuration)
             self.session.write_verified.assert_not_called()
 
+    def test_due_static_cohort_reuses_one_bounded_property_grant(self):
+        setting = parameters_configuration.Setting
+        properties = tuple(
+            setting(f"Static{i}", 100 + i, "Static", "switch", True)
+            for i in range(5)
+        )
+        profile = replace(parameters.PROFILES[0], settings=properties)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({row.name: (row.index, 0) for row in properties})
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            now = initial.observed_at
+            names = {row.name for row in properties[:4]}
+            by_name = {
+                cap.setting.name: uid for uid, cap in initial.configuration.items()
+            }
+            previous = replace(
+                initial,
+                observation_times={
+                    **initial.observation_times,
+                    **dict.fromkeys(
+                        (by_name[name] for name in names),
+                        now - timedelta(minutes=2),
+                    ),
+                },
+            )
+            scope = previous.due_scope(
+                now, timedelta(seconds=5), timedelta(minutes=1)
+            )
+            self.assertFalse(scope.relays)
+            self.assertEqual(scope.static_names, names)
+            self.values.update({row.name: (row.index, 1) for row in properties})
+            before = self.api.transport_health()["sessions"]
+            result = self.api.discover(
+                telemetry(), previous=previous, scope=replace(scope, routine=True)
+            ).reconcile(previous)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            for name in names:
+                self.assertEqual(result.configuration[by_name[name]].raw, 1)
+                self.assertGreater(
+                    result.last_observation(by_name[name])[1],
+                    previous.last_observation(by_name[name])[1],
+                )
+            sibling = by_name[properties[-1].name]
+            self.assertEqual(
+                result.last_observation(sibling), previous.last_observation(sibling)
+            )
+            self.session.write_verified.assert_not_called()
+
     def test_due_static_control_can_precede_everyday_control(self):
         setting = parameters_configuration.Setting
         everyday = setting("HC1_Betriebsart", 100, "Mode", "switch", True)
@@ -12975,7 +13071,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     has_priority_control_work=Mock(return_value=False),
                     _configuration_catalog=Mock(return_value=None),
-                    _due_measurement_plans=Mock(return_value=({"T": 1}, {"T": 1}, None)),
+                    _due_measurement_plans=Mock(
+                        return_value=({"T": 1}, {"T": 1}, None)
+                    ),
                     _background_read_gap=Mock(return_value=2),
                     _operational_refresh_interval=Mock(
                         return_value=timedelta(seconds=30)

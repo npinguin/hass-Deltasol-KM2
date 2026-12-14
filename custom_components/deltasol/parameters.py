@@ -4036,10 +4036,13 @@ class RelayDiscovery:
                 :OPERATING_NAMES_PER_REFRESH
             ]
         )
-        static_names = (
-            frozenset({min(static, key=lambda name: (static[name], name))})
-            if static
-            else frozenset()
+        # Give P3 a bounded cohort rather than paying a separate grant
+        # acquisition/release for every ordinary static property. The existing
+        # property packer still bounds dependency words and isolates failures.
+        static_names = frozenset(
+            sorted(static, key=lambda name: (static[name], name))[
+                :ROUTINE_NAMES_PER_GRANT
+            ]
         )
         relays = any(
             (stamp := self.observation_times.get(uid, self.observed_at)) is None
