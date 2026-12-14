@@ -8208,6 +8208,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             relay = vbus_owner(runtime)
             before = Peer.sessions
             transport_before = relay.api.parameter_transport_health()
+            mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
             started = time.monotonic()
             # Measure the actual native refresh, including the failing case.
             # Inclusive stage times can overlap; do not sum them as CPU time.
@@ -8351,14 +8352,8 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert full_sessions > 0, full_sessions
             assert len(relay.data.configuration) >= 184, len(relay.data.configuration)
             assert relay._configuration_catalog().matches(ADDRESS, CHANGESET)
-            # Finish the hardware first pass through ordinary owner turns,
-            # without a new inventory invalidation or a direct read API.
-            mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
-            while relay.data.hardware_pending:
-                await relay.async_refresh()
-                assert relay.last_update_success
-                await asyncio.sleep(0.1)
-            await hass.async_block_till_done()
+            # The measured full scan includes the hardware continuation.
+            assert not relay.data.hardware_pending
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             # A settled inventory is reused in ordinary refreshes. Observe
             # actual planner calls instead of forcing an artificial deadline.

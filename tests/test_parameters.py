@@ -1711,7 +1711,9 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(settled["output_roles"], current.output_roles)
         self.session.read_parameter_observations.assert_not_called()
-        next_cutoff = datetime.now(UTC)
+        next_cutoff = max(
+            stamp for _, stamp in current.output_roles.values()
+        ) + timedelta(microseconds=1)
         renewed = parameters.read_hardware_registry(
             self.session,
             current.profile,
@@ -12961,6 +12963,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "restored_controls",
             "inventory_cursor_pending",
             "hardware_pending",
+            "hardware_cycle_with_failed_object",
             "timed_startup",
             "timed_queued",
             "timed_pending_discovery",
@@ -13323,15 +13326,17 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._configuration_hints = Mock(return_value={})
                     owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
                     relay = SimpleNamespace(current_option="On")
-                    owner.data = replace_snapshot = SimpleNamespace(
+                    baseline = SimpleNamespace(
                         **{**vars(snapshot), "known_relays": {"relay": relay}}
                     )
+                    owner.data = baseline
                     result = SimpleNamespace(
-                        **{**vars(replace_snapshot), "capabilities": {"relay": relay}}
+                        **{**vars(baseline), "capabilities": {"relay": relay}}
                     )
                     result.reconcile = Mock(return_value=result)
 
-                    def prioritize(owner=owner):
+                    def prioritize(*, request_telemetry, owner=owner):
+                        self.assertFalse(request_telemetry)
                         owner._control_recovery = True
                         owner._pending_relay_recovery.add("relay")
 
@@ -13345,7 +13350,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(scope.recovery_relays, {"relay"})
                     self.assertFalse(scope.rotate_inventory)
                     self.assertEqual(owner._last_full_attempt, 99)
-                    owner._prioritize_control_recovery.assert_called_once()
+                    owner._prioritize_control_recovery.assert_called_once_with(
+                        request_telemetry=False
+                    )
                     continue
                 if phase in (
                     "identity_missing",
@@ -13687,6 +13694,37 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIs(await refresh(owner), snapshot)
                     self.assertEqual(owner._last_full_attempt, 100)
                     owner._async_refresh_missing_measurements.assert_awaited_once()
+                    continue
+                if phase == "hardware_cycle_with_failed_object":
+                    # Coverage and completion are distinct: a local refusal
+                    # cannot keep an earlier cycle's cutoff forever.
+                    snapshot.hardware_pending = True
+                    snapshot.failed_objects = (("device", 0x7112),)
+                    owner._hardware_refresh_after = datetime.now(UTC)
+                    owner._configuration_hints = Mock(return_value={})
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    snapshot.due_scope.return_value = parameters.RefreshScope()
+
+                    async def finish_hardware(*_, owner=owner, **kwargs):
+                        self.assertTrue(kwargs["scope"].hardware_only)
+                        self.assertEqual(
+                            kwargs["scope"].hardware_refresh_after,
+                            owner._hardware_refresh_after,
+                        )
+                        snapshot.hardware_pending = False
+                        return snapshot
+
+                    namespace["refresh_relay_modes"] = AsyncMock(
+                        side_effect=finish_hardware
+                    )
+                    try:
+                        self.assertIs(await refresh(owner), snapshot)
+                        self.assertIsNone(owner._hardware_refresh_after)
+                        self.assertIsNone(owner._last_reconciled_at)
+                        self.assertEqual(owner._last_full_attempt, 99)
+                    finally:
+                        snapshot.hardware_pending = False
+                        snapshot.failed_objects = ()
                     continue
                 if phase == "hardware_pending":
                     snapshot.hardware_pending = True

@@ -4132,7 +4132,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if self._pending_relay_recovery:
             self._control_recovery = True
 
-    def _prioritize_control_recovery(self):
+    def _prioritize_control_recovery(self, *, request_telemetry=True):
         """Retain exact relay demands, independently of transport counters."""
         first_fault = not self._control_recovery
         self._control_recovery = True
@@ -4143,7 +4143,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         # A later property-grant failure must not restart the manual pass
         # while the positively recovered observations are still current.
         self.update_interval = self._recovery_interval()
-        if first_fault and not self.runtime.closing:
+        if first_fault and request_telemetry and not self.runtime.closing:
             # One request to the existing independent HTTP coordinator.
             # Do not delay the next legal control grant behind HTTP polling.
             self.hass.async_create_task(self.telemetry.async_request_refresh())
@@ -5107,20 +5107,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # Use the existing HTTP outage cadence; do not drive a
                     # second bulk poll loop while control recovery is blocked.
                     self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
-                    raise UpdateFailed("Controller telemetry is unavailable") from (
-                        VBusTransientError(
-                            "Controller telemetry is unavailable", "telemetry"
-                        )
+                    raise UpdateFailed(
+                        "Controller telemetry is unavailable"
+                    ) from VBusTransientError(
+                        "Controller telemetry is unavailable", "telemetry"
                     )
 
         async with self._lock:
             if self.runtime.closing or self.closing:
                 raise UpdateFailed("Parameter owner is unloading")
             if not self.telemetry.last_update_success:
-                raise UpdateFailed("Controller telemetry is unavailable") from (
-                    VBusTransientError(
-                        "Controller telemetry is unavailable", "telemetry"
-                    )
+                raise UpdateFailed(
+                    "Controller telemetry is unavailable"
+                ) from VBusTransientError(
+                    "Controller telemetry is unavailable", "telemetry"
                 )
             if (
                 self._capture_waiting
@@ -5228,17 +5228,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     requested_owners.update(owners)
                 elif not was_current:
                     cause = getattr(self.last_exception, "__cause__", None)
-                    if (
-                        self._control_recovery
-                        or _parameter_grant_failed(self.last_exception)
-                        or (
-                            previous.known_relays
-                            and isinstance(cause, VBusTransientError)
-                            and cause.phase == "telemetry"
-                        )
+                    recovered_http = (
+                        bool(previous.known_relays)
+                        and isinstance(cause, VBusTransientError)
+                        and cause.phase == "telemetry"
+                    )
+                    if recovered_http:
+                        # Current identity is already established by HTTP.
+                        self._prioritize_control_recovery(request_telemetry=False)
+                    elif self._control_recovery or _parameter_grant_failed(
+                        self.last_exception
                     ):
-                        # An ended HTTP outage with the same owner needs
-                        # exact relay recovery, not another broad bootstrap.
                         self._prioritize_control_recovery()
             else:
                 self._hardware_refresh_after = None
@@ -5886,22 +5886,25 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     scope
                     and (scope.rotate_inventory or scope.hardware_only)
                     and self._last_full_attempt is not None
-                    and getattr(self, "_last_reconciled_at", None) is None
                     and inventory_revision == self._inventory_revision
                     and not grant_metrics["deferred"]
                     and not grant_metrics["faulted"]
-                    and not result.failed_objects
                     and not result.inventory_cursor
                     and result.inventory_pending is None
                     and result.selector_coverage["pending"] == 0
                     and not result.cached_selectors
                     and not result.hardware_pending
-                    and not getattr(result, "cached_hardware", ())
                 ):
-                    # A final hardware-only turn can finish an already
-                    # attempted property rotation. Do not restart its deadline.
-                    self._last_reconciled_at = datetime.now(UTC)
+                    # End the attempted hardware cohort even when individual
+                    # properties still need their existing retry path. A later
+                    # periodic scan must not inherit this cycle's boundary.
                     self._hardware_refresh_after = None
+                    if (
+                        self._last_reconciled_at is None
+                        and not result.failed_objects
+                        and not result.cached_hardware
+                    ):
+                        self._last_reconciled_at = datetime.now(UTC)
                 if getattr(self, "_pending_relay_actions", None):
                     self._reconcile_relay_actions(result)
                 scoped_demand = bool(
