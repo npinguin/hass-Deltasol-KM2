@@ -20033,17 +20033,23 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(recovered, set(old_actor))
         unchanged = {name: changed.selector_hints[name] for name in reread}
         # Renew unchanged live words without rewalking the native graph.
-        with patch.object(
-            parameters.ControllerProfile,
-            "additional_function_inventory",
-            side_effect=AssertionError("Unchanged selector graph"),
-        ):
-            self.assertEqual(
-                parameters.invalidate_native_function_context(
-                    vendor, changed.selector_hints, unchanged, cached, profile=profile
-                ),
-                set(old_actor),
-            )
+        unchanged_profile = replace(
+            profile,
+            additional_function_inventory=Mock(
+                side_effect=AssertionError("Unchanged selector graph")
+            ),
+        )
+        self.assertEqual(
+            parameters.invalidate_native_function_context(
+                vendor,
+                changed.selector_hints,
+                unchanged,
+                cached,
+                profile=unchanged_profile,
+            ),
+            set(old_actor),
+        )
+        unchanged_profile.additional_function_inventory.assert_not_called()
         self.assertFalse(
             fields
             & dict(
