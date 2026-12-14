@@ -1735,9 +1735,7 @@ class VBusPerformanceTests(unittest.TestCase):
             _pending_weekly_owners=set(),
             has_priority_control_work=MagicMock(return_value=False),
             _background_read_gap=MagicMock(return_value=5),
-            _operational_refresh_interval=MagicMock(
-                return_value=timedelta(seconds=30)
-            ),
+            _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
             _configuration_catalog=MagicMock(return_value=None),
             _due_measurement_plans=MagicMock(return_value=({}, {}, None)),
             _operating_ids=MagicMock(return_value=set(snapshot.capabilities)),
@@ -2414,9 +2412,19 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             ("due_measurement", "measurement_work_pending"),
             ("changed_snapshot", "context_changed"),
             ("load_limit", "communication_load_limit"),
+            ("eligible_after_wait", None),
+            ("deadline_during_wait", "control_work_pending"),
+            ("measurement_during_wait", "measurement_work_pending"),
+            ("context_during_wait", "context_changed"),
         ):
             with self.subTest(condition=condition):
                 identity = object()
+                waiting = condition in (
+                    "eligible_after_wait",
+                    "deadline_during_wait",
+                    "measurement_during_wait",
+                    "context_during_wait",
+                )
                 snapshot = SimpleNamespace(
                     controller=identity,
                     operational_deadline=MagicMock(
@@ -2441,9 +2449,10 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                             return_value=1 if condition == "load_limit" else 0
                         ),
                         parameter_cooldown_remaining=MagicMock(
+                            side_effect=[1, 0] if waiting else None,
                             return_value=5
                             if condition == "wait_exceeds_deadline"
-                            else 0
+                            else 0,
                         ),
                     ),
                     _calibration_block_reason=MagicMock(return_value=None),
@@ -2460,7 +2469,29 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                         )
                     ),
                 )
-                await namespace["_async_performance_step"](owner, snapshot, snapshot)
+                async def wait_for_bus(_delay):
+                    # The slot must release the owner while waiting, then
+                    # recheck new demand before opening a benchmark grant.
+                    self.assertFalse(owner._lock.locked())
+                    if condition == "deadline_during_wait":
+                        snapshot.operational_deadline.return_value = 0
+                    elif condition == "measurement_during_wait":
+                        owner._due_measurement_plans.return_value = (
+                            {},
+                            {"T": 1},
+                            None,
+                        )
+                    elif condition == "context_during_wait":
+                        owner.data = object()
+
+                with patch.object(asyncio, "sleep", side_effect=wait_for_bus) as sleep:
+                    await namespace["_async_performance_step"](
+                        owner, snapshot, snapshot
+                    )
+                if waiting:
+                    sleep.assert_awaited_once_with(1)
+                else:
+                    sleep.assert_not_awaited()
                 self.assertEqual(test.wait_reason, expected)
                 if expected is None:
                     test.plan.assert_called_once()
