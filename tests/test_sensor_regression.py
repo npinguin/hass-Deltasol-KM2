@@ -4099,6 +4099,11 @@ class ConfigurationPresentationTests(unittest.TestCase):
             capability=SimpleNamespace(value="Auto"),
             extra_state_attributes={"observed_at": "original", "retry_count": 0},
         )
+        entity._control_projection = lambda: (
+            coordinator.command_binding(entity.unique_id),
+            entity.capability,
+            entity.extra_state_attributes,
+        )
         self.assertTrue(changed(entity))
         self.assertFalse(changed(entity))
         for attributes in (

@@ -117,6 +117,9 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
 
     @property
     def extra_state_attributes(self):
+        return self._control_projection()[2]
+
+    def _control_projection(self):
         binding = self.coordinator.command_binding(self.unique_id)
         snapshot = self.coordinator.data
         cap = snapshot.capabilities.get(self.unique_id) if binding else None
@@ -135,8 +138,8 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
         if recovery := self.coordinator.relay_recovery_observation(self.unique_id):
             evidence["relay_recovery"] = recovery
         if cap is None:
-            return evidence
-        return {
+            return binding, cap, evidence
+        return binding, cap, {
             **evidence,
             "observed_mode": OBSERVED_MODES[cap.value],
             "observed_mode_value": cap.value,

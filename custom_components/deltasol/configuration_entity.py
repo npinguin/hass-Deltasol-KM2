@@ -555,11 +555,7 @@ def configuration_device_info(coordinator, capability):
 
 def control_publication_changed(entity):
     """Compare only native presentation; live command checks remain independent."""
-    projection = (
-        entity.coordinator.command_binding(entity.unique_id),
-        entity.capability,
-        entity.extra_state_attributes,
-    )
+    projection = entity._control_projection()
     if projection == getattr(entity, "_last_control_publication", None):
         return False
     entity._last_control_publication = projection
@@ -680,6 +676,9 @@ class ConfigurationEntity(CoordinatorEntity):
 
     @property
     def extra_state_attributes(self):
+        return self._control_projection()[2]
+
+    def _control_projection(self):
         binding = self.coordinator.command_binding(self.unique_id)
         snapshot = self.coordinator.data
         capability = snapshot.configuration.get(self.unique_id) if binding else None
@@ -713,19 +712,19 @@ class ConfigurationEntity(CoordinatorEntity):
                     self.unique_id, available=capability is not None
                 )
             )
-            current = (
-                self.coordinator.last_update_success
-                and self.coordinator.telemetry.last_update_success
-                and find_profile(self.coordinator.telemetry.observed_inventory)[1]
-                == snapshot.controller
-            )
             activity = configured_activity(
                 binding.setting if binding else self.setting,
                 capability,
                 attributes["observation_quality"],
-                current,
+                True,
             )
-            if activity is not None:
+            if (
+                activity is not None
+                and self.coordinator.last_update_success
+                and self.coordinator.telemetry.last_update_success
+                and find_profile(self.coordinator.telemetry.observed_inventory)[1]
+                == snapshot.controller
+            ):
                 attributes["configured_activity"] = activity
         if self.setting.timer_reference:
             attributes["weekly_program_reference"] = (
@@ -738,7 +737,7 @@ class ConfigurationEntity(CoordinatorEntity):
                 active_references=list(capability.active_owners) if capability else [],
                 reference_coverage="known_live_links_full_check_on_edit",
             )
-        return attributes
+        return binding, capability, attributes
 
     async def async_set_value(self, value):
         await self.coordinator.async_set_configuration(self.unique_id, value)
