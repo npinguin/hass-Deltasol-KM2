@@ -19932,6 +19932,28 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             fields,
         )
         self.assertFalse(fields & vendor.controller_preference_fields.keys())
+        contracts = parameters.controller_reference_contracts(profile, vendor)
+        self.assertEqual(
+            {name for rows in contracts.values() for name in rows}, fields
+        )
+        with patch.object(
+            parameters.ControllerProfile,
+            "_controller_reference_contracts",
+            side_effect=AssertionError("Already bound controller references"),
+        ):
+            self.assertIs(
+                parameters.controller_reference_contracts(profile, vendor), contracts
+            )
+        replacement = catalogue.Catalog(source.digest, definitions, source)
+        self.assertIsNot(
+            parameters.controller_reference_contracts(profile, replacement), contracts
+        )
+        self.assertIsNot(
+            parameters.controller_reference_contracts(replace(profile), vendor),
+            contracts,
+        )
+        with self.assertRaises(TypeError):
+            contracts[holiday][actor] = None
         admitted, stored = snapshot.native_controller_relationships(vendor)
         self.assertEqual({name for _, name, _ in stored}, fields)
         self.assertEqual(

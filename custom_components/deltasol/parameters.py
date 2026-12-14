@@ -267,6 +267,18 @@ class ControllerProfile:
     def _hardware_preference_layout(self, catalog):
         return _native_hardware_preference_layout(self, catalog)
 
+    def _controller_reference_contracts(self, catalog):
+        """Compile static, controller-owned reference predicates."""
+        result = {}
+        for root, fields in catalog.controller_reference_fields.items():
+            for name, (kind, definition) in fields.items():
+                conditions = self.reference_read_conditions(
+                    root, None, name, catalog=catalog
+                )
+                if conditions is not None:
+                    result.setdefault(root, {})[name] = (kind, definition, conditions)
+        return result
+
     def _bind_catalog(self, catalog):
         """Compile only the static, already provenance-checked metadata."""
         try:
@@ -4714,15 +4726,11 @@ def controller_reference_contracts(profile, catalog):
     """Reuse exact profile predicates for controller-owned RPT relationships."""
     if not profile or not profile.native_reference_conditions:
         return {}
-    result = {}
-    for root, fields in catalog.controller_reference_fields.items():
-        for name, (kind, definition) in fields.items():
-            conditions = profile.reference_read_conditions(
-                root, None, name, catalog=catalog
-            )
-            if conditions is not None:
-                result.setdefault(root, {})[name] = (kind, definition, conditions)
-    return result
+    if isinstance(catalog, Catalog) and catalog.matches(
+        profile.address, profile.configuration_changeset
+    ):
+        return catalog.bound_profile(profile, profile._bind_catalog).controller_references
+    return profile._controller_reference_contracts(catalog)
 
 
 @dataclass(frozen=True)
@@ -4754,13 +4762,22 @@ class SelectorReadPlan:
             or current.output_roles != previous.output_roles
         ):
             return False
-        names = {name for name, _ in self.structural}
-        names.update(name for name, _ in self.structural_inputs)
+        if (
+            current.selector_hints is previous.selector_hints
+            and current.cached_selectors == previous.cached_selectors
+        ):
+            return True
         return all(
             current.selector_hints.get(name) == previous.selector_hints.get(name)
             and (name in current.cached_selectors)
             == (name in previous.cached_selectors)
-            for name in names
+            for name in self.structural_observation_names
+        )
+
+    @cached_property
+    def structural_observation_names(self):
+        return frozenset(
+            name for name, _ in self.structural + self.structural_inputs
         )
 
     def matches(self, hints):

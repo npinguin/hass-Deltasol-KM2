@@ -987,7 +987,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         ns = {
             "callback": lambda function: function,
-            "SelectorReadPlan": type("SelectorReadPlan", (), {}),
+            "SelectorReadPlan": parameters.SelectorReadPlan,
             "find_profile": lambda inventory: (None, inventory),
         }
         exec(  # noqa: S102
@@ -1000,7 +1000,18 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         controller = object()
         profile = object()
-        plan = object()
+        plan = parameters.SelectorReadPlan(
+            structural=(("role", 1),),
+            selectors=(("role", 1), ("preference", 2)),
+            references=(),
+            inputs=(),
+            catalog=object(),
+            profile=profile,
+            base=(),
+            observed_settings=frozenset(),
+            hardware_groups=None,
+            include_preferences=True,
+        )
         evidence = {
             "controller": controller,
             "profile": profile,
@@ -1012,6 +1023,10 @@ class TelemetryContinuityTests(unittest.TestCase):
             "input_catalog_status": "catalog_verified",
             "input_layout": {},
             "cached_hardware": frozenset(),
+            "selector_hints": {"role": 1, "preference": 1},
+            "cached_selectors": frozenset(),
+            "input_roles": {},
+            "output_roles": {},
         }
         previous = SimpleNamespace(**evidence)
         relay = SimpleNamespace(
@@ -1051,6 +1066,10 @@ class TelemetryContinuityTests(unittest.TestCase):
             {"group_status": {"controller": "not_registered_or_present"}},
             {"input_catalog_digest": None},
             {"cached_hardware": frozenset({("input", "S1")})},
+            {"selector_hints": {"role": 2, "preference": 1}},
+            {"cached_selectors": frozenset({"role"})},
+            {"input_roles": {"S1": 1}},
+            {"output_roles": {"R1": 1}},
         ):
             with self.subTest(change=change):
                 diagnostic.async_write_ha_state.reset_mock()
@@ -1059,7 +1078,18 @@ class TelemetryContinuityTests(unittest.TestCase):
                 diagnostic.async_write_ha_state.assert_called_once()
                 self.assertFalse(relay.defer_inventory_projection)
 
+        diagnostic.async_write_ha_state.reset_mock()
+        relay.data = SimpleNamespace(
+            **{**evidence, "selector_hints": {"role": 1, "preference": 2}}
+        )
+        ns["_notify_progress"](relay, previous)
+        diagnostic.async_write_ha_state.assert_not_called()
+
         relay.data = SimpleNamespace(**evidence)
+        relay.telemetry.observed_inventory = object()
+        ns["_notify_progress"](relay, previous)
+        diagnostic.async_write_ha_state.assert_called_once()
+        relay.telemetry.observed_inventory = controller
         relay.telemetry.last_update_success = False
         diagnostic.async_write_ha_state.reset_mock()
         ns["_notify_progress"](relay, previous)
@@ -1103,7 +1133,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         ns = {
             "callback": lambda function: function,
             "DataUpdateCoordinator": NativeCoordinator,
-            "SelectorReadPlan": type("SelectorReadPlan", (), {}),
+            "SelectorReadPlan": parameters.SelectorReadPlan,
             "find_profile": lambda inventory: (None, inventory),
             "find_device": lambda inventory, address: (
                 module_device if address == module_device.address else None
@@ -1123,7 +1153,18 @@ class TelemetryContinuityTests(unittest.TestCase):
         controller = object()
         module_device = SimpleNamespace(address=0x6651)
         profile = object()
-        plan = object()
+        plan = parameters.SelectorReadPlan(
+            structural=(),
+            selectors=(),
+            references=(),
+            inputs=(),
+            catalog=object(),
+            profile=profile,
+            base=(),
+            observed_settings=frozenset(),
+            hardware_groups=None,
+            include_preferences=True,
+        )
         relay.last_update_success = True
         relay.recent_relay_actions = ()
         relay._pending_relay_recovery = set()
@@ -1152,6 +1193,10 @@ class TelemetryContinuityTests(unittest.TestCase):
                 input_catalog_status="verified",
                 input_layout={},
                 cached_hardware=frozenset(),
+                selector_hints={},
+                cached_selectors=frozenset(),
+                input_roles={},
+                output_roles={},
                 configuration=live,
                 capabilities={},
                 command_binding=lambda uid: (

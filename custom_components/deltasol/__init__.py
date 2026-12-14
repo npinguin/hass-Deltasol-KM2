@@ -4021,22 +4021,22 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     def _notify_progress(self, previous):
         """Notify immediate controls; coalesce unchanged-context read-only reports."""
         current = self.data
-        self.defer_inventory_projection = bool(
+        verified_context = bool(
             previous
+            and not self.closing
             and self.last_update_success
             and self.telemetry.last_update_success
             and current.controller == previous.controller
             and current.profile is previous.profile
             and current.changeset == previous.changeset
-            and current.selector_plan is not None
-            and (
-                current.selector_plan is previous.selector_plan
-                or (
-                    isinstance(current.selector_plan, SelectorReadPlan)
-                    and current.selector_plan.same_inventory_structure(
-                        previous.selector_plan, current, previous
-                    )
-                )
+            and current.controller is not None
+            and find_profile(self.telemetry.observed_inventory)[1] == current.controller
+        )
+        self.defer_inventory_projection = bool(
+            verified_context
+            and isinstance(current.selector_plan, SelectorReadPlan)
+            and current.selector_plan.same_inventory_structure(
+                previous.selector_plan, current, previous
             )
             and current.group_status == previous.group_status
             and current.module_flags == previous.module_flags
@@ -4046,17 +4046,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             and current.cached_hardware == previous.cached_hardware
         )
         self._progress_control_context = (
-            (previous, current)
-            if previous
-            and not self.closing
-            and self.last_update_success
-            and self.telemetry.last_update_success
-            and current.controller == previous.controller
-            and current.profile is previous.profile
-            and current.changeset == previous.changeset
-            and current.controller is not None
-            and find_profile(self.telemetry.observed_inventory)[1] == current.controller
-            else None
+            (previous, current) if verified_context else None
         )
         try:
             self.async_update_listeners()

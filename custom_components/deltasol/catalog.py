@@ -409,6 +409,18 @@ class ProfileBinding:
             }
         )
 
+    @cached_property
+    def controller_references(self):
+        """Immutable static controller reference index for this exact binding."""
+        return MappingProxyType(
+            {
+                root: MappingProxyType(fields)
+                for root, fields in self.profile._controller_reference_contracts(
+                    self.catalog
+                ).items()
+            }
+        )
+
     def reference_predicate(self, catalog, root, type_value, name):
         key = (root, type_value, name)
         if key not in self._reference_predicates:
