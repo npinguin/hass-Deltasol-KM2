@@ -4356,6 +4356,55 @@ class ParameterTests(unittest.TestCase):
         prior = self.api.discover(telemetry(), hints, catalogue)
         scope = parameters.RefreshScope(objects=frozenset({("weekly", 1)}))
 
+        # Scoped packed-day recovery must publish the same exact allocation
+        # evidence as native function discovery, without rotating inventory.
+        self.assertEqual(
+            prior.native_functions(catalogue)["Wsu1"]["status"], "configured"
+        )
+        allocation = "Wsu1_Belegt"
+        self.values[allocation] = (flags[allocation], 0)
+        withdrawn = self.api.discover(
+            telemetry(), hints, catalogue, prior, scope=scope
+        ).reconcile(prior)
+        self.assertEqual(
+            withdrawn.native_functions(catalogue)["Wsu1"]["status"], "unused"
+        )
+        self.assertNotIn(cap.unique_id, withdrawn.configuration)
+        self.values[allocation] = (flags[allocation], 1)
+        renewed = self.api.discover(
+            telemetry(), hints, catalogue, withdrawn, scope=scope
+        ).reconcile(withdrawn)
+        self.assertEqual(renewed.configuration[cap.unique_id], cap)
+        function = renewed.native_functions(catalogue)["Wsu1"]
+        self.assertEqual(function["status"], "configured")
+        self.assertTrue(function["initialized"])
+        self.assertNotIn(allocation, renewed.cached_selectors)
+        self.assertGreaterEqual(
+            renewed.selector_observation_times[allocation],
+            withdrawn.selector_observation_times[allocation],
+        )
+
+        # A refused flag is not an allocated program or a writable day.
+        def refuse_allocation(address, names, changeset, **kwargs):
+            rows = observe(address, names, changeset, **kwargs)
+            if allocation in rows:
+                rows[allocation] = parameters.ParameterObservation(
+                    flags[allocation], None, "read_refused"
+                )
+            return rows
+
+        self.session.read_parameter_observations.side_effect = refuse_allocation
+        uncertain = self.api.discover(
+            telemetry(), hints, catalogue, renewed, scope=scope
+        ).reconcile(renewed)
+        self.assertNotIn(cap.unique_id, uncertain.configuration)
+        self.assertEqual(
+            uncertain.native_functions(catalogue)["Wsu1"]["status"], "unknown"
+        )
+        self.session.read_parameter_observations.side_effect = observe
+        self.session.write_verified.assert_not_called()
+        self.session.write_packed_verified.assert_not_called()
+
         # Restart retains the day words but intentionally not live owner
         # authority. A named restoration read must find the real link before
         # any optional selector rotation, with no supplied capture hints.

@@ -6530,6 +6530,7 @@ def _read_weekly_settings(
     known_owners=(),
     catalog=None,
     schema_verified=False,
+    allocation_observations=None,
 ):
     """Read live program context through the same owner; full proof on mutation."""
     slots = {setting.weekly_slot for setting in settings}
@@ -6645,6 +6646,15 @@ def _read_weekly_settings(
         for setting in eligible
     }
     observations = read(expected, packed)
+    if allocation_observations is not None:
+        # The same grant already read these structural flags to admit packed
+        # days. Preserve even negative/refused evidence; do not make native
+        # inventory wait for a separate selector rotation.
+        for slot in {setting.weekly_slot for setting in eligible}:
+            allocation, _ = WeeklyProgram.layout(slot)
+            for name, index in allocation.items():
+                if expected.get(name) == index and name in observations:
+                    allocation_observations[name] = observations[name]
     values = _observed_values(observations, expected)
     if reasons is not None:
         reasons.update(dict.fromkeys(inactive_contracts(eligible, values), "inactive"))
@@ -9005,21 +9015,21 @@ class RelayParameters:
             # Evidence belongs to this completed grant, not the scheduling hints.
             quality = {}
             if weekly:
-                return (
-                    _read_weekly_settings(
-                        session,
-                        profile,
-                        changeset,
-                        batch,
-                        controller,
-                        hints,
-                        reasons=quality,
-                        known_owners=known_weekly_owners.get(batch[0].weekly_slot, ()),
-                        catalog=catalog,
-                        schema_verified=entry_anchor,
-                    ),
-                    quality,
+                allocation = {}
+                observed = _read_weekly_settings(
+                    session,
+                    profile,
+                    changeset,
+                    batch,
+                    controller,
+                    hints,
+                    reasons=quality,
+                    known_owners=known_weekly_owners.get(batch[0].weekly_slot, ()),
+                    catalog=catalog,
+                    schema_verified=entry_anchor,
+                    allocation_observations=allocation,
                 )
+                return observed, quality, allocation
             observed = _read_settings(
                 session,
                 profile,
@@ -9031,7 +9041,7 @@ class RelayParameters:
                 schema_verified=entry_anchor,
                 catalog=catalog,
             )
-            return observed, quality
+            return observed, quality, {}
 
         grants, prior_failures = planned_setting_grants(
             profile,
@@ -9193,12 +9203,13 @@ class RelayParameters:
             yield checkpoint()
         for index, (batch, weekly_read) in enumerate(grants):
             pending_names.difference_update(setting.name for setting in batch)
+            allocation = {}
             try:
                 if completed is not None:
                     _, observed, quality, stamp = completed
                     completed = None
                 else:
-                    observed, quality = yield partial(
+                    observed, quality, allocation = yield partial(
                         self._read_only_session,
                         profile.address,
                         partial(checked_read, batch=batch, weekly=weekly_read),
@@ -9239,6 +9250,49 @@ class RelayParameters:
                     )
                 )
             else:
+                plan = snapshot.selector_plan
+                if allocation and plan is not None and plan.catalog is not None:
+                    base = dict(plan.base)
+                    fresh = {
+                        name: row for name, row in allocation.items() if name in base
+                    }
+                    if fresh:
+                        # Commit only after the existing grant has completed.
+                        # Use the same selector owner and invalidation rule as
+                        # structural discovery; a fresh day never contradicts
+                        # an older allocation observation.
+                        selector_hints = {**snapshot.selector_hints, **fresh}
+                        cached_selectors = invalidate_native_function_context(
+                            plan.catalog,
+                            snapshot.selector_hints,
+                            fresh,
+                            snapshot.cached_selectors,
+                            profile=profile,
+                        )
+                        if not plan.matches(selector_hints):
+                            plan = selector_read_plan(
+                                plan.base,
+                                plan.catalog,
+                                selector_hints,
+                                profile=profile,
+                                observed_settings=plan.observed_settings,
+                                hardware_groups=plan.hardware_groups,
+                                include_preferences=plan.include_preferences,
+                            )
+                        snapshot = replace(
+                            snapshot,
+                            selector_hints=selector_hints,
+                            selector_observation_times={
+                                **snapshot.selector_observation_times,
+                                **dict.fromkeys(fresh, stamp),
+                            },
+                            cached_selectors=cached_selectors,
+                            selector_plan=plan,
+                            selector_total=len(
+                                dict(plan.selectors).keys() | selector_hints.keys()
+                            ),
+                        )
+                        hints.update(fresh)
                 if known_before:
                     dependents = invalidate(
                         {
