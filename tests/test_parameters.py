@@ -13330,6 +13330,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "timed_pending_discovery",
             "timed_active_discovery",
             "timed_active_cached",
+            "timed_active_pending",
+            "timed_active_pending_preempted",
+            "timed_active_pending_p2_first",
             "timed_startup_discovery",
             "timed_commissioning_idle",
             "timed_commissioning_measurement",
@@ -14179,7 +14182,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         "timed_active_discovery",
                     ) or phase.startswith("timed_commissioning_")
                     # An ordinary active benchmark need not be commissioning.
-                    test.active = owner._commissioning or phase == "timed_active_cached"
+                    test.active = owner._commissioning or phase in (
+                        "timed_active_cached",
+                        "timed_active_pending",
+                        "timed_active_pending_preempted",
+                        "timed_active_pending_p2_first",
+                    )
                     # Commissioning must yield when the early P1 deadline
                     # is reached. The subsequent optional grant sees the
                     # simulated renewed cohort's full observation interval.
@@ -14231,6 +14239,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         "timed_pending_discovery",
                         "timed_active_discovery",
                         "timed_active_cached",
+                        "timed_active_pending",
+                        "timed_active_pending_preempted",
+                        "timed_active_pending_p2_first",
                         "timed_startup_discovery",
                     ):
                         # Keep the mock's coverage consistent with the actual
@@ -14248,6 +14259,23 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             "relay": snapshot.known_relays["relay"]
                         }
                         order = []
+                        active = test.active and not owner._commissioning
+                        preempted = phase == "timed_active_pending_preempted"
+                        p2_first = phase == "timed_active_pending_p2_first"
+                        if p2_first:
+                            snapshot.due_scope.return_value = parameters.RefreshScope()
+
+                        async def measure(*_, order=order):
+                            order.append("P2")
+
+                        async def probe(*_, order=order, preempted=preempted):
+                            order.append("calibration")
+                            if preempted:
+                                snapshot.operational_deadline.side_effect = None
+                                snapshot.operational_deadline.return_value = 0
+
+                        owner._async_refresh_missing_measurements.side_effect = measure
+                        owner._async_performance_cycle.side_effect = probe
 
                         async def pending_read(*_, order=order, **kwargs):
                             selected = kwargs["scope"]
@@ -14270,13 +14298,21 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         )
                         try:
                             self.assertIs(await refresh(owner), snapshot)
-                            self.assertIn("P1", order)
-                            self.assertIn("P3", order)
-                            self.assertLess(order.index("P1"), order.index("P3"))
+                            if active:
+                                self.assertEqual(
+                                    order,
+                                    ([] if p2_first else ["P1"])
+                                    + ["P2", "calibration"]
+                                    + ([] if preempted else ["P3"]),
+                                )
+                            else:
+                                self.assertIn("P1", order)
+                                self.assertIn("P3", order)
+                                self.assertLess(order.index("P1"), order.index("P3"))
                             self.assertEqual(
                                 snapshot.selector_coverage["pending"]
                                 + snapshot.selector_coverage["cached"],
-                                1,
+                                2 if preempted else 1,
                             )
                             self.assertIsNone(owner._last_full_attempt)
                             if owner._commissioning:

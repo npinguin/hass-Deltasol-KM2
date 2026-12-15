@@ -5627,6 +5627,25 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     optional_preempted = True
                 return allowed
 
+            probe_advanced = False
+
+            async def inventory_after_active_probe():
+                """Give an in-flight P3 workload a bounded turn before inventory."""
+                nonlocal probe_advanced
+                if (
+                    not test.active
+                    or self._commissioning
+                    or getattr(self.runtime, "command_only", False)
+                ):
+                    return True
+                probe_advanced = True
+                await self._async_performance_cycle(self.data, expected_snapshot)
+                async with self._lock:
+                    guard()
+                    # P0/P1 may become due during the probe; keep the exact
+                    # pending inventory cursor and recheck before its grant.
+                    return inventory_admission()
+
             if fallback_first:
                 # Routine inventory work must not delay a missing measurement.
                 # Keep the normal scope and foreground recovery unchanged.
@@ -5646,6 +5665,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         # Keep the existing inventory cursor for a later turn.
                         scope = RefreshScope(routine=True)
                         skip_discovery = True
+                if not skip_discovery and not await inventory_after_active_probe():
+                    scope = RefreshScope(routine=True)
+                    skip_discovery = True
             grant_metrics = {
                 "sessions": 0,
                 "elapsed_seconds": 0.0,
@@ -5829,7 +5851,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             )
                         if not inventory_admission(health):
                             optional_scope = None
-                    if optional_scope:
+                    if optional_scope and await inventory_after_active_probe():
                         scope = optional_scope
                         result = await read_scope(
                             scope, expected_snapshot, inventory_only=True
@@ -5908,7 +5930,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             self._routine_priority = None
                     # Startup may still own the same benchmark while due
                     # operational reads proceed. Never run two probe loops.
-                    if not self._commissioning:
+                    if not self._commissioning and not probe_advanced:
                         await self._async_performance_cycle(result, expected_snapshot)
                 elif not names and not owners and not recovery:
                     await self._async_refresh_missing_measurements(identity)
