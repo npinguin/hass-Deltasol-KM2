@@ -20094,7 +20094,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "activity_mode": "enabled",
         }
         self.assertIn(activity.name, vendor.menu_preference_fields)
-        rows = snapshot.native_readable_function_settings(vendor, {root: function})[root]
+        rows = snapshot.native_readable_function_settings(vendor, {root: function})[
+            root
+        ]
         self.assertNotIn(activity.name, rows)
         self.assertIn(other.name, rows)
         unknown = {**function, "activity_mode": None}

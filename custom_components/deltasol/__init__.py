@@ -4079,7 +4079,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 and current.profile is previous.profile
                 and current.changeset == previous.changeset
                 and current.controller is not None
-                and find_profile(self.telemetry.observed_inventory)[1] == current.controller
+                and find_profile(self.telemetry.observed_inventory)[1]
+                == current.controller
             )
             self.defer_inventory_projection = bool(
                 verified_context

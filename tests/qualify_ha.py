@@ -2134,7 +2134,8 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
         assert float(hass.states.get(sensor).state) == expected
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         print(
-            "NATIVE_CONTRACT replacement owner startup independent of HTTP PASS", flush=True
+            "NATIVE_CONTRACT replacement owner startup independent of HTTP PASS",
+            flush=True,
         )
     finally:
         heartbeat.cancel()
