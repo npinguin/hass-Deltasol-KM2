@@ -391,6 +391,10 @@ class ProfileBinding:
         )
 
     @cached_property
+    def selector_layout(self):
+        return self.profile._selector_layout(self.bound, self.catalog)
+
+    @cached_property
     def native_input_layout(self):
         return MappingProxyType(
             self.profile.native_input_registry(self.catalog)
@@ -471,6 +475,13 @@ class Catalog:
     def profile_binding(self, profile, build):
         binding = self.bound_profile(profile, build)
         return binding.bound, dict(binding.rejected)
+
+    def bound_selector_layout(self, profile, contracts):
+        """Reuse only an already bound complete cohort, not an arbitrary subset."""
+        binding = self._profile_bindings.get(id(profile))
+        if binding is not None and binding.bound is contracts:
+            return binding.selector_layout
+        return None
 
     def matches(self, address, changeset):
         """One compatibility check for all consumers of normalized metadata."""

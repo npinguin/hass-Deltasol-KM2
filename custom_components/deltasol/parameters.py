@@ -276,6 +276,9 @@ class ControllerProfile:
         """Reuse the exact static input registry; never live observations."""
         return catalog.bound_profile(self, self._bind_catalog).native_input_layout
 
+    def _selector_layout(self, contracts, catalog):
+        return tuple(_build_selector_layout(self, contracts, catalog))
+
     def _hardware_preference_layout(self, catalog):
         return _native_hardware_preference_layout(self, catalog)
 
@@ -4670,7 +4673,18 @@ def native_reference_sources(
 
 
 def selector_layout(profile, contracts, catalog=None):
-    """Use one exact selector contract for rotation and checkpoint restoration."""
+    """Reuse the static base of the exact bound profile; return a fresh layout."""
+    if isinstance(catalog, Catalog) and catalog.matches(
+        profile.address, profile.configuration_changeset
+    ):
+        layout = catalog.bound_selector_layout(profile, contracts)
+        if layout is not None:
+            return list(layout)
+    return _build_selector_layout(profile, contracts, catalog)
+
+
+def _build_selector_layout(profile, contracts, catalog):
+    """Build the existing exact order, including explicitly supplied subsets."""
     selectors = sorted(
         {
             (setting.installed_by.name, setting.installed_by.index)

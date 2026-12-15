@@ -6059,6 +6059,57 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(installation.call_count, 2)
         self.assertIsNot(first, state.native_preference_contracts(replacement))
 
+    def test_bound_selector_layout_reuses_static_order_only(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        base = parameters.PROFILES[0]
+        source = catalogue.source_for(base.address, base.configuration_changeset)
+        # Exact catalogue inventory is independent of writable contracts.
+        # An empty verified fixture still exercises the same bound path.
+        profile = replace(base, settings=(), weekly_factory=None)
+        vendor = catalogue.Catalog(source.digest, (), source)
+        # A caller supplying a subset before any full binding must not
+        # trigger unrelated profile compilation.
+        with patch.object(
+            parameters.ControllerProfile,
+            "_bind_catalog",
+            side_effect=AssertionError("subset must not compile the full binding"),
+        ):
+            self.assertEqual(
+                parameters.selector_layout(profile, (), vendor),
+                parameters._build_selector_layout(profile, (), vendor),
+            )
+        bound = profile.settings_for(source.changeset, vendor)
+        expected = parameters._build_selector_layout(profile, bound, vendor)
+        with patch.object(
+            parameters,
+            "_build_selector_layout",
+            wraps=parameters._build_selector_layout,
+        ) as build:
+            layout = parameters.selector_layout(profile, bound, vendor)
+            self.assertEqual(layout, expected)
+            layout.append(("foreign", 123))
+            self.assertEqual(
+                parameters.selector_layout(profile, bound, vendor), expected
+            )
+            build.assert_called_once_with(profile, bound, vendor)
+            setting = next(s for s in base.settings if s.installed_by)
+            subset = (setting,)
+            self.assertEqual(
+                parameters.selector_layout(profile, subset, vendor),
+                parameters._build_selector_layout(profile, subset, vendor),
+            )
+            self.assertEqual(build.call_count, 3)
+            replacement = catalogue.Catalog(source.digest, (), source)
+            other = replace(profile)
+            for owner, archive in ((profile, replacement), (other, vendor)):
+                self.assertEqual(
+                    parameters.selector_layout(
+                        owner, owner.settings_for(source.changeset, archive), archive
+                    ),
+                    expected,
+                )
+            self.assertEqual(build.call_count, 5)
+
     def test_verified_archive_reuses_only_exact_contents(self):
         import hashlib
         import io
