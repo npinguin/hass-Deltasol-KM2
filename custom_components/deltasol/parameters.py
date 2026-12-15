@@ -5525,7 +5525,11 @@ def prepare_selector_read_batch(
                 + len(flags.keys() - stable.keys())
             )
         if cost + extra > INITIAL_SELECTORS_PER_REFRESH:
-            break
+            if cost == INITIAL_SELECTORS_PER_REFRESH:
+                break
+            # Keep the group intact, but do not waste a remaining word when
+            # a later independent selector fits. Pending rows stay eligible.
+            continue
         if identity is not None:
             selected.update(identity)
         if flags is not None:

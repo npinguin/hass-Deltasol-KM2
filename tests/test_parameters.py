@@ -17366,6 +17366,22 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertEqual(len(selected), parameters.INITIAL_SELECTORS_PER_REFRESH - 1)
         self.assertFalse(selected.keys() & identity.keys())
+        # A later independent scalar may use the remaining physical word
+        # without splitting the pair or expanding the grant.
+        tail = next(
+            name for name, _ in layout if name not in proposed and name not in identity
+        )
+        selected, packed, stable = parameters.prepare_selector_read_batch(
+            {**proposed, tail: dict(layout)[tail]},
+            vendor,
+            structural=layout,
+            hints=hints,
+            cached=cached,
+        )
+        self.assertEqual(len(selected), parameters.INITIAL_SELECTORS_PER_REFRESH)
+        self.assertFalse(selected.keys() & identity.keys())
+        self.assertIn(tail, selected)
+        self.assertEqual((packed, stable), ({}, {}))
         # A mixed missing/retained turn keeps its existing selected cohort
         # rather than displacing an unattempted word with extra history.
         partial_hints = {name: row for name, row in hints.items() if name != extra_name}

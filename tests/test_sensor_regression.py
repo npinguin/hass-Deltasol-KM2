@@ -4430,6 +4430,33 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         self.assertEqual(registry.async_get_or_create.call_count, 3)
         entities.async_update_entity.assert_called_once()
+        # Partial instance recovery must neither rename nor replace the
+        # established native device. A later exact instance can rename it.
+        registry.async_update_device.reset_mock()
+        partial = {
+            **functions,
+            "Anlage_Wf1": {**fn, "number": None},
+        }
+        during = mapper(
+            None, "entry", controller, profile, (controller,), partial, config
+        )
+        self.assertIs(during["Anlage_Wf1"], existing)
+        self.assertEqual(existing.name, "Function block 1")
+        self.assertEqual(existing.name_by_user, "Fireplace pump")
+        registry.async_update_device.assert_not_called()
+        self.assertEqual(registry.async_get_or_create.call_count, 3)
+        recovered = {
+            **functions,
+            "Anlage_Wf1": {**fn, "number": 7},
+        }
+        after = mapper(
+            None, "entry", controller, profile, (controller,), recovered, config
+        )
+        self.assertIs(after["Anlage_Wf1"], existing)
+        self.assertEqual(existing.name, "Function block 7")
+        registry.async_update_device.assert_called_once_with(
+            existing.id, name="Function block 7"
+        )
         # A control registering later must reuse that same native owner.
         owner = SimpleNamespace(
             hass=None,
