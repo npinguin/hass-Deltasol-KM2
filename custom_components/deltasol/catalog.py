@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from functools import cached_property, lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
@@ -366,6 +367,84 @@ def is_sensitive(definition):
 
 
 @dataclass(frozen=True)
+class ProfileBinding:
+    """Static contracts of one exact catalogue and native profile."""
+
+    profile: object
+    bound: tuple
+    rejected: dict
+    catalog: object = field(repr=False, compare=False)
+    _reference_predicates: dict = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _installation_predicates: dict = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    @cached_property
+    def settings_by_name(self):
+        index = {}
+        for setting in self.bound:
+            index.setdefault(setting.name, []).append(setting)
+        return MappingProxyType(
+            {name: tuple(settings) for name, settings in index.items()}
+        )
+
+    @cached_property
+    def selector_layout(self):
+        return self.profile._selector_layout(self.bound, self.catalog)
+
+    @cached_property
+    def native_input_layout(self):
+        return MappingProxyType(
+            self.profile.native_input_registry(self.catalog)
+            if self.profile.native_input_registry
+            else {}
+        )
+
+    @cached_property
+    def hardware_preferences(self):
+        return MappingProxyType(
+            {
+                group: MappingProxyType(fields)
+                for group, fields in self.profile._hardware_preference_layout(
+                    self.catalog
+                ).items()
+            }
+        )
+
+    @cached_property
+    def controller_references(self):
+        """Immutable static controller reference index for this exact binding."""
+        return MappingProxyType(
+            {
+                root: MappingProxyType(fields)
+                for root, fields in self.profile._controller_reference_contracts(
+                    self.catalog
+                ).items()
+            }
+        )
+
+    def reference_predicate(self, catalog, root, type_value, name):
+        key = (root, type_value, name)
+        if key not in self._reference_predicates:
+            result = self.profile.native_reference_conditions(
+                root, type_value, name, catalog=catalog
+            )
+            self._reference_predicates.setdefault(key, result)
+        return self._reference_predicates[key]
+
+    def installation_predicate(self, catalog, definition):
+        name = definition.name
+        if name not in self._installation_predicates:
+            result = self.profile.native_installation_preference_conditions(
+                catalog, definition
+            )
+            self._installation_predicates.setdefault(name, result)
+        return self._installation_predicates[name]
+
+
+@dataclass(frozen=True)
 class Catalog:
     digest: str
     definitions: tuple[Definition, ...]
@@ -376,8 +455,14 @@ class Catalog:
     _profile_bindings: dict = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    _function_menu_layouts: dict = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _preference_variants: dict = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
-    def profile_binding(self, profile, build):
+    def bound_profile(self, profile, build):
         """Reuse static contracts, never live observations or write authority."""
         key = id(profile)
         cached = self._profile_bindings.get(key)
@@ -385,9 +470,21 @@ class Catalog:
             bound, rejected = build(self)
             # Retain the profile identity to avoid object-ID reuse. Concurrent
             # first readers may compile twice but publish one complete result.
-            cached = self._profile_bindings.setdefault(key, (profile, bound, rejected))
-        _, bound, rejected = cached
-        return bound, dict(rejected)
+            cached = self._profile_bindings.setdefault(
+                key, ProfileBinding(profile, bound, rejected, self)
+            )
+        return cached
+
+    def profile_binding(self, profile, build):
+        binding = self.bound_profile(profile, build)
+        return binding.bound, dict(binding.rejected)
+
+    def bound_selector_layout(self, profile, contracts):
+        """Reuse only an already bound complete cohort, not an arbitrary subset."""
+        binding = self._profile_bindings.get(id(profile))
+        if binding is not None and binding.bound is contracts:
+            return binding.selector_layout
+        return None
 
     def matches(self, address, changeset):
         """One compatibility check for all consumers of normalized metadata."""
@@ -503,7 +600,8 @@ class Catalog:
                 )
                 or name not in self.exact_index_names
                 or definition.index in self.sensitive_indices
-                or definition.metadata.get("rpt_storage") != "preferences"
+                or definition.metadata.get("rpt_storage")
+                not in ("preferences", "persistent")
             ):
                 continue
             kinds = {
@@ -523,16 +621,31 @@ class Catalog:
                 )
         return result
 
-    def applicable_function_references(self, slot, kind):
-        """Exclude only references belonging exclusively to other native types."""
-        fields = self.function_reference_fields.get(slot, {})
+    def other_function_menus(self, slot, kind):
+        """Exact menus exclusively belonging to other known native types."""
         selector = self.function_selectors.get(slot)
         if selector is None or kind is None:
-            return fields
+            return set()
         options = set(ordinal_options(selector[2]).values()) - {"Frei"}
         if kind not in options:
+            return set()
+        return {
+            slot
+            if option == "Wmz"
+            and "WmzX_Type" in selector[2].metadata.get("type_chain", ())
+            else f"{slot}_{option}"
+            for option in options - {kind}
+        }
+
+    def applicable_function_references(self, slot, kind):
+        """Exclude only references belonging exclusively to other native types."""
+        key = ("references", slot, kind)
+        if key in self._function_menu_layouts:
+            return dict(self._function_menu_layouts[key])
+        fields = self.function_reference_fields.get(slot, {})
+        other_menus = self.other_function_menus(slot, kind)
+        if not other_menus:
             return fields
-        other_menus = {f"{slot}_{option}" for option in options - {kind}}
         result = {}
         for name, row in fields.items():
             menus = row[1].metadata.get("menu_refs", ())
@@ -541,7 +654,435 @@ class Catalog:
             if menus and all(ref.get("menu") in other_menus for ref in menus):
                 continue
             result[name] = row
+        return dict(
+            self._function_menu_layouts.setdefault(key, MappingProxyType(result))
+        )
+
+    @cached_property
+    def menu_preference_fields(self):
+        """Exact stored scalar or reviewed proxy reads; never write admission."""
+        result = {}
+        counts = Counter(definition.index for definition in self.definitions)
+        for name, definition in self.by_name.items():
+            metadata = definition.metadata
+            chain = metadata.get("type_chain", ())
+            if (
+                is_sensitive(definition)
+                or definition.index in self.sensitive_indices
+                or not metadata.get("menu_refs")
+                or metadata.get("compound_ref")
+                or metadata.get("size_unverified")
+                or metadata.get("size_bytes", 0) > 4
+                or any(kind in chain for kind in ("Blob", "String", "Text"))
+            ):
+                continue
+            # struct_ref is membership in the native function, not a
+            # declaration that an indexed preference is itself a structure.
+            scalar = (
+                name in self.exact_index_names
+                and metadata.get("rpt_storage") in ("preferences", "persistent")
+                and (
+                    "Boolean" in chain
+                    or "Number" in chain
+                    or "Time" in chain
+                    or "DayTime" in chain
+                    or _hqm_display_factor(definition)
+                    or bool(metadata.get("value_text"))
+                )
+            )
+            proxy = (
+                (
+                    metadata.get("compound_parent_read_candidate") is True
+                    or metadata.get("compound_child_read_candidate") is True
+                )
+                and metadata.get("rpt_storage") == "abstract"
+                and type(definition.index) is int
+                and 0 < definition.index <= 65535
+                and counts[definition.index] == 1
+            )
+            if scalar or proxy:
+                result[name] = definition
         return result
+
+    @cached_property
+    def packed_weekly_fields(self):
+        """One native Blob shape and allocation layout for capture and live reads."""
+        result = {}
+        for definition in self.by_name.values():
+            match = re.fullmatch(
+                r"(Wsu[0-9]+)_Schaltuhr_Woche_Tag(Mo|Di|Mi|Do|Fr|Sa|So)_Daten",
+                definition.name,
+            )
+            metadata = definition.metadata
+            if (
+                not match
+                or definition.name not in self.exact_index_names
+                or definition.index in self.sensitive_indices
+                or "Blob" not in metadata.get("type_chain", ())
+                or metadata.get("size_bytes") != 12
+                or metadata.get("size_unverified")
+            ):
+                continue
+            flags = (
+                self.by_name.get(f"{match[1]}_Belegt"),
+                self.by_name.get(f"{match[1]}_Schaltuhr_Woche_Initialisiert"),
+            )
+            if all(
+                flag is not None
+                and flag.name in self.exact_index_names
+                and flag.index not in self.sensitive_indices
+                and "Boolean" in flag.metadata.get("type_chain", ())
+                for flag in flags
+            ):
+                result[definition.name] = {flag.name: flag.index for flag in flags}
+        return result
+
+    @cached_property
+    def function_preference_fields(self):
+        """Index menu preferences by their native function membership."""
+        result = {}
+        for name, definition in self.menu_preference_fields.items():
+            root = SOLAR_DEDICATED.match(name) or re.match(r"^(.+?[1-9][0-9]*)_", name)
+            if root is not None:
+                result.setdefault(root[1], {})[name] = definition
+        return result
+
+    @cached_property
+    def structured_preference_fields(self):
+        """Exact menu and direct stored preferences grouped by native structure."""
+        result = {}
+        candidates = dict(self.menu_preference_fields)
+        for name, definition in self.by_name.items():
+            metadata = definition.metadata
+            if (
+                name in self.exact_index_names
+                and definition.index not in self.sensitive_indices
+                and definition.excluded is None
+                and metadata.get("force_use") == "true"
+                and metadata.get("rpt_storage") == "preferences"
+                and metadata.get("struct_ref")
+            ):
+                candidates.setdefault(name, definition)
+        for name, definition in candidates.items():
+            root = definition.metadata.get("struct_ref")
+            if root and name.startswith(root + "_"):
+                result.setdefault(root, {})[name] = definition
+        return result
+
+    @cached_property
+    def input_preference_fields(self):
+        """Exact native input menu memberships, not installed port authority."""
+        result = {}
+        for root, fields in self.structured_preference_fields.items():
+            match = re.fullmatch(
+                r"Sensor[A-Za-z]*_(Regler|Modul[1-5])_(S[1-9][0-9]*)", root
+            )
+            if match is None:
+                continue
+            menu = f"EingaengeAusgaenge_Eingaenge_{match[1]}_{match[2]}"
+            for name, definition in fields.items():
+                # Specialized native offsets have a single technical controller
+                # owner, even when another role maps to the same physical port.
+                if bx_plus_technical_read_kind(definition):
+                    continue
+                balance = (
+                    root == "Sensor_Regler_S1"
+                    and name in (root + "_MinimumWert", root + "_MaximumWert")
+                    and any(
+                        ref.get("menu") == "Status_MessBilanzwerte_Sensor"
+                        and ref.get("menu_type") == "SensorBilanzwerte"
+                        for ref in definition.metadata.get("menu_refs", ())
+                    )
+                )
+                if balance or any(
+                    ref.get("menu") == menu
+                    for ref in definition.metadata.get("menu_refs", ())
+                ):
+                    result.setdefault((match[1], match[2]), {})[name] = definition
+        return result
+
+    @cached_property
+    def controller_reference_fields(self):
+        """Exact typed references in controller-wide menus, not scalar settings."""
+        result = {}
+        menus = {
+            "Solar_Experte",
+            "Solar_Urlaubsfunktion",
+            "Solar_Funktionskontrolle",
+            "Heizung_Estrichtrocknung",
+            "Anlage_WTUmwaelzpumpe",
+        }
+        for name, definition in self.by_name.items():
+            metadata = definition.metadata
+            root = metadata.get("struct_ref")
+            if (
+                not isinstance(root, str)
+                or not root.startswith(
+                    ("Solar_", "Heizung_Estrichtrocknung", "Anlage_WTUmwaelzpumpe")
+                )
+                or not name.startswith(root + "_")
+                or name not in self.exact_index_names
+                or definition.index in self.sensitive_indices
+                or metadata.get("rpt_storage") not in ("preferences", "persistent")
+                or not any(
+                    ref.get("menu") in menus for ref in metadata.get("menu_refs", ())
+                )
+            ):
+                continue
+            chain = metadata.get("type_chain", ())
+            kinds = {
+                FUNCTION_REFERENCE_TYPES[native]
+                for native in chain
+                if native in FUNCTION_REFERENCE_TYPES
+            }
+            if "SpeicherMaske" in chain or "HeizkreisEstrichtrocknungMaske" in chain:
+                kinds.add("function_reference")
+            if len(kinds) == 1:
+                result.setdefault(root, {})[name] = (kinds.pop(), definition)
+        return result
+
+    @cached_property
+    def controller_preference_fields(self):
+        """Exact controller-wide menu preferences, including named global structures."""
+        result = {}
+        # These are actual BX Plus menu/structure pairs, not inferred object
+        # instances. Solar topology identity and sensor assignments have
+        # separate native owners and are not duplicated as settings here.
+        global_menus = {
+            "Blockierschutz": ("Grundeinstellungen_Blockierschutz",),
+            "Heizung_Estrichtrocknung": ("Heizung_Estrichtrocknung",),
+            "Anlage_WTUmwaelzpumpe": ("Anlage_WTUmwaelzpumpe",),
+            "Solar": ("Solar_Grundeinstellungen_Ladelogik", "Solar_Experte"),
+            "Solar_Urlaubsfunktion": ("Solar_Urlaubsfunktion",),
+            **{
+                f"Solar_Funktionskontrolle_{kind}_Basis": ("Solar_Funktionskontrolle",)
+                for kind in (
+                    "dTZuHoch",
+                    "Nachtzirkulation",
+                    "VlRlVertauscht",
+                    "SpeicherMaximal",
+                    "Neustarts",
+                    "Datenspeicher",
+                    "Echtzeituhr",
+                )
+            },
+        }
+        for name, definition in self.menu_preference_fields.items():
+            if name == "Schema" or name.endswith(("_Nr", "Maske")):
+                continue
+            if bx_plus_technical_read_kind(definition):
+                result[name] = definition
+                continue
+            if (
+                name == "Solar_Funktionskontrolle_Neustarts_Neustarts"
+                and definition.index == 6460
+                and definition.metadata.get("struct_ref")
+                == "Solar_Funktionskontrolle_Neustarts"
+                and definition.metadata.get("rpt_storage") == "persistent"
+                and any(
+                    ref.get("menu") == "Datenlogger_CSV_BX_Plus" and not ref.get("mask")
+                    for ref in definition.metadata["menu_refs"]
+                )
+            ):
+                result[name] = definition
+                continue
+            if (
+                name
+                in (
+                    "Heizung_Estrichtrocknung_Phase",
+                    "Heizung_Estrichtrocknung_TVorlaufSoll",
+                )
+                and definition.metadata.get("struct_ref") == "Heizung_Estrichtrocknung"
+                and any(
+                    ref.get("menu") == "Status_Heizung_Estrichtrocknung"
+                    for ref in definition.metadata["menu_refs"]
+                )
+            ):
+                result[name] = definition
+                continue
+            root = definition.metadata.get("struct_ref")
+            menus = (
+                ("Grundeinstellungen", "Inbetriebnahme", "SDKarte", "Status")
+                if not root
+                else global_menus.get(root, ())
+            )
+            if (not root or name.startswith(root + "_")) and any(
+                ref.get("menu") in menus for ref in definition.metadata["menu_refs"]
+            ):
+                result[name] = definition
+        return result
+
+    def controller_preference_candidates(self, solar_system=None):
+        """RPT transfer selection: defer solar-wide reads until its selector is nonzero.
+
+        MX2Filter's gate is not proof of installed topology or menu applicability.
+        Keep controller-wide non-solar preferences independent of that selector.
+        """
+        return {
+            name: definition
+            for name, definition in self.controller_preference_fields.items()
+            if not (definition.metadata.get("struct_ref") or "").startswith("Solar")
+            or type(solar_system) is int
+            and solar_system != 0
+        }
+
+    def preference_variant(self, definition, selected=None):
+        """Reuse only the exact static proxy binding, never its live selection."""
+        if not (
+            definition.metadata.get("compound_parent_read_candidate")
+            or definition.metadata.get("compound_child_read_candidate")
+        ):
+            return None, None
+        if (
+            self.source is None
+            or not self.matches(self.source.address, self.source.changeset)
+            or self.by_name.get(definition.name) is not definition
+        ):
+            return self._resolve_preference_variant(definition, selected)
+        # Invalid/unknown selections all return selector evidence without a
+        # child. Do not retain arbitrary caller values or foreign definitions.
+        ordinal = selected if type(selected) is int and selected in (0, 1) else None
+        key = (definition.name, ordinal)
+        if key not in self._preference_variants:
+            self._preference_variants.setdefault(
+                key, self._resolve_preference_variant(definition, ordinal)
+            )
+        return self._preference_variants[key]
+
+    def _resolve_preference_variant(self, definition, selected=None):
+        """Resolve the exact unit selector and selected native proxy child.
+
+        The verified RPT parent/child contract is read-only here. A missing
+        selector or ambiguous child never supplies a guessed codec.
+        """
+        metadata = definition.metadata
+        if not (
+            metadata.get("compound_parent_read_candidate")
+            or metadata.get("compound_child_read_candidate")
+        ):
+            return None, None
+        selector = self.by_name.get(metadata.get("selector_ref"))
+        if (
+            selector is None
+            or selector.name not in self.exact_index_names
+            or selector.index in self.sensitive_indices
+            or type(definition.index) is not int
+            or is_sensitive(definition)
+            or definition.index in self.sensitive_indices
+        ):
+            return None, None
+        chain = metadata.get("type_chain", ())
+        if selector.name == "TemperatureHysteresisSelector":
+            suffixes = (
+                ("C", "F")
+                if "TemperatureProxy" in chain
+                else ("K", "R")
+                if "HysteresisProxy" in chain
+                else ()
+            )
+        elif (
+            selector.name == "FlowSelector"
+            and selector.index == 61
+            and "FlowProxy" in chain
+        ):
+            suffixes = ("LpMin", "GpMin")
+        elif (
+            selector.name == "PressureSelector"
+            and selector.index == 62
+            and metadata.get("compound_child_read_candidate") is True
+            and "PressureProxy" in chain
+        ):
+            suffixes = ("Bar", "Psi")
+        else:
+            suffixes = ()
+        if not suffixes or set(ordinal_options(selector)) != {0, 1}:
+            return None, None
+        if type(selected) is not int or selected not in (0, 1):
+            return selector, None
+        child = self.by_name.get(f"{definition.name}_{suffixes[selected]}")
+        # The same exact selected-child encoding also occurs in the native
+        # status menus. Restrict volatile children to the reviewed status
+        # cohort; they are sampled observations, never writable preferences.
+        status_root = metadata.get("struct_ref")
+        status_proxy = (
+            isinstance(status_root, str)
+            and re.fullmatch(
+                r"Heizung_(?:Heizkreis[1-7]_(?:TVorlaufSoll|Kuehlung_Taupunkt_Wert)"
+                r"|RelaisAnforderung[12]_Status_SollTemperatur"
+                r"|Estrichtrocknung_TVorlaufSoll)"
+                r"|Solar_Wf(?:[1-5]_ExtWT|1_Zieltemperatur)_Status_dTZiel",
+                definition.name,
+            )
+            and any(
+                ref.get("menu") == "Status_" + status_root
+                for ref in metadata.get("menu_refs", ())
+            )
+        )
+        allowed_storage = (
+            ("preferences", "persistent", "volatile")
+            if status_proxy
+            else ("preferences", "persistent")
+        )
+        if (
+            child is None
+            or child.name not in self.exact_index_names
+            or child.index in self.sensitive_indices
+            or child.index != definition.index + 1 + selected
+            or child.metadata.get("compound_ref") != definition.name
+            or child.metadata.get("struct_ref") != metadata.get("struct_ref")
+            or child.metadata.get("rpt_storage") not in allowed_storage
+            or "Number" not in child.metadata.get("type_chain", ())
+            or (
+                selector.name == "PressureSelector"
+                and ("PressureBar", "PressurePsi")[selected]
+                not in child.metadata.get("type_chain", ())
+            )
+        ):
+            return selector, None
+        return selector, child
+
+    def function_preference_candidates(self, slot, kind):
+        """Read selected-type menu words, without claiming menu applicability."""
+        # The exact catalogue owns this static layout; values and their
+        # live applicability remain the existing observation owner's work.
+        key = ("preferences", slot, kind)
+        if key in self._function_menu_layouts:
+            return dict(self._function_menu_layouts[key])
+        fields = self.function_preference_fields.get(slot, {})
+        selector = self.function_selectors.get(slot)
+        if selector is None or kind is None:
+            return fields
+        options = set(ordinal_options(selector[2]).values()) - {"Frei"}
+        if kind not in options:
+            return {}
+        other = {f"{slot}_{option}" for option in options - {kind}}
+        is_meter = "WmzX_Type" in selector[2].metadata.get("type_chain", ())
+        other_menus = {
+            slot if option == "Wmz" and is_meter else f"{slot}_{option}"
+            for option in options - {kind}
+        }
+        # The exact CSV menus also carry heat-meter-only historical fields.
+        # Their Wmz_Vorhanden mask selects the heat meter, not a pulse counter.
+        # They do not appear in the ordinary Wmz settings menu.
+        other_meter_history = is_meter and kind == "Impulszaehler"
+        result = {
+            name: definition
+            for name, definition in fields.items()
+            if not any(name.startswith(prefix + "_") for prefix in other)
+            and not all(
+                ref.get("menu") in other_menus
+                or (
+                    other_meter_history
+                    and ref.get("menu")
+                    in ("Datenlogger_CSV_MX", "Datenlogger_CSV_BX_Plus")
+                    and ref.get("mask") == f"{slot}_Wmz_Vorhanden"
+                )
+                for ref in definition.metadata["menu_refs"]
+            )
+        }
+        return dict(
+            self._function_menu_layouts.setdefault(key, MappingProxyType(result))
+        )
 
     @cached_property
     def zero_hash_names(self):
@@ -775,6 +1316,33 @@ def parse_menu(xml, digest):
                 )
             ):
                 metadata["compound_parent_read_candidate"] = True
+            elif (
+                storage == "abstract"
+                and name.isascii()
+                and _integer(node.get("idHash")) == parameter_hash(name)
+                and index is not None
+                and 0 < index <= 65535
+                and (
+                    (
+                        metadata.get("selector_ref") == "PressureSelector"
+                        and "PressureProxy" in metadata.get("type_chain", ())
+                        and re.fullmatch(
+                            r"Solar_Wf(?:[1-9]|1[0-6])_Druckueberwachung_"
+                            r"(?:Ueberdruck|Minderdruck)_p(?:Ein|Aus)",
+                            name,
+                        )
+                    )
+                    or (
+                        metadata.get("selector_ref") == "FlowSelector"
+                        and "FlowProxy" in metadata.get("type_chain", ())
+                        and (meter := re.fullmatch(r"Wmz([1-7])_Durchfluss", name))
+                        and index == 17347 + (int(meter[1]) - 1) * 133
+                    )
+                )
+            ):
+                # RPT transfer and both original SET exports establish the
+                # two stored children, not an independently readable parent.
+                metadata["compound_child_read_candidate"] = True
         elif not name.isascii() or _integer(node.get("idHash")) != parameter_hash(name):
             excluded = "unverified_identifier"
         elif index is not None and not 0 < index <= 65535:
@@ -796,6 +1364,7 @@ def parse_menu(xml, digest):
             for name in names:
                 definition = result[name]
                 definition.metadata.pop("compound_parent_read_candidate", None)
+                definition.metadata.pop("compound_child_read_candidate", None)
                 if definition.excluded is None:
                     result[name] = Definition(
                         name,
@@ -1028,8 +1597,10 @@ ORDINAL_TYPES = frozenset(
         "Solar_Solar_Urlaubsfunktion_Vt{0}_Kuehlung",
         "SDKarte_Vt{0}_Logging_Methode",
         "Wmz_WmzX_Struct_Vt{0}_AlternativAnzeigeEinheit",
+        "Wmz_WmzX_Struct_Vt{0}_FrostschutzArt",
         # RPT 2.02 TypeInfo enum initialization (bytecode 1100–1203).
         "Sensor_Vt{0}_Type",
+        "SensorSchalterWert",
         "WfX_Status",
         "SensorEinstrahlung_Vt{0}_Type",
         "SensorGrundfosDigital_Vt{0}_Type",
@@ -1115,15 +1686,246 @@ def _known_display_scaling(chain, factor, display):
     )
 
 
+def _time_bound(text):
+    """RPT Time metadata uses native base-60 integer bounds."""
+    if isinstance(text, str) and (
+        match := re.fullmatch(r"([0-9]+):([0-5][0-9])", text)
+    ):
+        return int(match[1]) * 60 + int(match[2])
+    number = _number(text)
+    if number is not None and number == number.to_integral_value() and number >= 0:
+        return int(number)
+    return None
+
+
+def _hqm_display_factor(definition):
+    """Recognize the exact special native scalar without a Number ancestor."""
+    match = re.fullmatch(r"Wmz([1-7])_AlternativAnzeigeFaktor", definition.name)
+    metadata = definition.metadata
+    return bool(
+        match
+        and definition.index == 17275 + (int(match[1]) - 1) * 133
+        and "Wmz_WmzX_Struct_Vt{0}_AlternativAnzeigeFaktor"
+        in metadata.get("type_chain", ())
+        and not metadata.get("unresolved_base")
+        and _number(metadata.get("storeFactor")) == Decimal("0.0000001")
+        and _number(metadata.get("displayFactor")) == Decimal("0.0000001")
+        and _number(metadata.get("minimum")) == Decimal("0.0000001")
+        and _number(metadata.get("maximum")) == 100
+    )
+
+
+def native_time_unit(definition):
+    """Time is a base-60 wire format, not a universal minute unit."""
+    chain = definition.metadata.get("type_chain", ())
+    if "Time" not in chain:
+        return None
+    if (
+        definition.name == "SDKarte_Logging_Intervall"
+        and definition.index == 18234
+        and "SDKarte_Vt{0}_Logging_Intervall" in chain
+    ):
+        return "s"
+    circulation = re.fullmatch(
+        r"Heizung_Wf([1-9]|1[0-6])_Zirkulation_dtLaufzeit", definition.name
+    )
+    if (
+        circulation
+        and definition.index == 11406 + (int(circulation[1]) - 1) * 151
+        and "Heizung_Heizung_WfX_Struct_Vt{0}_Zirkulation_dtLaufzeit" in chain
+    ):
+        return "s"
+    return "min"
+
+
+def bx_plus_technical_read_kind(definition):
+    """Exact stored technical evidence, not an installed role or action."""
+    name = definition.name
+    metadata = definition.metadata
+    chain = metadata.get("type_chain", ())
+    menus = metadata.get("menu_refs", ())
+    offset = re.fullmatch(r"Sensor_Regler_S(17|18|19|20)_Offset", name)
+    if offset:
+        number = int(offset[1])
+        root = name.removesuffix("_Offset")
+        if (
+            definition.index == 228 + 17 * (number - 1)
+            and metadata.get("struct_ref") == root
+            and metadata.get("rpt_storage") == "abstract"
+            and "Sensor_Vt{0}_Offset" in chain
+            and "HysteresisProxy" in chain
+            and any(
+                ref.get("menu") == f"EingaengeAusgaenge_Eingaenge_Regler_S{number}"
+                and ref.get("mask") == f"SensorTemperatur_Regler_S{number}_Verfuegbar"
+                for ref in menus
+            )
+        ):
+            return "engineering"
+        return None
+    humidity = re.fullmatch(
+        r"SensorLuftfeuchtigkeit_Regler_S(17|18|19|20)_(MaximumWert|MinimumWert)",
+        name,
+    )
+    if humidity:
+        root = name.rsplit("_", 1)[0]
+        index = 898 + 5 * (int(humidity[1]) - 17)
+        if (
+            definition.index == index + (humidity[2] == "MinimumWert")
+            and metadata.get("struct_ref") == root
+            and metadata.get("rpt_storage") == "persistent"
+            and f"SensorLuftfeuchtigkeit_Vt{{0}}_{humidity[2]}" in chain
+            and "Percent" in chain
+            and "Number" in chain
+            and any(
+                ref.get("menu") == "Status_MessBilanzwerte_" + root
+                and not ref.get("mask")
+                for ref in menus
+            )
+        ):
+            return "history"
+        return None
+    flags = {
+        "MesseModus_Display": 18220,
+        "MesseModus_HomeTimeout": 18221,
+        "MesseModus_Fehlerunterdrueckung": 18222,
+        "EntwicklerModus_MittelwertbildungAus": 18223,
+        "MesseModus_PrototypeScreen": 18224,
+    }
+    if (
+        name in flags
+        and definition.index == flags[name]
+        and metadata.get("struct_ref") is None
+        and metadata.get("rpt_storage") == "persistent"
+        and "Boolean" in chain
+        and any(
+            ref.get("menu") == "Grundeinstellungen_MesseModus"
+            and ref.get("mask") == "BooleanNop"
+            for ref in menus
+        )
+    ):
+        return "engineering"
+    if (
+        name == "Produktionstest_Storage_Test"
+        and definition.index == 18276
+        and metadata.get("struct_ref") == "Produktionstest"
+        and metadata.get("rpt_storage") == "preferences"
+        and "Produktionstest_Struct_Vt{0}_Storage_Test" in chain
+        and "Number" in chain
+        and any(
+            ref.get("menu") == "Produktionstest"
+            and ref.get("menu_type") == "Produktionsmenu"
+            for ref in menus
+        )
+    ):
+        return "engineering"
+    return None
+
+
+def bx_plus_other_hardware_menu(definition):
+    """Exact MX-only production menu, not a BX Plus measurement owner."""
+    match = re.fullmatch(
+        r"Sensor_Regler_S(9|10|11|12|14|15|17|18)_Wert", definition.name
+    )
+    if not match:
+        return False
+    metadata = definition.metadata
+    menus = metadata.get("menu_refs", ())
+    chain = metadata.get("type_chain", ())
+    return (
+        definition.index == 224 + 17 * (int(match[1]) - 1)
+        and metadata.get("struct_ref") == definition.name.removesuffix("_Wert")
+        and metadata.get("rpt_storage") == "abstract"
+        and "Sensor_Vt{0}_Wert" in chain
+        and "TemperatureProxy" in chain
+        and bool(menus)
+        and all(
+            ref.get("menu") == "Produktionstest"
+            and ref.get("menu_type") == "Produktionsmenu"
+            and ref.get("mask") == "Produktionstest_IsHardwareMx"
+            for ref in menus
+        )
+    )
+
+
+def bx_plus_conditional_status_kind(definition):
+    """Exact status evidence whose computed menu applicability is separate."""
+    name = definition.name
+    metadata = definition.metadata
+    chain = metadata.get("type_chain", ())
+    root = metadata.get("struct_ref")
+    menus = metadata.get("menu_refs", ())
+    burner = re.fullmatch(r"Heizung_Heizkreis([1-7])_Brennerstarts", name)
+    demand = re.fullmatch(
+        r"Heizung_RelaisAnforderung([12])_Status_SollTemperatur", name
+    )
+    if burner:
+        slot = name.removesuffix("_Brennerstarts")
+        if (
+            root == slot
+            and definition.index == 14032 + 495 * (int(burner[1]) - 1)
+            and metadata.get("rpt_storage") == "persistent"
+            and "Heizung_Heizung_HeizkreisX_Struct_Vt{0}_Brennerstarts" in chain
+            and "Number" in chain
+            and any(
+                ref.get("menu") == "Status_" + slot
+                and ref.get("mask") == slot + "_Relais6_Vorhanden"
+                and ref.get("extraRef") == name + "Status"
+                for ref in menus
+            )
+        ):
+            return "history"
+    elif demand:
+        slot = name.removesuffix("_Status_SollTemperatur")
+        if (
+            root == slot
+            and definition.index == 10731 + 221 * (int(demand[1]) - 1)
+            and metadata.get("rpt_storage") == "abstract"
+            and "Heizung_Heizung_RelaisAnforderungX_Struct_Vt{0}_Status_SollTemperatur"
+            in chain
+            and "TemperatureProxy" in chain
+            and any(
+                ref.get("menu") == "Status_" + slot
+                and ref.get("mask") == f"{slot}_Aktiv,{slot}_OAusgang1Aktiviert"
+                for ref in menus
+            )
+        ):
+            return "status"
+    return None
+
+
 def decoded_value(definition, raw):
-    """Decode verified numeric scaling, booleans and enum mappings."""
+    """Decode verified numeric scaling, time, booleans and enum mappings."""
     chain = definition.metadata.get("type_chain", [])
     if type(raw) is not int:
         return None
+    if "Time" in chain and chain[-1] == "Time":
+        # RPT TypeInfo.parseTimeValue uses base 60. The raw integer is
+        # preserved; native_time_unit establishes minutes versus seconds.
+        metadata = definition.metadata
+        minimum = _time_bound(metadata.get("minimum"))
+        maximum = _time_bound(metadata.get("maximum"))
+        if (
+            metadata.get("unresolved_base")
+            or metadata.get("value_text")
+            or _number(metadata.get("storeFactor", "1")) != 1
+            or _number(metadata.get("displayFactor", "1")) != 1
+            or minimum is None
+            or maximum is None
+            or not minimum <= raw <= maximum
+            or ("DayTime" in chain and not 0 <= raw < 1440)
+        ):
+            return None
+        return raw
     if "Boolean" in chain:
         return bool(raw) if raw in (0, 1) else None
     if "Handbetrieb" in chain:
         return {0: "Off", 1: "Min", 2: "Auto", 3: "Max", 4: "On"}.get(raw)
+    if _hqm_display_factor(definition):
+        return (
+            float(Decimal(raw) * Decimal("0.0000001"))
+            if 1 <= raw <= 1000000000
+            else None
+        )
     if "Number" not in chain:
         explicit = explicit_options(definition)
         return (explicit or ordinal_options(definition)).get(raw)
@@ -1137,10 +1939,37 @@ def decoded_value(definition, raw):
         if item.get("label") == "-" and _number(item.get("value")) == value:
             return None
     display = _number(definition.metadata.get("displayFactor", str(factor)))
+    # Exact native relay balances are stored as seconds; the original RPT
+    # descriptor displays hours. Do not truncate to the display increment.
+    if (
+        re.fullmatch(r"Relais_Regler_R[1-5]_Betriebssekunden", definition.name)
+        and "Relais_Vt{0}_Betriebssekunden" in chain
+        and definition.metadata.get("rpt_storage") == "persistent"
+        and definition.metadata.get("unit", "").strip() == "h"
+        and factor == 1
+        and display == 3600
+        and _number(definition.metadata.get("quant")) == 3600
+        and any(
+            ref.get("menu") == "Datenlogger_CSV_BX_Plus"
+            for ref in definition.metadata.get("menu_refs", ())
+        )
+    ):
+        return float(value / 3600) if raw >= 0 else None
     # For corroborated temperature-short types the storage factor is the
     # wire-to-engineering conversion; displayFactor only affects display.
     # Keep unrelated or unknown factor differences undecoded.
-    if not _known_display_scaling(chain, factor, display):
+    # Exact pressure types in the RPT XML declare different storage and
+    # display increments. Read the stored engineering value without rounding
+    # it to the UI step; this exception does not affect numeric write binding.
+    pressure_scaling = (
+        "PressureBar" in chain
+        and factor == Decimal("0.01")
+        and display == Decimal("0.1")
+        or "PressurePsi" in chain
+        and factor == Decimal("0.1")
+        and display == 1
+    )
+    if not (_known_display_scaling(chain, factor, display) or pressure_scaling):
         return None
     return int(value) if value == value.to_integral_value() else float(value)
 

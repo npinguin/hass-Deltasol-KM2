@@ -103,6 +103,11 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "native_switch_state": {
+        "name": "Schakelaaringang {port}"
+      }
+    },
     "sensor": {
       "http_communication": {
         "name": "HTTP-communicatie"
@@ -154,6 +159,12 @@
       },
       "discovery_progress": {
         "name": "Voortgang configuratiedetectie"
+      },
+      "configured_activity": {
+        "name": "Geconfigureerde activiteit"
+      },
+      "rpt_read_only": {
+        "name": "Alleen-lezen instellingen"
       }
     },
     "select": {
@@ -183,6 +194,12 @@
       },
       "coupled_heating_mode": {
         "name": "Ingestelde verwarmingsmodus (inclusief gekoppelde circuits)"
+      },
+      "function_activity": {
+        "name": "Activiteit"
+      },
+      "function_reference_mode": {
+        "name": "Referentielogica"
       }
     },
     "switch": {
@@ -191,6 +208,27 @@
       },
       "daylight_saving": {
         "name": "Automatische zomer- en wintertijd"
+      },
+      "function_thermostat_enabled": {
+        "name": "Thermostaat {thermostat} ingeschakeld"
+      },
+      "function_differential_enabled": {
+        "name": "Differentieregeling ingeschakeld"
+      },
+      "function_flow_enabled": {
+        "name": "Debietvoorwaarde ingeschakeld"
+      },
+      "function_reference_enabled": {
+        "name": "Referentielogica ingeschakeld"
+      },
+      "function_restart_enabled": {
+        "name": "Herstartvertraging ingeschakeld"
+      },
+      "function_overrun_enabled": {
+        "name": "Naloop ingeschakeld"
+      },
+      "function_delay_enabled": {
+        "name": "Vertraging ingeschakeld"
       }
     },
     "number": {
@@ -208,6 +246,33 @@
       },
       "holiday_remaining_days": {
         "name": "Resterende vakantiedagen (hele regelaar)"
+      },
+      "function_thermostat_on": {
+        "name": "Thermostaat {thermostat} inschakeltemperatuur"
+      },
+      "function_thermostat_off": {
+        "name": "Thermostaat {thermostat} uitschakeltemperatuur"
+      },
+      "function_differential_on": {
+        "name": "Inschakeldifferentie"
+      },
+      "function_differential_off": {
+        "name": "Uitschakeldifferentie"
+      },
+      "function_differential_target": {
+        "name": "Doeldifferentie"
+      },
+      "function_rise": {
+        "name": "Stijging"
+      },
+      "function_restart_delay": {
+        "name": "Herstartvertraging"
+      },
+      "function_overrun": {
+        "name": "Naloop"
+      },
+      "function_delay": {
+        "name": "Vertraging"
       }
     },
     "button": {

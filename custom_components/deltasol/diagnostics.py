@@ -7,10 +7,10 @@ from hashlib import sha256
 from math import isfinite
 from types import SimpleNamespace
 
+from .catalog import BX_PLUS_CHANGESET, bx_plus_other_hardware_menu
 from .configuration import (
     ActorReferences,
     capability_device_key,
-    project_assignments,
 )
 from .const import CONF_VBUS_PASSWORD, DOMAIN
 from .discovery import PERFORMANCE_PERIOD, compare_captures, verified_performance_sample
@@ -21,7 +21,6 @@ from .parameters import (
     find_profile,
     http_field_identity,
     module_source_status,
-    native_reference_sources,
     profile_group_for_device,
     telemetry_parameter_candidates,
     temperature_binding,
@@ -214,7 +213,7 @@ def native_source_inventory(telemetry):
 
 
 def controller_discovery_summary(runtime, target):
-    """Project existing native hardware evidence; do not discover or grant."""
+    """Project hardware evidence; the native status sensor owns report reuse."""
     telemetry = runtime.coordinator
     inventory = telemetry.observed_inventory if telemetry.last_update_success else {}
     profile, controller = find_profile(inventory)
@@ -253,6 +252,7 @@ def controller_discovery_summary(runtime, target):
         "observed_at": stamp.isoformat() if stamp is not None else None,
     }
     previous = device_inventory(telemetry.historical_data)
+    groups_by_key = {group.key: group for group in profile.groups}
     source_status = {
         group.key: module_source_status(inventory, previous, controller, group.address)
         for group in profile.groups
@@ -260,11 +260,15 @@ def controller_discovery_summary(runtime, target):
     # Existing semantic identity map is the sole meaning of a reported I/O.
     # A missing property is unconfirmed, not necessarily physically absent.
     observed_io = {group.address: {} for group in profile.groups}
+    owner_prefixes = {
+        controller.key_for_address(address) + "/": properties
+        for address, properties in observed_io.items()
+    }
+    current_data = telemetry.data or {}
     for key, identity in telemetry.capability_identities.items():
-        if key not in (telemetry.data or {}) or key in telemetry.unobserved_module_keys:
+        if key not in current_data or key in telemetry.unobserved_module_keys:
             continue
-        for address, properties in observed_io.items():
-            prefix = controller.key_for_address(address) + "/"
+        for prefix, properties in owner_prefixes.items():
             if not identity.startswith(prefix):
                 continue
             name = identity.removeprefix(prefix)
@@ -276,6 +280,9 @@ def controller_discovery_summary(runtime, target):
                 )
                 if properties.get(name) != "reported_current":
                     properties[name] = quality
+            break
+
+    catalog = relay._configuration_catalog() if current else None
 
     def read_evidence(row, index, lower, upper):
         if row is None:
@@ -307,9 +314,7 @@ def controller_discovery_summary(runtime, target):
             if historical:
                 status = "historical"
             assigned = not historical and ActorReferences.assigned_role(raw)
-            group = next(
-                (group for group in profile.groups if group.key == group_key), None
-            )
+            group = groups_by_key.get(group_key)
             output_registry[slot] = {
                 "parameter": name,
                 "index": index,
@@ -338,6 +343,9 @@ def controller_discovery_summary(runtime, target):
             }
 
     input_registry = {}
+    switch_observations = (
+        snapshot.native_switch_observations(catalog, inventory) if exact_layout else {}
+    )
     input_catalog_status = (
         snapshot.input_catalog_status if exact_layout else "not_confirmed"
     )
@@ -376,8 +384,26 @@ def controller_discovery_summary(runtime, target):
             historical = ("input", name) in snapshot.cached_hardware
             if historical:
                 status = "historical"
+            state_word = name.startswith("SensorSchalter_") and name.endswith("_Wert")
+            if input_catalog_status != "catalog_verified":
+                historical = historical or evidence is not None
+                if historical:
+                    status = "historical"
+            # Acquisition quality and configured applicability are separate:
+            # a successful read of an inactive switch is still a completed
+            # registry attempt and must not keep discovery pending.
+            switch = switch_observations.get(name, {})
+            switch_status = (
+                switch.get("status", "historical" if historical else "not_confirmed")
+                if state_word
+                else status
+            )
             decoded = (
-                options.get(raw) if options is not None and not historical else None
+                options.get(raw)
+                if options is not None
+                and not historical
+                and (switch_status if state_word else status) == "read"
+                else None
             )
             entry["definitions"][name] = {
                 "index": index,
@@ -398,6 +424,18 @@ def controller_discovery_summary(runtime, target):
                 "availability_status": (
                     decoded if name.endswith("_Moeglich") else None
                 ),
+                **(
+                    {
+                        "switch_state_status": switch_status,
+                        "switch_state": decoded
+                        if switch.get("enum_verified")
+                        else None,
+                        "switch_state_value": switch.get("value"),
+                        "switch_state_raw": switch.get("raw"),
+                    }
+                    if state_word
+                    else {}
+                ),
                 "observed_at": stamp.isoformat() if stamp else None,
                 "evidence": (
                     "historical"
@@ -408,6 +446,20 @@ def controller_discovery_summary(runtime, target):
                     else "catalog_unavailable"
                 ),
             }
+
+    # Each exact registry row already carries its physical group. Index
+    # these presentation rows once instead of rescanning every virtual and
+    # physical slot for every group. Keep the original row objects and order.
+    grouped_outputs = {}
+    grouped_inputs = {}
+    grouped_relays = {}
+    for slot, record in output_registry.items():
+        grouped_outputs.setdefault(record["physical_group"], []).append((slot, record))
+    for slot, record in input_registry.items():
+        grouped_inputs.setdefault(record["physical_group"], []).append((slot, record))
+    if current:
+        for uid, cap in snapshot.capabilities.items():
+            grouped_relays.setdefault(cap.group.key, []).append((uid, cap))
 
     def group_details(group):
         source = source_status[group.key]
@@ -427,7 +479,7 @@ def controller_discovery_summary(runtime, target):
                 "properties"
             ][field] = quality
         if current and source == "source_observed":
-            for uid, cap in snapshot.capabilities.items():
+            for uid, cap in grouped_relays.get(group.key, ()):
                 if (
                     cap.group != group
                     or cap.controller != controller
@@ -445,17 +497,22 @@ def controller_discovery_summary(runtime, target):
                     "speed_control": cap.speed_control,
                     "registration_source": cap.registration_source,
                 }
-        for slot, record in output_registry.items():
-            if record["physical_group"] == group.key:
-                port = ports.get(record["physical_port"])
-                if port is not None:
-                    port["native_output_slot"] = slot
-        for slot, record in input_registry.items():
-            if record["physical_group"] == group.key:
-                port = ports.get(record["physical_port"])
-                if port is not None:
-                    port["native_input_slot"] = slot
+        for slot, record in grouped_outputs.get(group.key, ()):
+            port = ports.get(record["physical_port"])
+            if port is not None:
+                port["native_output_slot"] = slot
+        for slot, record in grouped_inputs.get(group.key, ()):
+            port = ports.get(record["physical_port"])
+            if port is not None:
+                port.setdefault("native_input_slots", []).append(slot)
         for port in ports.values():
+            slots = port.get("native_input_slots", [])
+            if len(slots) == 1:
+                port["native_input_slot"] = slots[0]
+            elif slots:
+                # A specialized and ordinary native namespace may share a
+                # terminal. Do not silently choose the last one iterated.
+                port["native_input_slots"] = sorted(slots)
             port["observation_status"] = (
                 "source_unavailable"
                 if source != "source_observed"
@@ -501,7 +558,7 @@ def controller_discovery_summary(runtime, target):
     # Registry slots do not imply physical addresses or supported control groups.
     module_registry = {}
     for slot, expected_flags in profile.module_registry.items():
-        group = next((group for group in profile.groups if group.key == slot), None)
+        group = groups_by_key.get(slot)
         observed = snapshot.module_flags.get(slot, {}) if exact_layout else {}
         stamp = snapshot.module_flag_times.get(slot) if exact_layout else None
         historical = (
@@ -562,8 +619,36 @@ def controller_discovery_summary(runtime, target):
     )
     verified_input = exact_layout and input_catalog_status == "catalog_verified"
     input_layout = snapshot.input_layout if verified_input else {}
+    extra_names = {
+        name
+        for name in input_layout
+        if (
+            name.startswith("SensorSchalter_")
+            and name.endswith("_Wert")
+            or name.startswith(
+                (
+                    "SensorVolumenstrom_",
+                    "SensorDruck_",
+                    "SensorEinstrahlung_",
+                    "SensorGrundfosDigital_",
+                )
+            )
+            and name.endswith("_Moeglich")
+        )
+    }
+    extra_reads = sum(input_layout[name][4] is not None for name in extra_names)
+    expected_reads = (
+        profile.native_input_read_count + extra_reads
+        if profile.native_input_read_count is not None
+        else None
+    )
+    expected_definitions = (
+        profile.native_input_definition_count + len(extra_names)
+        if profile.native_input_definition_count is not None
+        else None
+    )
     input_coverage = coverage(
-        profile.native_input_read_count,
+        expected_reads,
         (
             (definition["status"], definition["observed_at"])
             for entry in input_registry.values()
@@ -572,8 +657,9 @@ def controller_discovery_summary(runtime, target):
         ),
     )
     input_coverage.update(
-        definitions_expected=profile.native_input_definition_count,
+        definitions_expected=expected_definitions,
         definitions_verified=len(input_layout),
+        additional_state_availability_candidates=len(extra_names),
         read_candidates_verified=sum(
             row[4] is not None for row in input_layout.values()
         ),
@@ -625,37 +711,23 @@ def controller_discovery_summary(runtime, target):
         else "observed"
     )
 
-    catalog = relay._configuration_catalog() if current else None
     functions = snapshot.native_functions(catalog) if current else {}
-    relationships = {}
-    if functions:
-        admitted, stored = snapshot.native_function_relationships(catalog, functions)
-        sources = native_reference_sources(
-            {
-                relation
-                for rows in (*admitted.values(), *stored.values())
-                for relation in rows
-            },
-            snapshot,
-            catalog,
-            {},
-        )
-        for slot in sorted(admitted.keys() | stored.keys()):
-            if functions[slot].get("identity_conflict"):
-                continue
-            references = stored.get(slot, ())
-            relationships[slot] = project_assignments(
-                admitted.get(slot, ()),
-                {},
-                True,
-                reference_sources=sources,
-                stored=references,
-                reference_quality=snapshot.native_reference_quality(
-                    catalog, references
-                ),
-            )
+    relationships = (
+        snapshot.native_function_relationship_report(catalog, functions)
+        if functions
+        else {}
+    )
+    readable = (
+        snapshot.native_readable_function_settings(catalog, functions)
+        if functions
+        else {}
+    )
+    controller_settings = (
+        snapshot.native_readable_controller_settings(catalog) if current else {}
+    )
+    selector_coverage = snapshot.selector_coverage if current else {}
 
-    return {
+    result = {
         "status": (
             "snapshot_observed"
             if current and not snapshot.incomplete
@@ -681,7 +753,7 @@ def controller_discovery_summary(runtime, target):
             if current and snapshot.observed_at is not None
             else None
         ),
-        "selector_coverage": snapshot.selector_coverage if current else {},
+        "selector_coverage": selector_coverage,
         "structural_reconciliation": {
             "last_reconciled_at": (
                 stamp.isoformat()
@@ -702,7 +774,7 @@ def controller_discovery_summary(runtime, target):
                 bool(
                     snapshot.inventory_cursor
                     or snapshot.inventory_pending
-                    or snapshot.selector_coverage["pending"]
+                    or selector_coverage["pending"]
                     or snapshot.cached_selectors
                     or snapshot.hardware_pending
                 )
@@ -710,10 +782,19 @@ def controller_discovery_summary(runtime, target):
                 else None
             ),
         },
+        "read_only_controller_settings": controller_settings,
+        "read_only_hardware_settings": (
+            snapshot.native_readable_hardware_settings(
+                catalog, inventory, controller_settings=controller_settings
+            )
+            if current
+            else {}
+        ),
         "native_function_inventory": {
             "value_semantics": "latest_live_selector_observations",
             "functions": functions,
             "relationships": relationships,
+            "read_only_settings": readable,
         },
         "hardware_coverage": {
             "status": registry_status,
@@ -728,6 +809,7 @@ def controller_discovery_summary(runtime, target):
         "input_registry": input_registry,
         "groups": {group.key: group_details(group) for group in profile.groups},
     }
+    return result
 
 
 def communication_error_rates(successful, failed, recent):
@@ -898,8 +980,6 @@ def selector_wait_reason(runtime):
         return "selectors_wait_controls"
     if relay._capture_waiting:
         return "selectors_wait_capture"
-    if relay._commissioning or runtime.performance_test.active:
-        return "selectors_wait_calibration"
     if api.parameter_load_wait() > 0:
         return "selectors_wait_budget"
     return None
@@ -1086,6 +1166,13 @@ def performance_summary(test, timing=None):
 
 def menu_parameter_reason(profile, definition):
     """Use the existing native menu review, not an inferred write flag."""
+    if (
+        definition
+        and profile.address == 0x7112
+        and profile.configuration_changeset == BX_PLUS_CHANGESET
+        and bx_plus_other_hardware_menu(definition)
+    ):
+        return "native_other_hardware_menu"
     if (
         profile.menu_review is not None
         and definition

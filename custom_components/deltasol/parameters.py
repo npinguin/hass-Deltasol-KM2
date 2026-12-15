@@ -12,6 +12,7 @@ import struct
 from collections import Counter
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager, nullcontext
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property, partial
@@ -19,16 +20,21 @@ from threading import RLock
 from time import monotonic, sleep
 
 from .bx_plus import (
+    BX_PLUS_READ_SOLAR_SELECTIONS,
     SETTINGS,
     WEEKLY_OWNERS,
     bx_plus_additional_function_inventory,
+    bx_plus_consumed_output_reference,
+    bx_plus_demand_status_read,
     bx_plus_function_alias,
     bx_plus_function_presentation,
     bx_plus_hardware_layout,
     bx_plus_input_registry,
+    bx_plus_installation_preference_conditions,
     bx_plus_output_registry,
     bx_plus_reference_conditions,
     bx_plus_sensor_reference_slot,
+    bx_plus_sensor_reference_sources,
     bx_plus_telemetry_binding,
     bx_plus_telemetry_parameter_candidates,
     bx_plus_telemetry_route_role,
@@ -40,13 +46,17 @@ from .catalog import (
     SOLAR_DEDICATED,
     Catalog,
     CatalogError,
+    bx_plus_conditional_status_kind,
+    bx_plus_technical_read_kind,
     decoded_value,
+    native_time_unit,
     ordinal_options,
 )
 from .configuration import (
     ActorReferences,
     AnyDependencies,
     ConfigurationCapability,
+    Dependency,
     DeviceIdentity,
     FunctionSelection,
     PeerComparison,
@@ -57,9 +67,11 @@ from .configuration import (
     bind_setting,
     encode_action,
     find_device,
+    format_weekly_day,
     http_field_identity,
     is_operating_control,
     observed_function_assignments,
+    project_assignments,
 )
 from .const import VBUS_LOAD_LIMITS
 from .vbus import (
@@ -128,12 +140,18 @@ class ControllerProfile:
     native_output_registry: Callable | None = None
     native_input_registry: Callable | None = None
     native_sensor_reference: Callable | None = None
+    native_sensor_sources: Callable | None = None
     native_input_definition_count: int | None = None
     native_input_read_count: int | None = None
     additional_function_inventory: Callable | None = None
     native_function_alias: Callable | None = None
     native_function_presentation: Callable | None = None
     native_reference_conditions: Callable | None = None
+    native_consumed_output_reference: Callable | None = None
+    native_installation_preference_conditions: Callable | None = None
+    native_read_selections: tuple[
+        tuple[str, SolarSelection | FunctionSelection], ...
+    ] = ()
 
     @property
     def module_registry(self):
@@ -154,17 +172,41 @@ class ControllerProfile:
 
     @cached_property
     def function_selection_contracts(self):
-        """Existing exact profile predicates for shared native function masks."""
+        """One exact native selection inventory, independent of write admission."""
         result = {}
+        for root, selection in self.native_read_selections:
+            result.setdefault(selection.name, []).append((root, None, selection))
         for setting in self.settings:
             if not setting.native_slot:
                 continue
             for selection in setting.reference_dependencies():
-                if isinstance(selection, (FunctionSelection, SolarSelection)):
-                    variants = result.setdefault(selection.name, [])
-                    if (setting, selection) not in variants:
-                        variants.append((setting, selection))
+                if isinstance(selection, SolarSelection):
+                    # Read relations do not depend on editor target-unit variants.
+                    row = (
+                        setting.native_slot[0],
+                        None,
+                        replace(selection, target_unit=None),
+                    )
+                elif isinstance(selection, FunctionSelection):
+                    row = (setting.native_slot[0], setting, selection)
+                else:
+                    continue
+                variants = result.setdefault(selection.name, [])
+                if row not in variants:
+                    variants.append(row)
         return {name: tuple(variants) for name, variants in result.items()}
+
+    @cached_property
+    def function_selections_by_root(self):
+        """Index the existing static selection contracts by native owner."""
+        roots = {}
+        for name, variants in self.function_selection_contracts.items():
+            for root, _, selection in variants:
+                roots.setdefault(root, {}).setdefault(name, []).append(selection)
+        return {
+            root: {name: tuple(rows) for name, rows in fields.items()}
+            for root, fields in roots.items()
+        }
 
     @cached_property
     def _weekly_dependency_index(self):
@@ -201,6 +243,56 @@ class ControllerProfile:
         if not catalog.matches(self.address, changeset):
             return (), {}
         return catalog.profile_binding(self, self._bind_catalog)
+
+    def reference_read_conditions(self, root, type_value, name, *, catalog):
+        """Bind native read predicates once, never their live applicability."""
+        if self.native_reference_conditions is None:
+            return None
+        if (
+            isinstance(catalog, Catalog)
+            and catalog.matches(self.address, self.configuration_changeset)
+            and name in catalog.by_name
+            and (type_value is None or type(type_value) is int)
+        ):
+            return catalog.bound_profile(self, self._bind_catalog).reference_predicate(
+                catalog, root, type_value, name
+            )
+        return self.native_reference_conditions(root, type_value, name, catalog=catalog)
+
+    def installation_read_conditions(self, catalog, definition):
+        if self.native_installation_preference_conditions is None:
+            return None
+        if (
+            isinstance(catalog, Catalog)
+            and catalog.matches(self.address, self.configuration_changeset)
+            and catalog.by_name.get(definition.name) is definition
+        ):
+            return catalog.bound_profile(
+                self, self._bind_catalog
+            ).installation_predicate(catalog, definition)
+        return self.native_installation_preference_conditions(catalog, definition)
+
+    def input_layout_for(self, catalog):
+        """Reuse the exact static input registry; never live observations."""
+        return catalog.bound_profile(self, self._bind_catalog).native_input_layout
+
+    def _selector_layout(self, contracts, catalog):
+        return tuple(_build_selector_layout(self, contracts, catalog))
+
+    def _hardware_preference_layout(self, catalog):
+        return _native_hardware_preference_layout(self, catalog)
+
+    def _controller_reference_contracts(self, catalog):
+        """Compile static, controller-owned reference predicates."""
+        result = {}
+        for root, fields in catalog.controller_reference_fields.items():
+            for name, (kind, definition) in fields.items():
+                conditions = self.reference_read_conditions(
+                    root, None, name, catalog=catalog
+                )
+                if conditions is not None:
+                    result.setdefault(root, {})[name] = (kind, definition, conditions)
+        return result
 
     def _bind_catalog(self, catalog):
         """Compile only the static, already provenance-checked metadata."""
@@ -286,13 +378,25 @@ PROFILES = (
         native_output_registry=bx_plus_output_registry,
         native_input_registry=bx_plus_input_registry,
         native_sensor_reference=bx_plus_sensor_reference_slot,
+        native_sensor_sources=bx_plus_sensor_reference_sources,
         # Exact descriptor/menu verification, not physical port counts.
-        native_input_definition_count=279,
-        native_input_read_count=134,
+        native_input_definition_count=312,
+        native_input_read_count=167,
         additional_function_inventory=bx_plus_additional_function_inventory,
         native_function_alias=bx_plus_function_alias,
         native_function_presentation=bx_plus_function_presentation,
         native_reference_conditions=bx_plus_reference_conditions,
+        native_read_selections=(
+            *BX_PLUS_READ_SOLAR_SELECTIONS,
+            (
+                "Heizung_Estrichtrocknung",
+                FunctionSelection(
+                    "Heizung_Estrichtrocknung_HeizkreisMaske", 17216, heating=True
+                ),
+            ),
+        ),
+        native_consumed_output_reference=bx_plus_consumed_output_reference,
+        native_installation_preference_conditions=bx_plus_installation_preference_conditions,
         additional_module_flags=(
             ("M3", (("Modul3_Aktiviert", 203), ("Modul3_Vorhanden", 205))),
             ("M4", (("Modul4_Aktiviert", 209), ("Modul4_Vorhanden", 211))),
@@ -926,6 +1030,23 @@ class RefreshScope:
     monitoring_disabled: frozenset[str] = frozenset()
     routine: bool = False
     control_recovery: bool = False
+    # Subset of due names selected by static age, not operational urgency.
+    static_names: frozenset[str] = frozenset()
+    hardware_refresh_after: datetime | None = None
+
+
+def hardware_roles_due(names, observations, cached, kind, refresh_after=None):
+    """Select missing, retained or earlier-cycle hardware observations."""
+    return {
+        name
+        for name in names
+        if name not in observations
+        or (kind, name) in cached
+        or (
+            refresh_after is not None
+            and (observations[name][1] is None or observations[name][1] < refresh_after)
+        )
+    }
 
 
 @dataclass(frozen=True)
@@ -966,6 +1087,9 @@ class RelayDiscovery:
     # Unexecuted property names and the proposed next cursor of a paused turn.
     # This is scheduling evidence, never authority or persisted controller state.
     inventory_pending: tuple[frozenset[str], str | None] | None = None
+    # Actual property attempts in the current hardware/reconciliation cohort.
+    # This is transient scheduling evidence, never authority or a checkpoint.
+    inventory_attempted: frozenset[str] = frozenset()
     # Runtime-only consecutive unresolved property observations. Transport
     # failures and unattempted/deferred work have their own existing evidence.
     retry_counts: dict[str, int] = field(default_factory=dict)
@@ -993,6 +1117,8 @@ class RelayDiscovery:
     cached_hardware: frozenset[tuple[str, str]] = frozenset()
     input_catalog_digest: str | None = None
     inventory_reconciled_at: datetime | None = None
+    # Current full-scan boundary; never serialized or used for command admission.
+    hardware_refresh_after: datetime | None = None
     # Actual completed selector-read timestamps; old checkpoints and capture
     # hints can lack a timestamp. This is provenance, not live authority.
     selector_observation_times: dict[str, datetime] = field(default_factory=dict)
@@ -1001,6 +1127,10 @@ class RelayDiscovery:
     retained_module_flags: dict[
         str, tuple[dict[str, ParameterObservation], datetime]
     ] = field(default_factory=dict)
+    # Derived read demand only; never serialized or used for command admission.
+    selector_plan: "SelectorReadPlan | None" = field(
+        default=None, repr=False, compare=False
+    )
 
     def module_observations(self):
         """Retain exact positive flag reads, never previous failed attempts."""
@@ -1030,7 +1160,10 @@ class RelayDiscovery:
 
     @property
     def pending_module_registry(self):
-        """Exact module pairs without a complete dated observation."""
+        return self.module_registry_due(self.hardware_refresh_after)
+
+    def module_registry_due(self, refresh_after=None):
+        """Exact module pairs requiring a dated observation this cycle."""
         if (
             self.profile is None
             or self.controller is None
@@ -1040,7 +1173,8 @@ class RelayDiscovery:
         return {
             slot: flags
             for slot, flags in self.profile.module_registry.items()
-            if self.module_flag_times.get(slot) is None
+            if (stamp := self.module_flag_times.get(slot)) is None
+            or (refresh_after is not None and stamp < refresh_after)
             or any(name not in self.module_flags.get(slot, {}) for name, _ in flags)
         }
 
@@ -1059,13 +1193,25 @@ class RelayDiscovery:
             for kind, _ in self.cached_hardware
         ):
             return True
-        if profile.native_output_registry and (
-            profile.native_output_registry().keys() - self.output_roles.keys()
+        outputs = (
+            profile.native_output_registry() if profile.native_output_registry else {}
+        )
+        if hardware_roles_due(
+            outputs,
+            self.output_roles,
+            self.cached_hardware,
+            "output",
+            self.hardware_refresh_after,
         ):
             return True
-        return self.input_catalog_status == "catalog_verified" and any(
-            row[4] is not None and name not in self.input_roles
-            for name, row in self.input_layout.items()
+        return self.input_catalog_status == "catalog_verified" and bool(
+            hardware_roles_due(
+                (name for name, row in self.input_layout.items() if row[4] is not None),
+                self.input_roles,
+                self.cached_hardware,
+                "input",
+                self.hardware_refresh_after,
+            )
         )
 
     def discovery_suspended(self, name):
@@ -1100,6 +1246,13 @@ class RelayDiscovery:
         ):
             return {}
 
+        reusable = (
+            self.selector_plan is not None and self.selector_plan.catalog is catalog
+        )
+        key = ("functions",)
+        if reusable and key in self._native_read_projection:
+            return deepcopy(self._native_read_projection[key])
+
         def observed(definition, *, retained=False):
             if definition is None or (
                 (definition.name in self.cached_selectors) != retained
@@ -1115,112 +1268,1122 @@ class RelayDiscovery:
                 return row.value
             return None
 
-        functions = {}
-        for name, (slot, family, selector) in catalog.function_selectors.items():
+        functions = native_function_identities(catalog, self.profile, observed)
+        for name, function in functions.items():
             fields = catalog.function_inventory_fields[name]
-            raw_type = observed(fields.get("type"))
-            kind = ordinal_options(selector).get(raw_type)
-            status = (
-                "unknown"
-                if kind is None
-                else "unused"
-                if kind == "Frei"
-                else "configured"
-            )
-            number = observed(fields.get("number"))
-            mode = observed(fields.get("activity"))
-            functions[name] = {
-                "slot": slot,
-                "family": family,
-                "type": kind,
-                "type_index": selector.index,
-                "type_value": raw_type if kind is not None else None,
-                "status": status,
-                "number": (
-                    number
-                    if status == "configured"
-                    and number is not None
-                    and 1 <= number <= 127
-                    else None
-                ),
-                "activity_mode": (
-                    {0: "disabled", 1: "enabled", 2: "switch_controlled"}.get(mode)
-                    if status == "configured"
-                    else None
-                ),
-            }
-            # Keep only an exact, wholly historical identity pair for the
-            # display. Never combine a newly read type with its old number,
-            # or admit activity, links or writes from the retained identity.
-            if status == "unknown":
-                retained_type = ordinal_options(selector).get(
-                    observed(fields.get("type"), retained=True)
+            status = function["status"]
+            mode = None
+            if status == "configured":
+                alias = function.get("native_alias")
+                dedicated = (
+                    self.profile
+                    and self.profile.native_function_alias
+                    and self.profile.native_function_alias(
+                        function["family"], function["type"], 1
+                    )
+                    is not None
                 )
+                if alias is not None:
+                    mode = observed(catalog.function_activity_field(alias))
+                elif not dedicated:
+                    mode = observed(fields.get("activity"))
+            function["activity_mode"] = {
+                0: "disabled",
+                1: "enabled",
+                2: "switch_controlled",
+            }.get(mode)
+            # Retained identity is a display fact, never a current relationship.
+            if status == "unknown":
+                retained_type = ordinal_options(
+                    catalog.function_selectors[name][2]
+                ).get(observed(fields.get("type"), retained=True))
                 retained_number = observed(fields.get("number"), retained=True)
                 if (
                     retained_type not in (None, "Frei")
                     and retained_number is not None
                     and 1 <= retained_number <= 127
                 ):
-                    functions[name]["retained_identity"] = {
+                    function["retained_identity"] = {
                         "type": retained_type,
                         "number": retained_number,
                     }
-        # Arrangement instance numbers are scoped by the native function
-        # type, not the registration slot. Two current equal identities
-        # cannot establish distinct native relationships. Keep slot evidence
-        # for Engineering and leave the underlying native entities intact.
-        identities = {}
-        for function in functions.values():
-            if (
-                function["family"] == "arrangement"
-                and function["status"] == "configured"
-                and function["number"] is not None
-            ):
-                key = (function["type"], function["number"])
-                identities.setdefault(key, []).append(function)
-        for matches in identities.values():
-            if len(matches) > 1:
-                for function in matches:
-                    function["identity_conflict"] = True
-        if self.profile and self.profile.native_function_alias:
-            aliases = {}
-            for function in functions.values():
-                if function["status"] != "configured":
-                    continue
-                # Dedicated functions do not use the generic slot's
-                # activity word, even if their native instance is unresolved.
-                if (
-                    self.profile.native_function_alias(
-                        function["family"], function["type"], 1
-                    )
-                    is not None
-                ):
-                    function["activity_mode"] = None
-                alias = self.profile.native_function_alias(
-                    function["family"], function["type"], function["number"]
-                )
-                if alias is not None:
-                    aliases.setdefault(alias, []).append(function)
-            for alias, matches in aliases.items():
-                if len(matches) == 1:
-                    function = matches[0]
-                    function["native_alias"] = alias
-                    activity = catalog.function_activity_field(alias)
-                    if activity is not None:
-                        function["activity_mode"] = {
-                            0: "disabled",
-                            1: "enabled",
-                            2: "switch_controlled",
-                        }.get(observed(activity))
-                else:
-                    for function in matches:
-                        function["identity_conflict"] = True
         if self.profile and self.profile.additional_function_inventory:
             functions.update(
                 self.profile.additional_function_inventory(catalog, observed)
             )
+        if reusable:
+            self._native_read_projection[key] = deepcopy(functions)
         return functions
+
+    @cached_property
+    def native_scalar_observations(self):
+        """Index current exact observations from existing owners for read projection."""
+        rows = {}
+
+        def add(name, index, value, stamp):
+            rows.setdefault(name, []).append(
+                (index, value if type(value) is int else None, stamp)
+            )
+
+        for name, row in self.selector_hints.items():
+            if name not in self.cached_selectors:
+                add(
+                    name,
+                    row.index,
+                    row.value if row.status == "read" else None,
+                    self.selector_observation_times.get(name),
+                )
+        for uid, cap in self.configuration.items():
+            if (
+                uid not in self.unverified_bindings
+                and cap.controller == self.controller
+                and cap.changeset == self.changeset
+                and not self._binding_disproved(cap)
+                and type(cap.raw) is int
+            ):
+                add(
+                    cap.setting.name,
+                    cap.setting.index,
+                    cap.raw,
+                    self.last_observation(uid)[1],
+                )
+        for uid, cap in self.capabilities.items():
+            if (
+                uid not in self.unverified_bindings
+                and cap.controller == self.controller
+                and cap.changeset == self.changeset
+                and not self._binding_disproved(cap)
+            ):
+                stamp = self.last_observation(uid)[1]
+                add(cap.name, cap.index, cap.value, stamp)
+                add(
+                    cap.group.parameter(cap.number, "ODrehzahl"),
+                    cap.index - 4,
+                    int(cap.speed_control),
+                    stamp,
+                )
+        return rows
+
+    def native_condition_values(self, catalog, expected, *, after=None):
+        """Resolve exact current read evidence; never authorize a command.
+
+        For withdrawal of an earlier binding, require a newer dated positive
+        observation, not merely the absence of the old one.
+        """
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
+        result = {}
+        resolved = (
+            self._native_read_projection.setdefault(("condition_values",), {})
+            if self.selector_plan is not None and self.selector_plan.catalog is catalog
+            else None
+        )
+        for name, index in expected.items():
+            definition = catalog.by_name.get(name)
+            if (
+                definition is None
+                or definition.index != index
+                or name not in catalog.exact_index_names
+                or index in catalog.sensitive_indices
+            ):
+                continue
+            # Reuse only the derived scalar and its actual newest confirming
+            # timestamp. The caller's newer-than cutoff is evaluated afresh.
+            key = (name, index)
+            if resolved is not None and key in resolved:
+                value, newest = resolved[key]
+                if value is not None and (
+                    after is None or (newest is not None and newest > after)
+                ):
+                    result[name] = value
+                continue
+            candidates = [
+                (value if observed_index == index else None, stamp)
+                for observed_index, value, stamp in self.native_scalar_observations.get(
+                    name, ()
+                )
+            ]
+            if (
+                self.input_catalog_status == "catalog_verified"
+                and self.input_catalog_digest == catalog.digest
+                and ("input", name) not in self.cached_hardware
+                and name in self.input_layout
+                and self.input_layout[name][1] == index
+                and (hardware := self.input_roles.get(name)) is not None
+            ):
+                row, stamp = hardware
+                candidates.append(
+                    (
+                        row.value
+                        if row.index == index
+                        and row.status == "read"
+                        and type(row.value) is int
+                        else None,
+                        stamp,
+                    )
+                )
+            values = {value for value, _ in candidates}
+            if len(values) > 1 and all(stamp is not None for _, stamp in candidates):
+                latest = max(stamp for _, stamp in candidates)
+                values = {value for value, stamp in candidates if stamp == latest}
+            value = next(iter(values)) if len(values) == 1 else None
+            newest = (
+                max(
+                    (
+                        stamp
+                        for observed, stamp in candidates
+                        if observed == value and stamp is not None
+                    ),
+                    default=None,
+                )
+                if value is not None
+                else None
+            )
+            if resolved is not None:
+                resolved[key] = (value, newest)
+            if value is not None and (
+                after is None or (newest is not None and newest > after)
+            ):
+                result[name] = value
+        return result
+
+    def native_setting_condition_values(self, catalog, setting, *, requested=False):
+        """Reuse the existing scalar and actor owners for read-only predicates."""
+        raw = None
+        if requested:
+            raw = self.native_condition_values(
+                catalog, {setting.name: setting.index}
+            ).get(setting.name)
+        values = self.native_condition_values(
+            catalog, setting.reference_observation_layout(raw)
+        )
+        for actor in setting.actor_references():
+            if actor.name not in values:
+                continue
+            values.update(
+                self.native_condition_values(
+                    catalog, actor.actor_layout(values[actor.name])
+                )
+            )
+            outputs = set(actor.owner_outputs(values))
+            outputs.update(
+                output
+                for name, _ in actor.references
+                if (output := actor.decode_reference(values.get(name))) is not None
+            )
+            for output in outputs:
+                values.update(self.native_output_role_values(output))
+        return values
+
+    def native_preference_applicability(self, catalog, definition, contracts):
+        """Reuse profile read conditions; RPT menu masks are not predicates.
+
+        A positive observation of an inactive option is still readable.
+        A refused or missing condition is not evidence that it is inactive.
+        """
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return "not_confirmed"
+        if self.profile and self.profile.native_installation_preference_conditions:
+            conditions = self.profile.installation_read_conditions(catalog, definition)
+            if conditions is not None:
+                applicable = self.native_conditions_applicable(catalog, conditions)
+                return (
+                    "applicable"
+                    if applicable is True
+                    else "inactive"
+                    if applicable is False
+                    else "not_confirmed"
+                )
+        # Static reviewed predicates can still be established when a setting
+        # fails writer binding (for example an unsupported editor codec).
+        # The actual property codec remains separately bound below.
+        predicates = list(contracts)
+        if self.profile:
+            for setting in self.profile.dependent_settings(
+                self.changeset, definition.name
+            ):
+                if (
+                    setting.name == definition.name
+                    and setting.index == definition.index
+                    and setting not in predicates
+                ):
+                    predicates.append(setting)
+        results = []
+        for setting in predicates:
+            if setting.name != definition.name or setting.index != definition.index:
+                continue
+            values = self.native_setting_condition_values(catalog, setting)
+            if setting.inactive(values):
+                results.append(False)
+            elif (
+                setting.installed_by is None or setting.installed_by.matches(values)
+            ) and all(dep.matches(values) for dep in setting.dependencies):
+                return "applicable"
+            else:
+                results.append(None)
+        if results and all(result is False for result in results):
+            return "inactive"
+        return "not_confirmed"
+
+    def native_preference_contracts(self, catalog):
+        """Index existing exact profile codecs and predicates by property name."""
+        contracts = {}
+        if self.profile:
+            if (
+                isinstance(catalog, Catalog)
+                and self.changeset == self.profile.configuration_changeset
+                and catalog.matches(self.profile.address, self.changeset)
+            ):
+                return catalog.bound_profile(
+                    self.profile, self.profile._bind_catalog
+                ).settings_by_name
+            for setting in self.profile.settings_for(self.changeset, catalog):
+                contracts.setdefault(setting.name, []).append(setting)
+        return contracts
+
+    def native_observed_setting_names(self, catalog):
+        """Use the same exact native setting owner for read planning and projection."""
+        reusable = (
+            self.selector_plan is not None and self.selector_plan.catalog is catalog
+        )
+        key = ("observed_setting_names",)
+        if reusable and key in self._native_read_projection:
+            return set(self._native_read_projection[key])
+        names = {
+            cap.setting.name
+            for uid, cap in self.configuration.items()
+            if cap.controller == self.controller
+            and cap.changeset == self.changeset
+            and uid not in self.unverified_bindings
+            and not self._binding_disproved(cap)
+            and (
+                catalog is None
+                or (
+                    (definition := catalog.by_name.get(cap.setting.name)) is not None
+                    and definition.index == cap.setting.index
+                    and definition.index not in catalog.sensitive_indices
+                    and (
+                        definition.name in catalog.exact_index_names
+                        or (
+                            catalog.menu_preference_fields.get(definition.name)
+                            is definition
+                            and definition.metadata.get(
+                                "compound_parent_read_candidate"
+                            )
+                            is True
+                            and (selector := catalog.preference_variant(definition)[0])
+                            is not None
+                            and selector.name not in self.cached_selectors
+                            and (
+                                child := catalog.preference_variant(
+                                    definition,
+                                    selector_observed_value(
+                                        self.selector_hints, selector
+                                    ),
+                                )[1]
+                            )
+                            is not None
+                            and cap.setting.value_definition is not None
+                            and (
+                                cap.setting.value_definition.name,
+                                cap.setting.value_definition.index,
+                            )
+                            == (child.name, child.index)
+                            and (
+                                definition.name,
+                                definition.index,
+                                child.name,
+                                child.index,
+                            )
+                            in cap.setting.compound_mirrors
+                        )
+                    )
+                )
+            )
+        }
+        if reusable:
+            self._native_read_projection[key] = frozenset(names)
+        return names
+
+    def native_readable_preferences(
+        self,
+        catalog,
+        fields,
+        contracts,
+        *,
+        input_fields=(),
+        writable=None,
+        defer_applicability=False,
+    ):
+        """One property projection for controller, hardware and functional values."""
+        if writable is None:
+            writable = self.native_observed_setting_names(catalog)
+        rows = {}
+        for name, definition in sorted(fields.items()):
+            if name in writable:
+                continue
+            variants = tuple(
+                setting
+                for setting in contracts.get(name, ())
+                if setting.index == definition.index
+            )
+            if name in input_fields:
+                # The existing hardware registry owns these observations;
+                # do not schedule or publish a competing parameter read.
+                layout = self.input_layout.get(name)
+                exact_layout = (
+                    self.input_catalog_status == "catalog_verified"
+                    and self.input_catalog_digest == catalog.digest
+                    and layout is not None
+                    and layout[1] == definition.index
+                )
+                observation, stamp = (
+                    self.input_roles.get(name, (None, None))
+                    if exact_layout
+                    else (None, None)
+                )
+                raw = selector_observed_value({name: observation}, definition)
+                historical = ("input", name) in self.cached_hardware
+            else:
+                observation = self.selector_hints.get(name)
+                raw = selector_observed_value(self.selector_hints, definition)
+                historical = name in self.cached_selectors
+                stamp = self.selector_observation_times.get(name)
+            codec = definition
+            value = raw
+            source = name
+            conflict = False
+            child_only = (
+                definition.metadata.get("compound_child_read_candidate") is True
+            )
+            proxy = (
+                definition.metadata.get("compound_parent_read_candidate") is True
+                or child_only
+            )
+            if child_only:
+                # The abstract parent is a presentation identity, not a wire
+                # value. Ignore any retained speculative parent observation.
+                observation = raw = value = stamp = None
+                historical = False
+            selector, _ = catalog.preference_variant(definition)
+            if selector is not None:
+                selected = selector_observed_value(self.selector_hints, selector)
+                _, child = catalog.preference_variant(definition, selected)
+                if child is not None:
+                    child_raw = selector_observed_value(self.selector_hints, child)
+                    if child_only:
+                        observation = self.selector_hints.get(child.name)
+                        source = child.name
+                        codec = child
+                        stamp = self.selector_observation_times.get(source)
+                    if child_raw is not None:
+                        codec, value, source = child, child_raw, child.name
+                        stamp = self.selector_observation_times.get(source)
+                        variant_cached = bool(
+                            {selector.name, child.name} & self.cached_selectors
+                        )
+                        conflict = (
+                            raw is not None
+                            and not historical
+                            and not variant_cached
+                            and raw != child_raw
+                        )
+                        historical = variant_cached
+            # The abstract parent's word has no independent unit codec.
+            # Only the selected, exact child establishes an engineering value.
+            unresolved_proxy = proxy and source == name
+            decoded = (
+                None if conflict or unresolved_proxy else decoded_value(codec, value)
+            )
+            unit = None if unresolved_proxy else codec.metadata.get("unit")
+            if decoded is not None:
+                unit = unit or native_time_unit(codec)
+            # Existing normalized Time/DayTime and other profile codecs may
+            # establish a readable engineering value even without a writer.
+            if (
+                decoded is None
+                and not conflict
+                and not unresolved_proxy
+                and value is not None
+            ):
+                decoded_variants = {}
+                for setting in variants:
+                    target = setting.value_definition
+                    if setting.kind == "number":
+                        if target is None or (target.name, target.index) != (
+                            codec.name,
+                            codec.index,
+                        ):
+                            continue
+                    elif codec.name != setting.name or setting.kind == "text":
+                        continue
+                    converted = setting.decode(value)
+                    if converted is not None:
+                        decoded_variants[
+                            (type(converted).__name__, converted, setting.unit)
+                        ] = (converted, setting.unit)
+                if len(decoded_variants) == 1:
+                    decoded, unit = next(iter(decoded_variants.values()))
+            if conflict:
+                quality = "value_conflict"
+            elif value is not None:
+                if historical:
+                    quality = "cached"
+                else:
+                    quality = "read" if decoded is not None else "raw_only"
+            elif observation is None:
+                quality = "not_confirmed"
+            elif observation.status == "read":
+                quality = "layout_mismatch"
+            else:
+                quality = observation.status
+            labels = {setting.label for setting in variants}
+            rows[name] = {
+                "value": decoded,
+                "raw": value if decoded is None else None,
+                "unit": unit,
+                "quality": quality,
+                "observed_at": stamp.isoformat() if stamp else None,
+                "source_parameter": source,
+                "label": next(iter(labels)) if len(labels) == 1 else name,
+                "write_access": "not_confirmed",
+            }
+            # Status menu values are observed measurements rather than
+            # configuration. Keep the existing read-only owner and quality.
+            menus = definition.metadata.get("menu_refs", ())
+            if (
+                (
+                    name.endswith(("_Betriebssekunden", "_Brennerstarts"))
+                    or name == "Solar_Funktionskontrolle_Neustarts_Neustarts"
+                )
+                and definition.metadata.get("rpt_storage") == "persistent"
+            ) or (
+                name in ("Sensor_Regler_S1_MinimumWert", "Sensor_Regler_S1_MaximumWert")
+                and definition.metadata.get("rpt_storage") == "abstract"
+                and any(ref.get("menu_type") == "SensorBilanzwerte" for ref in menus)
+            ):
+                rows[name]["value_kind"] = "history"
+            elif (
+                menus
+                and all(ref.get("menu", "").startswith("Status_") for ref in menus)
+                and (
+                    definition.metadata.get("rpt_storage") in ("abstract", "persistent")
+                )
+            ):
+                rows[name]["value_kind"] = "status"
+            technical_kind = bx_plus_technical_read_kind(definition)
+            if technical_kind:
+                rows[name]["value_kind"] = technical_kind
+                rows[name]["technical_only"] = True
+                rows[name]["applicability"] = "not_confirmed"
+            elif not defer_applicability:
+                rows[name]["applicability"] = self.native_preference_applicability(
+                    catalog, definition, variants
+                )
+            if conflict:
+                rows[name]["raw_candidates"] = {name: raw, source: value}
+        return rows
+
+    def native_readable_controller_settings(
+        self, catalog, *, contracts=None, writable=None
+    ):
+        """Read installation preferences under the existing physical controller."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
+        reusable = (
+            contracts is None
+            and writable is None
+            and self.selector_plan is not None
+            and self.selector_plan.catalog is catalog
+        )
+        key = ("controller_settings",)
+        if reusable and key in self._native_read_projection:
+            return deepcopy(self._native_read_projection[key])
+        rows = self.native_readable_preferences(
+            catalog,
+            self.native_controller_preference_fields(catalog),
+            self.native_preference_contracts(catalog)
+            if contracts is None
+            else contracts,
+            writable=writable,
+        )
+        if reusable:
+            self._native_read_projection[key] = deepcopy(rows)
+        return rows
+
+    def native_controller_preference_fields(self, catalog):
+        """Exact controller-wide candidates, independent of value projection."""
+        return catalog.controller_preference_candidates(
+            self.native_condition_values(catalog, {"Solar_SystemId": 3416}).get(
+                "Solar_SystemId"
+            )
+        )
+
+    def native_switch_observations(self, catalog, inventory):
+        """One current logical switch projection from the existing input owner."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or self.profile is None
+            or not catalog.matches(self.controller.address, self.changeset)
+            or self.input_catalog_status != "catalog_verified"
+            or self.input_catalog_digest != catalog.digest
+        ):
+            return {}
+
+        def read(name, index):
+            row, stamp = self.input_roles.get(name, (None, None))
+            if ("input", name) in self.cached_hardware:
+                return None, "historical", stamp
+            if row is None:
+                return None, "not_confirmed", stamp
+            if row.index is not None and row.index != index:
+                return None, "layout_mismatch", stamp
+            if row.status != "read":
+                return None, row.status, stamp
+            if row.index != index or type(row.value) is not int:
+                return None, "invalid_value", stamp
+            return row.value, "read", stamp
+
+        groups = {group.key: group.address for group in self.profile.groups}
+        result = {}
+        for name, (slot, index, physical, _, options) in self.input_layout.items():
+            if not name.startswith("SensorSchalter_") or not name.endswith("_Wert"):
+                continue
+            definition = catalog.by_name.get(name)
+            if (
+                definition is None
+                or definition.index != index
+                or name not in catalog.exact_index_names
+                or index in catalog.sensitive_indices
+                or definition.metadata.get("rpt_storage") != "volatile"
+                or "State" not in definition.metadata.get("type_chain", ())
+            ):
+                continue
+            enum_verified = (
+                "SensorSchalterWert" in definition.metadata.get("type_chain", ())
+                and options == {0: "Aus", 1: "Ein"}
+                and ordinal_options(definition) == options
+            )
+            selector = (
+                name.replace("SensorSchalter_", "Sensor_", 1).removesuffix("_Wert")
+                + "_Type"
+            )
+            selector_layout = self.input_layout.get(selector)
+            mode = None
+            if (
+                selector_layout is not None
+                and selector_layout[0] == slot
+                and selector_layout[2] == physical
+                and (selector_layout[4] or {}).get(6) == "Schalter"
+                and (mode_definition := catalog.by_name.get(selector)) is not None
+                and mode_definition.index == selector_layout[1]
+                and selector in catalog.exact_index_names
+                and mode_definition.index not in catalog.sensitive_indices
+                and ordinal_options(mode_definition).get(6) == "Schalter"
+            ):
+                mode, _, _ = read(selector, selector_layout[1])
+            configured = mode == 6 if type(mode) is int and 0 <= mode <= 8 else None
+            raw, status, stamp = read(name, index)
+            group, port = physical or (None, None)
+            address = groups.get(group)
+            device = find_device(inventory, address) if address is not None else None
+            observed = bool(
+                device is not None
+                and device.serial == self.controller.serial
+                and device.channel == self.controller.channel
+            )
+            if status != "historical":
+                if configured is None or not observed or not port:
+                    status = "not_confirmed"
+                elif configured is False:
+                    status = "inactive"
+                elif status == "read" and enum_verified and raw not in (0, 1):
+                    status = "invalid_value"
+            result[name] = {
+                "parameter": name,
+                "slot": slot,
+                "group": group,
+                "port": port,
+                "address": address,
+                "configured": configured,
+                "source_observed": observed,
+                "enum_verified": enum_verified,
+                "status": status,
+                "raw": raw if status == "read" else None,
+                "value": bool(raw) if status == "read" and enum_verified else None,
+                "observed_at": stamp.isoformat() if stamp else None,
+            }
+        # A physical port must have one exact native switch owner. Never
+        # choose between simultaneous native claims or publish duplicates.
+        owners = Counter(
+            (row["group"], row["port"])
+            for row in result.values()
+            if row["configured"] is True and row["port"]
+        )
+        for row in result.values():
+            if owners[(row["group"], row["port"])] > 1:
+                row.update(status="ownership_unconfirmed", value=None, raw=None)
+        return result
+
+    def native_hardware_preference_sources(self, catalog, inventory):
+        """Shared exact physical admission for membership and projection."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or self.profile is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
+        groups = {
+            group.key
+            for group in self.profile.groups
+            if (device := find_device(inventory, group.address)) is not None
+            and device.serial == self.controller.serial
+            and device.channel == self.controller.channel
+        }
+        return groups, native_hardware_preference_layout(self.profile, catalog, groups)
+
+    def native_readable_hardware_groups(self, catalog, inventory):
+        """Registry membership needs field names, not decoded property rows."""
+        sources = self.native_hardware_preference_sources(catalog, inventory)
+        if not sources:
+            return set()
+        groups, layout = sources
+        writable = self.native_observed_setting_names(catalog)
+        result = {group for group, fields in layout.items() if fields.keys() - writable}
+        if "controller" in groups and (
+            self.native_controller_preference_fields(catalog).keys() - writable
+        ):
+            result.add("controller")
+        return result
+
+    def native_readable_hardware_settings(
+        self, catalog, inventory, *, controller_settings=None
+    ):
+        """Attach preferences to the observed physical owner, not the gateway."""
+        sources = self.native_hardware_preference_sources(catalog, inventory)
+        if not sources:
+            return {}
+        groups, layout = sources
+        reusable = (
+            self.selector_plan is not None
+            and self.selector_plan.catalog is catalog
+            and (
+                controller_settings is None
+                # A caller already projected these rows. Compare against
+                # existing snapshot evidence, not another decoded/deepcopied
+                # projection. Uncached or alternate rows stay invocation-local.
+                or controller_settings
+                == self._native_read_projection.get(("controller_settings",))
+            )
+        )
+        key = ("hardware_settings", frozenset(groups))
+        if reusable and key in self._native_read_projection:
+            return deepcopy(self._native_read_projection[key])
+        contracts = self.native_preference_contracts(catalog)
+        writable = self.native_observed_setting_names(catalog)
+        # The controller's global preferences and local I/O share one native
+        # physical owner. Keep global settings even when there are no I/O
+        # preference structures; never publish them on the gateway or a module.
+        result = {}
+        if "controller" in groups:
+            rows = (
+                self.native_readable_controller_settings(catalog)
+                if controller_settings is None
+                else controller_settings
+            )
+            if rows:
+                result["controller"] = dict(rows)
+        for group, fields in layout.items():
+            rows = self.native_readable_preferences(
+                catalog,
+                {name: definition for name, (definition, _, _) in fields.items()},
+                contracts,
+                input_fields={
+                    name
+                    for name, (_, _, registry_read) in fields.items()
+                    if registry_read
+                },
+                writable=writable,
+            )
+            for name, row in rows.items():
+                row["native_port"] = fields[name][1]
+                if row["native_port"] is None:
+                    # Native mode eligibility is not physical applicability.
+                    # Keep the existing technical/unconfirmed presentation.
+                    row["native_applicability"] = row["applicability"]
+                    if row["applicability"] == "applicable":
+                        row["applicability"] = "not_confirmed"
+            if rows:
+                result.setdefault(group, {}).update(rows)
+        if reusable:
+            self._native_read_projection[key] = deepcopy(result)
+        return result
+
+    @cached_property
+    def _native_read_projection(self):
+        """Shared snapshot-local presentation, never a second observation store."""
+        return {}
+
+    def native_readable_function_settings(self, catalog, functions):
+        """Native read-only menu values; historical evidence is never current."""
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return {}
+        reusable = (
+            self.selector_plan is not None and self.selector_plan.catalog is catalog
+        )
+        contracts = None
+        writable = None
+        result = {}
+        for slot, function in functions.items():
+            if function["status"] != "configured" or function.get("identity_conflict"):
+                continue
+            if reusable:
+                cached = self._native_read_projection.get(("function_settings", slot))
+                if cached is not None and cached[0] == function:
+                    if cached[1]:
+                        result[slot] = deepcopy(cached[1])
+                    continue
+            if contracts is None:
+                contracts = self.native_preference_contracts(catalog)
+                writable = self.native_observed_setting_names(catalog)
+            fields = {
+                **catalog.function_preference_candidates(slot, function["type"]),
+                **catalog.function_preference_candidates(
+                    function.get("native_alias"), None
+                ),
+            }
+            references = self.native_function_reference_fields(catalog, slot, function)
+            identity = {
+                definition.name
+                for definition in catalog.function_inventory_fields.get(
+                    slot, {}
+                ).values()
+            }
+            if (alias := function.get("native_alias")) and (
+                activity := catalog.function_activity_field(alias)
+            ):
+                identity.add(activity.name)
+            rows = self.native_readable_preferences(
+                catalog,
+                {
+                    name: definition
+                    for name, definition in fields.items()
+                    if name not in references and name not in identity
+                },
+                contracts,
+                writable=writable,
+                defer_applicability=True,
+            )
+            if function["family"] == "weekly":
+                rows.update(
+                    self.native_readable_weekly_days(
+                        catalog, function, writable=writable
+                    )
+                )
+            for name, row in rows.items():
+                row.update(
+                    self.native_function_property_presentation(
+                        None, slot, function, name
+                    )
+                )
+                # The native read predicate takes precedence. Do not evaluate
+                # the generic editor-based fallback only to overwrite it.
+                conditions = self.native_role_conditions(catalog, slot, function, name)
+                definition = fields.get(name)
+                conditional_kind = (
+                    bx_plus_conditional_status_kind(definition) if definition else None
+                )
+                if conditional_kind and conditions is None:
+                    # Stored read evidence does not establish a computed mask.
+                    row["technical_only"] = True
+                    row["value_kind"] = conditional_kind
+                    row["applicability"] = "not_confirmed"
+                if conditions is not None:
+                    if self.profile.native_function_presentation:
+                        applicable = self.native_conditions_applicable(
+                            catalog, conditions
+                        )
+                        if applicable is not None:
+                            row["function_applicable"] = applicable
+                    applicable = row.get("function_applicable")
+                    row["applicability"] = (
+                        "applicable"
+                        if applicable is True
+                        else "inactive"
+                        if applicable is False
+                        else "not_confirmed"
+                    )
+                elif "applicability" not in row:
+                    row["applicability"] = self.native_preference_applicability(
+                        catalog,
+                        definition,
+                        tuple(
+                            setting
+                            for setting in contracts.get(name, ())
+                            if setting.index == definition.index
+                        ),
+                    )
+            if reusable:
+                self._native_read_projection[("function_settings", slot)] = (
+                    deepcopy(function),
+                    deepcopy(rows),
+                )
+            if rows:
+                result[slot] = rows
+        return result
+
+    def native_readable_weekly_days(self, catalog, function, *, writable=None):
+        """An allocated day can be read without admitting any shared editor."""
+        if function.get("initialized") is not True:
+            return {}
+        slot = function["slot"]
+        days = native_weekly_read_layout(catalog, slot)
+        if writable is None:
+            writable = self.native_observed_setting_names(catalog)
+        labels = (
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        )
+        result = {}
+        for (name, index), label in zip(
+            WeeklyProgram.layout(slot)[1].items(), labels, strict=True
+        ):
+            if name not in days or name in writable:
+                continue
+            observation = self.selector_hints.get(name)
+            exact = (
+                observation is not None
+                and observation.status == "read"
+                and observation.index == index
+            )
+            words = observation.packed_words if exact else ()
+            value = format_weekly_day(words) if words else None
+            quality = (
+                "cached"
+                if exact and name in self.cached_selectors
+                else "read"
+                if value is not None
+                else "raw_only"
+                if exact
+                else observation.status
+                if observation is not None and observation.status != "read"
+                else "not_confirmed"
+            )
+            stamp = self.selector_observation_times.get(name)
+            result[name] = {
+                "value": value,
+                "raw": observation.value if exact and value is None else None,
+                "raw_words": list(words) if value is None else [],
+                "quality": quality,
+                "unit": None,
+                "label": label,
+                "source_parameter": name,
+                "observed_at": stamp.isoformat() if stamp else None,
+                "applicability": "applicable",
+                "write_access": "not_confirmed",
+            }
+        return result
+
+    def native_function_property_presentation(self, catalog, slot, function, name):
+        """One native classification for function properties and relationships."""
+        if not self.profile or not self.profile.native_function_presentation:
+            return {}
+        result = self.profile.native_function_presentation(slot, function, name)
+        if catalog is not None and name:
+            applicable = self.native_sensor_role_applicability(
+                catalog, slot, function, name
+            )
+            if applicable is not None:
+                result["function_applicable"] = applicable
+        return result
+
+    def native_controller_relationships(self, catalog, *, functions=None):
+        """Current global references on the existing physical controller."""
+        admitted, stored = set(), set()
+        if (
+            not isinstance(catalog, Catalog)
+            or self.controller is None
+            or not catalog.matches(self.controller.address, self.changeset)
+        ):
+            return admitted, stored
+        contracts = controller_reference_contracts(self.profile, catalog)
+        for fields in contracts.values():
+            values = self.native_condition_values(
+                catalog,
+                {name: definition.index for name, (_, definition, _) in fields.items()},
+            )
+            for name, (kind, _, conditions) in fields.items():
+                number = values.get(name)
+                stored.add((kind, name, number))
+                if (
+                    type(number) is not int
+                    or number <= 0
+                    or self.native_conditions_applicable(catalog, conditions)
+                    is not True
+                ):
+                    continue
+                if kind == "sensor_reference":
+                    if (
+                        self.profile.native_sensor_reference
+                        and self.profile.native_sensor_reference(number)
+                    ):
+                        admitted.add((kind, name, number))
+                elif kind == "actor_reference":
+                    admitted.update(
+                        (output_kind + "_assignment", name, output)
+                        for output_kind, output in self.native_actor_outputs(
+                            catalog, name, number
+                        )
+                    )
+                elif kind == "function_reference":
+                    if functions is None:
+                        functions = self.native_functions(catalog)
+                    if self.native_function_targets(
+                        catalog, name, number, functions=functions
+                    ):
+                        admitted.add((kind, name, number))
+        return admitted, stored
+
+    def native_controller_reference_presentation(self, catalog, name):
+        """Apply the same reviewed role conditions to the controller relation view."""
+        for root, fields in controller_reference_contracts(
+            self.profile, catalog
+        ).items():
+            if name not in fields:
+                continue
+            result = (
+                self.profile.native_function_presentation(root, None, name)
+                if self.profile.native_function_presentation
+                else {}
+            )
+            applicable = self.native_conditions_applicable(catalog, fields[name][2])
+            if applicable is not None:
+                result["function_applicable"] = applicable
+            return result
+        return {}
+
+    def native_controller_relationship_report(self, catalog, *, functions=None):
+        """Native physical-controller evidence without permission-specific links."""
+        if functions is None:
+            functions = self.native_functions(catalog)
+        admitted, stored = self.native_controller_relationships(
+            catalog, functions=functions
+        )
+        if not stored:
+            return []
+        return project_assignments(
+            admitted,
+            {},
+            True,
+            reference_sources=native_reference_sources(
+                admitted | stored, self, catalog, {}, functions=functions
+            ),
+            stored=stored,
+            reference_quality=self.native_reference_quality(catalog, stored),
+            presentation=lambda name: self.native_controller_reference_presentation(
+                catalog, name
+            ),
+        )
+
+    def native_function_relationship_report(self, catalog, functions):
+        """Shared native relation evidence, without HA permission-dependent links."""
+        if not functions:
+            return {}
+        reusable = (
+            self.selector_plan is not None and self.selector_plan.catalog is catalog
+        )
+        key = ("function_relationships",)
+        cached = self._native_read_projection.get(key) if reusable else None
+        if cached is not None and cached[0] == functions:
+            return deepcopy(cached[1])
+        admitted, stored = self.native_function_relationships(catalog, functions)
+        sources = native_reference_sources(
+            {
+                relation
+                for rows in (*admitted.values(), *stored.values())
+                for relation in rows
+            },
+            self,
+            catalog,
+            {},
+            functions=functions,
+        )
+        result = {
+            slot: project_assignments(
+                admitted.get(slot, ()),
+                {},
+                True,
+                reference_sources=sources,
+                stored=stored.get(slot, ()),
+                reference_quality=self.native_reference_quality(
+                    catalog, stored.get(slot, ())
+                ),
+                presentation=lambda name, slot=slot: (
+                    self.native_function_property_presentation(
+                        catalog, slot, functions[slot], name
+                    )
+                ),
+            )
+            for slot in sorted(admitted.keys() | stored.keys())
+            if not functions[slot].get("identity_conflict")
+        }
+        if reusable:
+            self._native_read_projection[key] = (deepcopy(functions), deepcopy(result))
+        return result
+
+    def native_function_reference_fields(self, catalog, slot, function):
+        """One exact field inventory for native references and property projection."""
+        alias = function.get("native_alias")
+        fields = {
+            **catalog.applicable_function_references(slot, function["type"]),
+            **catalog.applicable_function_references(alias, None),
+        }
+        if self.profile:
+            selections = self.profile.function_selections_by_root
+            for root in dict.fromkeys((slot, alias)):
+                for name, variants in selections.get(root, {}).items():
+                    definition = catalog.by_name.get(name)
+                    if (
+                        definition is not None
+                        and name in catalog.exact_index_names
+                        and definition.index not in catalog.sensitive_indices
+                        and any(
+                            selection.index == definition.index
+                            and (
+                                not isinstance(selection, SolarSelection)
+                                or self.native_role_conditions(
+                                    catalog, slot, function, name
+                                )
+                                is not None
+                            )
+                            for selection in variants
+                        )
+                    ):
+                        fields[name] = ("function_reference", definition)
+        return fields
 
     def native_reference_observations(self, catalog, functions):
         """Project independent stored references from the same live rotation."""
@@ -1243,55 +2406,43 @@ class RelayDiscovery:
                         function["primary_reference"],
                     )
                 )
-            fields = {
-                **catalog.applicable_function_references(slot, function["type"]),
-                **catalog.applicable_function_references(
-                    function.get("native_alias"), None
-                ),
-            }
-            if self.profile:
-                for name, variants in self.profile.function_selection_contracts.items():
-                    if not any(
-                        setting.native_slot[0] in (slot, function.get("native_alias"))
-                        for setting, _ in variants
-                    ):
-                        continue
-                    definition = catalog.by_name.get(name)
-                    if (
-                        definition is not None
-                        and name in catalog.exact_index_names
-                        and definition.index not in catalog.sensitive_indices
-                        and any(
-                            selection.index == definition.index
-                            for _, selection in variants
-                        )
-                    ):
-                        fields[name] = ("function_reference", definition)
-            for name, (kind, definition) in fields.items():
-                row = self.selector_hints.get(name)
-                if (
-                    name not in self.cached_selectors
-                    and row is not None
-                    and row.status == "read"
-                    and row.index == definition.index
-                    and type(row.value) is int
-                ):
-                    result.setdefault(slot, set()).add((kind, name, row.value))
-                else:
-                    # Pending, refused and historical reads are not zero.
-                    result.setdefault(slot, set()).add((kind, name, None))
+            fields = self.native_function_reference_fields(catalog, slot, function)
+            values = self.native_condition_values(
+                catalog,
+                {name: definition.index for name, (_, definition) in fields.items()},
+            )
+            for name, (kind, _) in fields.items():
+                # Pending, refused, historical and conflicting reads are not zero.
+                result.setdefault(slot, set()).add((kind, name, values.get(name)))
         return result
 
     def native_reference_quality(self, catalog, observations):
         """Independent read provenance, not admission or source authority."""
+        observations = tuple(observations)
+        definitions = {
+            name: definition
+            for _, name, _ in observations
+            if (definition := catalog.by_name.get(name)) is not None
+        }
+        values = (
+            self.native_condition_values(
+                catalog,
+                {name: definition.index for name, definition in definitions.items()},
+            )
+            if definitions
+            else {}
+        )
         result = {}
         for kind, name, _ in observations:
-            definition = catalog.by_name.get(name)
+            definition = definitions.get(name)
             if definition is None:
                 continue
             row = self.selector_hints.get(name)
+            current = values.get(name)
             result[name] = (
-                "cached"
+                "read"
+                if current is not None
+                else "cached"
                 if name in self.cached_selectors
                 else "not_confirmed"
                 if row is None
@@ -1302,9 +2453,13 @@ class RelayDiscovery:
                 if row.status == "read" and type(row.value) is not int
                 else row.status
             )
-            if result[name] != "read" or row.value == 0:
+            if current is None:
+                if result[name] == "read":
+                    result[name] = "not_confirmed"
                 continue
-            raw = row.value
+            if current == 0:
+                continue
+            raw = current
             valid = (
                 bool(
                     self.profile
@@ -1330,7 +2485,7 @@ class RelayDiscovery:
                             else selection.slots
                         )
                     )
-                    for _, selection in (
+                    for _, _, selection in (
                         self.profile.function_selection_contracts.get(name, ())
                         if self.profile
                         else ()
@@ -1343,7 +2498,7 @@ class RelayDiscovery:
                 result[name] = "invalid_value"
         return result
 
-    def native_function_targets(self, catalog, name, mask):
+    def native_function_targets(self, catalog, name, mask, *, functions=None):
         """Resolve existing reviewed function-selection predicates read-only."""
         if (
             not self.profile
@@ -1353,23 +2508,85 @@ class RelayDiscovery:
         ):
             return ()
         matches = set()
-        for setting, selection in self.profile.function_selection_contracts.get(
+        controller_refs = controller_reference_contracts(self.profile, catalog)
+        for root, setting, selection in self.profile.function_selection_contracts.get(
             name, ()
         ):
-            values = {
-                field: live
-                for field, index in setting.expected.items()
-                if field not in self.cached_selectors
-                and (definition := catalog.by_name.get(field)) is not None
-                and definition.index == index
-                and field in catalog.exact_index_names
-                and index not in catalog.sensitive_indices
-                and (live := selector_observed_value(self.selector_hints, definition))
-                is not None
-            }
+            global_reference = controller_refs.get(root, {}).get(name)
+            if global_reference is not None or isinstance(selection, SolarSelection):
+                if functions is None:
+                    functions = self.native_functions(catalog)
+                if global_reference is not None:
+                    _, definition, conditions = global_reference
+                    if (
+                        definition.index != selection.index
+                        or self.native_conditions_applicable(catalog, conditions)
+                        is not True
+                    ):
+                        continue
+                else:
+                    owners = [
+                        (slot, function)
+                        for slot, function in functions.items()
+                        if function.get("status") == "configured"
+                        and not function.get("identity_conflict")
+                        and root in (slot, function.get("native_alias"))
+                    ]
+                    if len(owners) != 1:
+                        continue
+                    slot, function = owners[0]
+                    if (
+                        self.native_sensor_role_applicability(
+                            catalog, slot, function, name
+                        )
+                        is not True
+                    ):
+                        continue
+                values = self.native_condition_values(
+                    catalog, selection.selection_layout(require_assignments=False)
+                )
+                if values.get(name) != mask:
+                    continue
+                targets = selection.selected_slots(values, require_assignments=False)
+                if targets and all(
+                    functions.get(target, {}).get("status") == "configured"
+                    and not functions[target].get("identity_conflict")
+                    for target in targets
+                ):
+                    matches.add(targets)
+                continue
+            if setting is None:
+                # A profile declaration without the exact global catalogue
+                # reference does not authorize even a logical assignment.
+                continue
+            if isinstance(selection, FunctionSelection):
+                if functions is None:
+                    functions = self.native_functions(catalog)
+                slot = setting.native_slot[0]
+                function = functions.get(slot, {})
+                conditions = self.native_role_conditions(catalog, slot, function, name)
+                if conditions is not None:
+                    if self.native_conditions_applicable(catalog, conditions) is True:
+                        values = self.native_condition_values(
+                            catalog,
+                            selection.selection_layout(require_assignments=False),
+                        )
+                        if values.get(name) == mask and (
+                            targets := selection.selected_slots(
+                                values, require_assignments=False
+                            )
+                        ):
+                            matches.add(targets)
+                    continue
+            values = self.native_setting_condition_values(
+                catalog, setting, requested=True
+            )
             if (
                 values.get(name) == mask
-                and setting.accepts(values, values.get(setting.name))
+                and (
+                    setting.installed_by is None or setting.installed_by.matches(values)
+                )
+                and all(dep.matches(values) for dep in setting.dependencies)
                 and selection in setting.reference_dependencies(values)
                 and (targets := selection.selected_slots(values))
             ):
@@ -1389,7 +2606,7 @@ class RelayDiscovery:
             return None
         alias = function.get("native_alias")
         root = alias if alias and name.startswith(alias + "_") else slot
-        return self.profile.native_reference_conditions(
+        return self.profile.reference_read_conditions(
             root, function.get("type_value"), name, catalog=catalog
         )
 
@@ -1401,45 +2618,82 @@ class RelayDiscovery:
             or not catalog.matches(self.controller.address, self.changeset)
         ):
             return None
-        conditions = self.native_role_conditions(catalog, slot, function, name)
+        return self.native_conditions_applicable(
+            catalog, self.native_role_conditions(catalog, slot, function, name)
+        )
+
+    def native_conditions_applicable(self, catalog, conditions):
+        """One current, three-valued evaluation for native read predicates."""
         if conditions is None:
             return None
 
+        # Exact observation validity is independent of the consuming predicate.
+        # Share enum/Boolean validation within the same bound immutable snapshot;
+        # alternate/unbound catalogues retain invocation-local evaluation.
+        plan = getattr(self, "selector_plan", None)
+        observed = (
+            self._native_read_projection.setdefault(("predicate_values",), {})
+            if plan is not None and plan.catalog is catalog
+            else {}
+        )
+
         def evaluate(group):
-            results = []
+            unknown = False
             for dep in group:
                 if isinstance(dep, AnyDependencies):
-                    alternatives = [evaluate(option) for option in dep.groups]
-                    results.append(
-                        True
-                        if True in alternatives
-                        else False
-                        if all(value is False for value in alternatives)
-                        else None
+                    result = False
+                    for option in dep.groups:
+                        alternative = evaluate(option)
+                        if alternative is True:
+                            result = True
+                            break
+                        if alternative is None:
+                            result = None
+                else:
+                    expected = (
+                        dep.expected
+                        if isinstance(dep, PeerComparison)
+                        else {dep.name: dep.index}
                     )
-                    continue
-                expected = (
-                    dep.expected
-                    if isinstance(dep, PeerComparison)
-                    else {dep.name: dep.index}
-                )
-                values = {
-                    name: selector_observed_value(self.selector_hints, definition)
-                    for name, index in expected.items()
-                    if name not in self.cached_selectors
-                    and (definition := catalog.by_name.get(name)) is not None
-                    and definition.index == index
-                    and name in catalog.exact_index_names
-                    and index not in catalog.sensitive_indices
-                }
-                results.append(
-                    dep.matches(values)
-                    if all(type(values.get(name)) is int for name in expected)
-                    else None
-                )
-            if False in results:
-                return False
-            return True if all(value is True for value in results) else None
+                    missing = {
+                        name: index
+                        for name, index in expected.items()
+                        if (name, index) not in observed
+                    }
+                    if missing:
+                        values = self.native_condition_values(catalog, missing)
+                        for name, index in missing.items():
+                            value = values.get(name)
+                            if type(value) is not int:
+                                observed[name, index] = None
+                                continue
+                            definition = catalog.by_name.get(name)
+                            options = ordinal_options(definition) if definition else {}
+                            if (options and value not in options) or (
+                                definition is not None
+                                and "Boolean"
+                                in definition.metadata.get("type_chain", ())
+                                and value not in (0, 1)
+                            ):
+                                value = None
+                            observed[name, index] = value
+                    values = {
+                        name: observed[name, index] for name, index in expected.items()
+                    }
+                    valid = all(value is not None for value in values.values())
+                    if (
+                        valid
+                        and isinstance(dep, Dependency)
+                        and dep.known_values is not None
+                        and values[dep.name] not in dep.known_values
+                    ):
+                        valid = False
+                    result = dep.matches(values) if valid else None
+                if result is False:
+                    return False
+                if result is not True:
+                    unknown = True
+            return None if unknown else True
 
         return evaluate(conditions)
 
@@ -1461,24 +2715,7 @@ class RelayDiscovery:
             or not catalog.matches(self.controller.address, self.changeset)
         ):
             return {}
-        return {
-            field: live
-            for field, index in expected.items()
-            if field not in self.cached_selectors
-            and (
-                after is None
-                or (
-                    (stamp := self.selector_observation_times.get(field)) is not None
-                    and stamp > after
-                )
-            )
-            and (definition := catalog.by_name.get(field)) is not None
-            and definition.index == index
-            and field in catalog.exact_index_names
-            and index not in catalog.sensitive_indices
-            and (live := selector_observed_value(self.selector_hints, definition))
-            is not None
-        }
+        return self.native_condition_values(catalog, expected, after=after)
 
     def _weekly_relationship_disproved(self, capability, catalog, owner):
         """Withdraw only on positive contradictory native owner evidence."""
@@ -1530,7 +2767,9 @@ class RelayDiscovery:
                 ):
                     result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "function_reference":
-                    if self.native_function_targets(catalog, name, number):
+                    if self.native_function_targets(
+                        catalog, name, number, functions=functions
+                    ):
                         result.setdefault(slot, set()).add((kind, name, number))
                 elif kind == "output_reference":
                     if self.native_output_reference_verified(
@@ -1543,9 +2782,7 @@ class RelayDiscovery:
                     )
                     if (
                         conditions is not None
-                        and self.native_sensor_role_applicability(
-                            catalog, slot, function, name
-                        )
+                        and self.native_conditions_applicable(catalog, conditions)
                         is not True
                     ):
                         continue
@@ -1564,7 +2801,15 @@ class RelayDiscovery:
                         continue
                     owner = owners[name]
                     values = self._weekly_selector_values(catalog, owner.expected)
-                    if values.get(name) == number and owner.active(values):
+                    conditions = self.native_role_conditions(
+                        catalog, slot, function, name
+                    )
+                    applicable = (
+                        self.native_conditions_applicable(catalog, conditions) is True
+                        if conditions is not None
+                        else owner.active(values)
+                    )
+                    if values.get(name) == number and applicable:
                         result.setdefault(slot, set()).add((kind, name, number))
         return result
 
@@ -1674,11 +2919,13 @@ class RelayDiscovery:
         stored = self.native_reference_observations(catalog, functions)
         verified = self.native_verified_references(catalog, functions, stored)
         by_slot = {}
-        for cap in self.configuration.values():
+        for uid, cap in self.configuration.items():
             setting = cap.setting
             if (
                 cap.controller != self.controller
                 or cap.changeset != self.changeset
+                or uid in self.unverified_bindings
+                or self._binding_disproved(cap)
                 or not setting.native_slot
             ):
                 continue
@@ -1710,12 +2957,15 @@ class RelayDiscovery:
                 | verified.get(slot, set())
                 | by_slot.get(function.get("native_alias"), set())
             )
-            # The existing live property binding is not evidence that a
-            # separately and positively disproved function role remains active.
+            # Weekly owners already use either exact current independent
+            # verification or newer contradictory evidence against readback.
+            # An undated/older predicate must not withdraw that readback.
+            # Other role evidence must still respect positive inapplicability.
             admitted = {
                 row
                 for row in admitted
-                if self.native_sensor_role_applicability(
+                if row[0] == "weekly_reference"
+                or self.native_sensor_role_applicability(
                     catalog, slot, function, row[1]
                 )
                 is not False
@@ -1736,21 +2986,24 @@ class RelayDiscovery:
             is not True
         ):
             return False
-        # A heat meter consumes a reference output; it does not own an
-        # actuator. The profile admits only its exact applicable reference.
-        if function.get("family") == "heat_meter":
+        # A profile can identify a consumer-only output reference (e.g. a
+        # meter or flow monitor). It must not be assigned a fictitious actor.
+        if (
+            self.profile.native_consumed_output_reference
+            and self.profile.native_consumed_output_reference(
+                slot, function, name, definition
+            )
+        ):
             row = catalog.function_reference_fields.get(slot, {}).get(name)
-            if (
-                row is None
-                or row[0] != "output_reference"
-                or "RelaisAllNr" not in definition.metadata.get("type_chain", ())
-            ):
-                return False
-            definition = row[1]
-            return (
-                name not in self.cached_selectors
-                and selector_observed_value(self.selector_hints, definition) == number
-                and bool(self.native_output_role_values(output))
+            return bool(
+                row is not None
+                and row[0] == "output_reference"
+                and row[1] == definition
+                and self.native_condition_values(catalog, {name: definition.index}).get(
+                    name
+                )
+                == number
+                and self.native_output_role_values(output)
             )
         contracts = {
             reference
@@ -1773,26 +3026,21 @@ class RelayDiscovery:
             or definition.index != dict(reference.references)[name]
             or actor is None
             or actor.index != reference.index
-            or name in self.cached_selectors
-            or selector_observed_value(self.selector_hints, definition) != number
         ):
             return False
         # A reference relay is a distinct read-only role. Require the
         # complete current ordinal list (including zero entries) to reject
         # duplicates and self references, but prove physical role evidence
         # only for this target. The full actor contract still owns writes.
+        values = self.native_condition_values(
+            catalog, {reference.name: reference.index, **dict(reference.references)}
+        )
+        if values.get(name) != number:
+            return False
         targets = set()
-        for reference_name, index in reference.references:
+        for reference_name, _ in reference.references:
             row = catalog.by_name.get(reference_name)
-            if (
-                row is None
-                or row.index != index
-                or reference_name not in catalog.exact_index_names
-                or index in catalog.sensitive_indices
-                or reference_name in self.cached_selectors
-            ):
-                return False
-            raw = selector_observed_value(self.selector_hints, row)
+            raw = values.get(reference_name)
             if raw == 0:
                 continue
             target = ActorReferences.decode_reference(raw, definition=row)
@@ -1802,7 +3050,7 @@ class RelayDiscovery:
         outputs = self.native_actor_outputs(
             catalog,
             reference.name,
-            selector_observed_value(self.selector_hints, actor),
+            values.get(reference.name),
             references=((name, definition.index),),
         )
         return bool(outputs) and targets.isdisjoint(outputs)
@@ -1903,17 +3151,7 @@ class RelayDiscovery:
             name, definition.index, references, next(iter(physical), None)
         )
         layout = {**reference.expected, **reference.actor_layout(number)}
-        values = {}
-        for key, index in layout.items():
-            row = catalog.by_name.get(key)
-            if (
-                row is not None
-                and row.index == index
-                and key in catalog.exact_index_names
-                and index not in catalog.sensitive_indices
-                and key not in self.cached_selectors
-            ):
-                values[key] = selector_observed_value(self.selector_hints, row)
+        values = self.native_condition_values(catalog, layout)
         actor_layout = reference.actor_layout(number)
         if not actor_layout or values.get(name) != number:
             return ()
@@ -2110,7 +3348,7 @@ class RelayDiscovery:
             cap.setting.name
             for uid, cap in self.configuration.items()
             if (stamp := self.last_observation(uid)[1]) is not None
-            and stamp != previous.last_observation(uid)[1]
+            and ((prior := previous.last_observation(uid)[1]) is None or stamp > prior)
         }
         known = {cap.setting.name for cap in previous.known_settings.values()}
         # An explicit refusal of a never-observed optional property settles
@@ -2129,9 +3367,39 @@ class RelayDiscovery:
             )
         }
 
+    def unresolved_weekly_owners(self, previous, owners):
+        """Settle only exact freshly observed program reference demand."""
+        if (
+            self.controller != previous.controller
+            or self.changeset != previous.changeset
+        ):
+            return set()
+        expected = {
+            owner.name: owner.index
+            for owner in (self.profile.weekly_owners if self.profile else ())
+        }
+        unresolved = set(owners)
+        for name in unresolved.copy():
+            if name not in expected or name in self.cached_selectors:
+                continue
+            stamp = self.selector_observation_times.get(name)
+            prior = previous.selector_observation_times.get(name)
+            if stamp is None or (prior is not None and stamp <= prior):
+                continue
+            row = self.selector_hints.get(name)
+            if row is not None and (
+                row.status == "layout_mismatch"
+                or weekly_reference(self.selector_hints, name, expected[name])
+                is not None
+            ):
+                unresolved.remove(name)
+        return unresolved
+
     def affected_configuration(self, *names, timer_owner=None):
         """Find affected properties once for a set of changed native names."""
         changed = set(names)
+        if not changed and not timer_owner:
+            return set(), set(), set()
         contracts = ()
         owners = set()
         if self.profile:
@@ -2219,6 +3487,11 @@ class RelayDiscovery:
             },
             # Preserve the three-field checkpoint rows for older readers.
             "selectors": selectors,
+            "selector_packed_words": {
+                name: list(row.packed_words)
+                for name, row in self.selector_hints.items()
+                if name in selectors and row.packed_words
+            },
             "selector_observed_at": {
                 name: stamp.isoformat()
                 for name, stamp in self.selector_observation_times.items()
@@ -2318,6 +3591,9 @@ class RelayDiscovery:
             base = selector_layout(profile, settings_contracts, catalog)
             layout = dict(base)
             cached = stored.get("selectors")
+            packed_words = stored.get("selector_packed_words")
+            if not isinstance(packed_words, dict):
+                packed_words = {}
             stamps = stored.get("selector_observed_at")
             if not isinstance(stamps, dict):
                 stamps = {}
@@ -2362,8 +3638,24 @@ class RelayDiscovery:
                             or value is not None
                         ):
                             continue
+                        words = ()
+                        if name in catalog.packed_weekly_fields and status == "read":
+                            packed = packed_words.get(name)
+                            if (
+                                not isinstance(packed, list)
+                                or len(packed) != 3
+                                or packed[0] != value
+                                or any(
+                                    type(word) is not int
+                                    or not -(2**31) <= word < 2**31
+                                    for word in packed
+                                )
+                            ):
+                                # An old scalar-only checkpoint is not a day.
+                                continue
+                            words = tuple(packed)
                         snapshot.selector_hints[name] = ParameterObservation(
-                            index, value, status
+                            index, value, status, words
                         )
                         if stamp is not None:
                             snapshot.selector_observation_times[name] = stamp
@@ -2456,7 +3748,7 @@ class RelayDiscovery:
                 and catalog.matches(profile.address, changeset)
                 and hardware.get("catalog_digest") == catalog.digest
             ):
-                input_layout = profile.native_input_registry(catalog)
+                input_layout = dict(profile.input_layout_for(catalog))
                 input_digest = catalog.digest
                 input_roles = restore_roles(
                     hardware.get("inputs"),
@@ -2762,14 +4054,24 @@ class RelayDiscovery:
                 :OPERATING_NAMES_PER_REFRESH
             ]
         )
-        if static:
-            names.add(min(static, key=lambda name: (static[name], name)))
+        # Give P3 a bounded cohort rather than paying a separate grant
+        # acquisition/release for every ordinary static property. The existing
+        # property packer still bounds dependency words and isolates failures.
+        static_names = frozenset(
+            sorted(static, key=lambda name: (static[name], name))[
+                :ROUTINE_NAMES_PER_GRANT
+            ]
+        )
         relays = any(
             (stamp := self.observation_times.get(uid, self.observed_at)) is None
             or now - stamp >= interval - lead
             for uid in self.capabilities
         )
-        return RefreshScope(names=frozenset(names), relays=relays)
+        return RefreshScope(
+            names=frozenset(names) | static_names,
+            relays=relays,
+            static_names=static_names,
+        )
 
     def invalidate_configuration(self, names, *, inactive=()):
         """Withdraw affected observations; positive disproof also revokes binding."""
@@ -2997,12 +4299,25 @@ class RelayDiscovery:
         live = self.capabilities.keys() | self.configuration.keys()
         # A later inconclusive read cannot reinstate a positively withdrawn
         # binding. Only the exact property's next live verification can.
-        withdrawn = {
-            uid
-            for uid, cap in (previous.known_relays | previous.known_settings).items()
-            if uid not in live
-            and (self._binding_disproved(cap) or previous._binding_disproved(cap))
-        }
+        missing = (
+            previous.capabilities.keys()
+            | previous.configuration.keys()
+            | previous.retained_relays.keys()
+            | previous.retained_settings.keys()
+        ) - live
+        withdrawn = set()
+        # A progressive grant usually keeps most capabilities live. Resolve
+        # only missing IDs, instead of merging every live and retained
+        # capability into temporary dictionaries on every publication.
+        for uid in missing:
+            cap = (
+                previous.configuration.get(uid)
+                or previous.retained_settings.get(uid, (None, None))[0]
+                or previous.capabilities.get(uid)
+                or previous.retained_relays[uid][0]
+            )
+            if self._binding_disproved(cap) or previous._binding_disproved(cap):
+                withdrawn.add(uid)
         if verified_uid is None:
             times = {
                 uid: self.observation_times.get(uid, self.observed_at) for uid in live
@@ -3053,10 +4368,20 @@ HARDWARE_ROLES_PER_REFRESH = 6
 
 
 def read_hardware_registry(
-    session, profile, changeset, catalog, previous=None, *, pending_only=False
+    session,
+    profile,
+    changeset,
+    catalog,
+    previous=None,
+    *,
+    pending_only=False,
+    refresh_after=None,
 ):
     """One bounded read-only hardware turn in the existing discovery grant."""
+    if refresh_after is None and previous is not None:
+        refresh_after = previous.hardware_refresh_after
     result = {
+        "hardware_refresh_after": refresh_after,
         "output_roles": {},
         "output_cursor": 0,
         "input_layout": {},
@@ -3093,7 +4418,7 @@ def read_hardware_registry(
                 result["input_catalog_status"] != "catalog_verified"
                 or result["input_catalog_digest"] != catalog.digest
             ):
-                layout = profile.native_input_registry(catalog)
+                layout = dict(profile.input_layout_for(catalog))
                 result["input_roles"] = {
                     name: evidence
                     for name, evidence in result["input_roles"].items()
@@ -3139,9 +4464,17 @@ def read_hardware_registry(
             name for name in outputs if ("output", name) in result["cached_hardware"]
         }
         if not pending_inputs and not pending_outputs:
-            if pending_only:
+            if refresh_after is not None:
+                pending_inputs = hardware_roles_due(
+                    inputs, result["input_roles"], (), "input", refresh_after
+                )
+                pending_outputs = hardware_roles_due(
+                    outputs, result["output_roles"], (), "output", refresh_after
+                )
+            elif not pending_only:
+                pending_inputs, pending_outputs = inputs.keys(), outputs.keys()
+            if not pending_inputs and not pending_outputs:
                 return result
-            pending_inputs, pending_outputs = inputs.keys(), outputs.keys()
 
     def turn(keys, cursor, count, pending):
         keys = tuple(keys)
@@ -3192,6 +4525,8 @@ def read_hardware_registry(
     for slot in selected_outputs:
         name, index, _, _ = outputs[slot]
         result["output_roles"][slot] = checked(name, index, 0, 0xFFFF)
+    previous_input_roles = dict(result["input_roles"])
+    previously_cached = result["cached_hardware"]
     for name in selected_inputs:
         lower, upper = (0, 1) if name.endswith("_Moeglich") else (-(2**31), 2**31 - 1)
         result["input_roles"][name] = checked(name, inputs[name], lower, upper)
@@ -3199,10 +4534,33 @@ def read_hardware_registry(
         [("input", name) for name in selected_inputs],
         [("output", slot) for slot in selected_outputs],
     )
+    # A new or changed type observation cannot make an earlier State word
+    # current. Renew it through the same bounded hardware turn.
+    for name in selected_inputs:
+        if not name.startswith("Sensor_") or not name.endswith("_Type"):
+            continue
+        state = (
+            name.replace("Sensor_", "SensorSchalter_", 1).removesuffix("_Type")
+            + "_Wert"
+        )
+        if (
+            state not in inputs
+            or state in selected_inputs
+            or state not in result["input_roles"]
+        ):
+            continue
+        old, _ = previous_input_roles.get(name, (None, None))
+        current, _ = result["input_roles"][name]
+        if old != current or ("input", name) in previously_cached:
+            result["cached_hardware"] = result["cached_hardware"].union(
+                {("input", state)}
+            )
     return result
 
 
-def native_reference_sources(observations, snapshot, catalog, semantic_sources):
+def native_reference_sources(
+    observations, snapshot, catalog, semantic_sources, *, functions=None
+):
     """Link only exact admitted native references to unique readable sources."""
     profile = snapshot.profile if snapshot else None
     controller = snapshot.controller if snapshot else None
@@ -3213,27 +4571,30 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
         or not catalog.matches(controller.address, snapshot.changeset)
     ):
         return {}
-    # Reuse the hardware owner's exact catalogue layout. Native reference
-    # numbers are not physical terminals, nor interchangeable measurement kinds.
-    ports = {}
-    for name, (slot, _, physical, _, _) in snapshot.input_layout.items():
-        if physical is None:
-            continue
-        measurement = (
-            "temperature"
-            if name.endswith(("_Wert_C", "_Wert_F"))
-            else "flow"
-            if name.endswith(("_Wert_LpH", "_Wert_GpH"))
-            else "pressure"
-            if name.endswith(("_Wert_Bar", "_Wert_Psi"))
-            else "irradiance"
-            if name.startswith("SensorEinstrahlung_") and name.endswith("_Wert")
-            else None
+    # A profile owns native input types, namespaces and physical route
+    # semantics. Only the exact compatible input layout is eligible.
+    observations = tuple(observations)
+    input_layout_verified = (
+        snapshot.input_catalog_status == "catalog_verified"
+        and snapshot.input_catalog_digest == catalog.digest
+    )
+    sensor_sources = (
+        profile.native_sensor_sources(
+            (
+                (name, number)
+                for kind, name, number in observations
+                if kind == "sensor_reference" and type(number) is int
+            ),
+            catalog,
+            snapshot.input_layout if input_layout_verified else {},
+            lambda expected: snapshot.native_condition_values(catalog, expected),
         )
-        if measurement is not None:
-            ports.setdefault((slot, measurement), set()).add(physical)
+        if profile.native_sensor_sources
+        else {}
+    )
     addresses = {group.key: group.address for group in profile.groups}
     outputs = profile.native_output_registry() if profile.native_output_registry else {}
+    outputs_by_parameter = None
     result = {}
     for kind, name, number in observations:
         if type(number) is not int:
@@ -3245,53 +4606,26 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
             slot = profile.native_sensor_reference(number)
             if slot is None:
                 continue
-            definition = catalog.by_name.get(name)
-            chain = definition.metadata.get("type_chain", ()) if definition else ()
-            measurement = {
-                "SensorNr": "temperature",
-                "SensorVolumenstromNr": "flow",
-                "SensorDurchflussNr": "flow",
-                "SensorDruckNr": "pressure",
-                "SensorEinstrahlungNr": "irradiance",
-            }.get(chain[-1] if chain else None)
-            # SensorNr also carries switch references in native function
-            # menus. A temperature packet on the same input is not proof of
-            # switch state. Keep the native slot without inventing a source.
-            if name.endswith(
-                (
-                    "_SensorSchalter_Nr",
-                    "_SensorSchalter1_Nr",
-                    "_SensorBetriebsartenschalter1_Nr",
-                    "_ExtSchalter_Sensor1_Nr",
-                    "_Fernzugriff_SensorBAS_Nr",
-                )
-            ):
-                measurement = None
-            if measurement == "irradiance":
-                slot = slot.replace("controller/", "controller/irradiance/")
+            slot, physical, measurement = sensor_sources.get(
+                (name, number), (slot, None, None)
+            )
             record["source_slot"] = slot
-            physical = ports.get((slot, measurement), set())
-            if (
-                snapshot.input_catalog_status == "catalog_verified"
-                and len(physical) == 1
-                # The exact BX Plus CSV repeats native S19 for the S12
-                # pressure route. Do not select either native pressure
-                # source while this conflict remains unresolved.
-                and not (measurement == "pressure" and slot == "controller/S20")
-            ):
-                group, port = next(iter(physical))
+            identity = None
+            if input_layout_verified and physical is not None:
+                group, port = physical
                 if group in addresses:
                     record["source_port"] = port
-                    identity = (
-                        f"{controller.key_for_address(addresses[group])}/"
-                        f"{port}/{measurement}"
-                    )
-                else:
-                    identity = None
-            else:
-                identity = None
+                    if measurement is not None:
+                        identity = (
+                            f"{controller.key_for_address(addresses[group])}/"
+                            f"{port}/{measurement}"
+                        )
         elif kind == "function_reference":
-            slots = snapshot.native_function_targets(catalog, name, number)
+            if functions is None:
+                functions = snapshot.native_functions(catalog)
+            slots = snapshot.native_function_targets(
+                catalog, name, number, functions=functions
+            )
             if not slots:
                 continue
             record["source_slots"] = list(slots)
@@ -3307,10 +4641,15 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
             if native is None:
                 continue
             expected = ActorReferences.output_layout(native)
+            if outputs_by_parameter is None:
+                outputs_by_parameter = {}
+                for slot, output in outputs.items():
+                    key = (output[0], output[1])
+                    outputs_by_parameter.setdefault(key, []).append((slot, output))
             matches = [
-                (slot, output)
-                for slot, output in outputs.items()
-                if expected.get(output[0]) == output[1]
+                match
+                for name_index in expected.items()
+                for match in outputs_by_parameter.get(name_index, ())
             ]
             if len(matches) != 1:
                 continue
@@ -3334,7 +4673,18 @@ def native_reference_sources(observations, snapshot, catalog, semantic_sources):
 
 
 def selector_layout(profile, contracts, catalog=None):
-    """Use one exact selector contract for rotation and checkpoint restoration."""
+    """Reuse the static base of the exact bound profile; return a fresh layout."""
+    if isinstance(catalog, Catalog) and catalog.matches(
+        profile.address, profile.configuration_changeset
+    ):
+        layout = catalog.bound_selector_layout(profile, contracts)
+        if layout is not None:
+            return list(layout)
+    return _build_selector_layout(profile, contracts, catalog)
+
+
+def _build_selector_layout(profile, contracts, catalog):
+    """Build the existing exact order, including explicitly supplied subsets."""
     selectors = sorted(
         {
             (setting.installed_by.name, setting.installed_by.index)
@@ -3392,6 +4742,58 @@ def selector_observed_value(hints, definition):
     return None
 
 
+def native_function_identities(catalog, profile, observed):
+    """Resolve native identity and alias once, from caller-qualified evidence.
+
+    Live projection excludes cached observations; bounded read planning may
+    use historical hints to decide what to verify. Neither grants write access.
+    """
+    functions = {}
+    identities = {}
+    aliases = {}
+    for name, (slot, family, selector) in catalog.function_selectors.items():
+        fields = catalog.function_inventory_fields[name]
+        raw_type = observed(fields.get("type"))
+        kind = ordinal_options(selector).get(raw_type)
+        status = (
+            "unknown" if kind is None else "unused" if kind == "Frei" else "configured"
+        )
+        number = observed(fields.get("number")) if status == "configured" else None
+        if number is not None and not 1 <= number <= 127:
+            number = None
+        function = {
+            "slot": slot,
+            "family": family,
+            "type": kind,
+            "type_index": selector.index,
+            "type_value": raw_type if kind is not None else None,
+            "status": status,
+            "number": number,
+        }
+        functions[name] = function
+        if status != "configured":
+            continue
+        if family == "arrangement" and number is not None:
+            identities.setdefault((kind, number), []).append(function)
+        if profile and profile.native_function_alias:
+            alias = profile.native_function_alias(family, kind, number)
+            if alias is not None:
+                aliases.setdefault(alias, []).append(function)
+    # Native arrangement numbers are unique within a function type, and
+    # dedicated aliases cannot be claimed by two registration slots.
+    for matches in identities.values():
+        if len(matches) > 1:
+            for function in matches:
+                function["identity_conflict"] = True
+    for alias, matches in aliases.items():
+        if len(matches) == 1:
+            matches[0]["native_alias"] = alias
+        else:
+            for function in matches:
+                function["identity_conflict"] = True
+    return functions
+
+
 def native_actor_physical_contracts(profile, name, index):
     """Reuse existing exact actor/physical ordinal dependencies for discovery."""
     return {
@@ -3402,38 +4804,299 @@ def native_actor_physical_contracts(profile, name, index):
     }
 
 
-def reference_selector_layout(selectors, catalog, hints, *, profile=None):
+def native_hardware_preference_layout(profile, catalog, groups=None):
+    """Reuse exact native I/O registry ports for physical preference ownership."""
+    if (
+        profile is None
+        or not isinstance(catalog, Catalog)
+        or not catalog.matches(profile.address, profile.configuration_changeset)
+    ):
+        return {}
+    layout = catalog.bound_profile(profile, profile._bind_catalog).hardware_preferences
+    if groups is None:
+        return layout
+    groups = set(groups)
+    return {group: fields for group, fields in layout.items() if group in groups}
+
+
+def _native_hardware_preference_layout(profile, catalog):
+    """Compile the physical preference layout once for the exact profile."""
+    groups = {group.key for group in profile.groups}
+    inputs = (
+        profile.input_layout_for(catalog)
+        if profile.native_input_registry and catalog.input_preference_fields
+        else {}
+    )
+    targets = {}
+    for slot, _, physical, _, _ in inputs.values():
+        if physical is None:
+            continue
+        group, port = physical
+        native = slot.rsplit("/", 1)[-1]
+        owner = "Regler" if group == "controller" else "Modul" + group[1:]
+        targets.setdefault((owner, native), set()).add((group, port))
+    result = {}
+    for root, fields in catalog.input_preference_fields.items():
+        matches = targets.get(root, ())
+        if len(matches) == 1:
+            group, port = next(iter(matches))
+            if group not in groups:
+                continue
+        elif not matches and "controller" in groups:
+            # Keep unmapped native configuration under the controller's
+            # technical RPT evidence, not an invented physical input.
+            # A mapped but currently absent module never falls back here.
+            type_role = inputs.get(f"Sensor_{root[0]}_{root[1]}_Type")
+            if type_role is None or type_role[2] is not None or type_role[4] is None:
+                continue
+            group, port = "controller", None
+        else:
+            continue
+        for name, definition in fields.items():
+            role = inputs.get(name)
+            registry_read = (
+                role is not None
+                and role[1] == definition.index
+                and role[2] == (None if port is None else (group, port))
+                and role[4] is not None
+            )
+            if (
+                port is None
+                and not registry_read
+                and (
+                    not profile.native_installation_preference_conditions
+                    or profile.installation_read_conditions(catalog, definition) is None
+                )
+            ):
+                continue
+            result.setdefault(group, {})[name] = (definition, port, registry_read)
+
+    if not profile.native_output_registry:
+        return result
+
+    # The existing output registry distinguishes physical ports from native
+    # virtual/unmapped slots. Anchor each preference structure to its exact
+    # role word; menu membership alone cannot establish a physical owner.
+    roots = {}
+    for name, index, group, port in profile.native_output_registry().values():
+        if group not in groups or port is None or not name.endswith("_AktorFunktion"):
+            continue
+        role = catalog.by_name.get(name)
+        if role is None or role.index != index or name not in catalog.exact_index_names:
+            continue
+        root = name.removesuffix("_AktorFunktion")
+        roots.setdefault(root, set()).add((group, port, name))
+
+    # Relay modes and speed-control flags are already read by the native
+    # relay owner; the hardware registry already owns AktorFunktion.
+    relay_fields = {
+        name
+        for group in profile.groups
+        if group.key in groups
+        for name in _relay_parameters(group, range(1, len(group.indices) + 1))
+    }
+    for root, matches in roots.items():
+        if len(matches) != 1:
+            continue
+        group, port, role_name = next(iter(matches))
+        for name, definition in catalog.structured_preference_fields.get(
+            root, {}
+        ).items():
+            if name == role_name or name in relay_fields:
+                continue
+            if name not in catalog.menu_preference_fields and (
+                not profile.native_installation_preference_conditions
+                or profile.installation_read_conditions(catalog, definition) is None
+            ):
+                continue
+            result.setdefault(group, {})[name] = (definition, port, False)
+    return result
+
+
+def native_weekly_read_layout(catalog, slot):
+    """Reuse the profile's allocated day indices, not just a Blob name."""
+    if not isinstance(catalog, Catalog) or type(slot) is not int or not 1 <= slot <= 50:
+        return {}
+    flags, days = WeeklyProgram.layout(slot)
+    return {
+        name: index
+        for name, index in days.items()
+        if catalog.packed_weekly_fields.get(name) == flags
+        and catalog.by_name[name].index == index
+        and all(
+            catalog.by_name[field].metadata.get("rpt_storage") == "preferences"
+            for field in (name, *flags)
+        )
+    }
+
+
+def controller_reference_contracts(profile, catalog):
+    """Reuse exact profile predicates for controller-owned RPT relationships."""
+    if not profile or not profile.native_reference_conditions:
+        return {}
+    if isinstance(catalog, Catalog) and catalog.matches(
+        profile.address, profile.configuration_changeset
+    ):
+        return catalog.bound_profile(
+            profile, profile._bind_catalog
+        ).controller_references
+    return profile._controller_reference_contracts(catalog)
+
+
+@dataclass(frozen=True)
+class SelectorReadPlan:
+    """Derived read demand for the exact unchanged structure; no live authority."""
+
+    structural: tuple
+    selectors: tuple
+    references: tuple
+    inputs: tuple
+    catalog: Catalog | None
+    profile: ControllerProfile | None
+    base: tuple
+    observed_settings: frozenset
+    hardware_groups: frozenset | None
+    include_preferences: bool
+    structural_inputs: tuple = ()
+
+    def same_inventory_structure(self, other, current, previous):
+        """Defer only unchanged structure and timestamp-only read-only renewal."""
+
+        def same_roles(left, right):
+            # A new or withdrawn observation, different value/status/index,
+            # or first dated confirmation changes actual structural evidence.
+            # An equal row with a newer timestamp is still published at the
+            # final boundary; operational listeners are not deferred here.
+            if left is right or left == right:
+                return True
+            return left.keys() == right.keys() and all(
+                row == right[name][0] and (stamp is None) == (right[name][1] is None)
+                for name, (row, stamp) in left.items()
+            )
+
+        if (
+            not isinstance(other, SelectorReadPlan)
+            or self.catalog is None
+            or self.catalog is not other.catalog
+            or self.profile is not other.profile
+            or self.structural != other.structural
+            or self.structural_inputs != other.structural_inputs
+            or not same_roles(current.input_roles, previous.input_roles)
+            or not same_roles(current.output_roles, previous.output_roles)
+        ):
+            return False
+        if (
+            current.selector_hints is previous.selector_hints
+            and current.cached_selectors == previous.cached_selectors
+        ):
+            return True
+        return all(
+            current.selector_hints.get(name) == previous.selector_hints.get(name)
+            and (name in current.cached_selectors)
+            == (name in previous.cached_selectors)
+            for name in self.structural_observation_names
+        )
+
+    @cached_property
+    def structural_observation_names(self):
+        return frozenset(name for name, _ in self.structural + self.structural_inputs)
+
+    def matches(self, hints):
+        return all(hints.get(name) == row for name, row in self.inputs)
+
+    def reusable_for(
+        self, base, catalog, profile, hints, observed_settings, hardware_groups
+    ):
+        return (
+            self.include_preferences
+            and self.catalog is catalog
+            and self.profile is profile
+            and self.base == tuple(base)
+            and self.observed_settings == frozenset(observed_settings)
+            and self.hardware_groups
+            == (None if hardware_groups is None else frozenset(hardware_groups))
+            and self.matches(hints)
+        )
+
+
+def reference_selector_layout(
+    selectors,
+    catalog,
+    hints,
+    *,
+    profile=None,
+    include_preferences=True,
+    observed_settings=(),
+    hardware_groups=None,
+):
+    """Expose the existing ordered layout to checkpoint and read consumers."""
+    return list(
+        selector_read_plan(
+            selectors,
+            catalog,
+            hints,
+            profile=profile,
+            include_preferences=include_preferences,
+            observed_settings=observed_settings,
+            hardware_groups=hardware_groups,
+        ).selectors
+    )
+
+
+def selector_read_plan(
+    selectors,
+    catalog,
+    hints,
+    *,
+    profile=None,
+    include_preferences=True,
+    observed_settings=(),
+    hardware_groups=None,
+):
     """Extend the existing bounded turn only for positively typed slots."""
-    result = dict(selectors)
+    base = dict(selectors)
+    context = (
+        catalog,
+        profile,
+        tuple(base.items()),
+        frozenset(observed_settings),
+        None if hardware_groups is None else frozenset(hardware_groups),
+        include_preferences,
+    )
+    observed_settings, hardware_groups = context[3:5]
     if not isinstance(catalog, Catalog):
-        return list(result.items())
+        layout = tuple(base.items())
+        return SelectorReadPlan(layout, layout, (), (), *context)
+    result = {}
+    inputs = {}
+
+    def observed(definition):
+        if definition is not None:
+            inputs[definition.name] = hints.get(definition.name)
+        return selector_observed_value(hints, definition)
+
+    def with_base():
+        layout = dict(base)
+        for name, index in result.items():
+            layout.setdefault(name, index)
+        return tuple(layout.items())
+
     roots = {}
     native_types = {}
-    aliases = Counter()
-    for slot, fields in catalog.function_inventory_fields.items():
-        selector = fields.get("type")
-        if selector is None:
+    additional = {}
+    for slot, function in native_function_identities(
+        catalog, profile, observed
+    ).items():
+        if function["status"] != "configured":
             continue
-        kind = ordinal_options(selector).get(selector_observed_value(hints, selector))
-        if kind in (None, "Frei"):
-            continue
-        roots[slot] = kind
-        native_types[slot] = selector_observed_value(hints, selector)
-        if profile and profile.native_function_alias:
-            _, family, _ = catalog.function_selectors[slot]
-            alias = profile.native_function_alias(
-                family, kind, selector_observed_value(hints, fields.get("number"))
-            )
-            if alias is not None:
-                aliases[alias] += 1
-    roots.update({alias: None for alias, count in aliases.items() if count == 1})
-    for alias, count in aliases.items():
-        if count == 1 and (activity := catalog.function_activity_field(alias)):
-            result.setdefault(activity.name, activity.index)
+        roots[slot] = function["type"]
+        native_types[slot] = function["type_value"]
+        if (alias := function.get("native_alias")) is not None:
+            roots[alias] = None
+            if activity := catalog.function_activity_field(alias):
+                result.setdefault(activity.name, activity.index)
     if profile and profile.additional_function_inventory:
-        additional = profile.additional_function_inventory(
-            catalog, partial(selector_observed_value, hints)
-        )
+        additional = profile.additional_function_inventory(catalog, observed)
         roots.update(
             {
                 slot: None
@@ -3460,33 +5123,86 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
             ):
                 result.setdefault(name, index)
 
+    solar = catalog.by_name.get("Solar_SystemId")
+    solar_system = (
+        observed(solar)
+        if solar is not None
+        and solar.index == 3416
+        and solar.name in catalog.exact_index_names
+        else None
+    )
+    controller_refs = {
+        root: fields
+        for root, fields in controller_reference_contracts(profile, catalog).items()
+        if not root.startswith("Solar_")
+        or type(solar_system) is int
+        and solar_system != 0
+    }
     owners = {owner.name: owner for owner in profile.weekly_owners} if profile else {}
     if profile:
         for variants in profile.function_selection_contracts.values():
-            for setting, selection in variants:
-                if setting.native_slot[0] not in roots:
+            for root, setting, selection in variants:
+                if root not in roots and root not in controller_refs:
+                    continue
+                conditions = (
+                    profile.reference_read_conditions(
+                        root, native_types.get(root), selection.name, catalog=catalog
+                    )
+                    if profile.native_reference_conditions
+                    and isinstance(selection, (FunctionSelection, SolarSelection))
+                    else None
+                )
+                if setting is None or isinstance(selection, SolarSelection):
+                    if conditions is not None:
+                        include_exact(
+                            selection.selection_layout(require_assignments=False)
+                        )
+                        for dep in conditions:
+                            include_exact(
+                                dep.expected
+                                if isinstance(dep, (AnyDependencies, PeerComparison))
+                                else {dep.name: dep.index}
+                            )
+                    # No duplicate editor or other-type read mandate.
                     continue
                 include_exact(
                     {setting.name: setting.index, selection.name: selection.index}
                 )
-                raw = selector_observed_value(hints, catalog.by_name.get(setting.name))
-                if (
-                    raw is not None
-                    and setting.decode(raw) is not None
-                    and selection in setting.reference_dependencies(raw=raw)
-                ):
-                    include_exact(setting.expected)
-    for root in sorted(roots):
-        for name, (kind, definition) in catalog.applicable_function_references(
-            root, roots[root]
-        ).items():
+                if conditions is not None:
+                    include_exact(selection.selection_layout(require_assignments=False))
+                    for dep in conditions:
+                        include_exact(
+                            dep.expected
+                            if isinstance(dep, (AnyDependencies, PeerComparison))
+                            else {dep.name: dep.index}
+                        )
+                    continue
+                raw = observed(catalog.by_name.get(setting.name))
+                layout = setting.reference_observation_layout(raw)
+                if selection.name in layout:
+                    include_exact(layout)
+    for root in sorted(roots.keys() | controller_refs.keys()):
+        fields = {
+            **catalog.applicable_function_references(root, roots.get(root)),
+            **{
+                name: (kind, definition)
+                for name, (kind, definition, _) in controller_refs.get(root, {}).items()
+            },
+        }
+        for name, (kind, definition) in fields.items():
             result.setdefault(name, definition.index)
             if (
-                kind in ("sensor_reference", "output_reference", "actor_reference")
+                kind
+                in (
+                    "sensor_reference",
+                    "output_reference",
+                    "actor_reference",
+                    "weekly_reference",
+                )
                 and profile
                 and profile.native_reference_conditions
             ):
-                conditions = profile.native_reference_conditions(
+                conditions = profile.reference_read_conditions(
                     root, native_types.get(root), name, catalog=catalog
                 )
                 if conditions is not None:
@@ -3496,7 +5212,7 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
                             if isinstance(dep, (AnyDependencies, PeerComparison))
                             else {dep.name: dep.index}
                         )
-            number = selector_observed_value(hints, definition)
+            number = observed(definition)
             if kind == "actor_reference" and ActorReferences.actor_layout(number):
                 reference = ActorReferences(name, definition.index, ())
                 include_exact({**reference.expected, **reference.actor_layout(number)})
@@ -3507,10 +5223,127 @@ def reference_selector_layout(selectors, catalog, hints, *, profile=None):
                         include_exact({field: index})
             elif kind == "weekly_reference" and name in owners and number:
                 include_exact(owners[name].expected)
-    return list(result.items())
+    references = tuple(result.items())
+    structural = with_base()
+    structural_inputs = tuple(inputs.items())
+    if include_preferences:
+        # Use the same verified bounded read turn, after structural references.
+        # Typed properties have their own existing live configuration read path.
+        observed_settings = set(observed_settings)
+        solar = catalog.by_name.get("Solar_SystemId")
+        candidates = dict(
+            catalog.controller_preference_candidates(
+                observed(solar)
+                if solar is not None
+                and solar.index == 3416
+                and solar.name in catalog.exact_index_names
+                else None
+            )
+        )
+        # Native input-registry and typed-control owners already renew these
+        # exact scalar words. They are still available to read predicates.
+        # Do not suppress structural references or proxy selector reads.
+        owned_preferences = set(observed_settings)
+        if profile:
+            owned_preferences.update(
+                name
+                for group in profile.groups
+                if hardware_groups is None or group.key in hardware_groups
+                for name in _relay_parameters(group, range(1, len(group.indices) + 1))
+            )
+        for fields in native_hardware_preference_layout(
+            profile, catalog, hardware_groups
+        ).values():
+            for name, (definition, _, registry_read) in fields.items():
+                if registry_read:
+                    owned_preferences.add(name)
+                else:
+                    candidates[name] = definition
+        read_conditions = {}
+        if profile and profile.native_installation_preference_conditions:
+            for name, definition in candidates.items():
+                conditions = profile.installation_read_conditions(catalog, definition)
+                if conditions is not None:
+                    read_conditions[name] = conditions
+        for root, kind in sorted(roots.items()):
+            fields = catalog.function_preference_candidates(root, kind)
+            candidates.update(fields)
+            if profile and profile.native_reference_conditions:
+                for name in fields:
+                    conditions = profile.reference_read_conditions(
+                        root, native_types.get(root), name, catalog=catalog
+                    )
+                    if conditions is not None:
+                        read_conditions[name] = conditions
+        for name, definition in candidates.items():
+            if name in owned_preferences:
+                continue
+            child_only = (
+                definition.metadata.get("compound_child_read_candidate") is True
+            )
+            if not child_only:
+                result.setdefault(name, definition.index)
+            selector, _ = catalog.preference_variant(definition)
+            if selector is not None:
+                include_exact({selector.name: selector.index})
+                selected = observed(selector)
+                _, child = catalog.preference_variant(definition, selected)
+                if child is not None:
+                    include_exact({child.name: child.index})
+            if name in read_conditions:
+                for dep in read_conditions[name]:
+                    expected = (
+                        dep.expected
+                        if isinstance(dep, (AnyDependencies, PeerComparison))
+                        else {dep.name: dep.index}
+                    )
+                    include_exact(
+                        {
+                            field: index
+                            for field, index in expected.items()
+                            if field not in owned_preferences
+                        }
+                    )
+            elif profile:
+                for setting in profile.dependent_settings(
+                    profile.configuration_changeset, name
+                ):
+                    if setting.name != name or setting.index != definition.index:
+                        continue
+                    # Use the same reviewed predicate layout as projection.
+                    # Shared actor/selection/weekly dependencies remain within
+                    # the existing bounded turn, even without an editor.
+                    include_exact(
+                        {
+                            field: index
+                            for field, index in setting.reference_observation_layout().items()
+                            if field not in owned_preferences
+                        }
+                    )
+        for function in additional.values():
+            if (
+                function["family"] == "weekly"
+                and function["status"] == "configured"
+                and function.get("initialized") is True
+            ):
+                for name, index in native_weekly_read_layout(
+                    catalog, function["slot"]
+                ).items():
+                    if name not in observed_settings:
+                        result.setdefault(name, index)
+    return SelectorReadPlan(
+        structural,
+        with_base(),
+        references,
+        tuple(inputs.items()),
+        *context,
+        structural_inputs=structural_inputs,
+    )
 
 
-def pending_selector_batch(selectors, catalog, hints, cached, profile):
+def pending_selector_batch(
+    selectors, catalog, hints, cached, profile, *, references=None
+):
     """Recover installed role evidence within the existing selector budget."""
     missing = {name: index for name, index in selectors if name not in hints}
     retained = {name: index for name, index in selectors if name in cached}
@@ -3535,7 +5368,10 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
                 for role in ("type", "number", "activity")
                 if (definition := fields.get(role)) is not None
             )
-        references = reference_selector_layout((), catalog, hints, profile=profile)
+        if references is None:
+            references = reference_selector_layout(
+                (), catalog, hints, profile=profile, include_preferences=False
+            )
         preferred.update(
             (name, eligible[name])
             for name in (*identities, *(name for name, _ in references))
@@ -3569,10 +5405,110 @@ def pending_selector_batch(selectors, catalog, hints, cached, profile):
     return dict(list(preferred.items())[:limit])
 
 
+def selector_read_turn(
+    structural,
+    selectors,
+    catalog,
+    hints,
+    cached,
+    times,
+    profile,
+    cursor,
+    *,
+    references=None,
+):
+    """One bounded turn: current structure first, then static read-only values."""
+    batch = pending_selector_batch(
+        structural, catalog, hints, cached, profile, references=references
+    )
+    structural_pending = bool(batch)
+    if len(batch) >= INITIAL_SELECTORS_PER_REFRESH:
+        return batch, cursor
+    if not structural_pending:
+        if structural:
+            cursor %= len(structural)
+            count = min(SELECTORS_PER_REFRESH, len(structural))
+            batch = dict(
+                structural[(cursor + index) % len(structural)] for index in range(count)
+            )
+            cursor = (cursor + count) % len(structural)
+        else:
+            cursor = 0
+    structural_names = {name for name, _ in structural}
+    preferences = [
+        (name, index) for name, index in selectors if name not in structural_names
+    ]
+    # The structural graph is already separated above. Its preferred
+    # identity/reference cohort cannot occur in this preference-only list.
+    # Preserve missing-before-retained order without expanding it again.
+    pending = {name: index for name, index in preferences if name not in hints}
+    pending.update((name, index) for name, index in preferences if name in cached)
+    if pending:
+        # Use spare capacity after structural first-pass or ordinary renewal.
+        # Packed words and guard rechecks still fit the same physical budget.
+        remaining = max(0, INITIAL_SELECTORS_PER_REFRESH - len(batch))
+        batch.update(list(pending.items())[:remaining])
+    elif preferences and not structural_pending:
+        # Renew the oldest static values from the same observation timestamps;
+        # no second cursor, scheduler or competing parameter owner.
+        oldest = sorted(
+            preferences,
+            key=lambda item: (
+                times[item[0]].timestamp() if item[0] in times else float("-inf"),
+                item[1],
+            ),
+        )
+        remaining = min(
+            SELECTORS_PER_REFRESH, INITIAL_SELECTORS_PER_REFRESH - len(batch)
+        )
+        batch.update(oldest[:remaining])
+    return batch, cursor
+
+
+def prepare_selector_read_batch(batch, catalog):
+    """Fit packed day reads and their guard rechecks in the same word budget."""
+    if not isinstance(catalog, Catalog):
+        return batch, {}, {}
+    selected, packed, stable = {}, {}, {}
+    cost = 0
+    for name, index in batch.items():
+        if name in selected:
+            continue
+        flags = catalog.packed_weekly_fields.get(name)
+        if flags is None:
+            extra = 1
+        else:
+            slot = int(name.split("_", 1)[0].removeprefix("Wsu"))
+            if native_weekly_read_layout(catalog, slot).get(name) != index:
+                continue
+            # One scalar and two subindices, missing flag reads, and one
+            # same-grant stability check for each flag not already guarded.
+            extra = (
+                3
+                + len(flags.keys() - selected.keys())
+                + len(flags.keys() - stable.keys())
+            )
+        if cost + extra > INITIAL_SELECTORS_PER_REFRESH:
+            break
+        if flags is not None:
+            selected.update(flags)
+            packed[name] = flags
+            for flag in flags:
+                stable.setdefault(flag, []).append(name)
+        selected[name] = index
+        cost += extra
+    return selected, packed, stable
+
+
 def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile=None):
     """Retain old companions only as historical after a native identity change."""
     if not isinstance(catalog, Catalog):
         return cached.difference(fresh)
+    changed_names = {name for name, row in fresh.items() if hints.get(name) != row}
+    if not changed_names:
+        # A same-value live read renews its evidence, not the native graph.
+        return cached.difference(fresh)
+    merged = {**hints, **fresh}
     invalidated = set()
     for slot, fields in catalog.function_inventory_fields.items():
         selector = fields.get("type")
@@ -3580,9 +5516,7 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
             continue
         number = fields.get("number")
         changed = any(
-            definition is not None
-            and definition.name in fresh
-            and hints.get(definition.name) != fresh[definition.name]
+            definition is not None and definition.name in changed_names
             for definition in (selector, number)
         )
         if not changed:
@@ -3594,7 +5528,7 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
         roots = {slot}
         if profile and profile.native_function_alias:
             _, family, _ = catalog.function_selectors[slot]
-            for observations in (hints, {**hints, **fresh}):
+            for observations in (hints, merged):
                 kind = ordinal_options(selector).get(
                     selector_observed_value(observations, selector)
                 )
@@ -3621,27 +5555,50 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
             catalog, partial(selector_observed_value, hints)
         )
         current = profile.additional_function_inventory(
-            catalog, partial(selector_observed_value, {**hints, **fresh})
+            catalog, partial(selector_observed_value, merged)
         )
         for slot, function in current.items():
-            if previous.get(slot, {}).get("status") != function["status"]:
+            old = previous.get(slot, {})
+            if (
+                old.get("status") != function["status"]
+                or function["family"] == "weekly"
+                and old.get("initialized") != function.get("initialized")
+            ):
                 prefix = slot + "_"
                 invalidated.update(name for name in hints if name.startswith(prefix))
     # A changed actor ID or role also withdraws its previously read companion
-    # registry words. Shared records remain in the same bounded rotation.
-    for fields in catalog.function_reference_fields.values():
+    # registry words, including controller-wide references. Shared records
+    # remain in the same bounded rotation.
+    for fields in (
+        *catalog.function_reference_fields.values(),
+        *catalog.controller_reference_fields.values(),
+    ):
         for name, (kind, definition) in fields.items():
             if kind != "actor_reference":
                 continue
             role = name.removesuffix("_Nr") + "_Funktion"
-            if name in invalidated or any(
-                field in fresh and hints.get(field) != fresh[field]
-                for field in (name, role)
-            ):
+            if name in invalidated or name in changed_names or role in changed_names:
                 invalidated.add(role)
-                for observations in (hints, {**hints, **fresh}):
+                for observations in (hints, merged):
                     number = selector_observed_value(observations, definition)
                     invalidated.update(ActorReferences.actor_layout(number))
+    # A changed unit selector invalidates the previously selected variant
+    # even when its native raw word happens to be numerically identical.
+    changed_units = changed_names.intersection(
+        ("TemperatureHysteresisSelector", "FlowSelector", "PressureSelector")
+    )
+    if changed_units:
+        for name in hints:
+            definition = catalog.by_name.get(name)
+            if definition is None:
+                continue
+            parent = catalog.by_name.get(definition.metadata.get("compound_ref"))
+            if (
+                definition.metadata.get("selector_ref") in changed_units
+                or parent is not None
+                and parent.metadata.get("selector_ref") in changed_units
+            ):
+                invalidated.add(name)
     return cached.union(invalidated & hints.keys()).difference(fresh)
 
 
@@ -3840,13 +5797,20 @@ def inventory_rotation(
     new_names,
     *,
     selector_backlog=False,
+    attempted=None,
 ):
     """Select one background batch, without I/O or advancing live state."""
     inactive = inactive_rotation_names(contracts, hints, previous.property_reasons)
+    # A full reconciliation may span many read-only selector turns. Once a
+    # property has been attempted, do not restart its broad rotation merely
+    # because the remaining preference cohort is still being read.
+    done = set() if attempted is None else attempted - new_names
     ordinary = []
     weekly = {}
     linked = weekly_rotation_slots(previous, profile.weekly_owners, hints)
     for setting in contracts:
+        if setting.name in done:
+            continue
         if setting.weekly_slot is not None:
             if setting.weekly_slot in linked:
                 weekly.setdefault(setting.weekly_slot, set()).add(setting.name)
@@ -3870,17 +5834,23 @@ def inventory_rotation(
         else None
     )
     if first is not None:
+        if attempted is not None:
+            cursor = (cursor or first) if len(rotation) > 1 else None
         return rotation[first], cursor
     if cursor is None and selector_backlog:
-        # None is both the start and end of a property pass. Wait for the
-        # outstanding selector cohort before starting another broad pass.
-        # Newly discovered dependencies and already-started work still run.
+        # Wait for the structural cohort; newly discovered dependencies and
+        # already-started work still run independently of preferences.
         return set(), None
     remaining = [key for key in rotation if cursor is None or key > cursor]
     if not remaining:
-        return set(), None
+        if attempted is None or not rotation:
+            return set(), None
+        # Newly admitted names can sort before the saved cursor. Visit them
+        # before closing the cohort instead of skipping them or restarting it.
+        remaining = list(rotation)
     first = min(remaining)
-    return rotation[first], first if len(remaining) > 1 else None
+    pending = len(rotation) if attempted is not None else len(remaining)
+    return rotation[first], first if pending > 1 else None
 
 
 def routine_settings_batch(
@@ -3926,13 +5896,16 @@ def routine_settings_batch(
         settings = tuple(
             setting for setting in settings if setting.name in scope.names & live_names
         )
-    elif scope.rotate_inventory and scope.names:
-        return None
+    # A stable selector turn with named static demand can use the same
+    # bounded dependency-complete grant as its selected rotation properties.
 
-    if scope.relays and scope.names:
-        combined = bounded_batch(settings, SETTINGS_PER_GRANT)
-        if combined is not None:
-            return combined
+    limit = (
+        SETTINGS_PER_GRANT if scope.relays and scope.names else ROUTINE_NAMES_PER_GRANT
+    )
+    combined = bounded_batch(settings, limit)
+    if combined is not None:
+        return combined
+    if scope.names:
         # Coalesce the oldest bounded prefix of due properties, irrespective
         # of their everyday or static refresh frequency. Keep variants together.
         stamps = {}
@@ -3951,13 +5924,13 @@ def routine_settings_batch(
             selected.add(name)
             trial = bounded_batch(
                 tuple(setting for setting in settings if setting.name in selected),
-                SETTINGS_PER_GRANT,
+                limit,
             )
             if trial is None:
                 break
             chosen = trial
         return chosen
-    return bounded_batch(settings, ROUTINE_NAMES_PER_GRANT)
+    return None
 
 
 def planned_setting_grants(
@@ -4598,6 +6571,8 @@ def _read_weekly_settings(
     reasons=None,
     known_owners=(),
     catalog=None,
+    schema_verified=False,
+    allocation_observations=None,
 ):
     """Read live program context through the same owner; full proof on mutation."""
     slots = {setting.weekly_slot for setting in settings}
@@ -4624,7 +6599,11 @@ def _read_weekly_settings(
             changeset,
             expected,
             None if complete else catalog,
-            schema=profile.schema_index if complete or first else None,
+            schema=(
+                profile.schema_index
+                if complete or (first and not schema_verified)
+                else None
+            ),
             packed=packed,
         )
 
@@ -4709,6 +6688,15 @@ def _read_weekly_settings(
         for setting in eligible
     }
     observations = read(expected, packed)
+    if allocation_observations is not None:
+        # The same grant already read these structural flags to admit packed
+        # days. Preserve even negative/refused evidence; do not make native
+        # inventory wait for a separate selector rotation.
+        for slot in {setting.weekly_slot for setting in eligible}:
+            allocation, _ = WeeklyProgram.layout(slot)
+            for name, index in allocation.items():
+                if expected.get(name) == index and name in observations:
+                    allocation_observations[name] = observations[name]
     values = _observed_values(observations, expected)
     if reasons is not None:
         reasons.update(dict.fromkeys(inactive_contracts(eligible, values), "inactive"))
@@ -4926,8 +6914,9 @@ async def parameter_read_slot(
     probe_gap=None,
     budgeted=False,
     defer_budget=False,
+    admission=None,
 ):
-    """Wait for normal traffic outside the owner; allow capture to stop."""
+    """Wait outside the owner; recheck optional work before waiting or entry."""
     while True:
         if wakeup is not None and wakeup.is_set():
             yield False
@@ -4955,6 +6944,9 @@ async def parameter_read_slot(
                     yield False
                     return
                 delay = max(delay, budget_delay)
+            if admission is not None and not admission(delay):
+                yield False
+                return
             if delay <= 0:
                 yield True
                 return
@@ -4981,6 +6973,7 @@ async def refresh_relay_modes(
     interrupt_on_failure=False,
     background_gap=None,
     grant_metrics=None,
+    admission=None,
 ):
     """Serialize each read and its observation commit, yielding between grants."""
     owner = lock if lock is not None else nullcontext()
@@ -4994,6 +6987,11 @@ async def refresh_relay_modes(
             spacing = gap or 0
             return gap
 
+        def check_admission(wait):
+            if guard is not None:
+                guard()
+            return admission(wait=wait)
+
         attempts = 1 if initial or interrupt_on_failure else RELAY_READ_ATTEMPTS
         for attempt in range(attempts):
             try:
@@ -5003,10 +7001,11 @@ async def refresh_relay_modes(
                     current_gap if callable(background_gap) else background_gap,
                     budgeted=background_gap is not None,
                     defer_budget=bool(scope and scope.routine and progress),
+                    admission=check_admission if admission is not None else None,
                 ) as admitted:
                     if not admitted:
                         raise ReadDeferred
-                    if guard is not None:
+                    if guard is not None and admission is None:
                         guard()
                     if not telemetry.last_update_success:
                         raise VBusTransientError(
@@ -5868,7 +7867,10 @@ class RelayParameters:
                     address, acquire=False, reuse=True, probe_gap=probe_gap
                 ) as session:
                     try:
-                        with session.bus(address), session.read_only_lookup_cache():
+                        with (
+                            session.bus(address),
+                            session.read_only_lookup_cache(coalesce_checks=True),
+                        ):
                             return operation(session)
                     except VBusTransientError as error:
                         resync = (
@@ -5890,7 +7892,10 @@ class RelayParameters:
             with self._session(
                 address, acquire=False, reuse=True, probe_gap=probe_gap
             ) as session:
-                with session.bus(address), session.read_only_lookup_cache():
+                with (
+                    session.bus(address),
+                    session.read_only_lookup_cache(coalesce_checks=True),
+                ):
                     result = operation(session)
                 session.read_resync_successes += 1
                 return result
@@ -6046,6 +8051,8 @@ class RelayParameters:
             batch = {}
             cursor = 0
             selectors = []
+            selector_backlog = False
+            plan = None
             # A completed capture is historical. Rotate a small number of
             # exact, authorized selectors through normal polling so a native
             # installer change is discovered without a new 12,812-item scan.
@@ -6059,18 +8066,43 @@ class RelayParameters:
                     else None
                 )
                 base_selectors = selector_layout(profile, contracts, exact_catalog)
+                hardware_groups = {
+                    group.key
+                    for group in profile.groups
+                    if (device := physical_owners.get(group.address)) is not None
+                    and device.channel == controller.channel
+                }
                 selectors = base_selectors
+                observed_settings = (
+                    previous.native_observed_setting_names(exact_catalog)
+                    if previous is not None
+                    and previous.controller == controller
+                    and previous.changeset == changeset
+                    else set()
+                )
                 if (
                     previous is not None
                     and previous.controller == controller
                     and previous.changeset == changeset
                 ):
-                    selectors = reference_selector_layout(
+                    plan = previous.selector_plan
+                    if plan is None or not plan.reusable_for(
                         base_selectors,
                         exact_catalog,
+                        profile,
                         previous.selector_hints,
-                        profile=profile,
-                    )
+                        observed_settings,
+                        hardware_groups,
+                    ):
+                        plan = selector_read_plan(
+                            base_selectors,
+                            exact_catalog,
+                            previous.selector_hints,
+                            profile=profile,
+                            observed_settings=observed_settings,
+                            hardware_groups=hardware_groups,
+                        )
+                    selectors = plan.selectors
                     layout = dict(selectors)
                     selector_hints.update(
                         (name, row)
@@ -6104,33 +8136,57 @@ class RelayParameters:
                     and row.index == index
                     and type(row.value) is int
                     and -(2**31) <= row.value < 2**31
+                    and (
+                        exact_catalog is None
+                        or name not in exact_catalog.packed_weekly_fields
+                        or len(row.packed_words) == 3
+                        and row.packed_words[0] == row.value
+                        and all(type(word) is int for word in row.packed_words)
+                    )
                 }
                 selector_hints.update(historical)
                 cached_selectors = cached_selectors.union(historical)
-                selectors = reference_selector_layout(
-                    base_selectors, exact_catalog, selector_hints, profile=profile
-                )
+                if plan is None or not plan.matches(selector_hints):
+                    plan = selector_read_plan(
+                        base_selectors,
+                        exact_catalog,
+                        selector_hints,
+                        profile=profile,
+                        observed_settings=observed_settings,
+                        hardware_groups=hardware_groups,
+                    )
+                selectors = plan.selectors
                 if selectors:
-                    batch = pending_selector_batch(
+                    batch, cursor = selector_read_turn(
+                        plan.structural,
                         selectors,
                         exact_catalog,
                         selector_hints,
                         cached_selectors,
+                        selector_times,
                         profile,
+                        cursor,
+                        references=plan.references,
                     )
-                    if not batch:
-                        cursor %= len(selectors)
-                        count = min(SELECTORS_PER_REFRESH, len(selectors))
-                        batch = dict(
-                            selectors[(cursor + i) % len(selectors)]
-                            for i in range(count)
-                        )
-                        cursor = (cursor + count) % len(selectors)
                     # Both planning paths have already positively checked
                     # Schema in this same grant. Retain the live changeset
                     # and exact selector index checks in the read primitive.
+                    batch, packed, stable = prepare_selector_read_batch(
+                        batch, exact_catalog
+                    )
                     fresh_selectors = _read_operational_observations(
-                        session, profile, changeset, batch, catalog
+                        session,
+                        profile,
+                        changeset,
+                        batch,
+                        catalog,
+                        runtime_names={
+                            name
+                            for name, index in batch.items()
+                            if exact_catalog is not None
+                            and bx_plus_demand_status_read(exact_catalog, name, index)
+                        },
+                        **({"packed": packed, "stable": stable} if packed else {}),
                     )
                     cached_selectors = invalidate_native_function_context(
                         catalog,
@@ -6145,19 +8201,32 @@ class RelayParameters:
                     )
                     # A newly read type may expand the exact stored reference
                     # scope; a free/unknown slot withdraws its reference plan.
-                    selectors = reference_selector_layout(
-                        base_selectors,
-                        exact_catalog,
-                        selector_hints,
-                        profile=profile,
-                    )
+                    if not plan.matches(selector_hints):
+                        plan = selector_read_plan(
+                            base_selectors,
+                            exact_catalog,
+                            selector_hints,
+                            profile=profile,
+                            observed_settings=observed_settings,
+                            hardware_groups=hardware_groups,
+                        )
+                    selectors = plan.selectors
                     layout = dict(selectors)
                     selector_hints = {
                         name: row
                         for name, row in selector_hints.items()
                         if name in layout
                     }
-                    cached_selectors = cached_selectors.intersection(selector_hints)
+                    cached_selectors = cached_selectors.intersection(
+                        selector_hints
+                    ).difference(fresh_selectors)
+                    # Optional read-only preferences must not starve typed
+                    # control discovery. Only structural evidence blocks it.
+                    structural_names = {name for name, _ in plan.structural}
+                    selector_backlog = bool(
+                        structural_names - selector_hints.keys()
+                        or structural_names & cached_selectors
+                    )
                     cursor = cursor % len(selectors) if selectors else 0
             return (
                 selector_hints,
@@ -6165,12 +8234,14 @@ class RelayParameters:
                 batch,
                 cursor,
                 len(selectors),
-                cached_selectors.difference(fresh_selectors),
+                cached_selectors,
                 {
                     name: stamp
                     for name, stamp in selector_times.items()
                     if name in selector_hints
                 },
+                selector_backlog,
+                plan,
             )
 
         def verify_scoped_layout(session):
@@ -6322,9 +8393,13 @@ class RelayParameters:
                 and changeset == profile.configuration_changeset
                 and previous.profile == profile
             ):
-                registry = previous.pending_module_registry
+                registry = previous.module_registry_due(
+                    scope.hardware_refresh_after or previous.hardware_refresh_after
+                )
                 if (
                     not registry
+                    and scope.hardware_refresh_after is None
+                    and previous.hardware_refresh_after is None
                     and scope.rotate_inventory
                     and previous.inventory_pending is None
                     and (
@@ -6397,7 +8472,14 @@ class RelayParameters:
             cached_selectors = previous.cached_selectors
             selector_cursor = previous.selector_cursor
             selector_total = previous.selector_total
+            selector_plan = previous.selector_plan
             inventory_cursor = previous.inventory_cursor
+            inventory_attempted = (
+                set(previous.inventory_attempted)
+                if scope.hardware_refresh_after is None
+                or scope.hardware_refresh_after == previous.hardware_refresh_after
+                else set()
+            )
             invalidated = set()
             new_names = set()
             fresh = {}
@@ -6412,6 +8494,8 @@ class RelayParameters:
                     selector_total,
                     cached_selectors,
                     selector_times,
+                    selector_backlog,
+                    selector_plan,
                 ) = read_selectors(session, changeset, contracts)
                 live_names = {
                     cap.setting.name for cap in previous.configuration.values()
@@ -6496,7 +8580,7 @@ class RelayParameters:
             candidates.update(known_names)
             rotation_stable = (
                 scope.rotate_inventory
-                and (scope.relays or (not scope.names and bool(fresh)))
+                and (scope.relays or bool(fresh))
                 and selectors_unchanged
                 and not invalidated
                 and not (new_names & scope.names)
@@ -6507,6 +8591,7 @@ class RelayParameters:
                 and status == previous.group_status
                 and module_flags == previous.module_flags
             )
+            inventory_attempted.difference_update(invalidated | new_names)
             if resume is not None:
                 rotating, inventory_cursor = resume
                 names.update(rotating - scope.monitoring_disabled)
@@ -6519,8 +8604,12 @@ class RelayParameters:
                     scope,
                     hints,
                     new_names,
-                    selector_backlog=bool(cached_selectors)
-                    or len(selector_hints) < selector_total,
+                    selector_backlog=selector_backlog,
+                    attempted=(
+                        inventory_attempted
+                        if scope.hardware_refresh_after is not None
+                        else None
+                    ),
                 )
                 names.update(rotating)
             selected_names = {
@@ -6580,7 +8669,9 @@ class RelayParameters:
             }
             if relay_stamp is not None:
                 times.update(dict.fromkeys(capabilities, relay_stamp))
-            if catalog is not None and selector_total:
+            if observed:
+                # These references were independently read at their exact
+                # profile indices, including when the catalogue is absent.
                 cached_selectors = invalidate_native_function_context(
                     catalog,
                     selector_hints,
@@ -6589,7 +8680,52 @@ class RelayParameters:
                     profile=profile,
                 )
                 selector_hints.update(observed)
-            hardware = {}
+                exact_catalog = (
+                    catalog
+                    if isinstance(catalog, Catalog)
+                    and changeset == profile.configuration_changeset
+                    and catalog.matches(profile.address, changeset)
+                    else None
+                )
+                base_selectors = selector_layout(
+                    profile, profile.settings_for(changeset, catalog), exact_catalog
+                )
+                observed_settings = previous.native_observed_setting_names(
+                    exact_catalog
+                )
+                hardware_groups = {
+                    group.key
+                    for group in profile.groups
+                    if (device := physical_owners.get(group.address)) is not None
+                    and device.channel == controller.channel
+                }
+                if selector_plan is None or not selector_plan.reusable_for(
+                    base_selectors,
+                    exact_catalog,
+                    profile,
+                    selector_hints,
+                    observed_settings,
+                    hardware_groups,
+                ):
+                    selector_plan = selector_read_plan(
+                        base_selectors,
+                        exact_catalog,
+                        selector_hints,
+                        profile=profile,
+                        observed_settings=observed_settings,
+                        hardware_groups=hardware_groups,
+                    )
+                selector_total = len(
+                    dict(selector_plan.selectors).keys() | selector_hints.keys()
+                )
+            # A resumed property-only turn may be the first turn after
+            # explicit invalidation. Retain the new cycle's hardware demand
+            # even when this particular turn performs no hardware read.
+            hardware = (
+                {"hardware_refresh_after": scope.hardware_refresh_after}
+                if scope.hardware_refresh_after is not None
+                else {}
+            )
             if (
                 (scope.rotate_inventory or scope.hardware_only)
                 and resume is None
@@ -6602,6 +8738,7 @@ class RelayParameters:
                     catalog,
                     previous,
                     pending_only=scope.hardware_only,
+                    refresh_after=scope.hardware_refresh_after,
                 )
             snapshot = replace(
                 previous,
@@ -6620,7 +8757,9 @@ class RelayParameters:
                 cached_selectors=cached_selectors,
                 selector_cursor=selector_cursor,
                 selector_total=selector_total,
+                selector_plan=selector_plan,
                 inventory_cursor=inventory_cursor,
+                inventory_attempted=frozenset(inventory_attempted),
                 **hardware,
                 inventory_pending=(
                     None if scope.rotate_inventory else previous.inventory_pending
@@ -6704,6 +8843,8 @@ class RelayParameters:
                 total,
                 cached_selectors,
                 selector_times,
+                _,
+                selector_plan,
             ) = read_selectors(session, changeset, contracts)
             effective_hints = {
                 **(configuration_hints or {}),
@@ -6811,6 +8952,7 @@ class RelayParameters:
                 cursor,
                 total,
                 property_reasons=reasons,
+                selector_plan=selector_plan,
                 cached_selectors=cached_selectors,
                 selector_observation_times=selector_times,
                 protocol_capability=protocol_capability,
@@ -6902,34 +9044,34 @@ class RelayParameters:
                     )
 
         def checked_read(session, batch, weekly=False):
-            if session.read(profile.address, 0) != changeset:
-                raise VBusError("Controller changeset changed during discovery")
-            # Ordinary properties always verify Schema in _read_settings.
-            # Relay/weekly eligibility can stop before that first property
-            # read, so those grants retain their entry layout check.
-            if (
-                weekly or any(setting.owner_relay is not None for setting in batch)
-            ) and "Schema" not in _checked_parameters(
+            # Ordinary reads already verify the changeset and Schema before
+            # values and again at the end. Relay/weekly eligibility can stop
+            # before that read, so retain their independent entry anchor.
+            entry_anchor = weekly or any(
+                setting.owner_relay is not None for setting in batch
+            )
+            if entry_anchor and "Schema" not in _checked_parameters(
                 session, profile, changeset, {"Schema": profile.schema_index}
             ):
                 raise VBusError("Unrecognized controller parameter layout")
             # Evidence belongs to this completed grant, not the scheduling hints.
             quality = {}
             if weekly:
-                return (
-                    _read_weekly_settings(
-                        session,
-                        profile,
-                        changeset,
-                        batch,
-                        controller,
-                        hints,
-                        reasons=quality,
-                        known_owners=known_weekly_owners.get(batch[0].weekly_slot, ()),
-                        catalog=catalog,
-                    ),
-                    quality,
+                allocation = {}
+                observed = _read_weekly_settings(
+                    session,
+                    profile,
+                    changeset,
+                    batch,
+                    controller,
+                    hints,
+                    reasons=quality,
+                    known_owners=known_weekly_owners.get(batch[0].weekly_slot, ()),
+                    catalog=catalog,
+                    schema_verified=entry_anchor,
+                    allocation_observations=allocation,
                 )
+                return observed, quality, allocation
             observed = _read_settings(
                 session,
                 profile,
@@ -6938,9 +9080,10 @@ class RelayParameters:
                 controller,
                 inventory,
                 reasons=quality,
+                schema_verified=entry_anchor,
                 catalog=catalog,
             )
-            return observed, quality
+            return observed, quality, {}
 
         grants, prior_failures = planned_setting_grants(
             profile,
@@ -6993,6 +9136,7 @@ class RelayParameters:
         invalidated = set()
         invalidated_bindings = set()
         attempted = set()
+        cohort_attempted = set(snapshot.inventory_attempted)
         transport_failed = set()
 
         def invalidate(changed):
@@ -7001,6 +9145,7 @@ class RelayParameters:
             dependents, _, _ = dependency_previous.affected_configuration(*changed)
             affected = dependents | changed
             invalidated.update(affected)
+            cohort_attempted.difference_update(affected)
             for name in affected:
                 retry_counts.pop(name, None)
             return dependents
@@ -7086,6 +9231,7 @@ class RelayParameters:
                 inventory_cursor=(
                     previous.inventory_cursor if previous is not None else None
                 ),
+                inventory_attempted=frozenset(cohort_attempted),
                 inventory_pending=(
                     (frozenset(pending_names), snapshot.inventory_cursor)
                     if deferred and scoped and scope.rotate_inventory
@@ -7099,12 +9245,13 @@ class RelayParameters:
             yield checkpoint()
         for index, (batch, weekly_read) in enumerate(grants):
             pending_names.difference_update(setting.name for setting in batch)
+            allocation = {}
             try:
                 if completed is not None:
                     _, observed, quality, stamp = completed
                     completed = None
                 else:
-                    observed, quality = yield partial(
+                    observed, quality, allocation = yield partial(
                         self._read_only_session,
                         profile.address,
                         partial(checked_read, batch=batch, weekly=weekly_read),
@@ -7145,6 +9292,86 @@ class RelayParameters:
                     )
                 )
             else:
+                plan = snapshot.selector_plan
+                if (
+                    allocation
+                    and isinstance(catalog, Catalog)
+                    and changeset == profile.configuration_changeset
+                    and catalog.matches(profile.address, changeset)
+                ):
+                    # A compatible restored snapshot can have no derived
+                    # plan yet. Do not lose live allocation evidence in
+                    # that case or require a full selector rotation.
+                    exact_plan = (
+                        plan is not None
+                        and plan.catalog is catalog
+                        and plan.profile is profile
+                    )
+                    base = dict(
+                        plan.base
+                        if exact_plan
+                        else selector_layout(
+                            profile, profile.settings_for(changeset, catalog), catalog
+                        )
+                    )
+                    fresh = {
+                        name: row for name, row in allocation.items() if name in base
+                    }
+                    if fresh:
+                        # Commit only after the existing grant has completed.
+                        # Use the same selector owner and invalidation rule as
+                        # structural discovery; a fresh day never contradicts
+                        # an older allocation observation.
+                        selector_hints = {**snapshot.selector_hints, **fresh}
+                        cached_selectors = invalidate_native_function_context(
+                            catalog,
+                            snapshot.selector_hints,
+                            fresh,
+                            snapshot.cached_selectors,
+                            profile=profile,
+                        )
+                        if not exact_plan or not plan.matches(selector_hints):
+                            plan = selector_read_plan(
+                                base.items(),
+                                catalog,
+                                selector_hints,
+                                profile=profile,
+                                observed_settings=(
+                                    plan.observed_settings
+                                    if exact_plan
+                                    else snapshot.native_observed_setting_names(catalog)
+                                ),
+                                hardware_groups=(
+                                    plan.hardware_groups
+                                    if exact_plan
+                                    else {
+                                        group.key
+                                        for group in profile.groups
+                                        if (
+                                            device := physical_owners.get(group.address)
+                                        )
+                                        is not None
+                                        and device.channel == controller.channel
+                                    }
+                                ),
+                                include_preferences=(
+                                    plan.include_preferences if exact_plan else True
+                                ),
+                            )
+                        snapshot = replace(
+                            snapshot,
+                            selector_hints=selector_hints,
+                            selector_observation_times={
+                                **snapshot.selector_observation_times,
+                                **dict.fromkeys(fresh, stamp),
+                            },
+                            cached_selectors=cached_selectors,
+                            selector_plan=plan,
+                            selector_total=len(
+                                dict(plan.selectors).keys() | selector_hints.keys()
+                            ),
+                        )
+                        hints.update(fresh)
                 if known_before:
                     dependents = invalidate(
                         {
@@ -7179,6 +9406,8 @@ class RelayParameters:
                 observed_names = {cap.setting.name for cap in observed.values()}
                 batch_names = {setting.name for setting in batch}
                 attempted.update(batch_names)
+                if snapshot.hardware_refresh_after is not None:
+                    cohort_attempted.update(batch_names)
                 for name in batch_names & known_names:
                     if name in observed_names or reasons.get(name) in (
                         "inactive",
@@ -7218,6 +9447,7 @@ class RelayParameters:
             observation_times=times,
             incomplete=bool(remaining),
             failed_objects=remaining,
+            inventory_attempted=frozenset(cohort_attempted),
             retry_counts=retry_counts,
             property_reasons=reasons,
             unverified_bindings=(
@@ -7266,7 +9496,7 @@ class RelayParameters:
                     # Reuse the already reviewed, bounded hardware role plans.
                     # Declaration-only measurements have no active-read grant.
                     if profile.native_input_registry:
-                        inputs = profile.native_input_registry(catalog)
+                        inputs = profile.input_layout_for(catalog)
                         runtime_names.update(
                             name for name, row in inputs.items() if row[4] is not None
                         )

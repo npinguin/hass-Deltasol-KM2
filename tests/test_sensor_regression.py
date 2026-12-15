@@ -892,7 +892,16 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "register_configuration_entities"
         )
-        namespace = {"callback": lambda fn: fn}
+        registry = SimpleNamespace(
+            async_get_entity_id=Mock(return_value=None),
+            async_get=Mock(return_value=None),
+        )
+        namespace = {
+            "callback": lambda fn: fn,
+            "DOMAIN": "deltasol",
+            "er": SimpleNamespace(async_get=lambda hass: registry),
+            "obsolete_native_registrations": lambda coordinator: (set(), set()),
+        }
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
@@ -902,10 +911,15 @@ class TelemetryContinuityTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 capability = SimpleNamespace(setting=SimpleNamespace(kind=kind))
                 owner = SimpleNamespace(
-                    data=SimpleNamespace(known_settings={"uid": capability}),
+                    data=SimpleNamespace(
+                        configuration={"uid": capability},
+                        retained_settings={"uid": (capability, None)},
+                    ),
+                    hass=None,
                     async_add_listener=Mock(),
                 )
                 entry = SimpleNamespace(
+                    entry_id="entry",
                     runtime_data=SimpleNamespace(vbus_coordinator=owner),
                     async_on_unload=Mock(),
                 )
@@ -913,7 +927,7 @@ class TelemetryContinuityTests(unittest.TestCase):
                 entity = SimpleNamespace(unique_id="uid")
                 factory = Mock(return_value=entity)
                 register(entry, add, kind, factory)
-                factory.assert_called_once_with(owner, capability)
+                factory.assert_called_once_with(owner, capability, registration={})
                 add.assert_called_once_with([entity])
                 listener = owner.async_add_listener.call_args.args[0]
                 listener()
@@ -921,11 +935,694 @@ class TelemetryContinuityTests(unittest.TestCase):
                 entry.async_on_unload.assert_called_once_with(
                     owner.async_add_listener.return_value
                 )
+                # A rejected synchronous handoff must not reserve the UID.
+                add.reset_mock()
+                add.side_effect = RuntimeError("interrupted entity handoff")
+                with self.assertRaises(RuntimeError):
+                    register(entry, add, kind, factory)
+                listener = owner.async_add_listener.call_args.args[0]
+                add.side_effect = None
+                add.reset_mock()
+                listener()
+                add.assert_called_once_with([entity])
+                listener()
+                add.assert_called_once()
+        # Reset must not recreate checkpoint-only registrations before the
+        # corresponding live capability is discovered again.
+        owner.data.configuration = {}
+        add.reset_mock()
+        factory.reset_mock()
+        register(entry, add, kind, factory)
+        add.assert_not_called()
+        factory.assert_not_called()
+        listener = owner.async_add_listener.call_args.args[0]
+        registry.async_get_entity_id.return_value = f"{kind}.existing"
+        registry.async_get.return_value = SimpleNamespace(
+            config_entry_id="other", platform="deltasol", unique_id="uid"
+        )
+        owner.data.configuration = {"uid": capability}
+        listener()
+        add.assert_not_called()
+        owner.data.configuration = {}
+        registry.async_get.return_value.config_entry_id = "entry"
+        listener()
+        add.assert_called_once_with([entity])
+        # Keep the original retained-first registration order, including a
+        # live override of an overlapping historical row.
+        retained = SimpleNamespace(
+            unique_id="retained", setting=SimpleNamespace(kind=kind)
+        )
+        live = SimpleNamespace(unique_id="live", setting=SimpleNamespace(kind=kind))
+        override = SimpleNamespace(
+            unique_id="override", setting=SimpleNamespace(kind=kind)
+        )
+        owner.data.configuration = {"live": live, "override": override}
+        owner.data.retained_settings = {
+            "retained": (retained, None),
+            "override": (retained, None),
+        }
+        registry.async_get_entity_id.side_effect = lambda _kind, _domain, uid: (
+            f"{kind}.{uid}" if uid == "retained" else None
+        )
+        registry.async_get.return_value = SimpleNamespace(
+            config_entry_id="entry", platform="deltasol", unique_id="retained"
+        )
+        ordered = []
+        add.reset_mock()
+
+        def create(_owner, cap, **_kwargs):
+            ordered.append(cap)
+            return SimpleNamespace(unique_id=cap.unique_id)
+
+        register(entry, add, kind, create)
+        self.assertEqual(ordered, [retained, override, live])
         # HTTP-only entries retain the same telemetry and no parameter owner.
         entry.runtime_data.vbus_coordinator = None
         add.reset_mock()
         register(entry, add, "select", factory)
         add.assert_not_called()
+
+    def test_relay_registration_retries_interrupted_handoff(self):
+        path = SENSOR_SOURCE.with_name("select.py")
+        setup = next(
+            node
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "async_setup_entry"
+        )
+        entity = SimpleNamespace(unique_id="relay")
+        namespace = {
+            "callback": lambda fn: fn,
+            "register_configuration_entities": Mock(),
+            "ConfigurationSelect": object(),
+            "DeltasolRelaySelect": Mock(return_value=entity),
+            "relay_name": Mock(return_value="Relay"),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[setup], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = SimpleNamespace(
+            data=SimpleNamespace(known_relays={"relay": object()}),
+            async_add_listener=Mock(),
+        )
+        entry = SimpleNamespace(
+            runtime_data=SimpleNamespace(
+                coordinator=SimpleNamespace(data={}), vbus_coordinator=owner
+            ),
+            async_on_unload=Mock(),
+        )
+        add = Mock(side_effect=RuntimeError("interrupted relay handoff"))
+        with self.assertRaises(RuntimeError):
+            asyncio.run(namespace["async_setup_entry"](None, entry, add))
+        listener = owner.async_add_listener.call_args.args[0]
+        add.side_effect = None
+        add.reset_mock()
+        listener()
+        add.assert_called_once_with([entity])
+        listener()
+        add.assert_called_once()
+
+    def test_progress_notification_defers_only_read_only_inventory(self):
+        tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
+        owner = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolVBusCoordinator"
+        )
+        notify = next(
+            node
+            for node in owner.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_notify_progress"
+        )
+        tree = ast.parse(SENSOR_SOURCE.read_text())
+        status = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "DiscoveryStatusSensor"
+        )
+        publish = next(
+            node
+            for node in status.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_publish_relay_inventory"
+        )
+        ns = {
+            "callback": lambda function: function,
+            "SelectorReadPlan": parameters.SelectorReadPlan,
+            "find_profile": lambda inventory: (None, inventory),
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[notify, publish], type_ignores=[]),
+                str(SENSOR_SOURCE),
+                "exec",
+            ),
+            ns,
+        )
+        controller = object()
+        profile = object()
+        plan = parameters.SelectorReadPlan(
+            structural=(("role", 1),),
+            selectors=(("role", 1), ("preference", 2)),
+            references=(),
+            inputs=(),
+            catalog=object(),
+            profile=profile,
+            base=(),
+            observed_settings=frozenset(),
+            hardware_groups=None,
+            include_preferences=True,
+        )
+        evidence = {
+            "controller": controller,
+            "profile": profile,
+            "changeset": 123,
+            "selector_plan": plan,
+            "group_status": {"controller": "supported"},
+            "module_flags": {},
+            "input_catalog_digest": "exact",
+            "input_catalog_status": "catalog_verified",
+            "input_layout": {},
+            "cached_hardware": frozenset(),
+            "selector_hints": {"role": 1, "preference": 1},
+            "cached_selectors": frozenset(),
+            "input_roles": {},
+            "output_roles": {},
+        }
+        previous = SimpleNamespace(**evidence)
+        relay = SimpleNamespace(
+            data=SimpleNamespace(**evidence),
+            last_update_success=True,
+            telemetry=SimpleNamespace(
+                last_update_success=True, observed_inventory=controller
+            ),
+            closing=False,
+            defer_inventory_projection=False,
+        )
+        diagnostic = SimpleNamespace(
+            runtime=SimpleNamespace(vbus_coordinator=relay),
+            _publish_capture=Mock(),
+        )
+        controls = Mock()
+
+        def listeners():
+            controls()
+            ns["_publish_relay_inventory"](diagnostic)
+
+        relay.async_update_listeners = listeners
+        ns["_notify_progress"](relay, previous)
+        controls.assert_called_once()
+        diagnostic._publish_capture.assert_not_called()
+        self.assertFalse(relay.defer_inventory_projection)
+        self.assertIsNone(relay._progress_control_context)
+        listeners()
+        diagnostic._publish_capture.assert_called_once()
+
+        # Different verified structure, physical registration, or identity
+        # must publish even at an intermediate boundary.
+        for change in (
+            {"controller": object()},
+            {"changeset": 124},
+            {"selector_plan": object()},
+            {"group_status": {"controller": "not_registered_or_present"}},
+            {"input_catalog_digest": None},
+            {"cached_hardware": frozenset({("input", "S1")})},
+            {"selector_hints": {"role": 2, "preference": 1}},
+            {"cached_selectors": frozenset({"role"})},
+            {"input_roles": {"S1": 1}},
+            {"output_roles": {"R1": 1}},
+        ):
+            with self.subTest(change=change):
+                diagnostic._publish_capture.reset_mock()
+                relay.data = SimpleNamespace(**{**evidence, **change})
+                ns["_notify_progress"](relay, previous)
+                diagnostic._publish_capture.assert_called_once()
+                self.assertFalse(relay.defer_inventory_projection)
+
+        diagnostic._publish_capture.reset_mock()
+        relay.data = SimpleNamespace(
+            **{**evidence, "selector_hints": {"role": 1, "preference": 2}}
+        )
+        ns["_notify_progress"](relay, previous)
+        diagnostic._publish_capture.assert_not_called()
+
+        # Dated renewal of the same role is presentation-only at an
+        # intermediate boundary. A changed role, first dated evidence, or
+        # historical withdrawal must still publish immediately.
+        row = parameters.ParameterObservation(10, 1, "read")
+        stamp = INITIAL_TIME
+        dated = {
+            **evidence,
+            "input_roles": {"S1": (row, stamp)},
+            "output_roles": {"R1": (row, stamp)},
+        }
+        prior = SimpleNamespace(**dated)
+        for changes, deferred in (
+            (
+                {
+                    "input_roles": {"S1": (row, stamp + timedelta(seconds=1))},
+                    "output_roles": {"R1": (row, stamp + timedelta(seconds=1))},
+                },
+                True,
+            ),
+            ({"input_roles": {"S1": (row, None)}}, False),
+            (
+                {
+                    "output_roles": {
+                        "R1": (parameters.ParameterObservation(10, 2, "read"), stamp)
+                    }
+                },
+                False,
+            ),
+            ({"cached_hardware": frozenset({("input", "S1")})}, False),
+        ):
+            with self.subTest(role_renewal=changes):
+                diagnostic._publish_capture.reset_mock()
+                controls.reset_mock()
+                relay.data = SimpleNamespace(**{**dated, **changes})
+                ns["_notify_progress"](relay, prior)
+                controls.assert_called_once()
+                self.assertEqual(
+                    diagnostic._publish_capture.call_count, int(not deferred)
+                )
+                listeners()
+                self.assertEqual(
+                    diagnostic._publish_capture.call_count, 1 + int(not deferred)
+                )
+
+        diagnostic._publish_capture.reset_mock()
+        relay.data = SimpleNamespace(**evidence)
+        relay.telemetry.observed_inventory = object()
+        ns["_notify_progress"](relay, previous)
+        diagnostic._publish_capture.assert_called_once()
+        relay.telemetry.observed_inventory = controller
+        relay.telemetry.last_update_success = False
+        diagnostic._publish_capture.reset_mock()
+        ns["_notify_progress"](relay, previous)
+        diagnostic._publish_capture.assert_called_once()
+
+        relay.telemetry.last_update_success = True
+        relay.async_update_listeners = Mock(side_effect=RuntimeError("listener"))
+        with self.assertRaises(RuntimeError):
+            ns["_notify_progress"](relay, previous)
+        self.assertFalse(relay.defer_inventory_projection)
+
+    def test_discovery_publication_preserves_evidence_without_duplicate_writes(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        classes = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+            and node.name
+            in ("DiscoverySensor", "DiscoveryStatusSensor", "DiscoveryProgressSensor")
+        ]
+
+        class Sensor:
+            _attr_native_value = None
+            _attr_extra_state_attributes = None
+
+            def async_on_remove(self, remove):
+                removers.append(remove)
+
+        removers = []
+        hardware = Mock(return_value={"status": "observed"})
+        namespace = {
+            "SensorEntity": Sensor,
+            "EntityCategory": SimpleNamespace(DIAGNOSTIC="diagnostic"),
+            "DeviceInfo": dict,
+            "PERCENTAGE": "%",
+            "callback": lambda fn: fn,
+            "physical_identifier": lambda *_: ("deltasol", "controller"),
+            "controller_discovery_summary": hardware,
+            "ERROR_CODES": {"authentication": "authentication"},
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=classes, type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        relay = SimpleNamespace(
+            defer_inventory_projection=False,
+            async_add_listener=Mock(),
+            data=object(),
+            last_update_success=True,
+            _configuration_catalog=Mock(return_value=None),
+        )
+        runtime = SimpleNamespace(
+            capture=None,
+            capture_needs_confirmation=False,
+            stop_capture=False,
+            checkpoint_error=None,
+            capture_listeners=set(),
+            coordinator=SimpleNamespace(
+                hass=None,
+                async_add_listener=Mock(),
+                structure_revision=1,
+                last_update_success=True,
+                stale_http_keys=set(),
+                unobserved_module_keys=set(),
+            ),
+            vbus_coordinator=relay,
+        )
+        entry = SimpleNamespace(entry_id="entry", runtime_data=runtime)
+        status = namespace["DiscoveryStatusSensor"](entry, "controller")
+        progress = namespace["DiscoveryProgressSensor"](entry, "controller")
+        for entity in (status, progress):
+            entity.async_write_ha_state = Mock()
+            asyncio.run(entity.async_added_to_hass())
+        self.assertEqual(status._attr_native_value, "not_started")
+        self.assertEqual(progress._attr_native_value, 0)
+        self.assertEqual(len(runtime.capture_listeners), 2)
+        hardware.assert_called_once()
+        for listener in runtime.capture_listeners:
+            listener()
+        hardware.assert_called_once()
+        status.async_write_ha_state.assert_not_called()
+        progress.async_write_ha_state.assert_not_called()
+
+        runtime.capture = SimpleNamespace(
+            status="running",
+            error=None,
+            progress_percent=25,
+            summary=lambda: {"scanned_count": 1},
+        )
+        for listener in runtime.capture_listeners:
+            listener()
+        self.assertEqual(status._attr_native_value, "running")
+        self.assertEqual(progress._attr_native_value, 25)
+        self.assertEqual(status._attr_extra_state_attributes["scanned_count"], 1)
+        for _ in range(3):
+            for listener in runtime.capture_listeners:
+                listener()
+        status.async_write_ha_state.assert_called_once()
+        progress.async_write_ha_state.assert_called_once()
+
+        hardware.assert_called_once()
+        # Source quality can change even on an identical VBus snapshot.
+        hardware.return_value = {"status": "controller_unavailable"}
+        runtime.coordinator.last_update_success = False
+        status._publish_relay_inventory()
+        self.assertEqual(status.async_write_ha_state.call_count, 2)
+        self.assertEqual(
+            status._attr_extra_state_attributes["hardware_discovery"],
+            {"status": "controller_unavailable"},
+        )
+        runtime.stop_capture = True
+        status._publish_capture()
+        self.assertEqual(status._attr_native_value, "pausing")
+        runtime.capture_needs_confirmation = True
+        status._publish_capture()
+        progress._publish_capture()
+        self.assertEqual(status._attr_native_value, "awaiting_controller")
+        self.assertIsNone(progress._attr_native_value)
+
+        runtime.capture_needs_confirmation = False
+        runtime.stop_capture = False
+        runtime.capture.status = "incomplete"
+        runtime.capture.error = "authentication"
+        runtime.checkpoint_error = "checkpoint"
+        status._publish_capture()
+        self.assertEqual(status._attr_native_value, "incomplete")
+        self.assertEqual(
+            status._attr_extra_state_attributes["last_error"], "authentication"
+        )
+        self.assertEqual(
+            status._attr_extra_state_attributes["checkpoint_error"], "checkpoint"
+        )
+        runtime.capture.status = "complete"
+        runtime.capture.progress_percent = 100
+        runtime.capture.error = None
+        status._publish_capture()
+        progress._publish_capture()
+        self.assertEqual(status._attr_native_value, "complete")
+        self.assertEqual(progress._attr_native_value, 100)
+        self.assertEqual(hardware.call_count, 2)
+        # Each independent hardware input invalidates the presentation.
+        for change in (
+            lambda: setattr(relay, "data", object()),
+            lambda: setattr(runtime.coordinator, "structure_revision", 2),
+            lambda: runtime.coordinator.stale_http_keys.add("S1"),
+            lambda: runtime.coordinator.unobserved_module_keys.add("R1"),
+            lambda: setattr(relay, "last_update_success", False),
+            lambda: setattr(relay, "_last_reconciled_at", "renewed"),
+            lambda: setattr(relay._configuration_catalog, "return_value", object()),
+        ):
+            count = hardware.call_count
+            change()
+            status._publish_capture()
+            self.assertEqual(hardware.call_count, count + 1)
+            status._publish_capture()
+            self.assertEqual(hardware.call_count, count + 1)
+        for remove in removers:
+            remove()
+        self.assertFalse(runtime.capture_listeners)
+
+    def test_progress_filters_only_unchanged_live_controller_callbacks(self):
+        tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
+        owner = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolVBusCoordinator"
+        )
+        methods = [
+            node
+            for node in owner.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name
+            in (
+                "async_add_listener",
+                "_progress_control_source_current",
+                "_unchanged_progress_control",
+                "_notify_progress",
+            )
+        ]
+
+        class NativeCoordinator:
+            def async_add_listener(self, update_callback, context=None):
+                self.listeners.append((update_callback, context))
+                return lambda: self.listeners.remove((update_callback, context))
+
+            def async_update_listeners(self):
+                for listener, _context in tuple(self.listeners):
+                    listener()
+
+        ns = {
+            "callback": lambda function: function,
+            "DataUpdateCoordinator": NativeCoordinator,
+            "SelectorReadPlan": parameters.SelectorReadPlan,
+            "find_profile": lambda inventory: (None, inventory),
+            "find_device": lambda inventory, address: (
+                module_device if address == module_device.address else None
+            ),
+        }
+        owner.body = methods
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[owner], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            ns,
+        )
+        relay = ns["DeltasolVBusCoordinator"]()
+        relay.listeners = []
+        relay.closing = False
+        relay._progress_control_context = None
+        controller = object()
+        module_device = SimpleNamespace(address=0x6651)
+        profile = object()
+        plan = parameters.SelectorReadPlan(
+            structural=(),
+            selectors=(),
+            references=(),
+            inputs=(),
+            catalog=object(),
+            profile=profile,
+            base=(),
+            observed_settings=frozenset(),
+            hardware_groups=None,
+            include_preferences=True,
+        )
+        relay.last_update_success = True
+        relay.recent_relay_actions = ()
+        relay._pending_relay_recovery = set()
+        relay.telemetry = SimpleNamespace(
+            last_update_success=True,
+            observed_inventory=controller,
+            has_action_identity=Mock(return_value=True),
+        )
+        caps = {
+            str(i): SimpleNamespace(
+                device=controller, setting=SimpleNamespace(name=str(i))
+            )
+            for i in range(100)
+        }
+
+        def snapshot(*, changed=(), missing=(), retry=(), reasons=(), withdrawn=()):
+            live = {uid: cap for uid, cap in caps.items() if uid not in missing}
+            return SimpleNamespace(
+                controller=controller,
+                profile=profile,
+                changeset=123,
+                selector_plan=plan,
+                group_status={},
+                module_flags={},
+                input_catalog_digest="exact",
+                input_catalog_status="verified",
+                input_layout={},
+                cached_hardware=frozenset(),
+                selector_hints={},
+                cached_selectors=frozenset(),
+                input_roles={},
+                output_roles={},
+                configuration=live,
+                capabilities={},
+                command_binding=lambda uid: None if uid in withdrawn else live.get(uid),
+                last_observation=lambda uid: (
+                    live.get(uid),
+                    UPDATE_TIME if uid in changed else INITIAL_TIME,
+                ),
+                retry_counts=dict.fromkeys(retry, 1),
+                property_reasons=dict.fromkeys(reasons, "inactive"),
+            )
+
+        controls = {uid: Mock() for uid in caps}
+        removers = {
+            uid: relay.async_add_listener(control, ("deltasol_configuration", uid))
+            for uid, control in controls.items()
+        }
+        unscoped = Mock()
+        relay.async_add_listener(unscoped)
+
+        def publish(previous, current, *, scoped=True):
+            relay.data = current
+            if scoped:
+                relay._notify_progress(previous)
+            else:
+                relay.async_update_listeners()
+            self.assertIsNone(relay._progress_control_context)
+            self.assertFalse(relay.defer_inventory_projection)
+
+        first = snapshot()
+        publish(first, first)
+        self.assertEqual(sum(c.call_count for c in controls.values()), 100)
+        second = snapshot(changed=("1",), retry=("2",), reasons=("3",))
+        publish(first, second)
+        self.assertEqual(sum(c.call_count for c in controls.values()), 103)
+        for uid in ("1", "2", "3"):
+            self.assertEqual(controls[uid].call_count, 2)
+        third = snapshot(changed=("1",), retry=("2",), reasons=("3",), withdrawn=("4",))
+        publish(second, third)
+        self.assertEqual(controls["4"].call_count, 2)
+        fourth = snapshot(missing=("5",), withdrawn=("4",))
+        publish(third, fourth)
+        self.assertEqual(controls["5"].call_count, 2)
+        self.assertEqual(unscoped.call_count, 4)
+        # Full source/action/final updates always reach every subscription.
+        publish(fourth, fourth, scoped=False)
+        self.assertEqual(unscoped.call_count, 5)
+        self.assertEqual(controls["0"].call_count, 2)
+        publish(fourth, fourth)
+        # The successful full publication is an exact progress baseline.
+        self.assertEqual(controls["0"].call_count, 2)
+        removers["0"]()
+        publish(fourth, fourth, scoped=False)
+        self.assertEqual(controls["0"].call_count, 2)
+
+        def total():
+            return sum(control.call_count for control in controls.values())
+
+        # Independent source loss and identity/layout changes must never
+        # suppress a native callback, even with identical property evidence.
+        for target, attr, value in (
+            (relay, "last_update_success", False),
+            (relay.telemetry, "last_update_success", False),
+            (relay.telemetry, "observed_inventory", object()),
+            (relay, "closing", True),
+        ):
+            with self.subTest(attr=attr):
+                previous_value = getattr(target, attr)
+                setattr(target, attr, value)
+                before = total()
+                publish(fourth, fourth)
+                self.assertEqual(total() - before, 99)
+                setattr(target, attr, previous_value)
+                publish(fourth, fourth)
+        fifth = snapshot()
+        fifth.changeset = 124
+        before = total()
+        publish(fourth, fifth)
+        self.assertEqual(total() - before, 99)
+        module = snapshot()
+        module.configuration["6"] = SimpleNamespace(
+            device=SimpleNamespace(address=0x6652), setting=caps["6"].setting
+        )
+        publish(fifth, module)
+        before = controls["6"].call_count
+        publish(module, module)
+        self.assertEqual(controls["6"].call_count, before + 1)
+        controls["7"].side_effect = RuntimeError("listener")
+        changed = snapshot(changed=("7",))
+        relay.data = changed
+        with self.assertRaises(RuntimeError):
+            relay._notify_progress(module)
+        self.assertIsNone(relay._progress_control_context)
+        self.assertFalse(relay.defer_inventory_projection)
+        controls["7"].side_effect = None
+        before = controls["7"].call_count
+        publish(changed, changed)
+        self.assertEqual(controls["7"].call_count, before + 1)
+
+        # A current module setting may skip an unchanged projection, but
+        # retained/missing or denied module identity never does.
+        observed = snapshot()
+        observed.configuration["6"] = SimpleNamespace(
+            device=module_device, setting=caps["6"].setting
+        )
+        publish(changed, observed)
+        before = controls["6"].call_count
+        publish(observed, observed)
+        self.assertEqual(controls["6"].call_count, before)
+        relay.telemetry.has_action_identity.return_value = False
+        publish(observed, observed)
+        self.assertEqual(controls["6"].call_count, before + 1)
+        relay.telemetry.has_action_identity.return_value = True
+        publish(observed, observed)
+        self.assertEqual(controls["6"].call_count, before + 2)
+        publish(observed, observed)
+        self.assertEqual(controls["6"].call_count, before + 2)
+
+        # Controller relays with no action history can skip the expensive
+        # projection; pending recovery and any action history cannot.
+        cap = SimpleNamespace(device=controller)
+        observed.capabilities["relay"] = cap
+        original_binding = observed.command_binding
+        original_observation = observed.last_observation
+        observed.command_binding = lambda uid: (
+            cap if uid == "relay" else original_binding(uid)
+        )
+        observed.last_observation = lambda uid: (
+            (cap, INITIAL_TIME) if uid == "relay" else original_observation(uid)
+        )
+        control = Mock()
+        relay.async_add_listener(control, ("deltasol_relay", "relay"))
+        publish(observed, observed)
+        publish(observed, observed)
+        control.assert_called_once()
+        relay._pending_relay_recovery.add("relay")
+        publish(observed, observed)
+        self.assertEqual(control.call_count, 2)
+        relay._pending_relay_recovery.clear()
+        relay.recent_relay_actions = ({"outcome": "confirmed"},)
+        publish(observed, observed)
+        self.assertEqual(control.call_count, 3)
+        relay.recent_relay_actions = ()
+        publish(observed, observed)
+        self.assertEqual(control.call_count, 4)
+        publish(observed, observed)
+        self.assertEqual(control.call_count, 4)
+        publish(observed, observed, scoped=False)
+        self.assertEqual(control.call_count, 5)
 
     def test_inventory_invalidation_requires_complete_revalidation(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
@@ -1034,11 +1731,808 @@ class TelemetryContinuityTests(unittest.TestCase):
             ns["registered_sensor_ids"](registry, "other", "serial", "field"), ()
         )
 
+    def test_reset_and_setup_share_native_telemetry_registration_plan(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        names = {
+            "registered_sensor_ids",
+            "sensor_identity",
+            "sensor_registration_plan",
+            "module_command_field",
+        }
+        namespace = {"DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(
+                    body=[
+                        node
+                        for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name in names
+                    ],
+                    type_ignores=[],
+                ),
+                str(SENSOR_SOURCE),
+                "exec",
+            ),
+            namespace,
+        )
+        endpoint = SimpleNamespace(product_details={"serial": "serial"})
+        known = dict.fromkeys(
+            ("old", "temperature", "alias", "command", "absent", "collision", "new"),
+            endpoint,
+        )
+        current = {key: value for key, value in known.items() if key != "old"}
+        rows = {
+            "sensor.legacy": SimpleNamespace(config_entry_id="entry"),
+            "sensor.foreign": SimpleNamespace(config_entry_id="other"),
+        }
+        uids = {"old": "sensor.legacy", "serial_collision": "sensor.foreign"}
+        registry = SimpleNamespace(
+            async_get_entity_id=lambda kind, domain, uid: uids.get(uid),
+            async_get=rows.get,
+        )
+        profile = SimpleNamespace(
+            telemetry_binding=lambda key, endpoint, controller: (
+                (0x7112, "command/R1") if key == "command" else None
+            )
+        )
+        groups = dict.fromkeys(("temperature", "alias"), ("temperature", "alias"))
+        plan = namespace["sensor_registration_plan"]
+        expected = {
+            "old": "old",
+            "serial_temperature": "temperature",
+            "serial_new": "new",
+        }
+        self.assertEqual(
+            plan(
+                registry, "entry", known, current, groups, {"absent"}, profile, object()
+            ),
+            (expected, {"serial_collision"}),
+        )
+        self.assertEqual(
+            plan(
+                registry,
+                "entry",
+                known,
+                current,
+                groups,
+                {"absent"},
+                profile,
+                object(),
+                registered={"serial_temperature": "temperature"},
+            ),
+            ({"old": "old", "serial_new": "new"}, {"serial_collision"}),
+        )
+        # Existing aliases/transport registrations retain their native IDs;
+        # a deleted or historical-only field never creates a replacement.
+        uids["serial_command"] = "sensor.legacy"
+        uids["alias"] = "sensor.legacy"
+        planned, _ = plan(
+            registry, "entry", known, current, groups, {"absent"}, profile, object()
+        )
+        self.assertNotIn("serial_temperature", planned)
+        self.assertEqual(planned["alias"], "alias")
+        self.assertEqual(planned["serial_command"], "command")
+
+    def test_registry_reset_preserves_references_and_requires_exact_review(self):
+        import json
+        from hashlib import sha256
+
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        names = {
+            "module_command_field",
+            "command_registry_candidates",
+            "canonical_sensor_groups",
+            "canonical_sensor_primary",
+            "registry_reset_metadata",
+            "registry_reset_device_metadata",
+            "registry_reset_plan",
+            "apply_registry_reset",
+            "registry_reset_readback",
+        }
+        namespace = {
+            "DOMAIN": "deltasol",
+            "json": json,
+            "sha256": sha256,
+            "er": SimpleNamespace(
+                RegistryEntryHider=SimpleNamespace(INTEGRATION="integration"),
+                RegistryEntryDisabler=SimpleNamespace(INTEGRATION="integration"),
+            ),
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(
+                    body=[
+                        node
+                        for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name in names
+                    ],
+                    type_ignores=[],
+                ),
+                str(SENSOR_SOURCE),
+                "exec",
+            ),
+            namespace,
+        )
+
+        def row(uid, **changes):
+            return SimpleNamespace(
+                **{
+                    "entity_id": f"sensor.{uid}",
+                    "unique_id": uid,
+                    "config_entry_id": "entry",
+                    "platform": "deltasol",
+                    "device_id": "device",
+                    "name": None,
+                    "original_name": uid,
+                    "disabled_by": None,
+                    "hidden_by": None,
+                    "options": {},
+                    **changes,
+                }
+            )
+
+        command = row("command")
+        protected = row("used")
+        primary = row("direct")
+        alias = row(
+            "aggregate",
+            options={
+                "deltasol": {"canonical_alias_of": "direct", "canonical_hidden": True}
+            },
+            hidden_by="integration",
+        )
+        unhidden = row(
+            "unhidden",
+            options={
+                "deltasol": {"canonical_alias_of": "direct", "canonical_hidden": True}
+            },
+        )
+        foreign = row("serial_command", config_entry_id="other")
+        freed = row("released")
+        customized = row("customized", options={"deltasol": {"user_option": "keep"}})
+        rows = [
+            command,
+            protected,
+            primary,
+            alias,
+            unhidden,
+            foreign,
+            freed,
+            customized,
+        ]
+        endpoint = SimpleNamespace(product_details={"serial": "serial"})
+        current = dict.fromkeys(
+            ("command", "used", "direct", "aggregate", "unhidden"), endpoint
+        )
+        profile = SimpleNamespace(
+            telemetry_binding=lambda key, endpoint, controller: (
+                (0x6651, "command/R1/1/speed") if key in ("command", "used") else None
+            )
+        )
+        controller = SimpleNamespace(native_key="serial/00/7112")
+        groups = dict.fromkeys(
+            ("direct", "aggregate", "unhidden"), ("direct", "aggregate", "unhidden")
+        )
+        consumers = {protected.entity_id: ["automation.uses"]}
+
+        def references(entity_id):
+            return consumers.get(entity_id, [])
+
+        plan = namespace["registry_reset_plan"](
+            rows,
+            "entry",
+            current,
+            profile,
+            controller,
+            groups,
+            references,
+            obsolete={("sensor", freed.unique_id), ("sensor", customized.unique_id)},
+            expected_native={
+                ("sensor", "direct"),
+                ("sensor", "missing_function"),
+                ("select", "missing_relay"),
+            },
+        )
+        self.assertEqual(
+            plan["expected_native"],
+            [
+                {"kind": "select", "unique_id": "missing_relay"},
+                {"kind": "sensor", "unique_id": "missing_function"},
+            ],
+        )
+        self.assertEqual(
+            {item["entity_id"] for item in plan["remove"]},
+            {command.entity_id, alias.entity_id, freed.entity_id},
+        )
+        self.assertEqual(
+            {item["entity_id"] for item in plan["protected"]},
+            {protected.entity_id, customized.entity_id, unhidden.entity_id},
+        )
+        registry = SimpleNamespace(
+            async_get=lambda eid: next(
+                (row for row in rows if row.entity_id == eid), None
+            ),
+            async_remove=Mock(),
+        )
+        apply = namespace["apply_registry_reset"]
+        with self.assertRaises(ValueError):
+            apply(registry, plan, "entry", "stale")
+        command.name = "New user name"
+        with self.assertRaises(ValueError):
+            apply(registry, plan, "entry", plan["review"])
+        registry.async_remove.assert_not_called()
+        command.name = None
+        # References can change after the preview. Unknown is not unused.
+        for observed in (None, ["automation.new_consumer"]):
+            with self.assertRaises(ValueError):
+                apply(
+                    registry,
+                    plan,
+                    "entry",
+                    plan["review"],
+                    references=lambda eid, observed=observed: (
+                        observed if eid == command.entity_id else []
+                    ),
+                )
+        registry.async_remove.assert_not_called()
+        unknown = namespace["registry_reset_plan"](
+            rows,
+            "entry",
+            current,
+            profile,
+            controller,
+            groups,
+            lambda eid: None if eid == command.entity_id else references(eid),
+        )
+        self.assertNotIn(
+            command.entity_id, {item["entity_id"] for item in unknown["remove"]}
+        )
+        self.assertIn(
+            command.entity_id, {item["entity_id"] for item in unknown["protected"]}
+        )
+        result = apply(registry, plan, "entry", plan["review"], references=references)
+        self.assertEqual(
+            set(result["removed"]),
+            {command.entity_id, alias.entity_id, freed.entity_id},
+        )
+        self.assertIsNone(result["failure"])
+        retained = [row for row in rows if row.entity_id not in result["removed"]]
+        registry.async_get = lambda eid: next(
+            (row for row in retained if row.entity_id == eid), None
+        )
+        registry.async_get_entity_id = lambda kind, platform, uid: next(
+            (
+                row.entity_id
+                for row in retained
+                if row.unique_id == uid and row.platform == platform
+            ),
+            None,
+        )
+        device_registry = SimpleNamespace(async_get=lambda _: None)
+        result["reload_succeeded"] = True
+
+        def readback(registry, device_registry, plan, result):
+            return namespace["registry_reset_readback"](
+                registry, device_registry, plan, result, references=references
+            )
+
+        pending = readback(registry, device_registry, plan, result)
+        self.assertEqual(pending["status"], "incomplete")
+        self.assertEqual(pending["pending_native_rebuild"], plan["expected_native"])
+        retained.extend(
+            (
+                row("missing_relay", entity_id="select.missing_relay"),
+                row("missing_function"),
+            )
+        )
+        rebuilt = readback(registry, device_registry, plan, result)
+        self.assertEqual(rebuilt["status"], "observed")
+        unhidden.options["deltasol"].pop("canonical_hidden")
+        self.assertEqual(
+            readback(registry, device_registry, plan, result)["status"], "observed"
+        )
+        observe = namespace["registry_reset_readback"]
+        for status in (
+            "discovery_pending",
+            "controller_unverified",
+            "catalogue_unverified",
+        ):
+            evidence = observe(
+                registry,
+                device_registry,
+                plan,
+                result,
+                references=references,
+                inventory_status=status,
+            )
+            self.assertEqual(evidence["status"], "incomplete")
+            self.assertEqual(evidence["inventory_status"], status)
+        additional = {("sensor", "newly_discovered"), ("sensor", "direct")}
+        evidence = observe(
+            registry,
+            device_registry,
+            plan,
+            result,
+            references=references,
+            current_expected=additional,
+        )
+        self.assertEqual(evidence["status"], "incomplete")
+        self.assertEqual(
+            evidence["pending_native_rebuild"],
+            [
+                {"kind": "sensor", "unique_id": "newly_discovered"},
+            ],
+        )
+        retained.append(row("newly_discovered"))
+        evidence = observe(
+            registry,
+            device_registry,
+            plan,
+            result,
+            references=references,
+            current_expected=additional,
+        )
+        self.assertEqual(evidence["status"], "observed")
+        evidence = observe(
+            registry,
+            device_registry,
+            plan,
+            result,
+            references=references,
+            current_expected=additional,
+            unresolved_owners={("sensor", "unresolved")},
+        )
+        self.assertEqual(evidence["status"], "incomplete")
+        self.assertEqual(
+            evidence["unresolved_native_owners"],
+            [
+                {"kind": "sensor", "unique_id": "unresolved"},
+            ],
+        )
+        retained.pop()
+        self.assertEqual(
+            {item["entity_id"] for item in rebuilt["rebuilt_native"]},
+            {"select.missing_relay", "sensor.missing_function"},
+        )
+        retained[-1].config_entry_id = "foreign"
+        self.assertEqual(
+            readback(registry, device_registry, plan, result)["pending_native_rebuild"],
+            [{"kind": "sensor", "unique_id": "missing_function"}],
+        )
+        retained[-1].config_entry_id = "entry"
+        consumers[protected.entity_id] = []
+        customized.options["deltasol"]["user_option"] = "changed"
+        evidence = readback(registry, device_registry, plan, result)
+        self.assertEqual(evidence["status"], "incomplete")
+        self.assertEqual(evidence["retained_references_changed"], [protected.entity_id])
+        self.assertEqual(evidence["retained_entities_changed"], [customized.entity_id])
+        consumers[protected.entity_id] = ["automation.uses"]
+        customized.options["deltasol"]["user_option"] = "keep"
+        retained.append(row(command.unique_id, entity_id="sensor.recreated_command"))
+        primary.name = "Changed unexpectedly"
+        evidence = readback(registry, device_registry, plan, result)
+        self.assertEqual(evidence["status"], "incomplete")
+        self.assertEqual(evidence["removed_entities_reappeared"], [command.entity_id])
+        self.assertEqual(evidence["retained_entities_changed"], [primary.entity_id])
+        retained.pop()
+        primary.name = None
+        result["reload_succeeded"] = False
+        self.assertEqual(
+            readback(registry, device_registry, plan, result)["status"], "incomplete"
+        )
+
+        # HA 2026.12 has an ordered alias list with a computed-name sentinel.
+        # The default name is not a user customization. Explicit aliases,
+        # ordering and removal of the default name are still protected.
+        computed_name = object()
+        namespace["er"].COMPUTED_NAME = computed_name
+        default = row(
+            "command",
+            aliases=[computed_name],
+            options={"conversation": {"should_expose": False}},
+        )
+        named = row("named", aliases=[computed_name, "User alias"])
+        reordered = row("ordered", aliases=["First alias", computed_name])
+        empty = row("empty", aliases=[])
+        exposed = row(
+            "exposed",
+            aliases=[computed_name],
+            options={"conversation": {"should_expose": True}},
+        )
+        customized_exposure = row(
+            "customized_exposure",
+            aliases=[computed_name],
+            options={
+                "conversation": {"should_expose": False},
+                "sensor": {"display_precision": 2},
+            },
+        )
+        current_rows = [default, named, reordered, empty, exposed, customized_exposure]
+        new_plan = namespace["registry_reset_plan"](
+            current_rows,
+            "entry",
+            current,
+            profile,
+            controller,
+            groups,
+            references,
+            obsolete={("sensor", item.unique_id) for item in current_rows[1:]},
+        )
+        self.assertEqual(
+            [item["entity_id"] for item in new_plan["remove"]],
+            [default.entity_id],
+        )
+        self.assertEqual(
+            {item["entity_id"] for item in new_plan["protected"]},
+            {
+                named.entity_id,
+                reordered.entity_id,
+                empty.entity_id,
+                exposed.entity_id,
+                customized_exposure.entity_id,
+            },
+        )
+        self.assertEqual(new_plan["remove"][0]["aliases"], [None])
+        self.assertEqual(
+            new_plan["remove"][0]["user_options_digest"],
+            sha256(b'{"conversation": {"should_expose": false}}').hexdigest(),
+        )
+        metadata = namespace["registry_reset_metadata"]
+        self.assertEqual(metadata(reordered)["aliases"], ["First alias", None])
+        json.dumps(new_plan)
+        registry.async_get = lambda eid: next(
+            (item for item in current_rows if item.entity_id == eid), None
+        )
+        registry.async_remove.reset_mock()
+        default.aliases.append("Added after preview")
+        with self.assertRaises(ValueError):
+            apply(registry, new_plan, "entry", new_plan["review"])
+        registry.async_remove.assert_not_called()
+        default.aliases.pop()
+        default.options["conversation"]["should_expose"] = True
+        with self.assertRaises(ValueError):
+            apply(registry, new_plan, "entry", new_plan["review"])
+        registry.async_remove.assert_not_called()
+        default.options["conversation"]["should_expose"] = False
+        applied = apply(registry, new_plan, "entry", new_plan["review"])
+        self.assertEqual(applied["removed"], [default.entity_id])
+        current_rows.remove(default)
+        applied["reload_succeeded"] = True
+        reordered.aliases.reverse()
+        evidence = readback(registry, device_registry, new_plan, applied)
+        self.assertEqual(evidence["retained_entities_changed"], [reordered.entity_id])
+
+    def test_rebuild_cohort_requires_reconciled_current_discovery(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "native_registry_rebuild_cohort"
+        )
+        controller = SimpleNamespace(native_key="gateway/00/7112", address=0x7112)
+        profile = SimpleNamespace(
+            configuration_changeset=42, native_input_registry=object()
+        )
+        telemetry = SimpleNamespace(
+            data={"current": object()},
+            historical_data={"old": object()},
+            observed_inventory={"source": object()},
+            last_update_success=True,
+            equivalent_sensor_identity_groups={},
+            unobserved_module_keys=set(),
+            api=SimpleNamespace(supports_parameter_access=True),
+        )
+        snapshot = SimpleNamespace(
+            controller=controller,
+            profile=profile,
+            changeset=42,
+            inventory_cursor=None,
+            inventory_pending=None,
+            selector_coverage={"pending": 0},
+            cached_selectors=set(),
+            hardware_pending=False,
+            cached_hardware=set(),
+            failed_objects=set(),
+            input_catalog_status="catalog_verified",
+            input_catalog_digest="exact",
+        )
+        catalog = SimpleNamespace(
+            digest="exact", matches=lambda address, changeset: changeset == 42
+        )
+        relay = SimpleNamespace(
+            data=snapshot,
+            last_update_success=True,
+            _last_reconciled_at=object(),
+            _configuration_catalog=lambda: catalog,
+        )
+        entry = SimpleNamespace(
+            entry_id="entry",
+            runtime_data=SimpleNamespace(
+                closing=False,
+                coordinator=telemetry,
+                vbus_coordinator=relay,
+            ),
+        )
+        planner = Mock(return_value=({"serial_current": "current"}, {"serial_blocked"}))
+        unresolved = set()
+        physical_unresolved = set()
+
+        def native_expected(*args, **kwargs):
+            kwargs["unresolved"].update(unresolved)
+            return {("number", "function_setting")}
+
+        namespace = {
+            "find_profile": lambda inventory: (
+                (profile, controller) if inventory else (None, None)
+            ),
+            "er": SimpleNamespace(async_get=lambda hass: object()),
+            "sensor_registration_plan": planner,
+            "unresolved_native_sensor_owners": lambda *args: set(physical_unresolved),
+            "expected_native_registrations": native_expected,
+            "communication_diagnostic_kinds": lambda runtime: ("http_communication",),
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        cohort = namespace["native_registry_rebuild_cohort"]
+        expected, status, owners = cohort(None, entry, controller.native_key)
+        self.assertEqual(status, "current")
+        self.assertFalse(owners)
+        self.assertIn(("sensor", "serial_current"), expected)
+        self.assertIn(("sensor", "serial_blocked"), expected)
+        self.assertIn(("number", "function_setting"), expected)
+        self.assertEqual(
+            cohort(None, entry, "foreign"), (set(), "controller_unverified", set())
+        )
+        for field, value in (
+            ("inventory_cursor", "next"),
+            ("inventory_pending", (set(), None)),
+            ("selector_coverage", {"pending": 1}),
+            ("cached_selectors", {"type"}),
+            ("hardware_pending", True),
+            ("cached_hardware", {("input", "state")}),
+            ("failed_objects", {"object"}),
+            ("input_catalog_status", "not_confirmed"),
+            ("input_catalog_digest", "wrong"),
+        ):
+            original = getattr(snapshot, field)
+            setattr(snapshot, field, value)
+            self.assertEqual(
+                cohort(None, entry, controller.native_key),
+                (expected, "discovery_pending", set()),
+            )
+            setattr(snapshot, field, original)
+        relay._last_reconciled_at = None
+        self.assertEqual(
+            cohort(None, entry, controller.native_key)[1], "discovery_pending"
+        )
+        relay._last_reconciled_at = object()
+        snapshot.changeset = 43
+        self.assertEqual(
+            cohort(None, entry, controller.native_key)[1], "catalogue_unverified"
+        )
+        snapshot.changeset = 42
+        unresolved.add(("sensor", "function_without_owner"))
+        self.assertEqual(
+            cohort(None, entry, controller.native_key),
+            (expected, "ownership_pending", unresolved),
+        )
+        unresolved.clear()
+        physical_unresolved.add(("sensor", "serial_current"))
+        self.assertEqual(
+            cohort(None, entry, controller.native_key),
+            (expected, "ownership_pending", physical_unresolved),
+        )
+        telemetry.last_update_success = False
+        self.assertEqual(
+            cohort(None, entry, controller.native_key),
+            (set(), "controller_unverified", set()),
+        )
+
+    def test_rebuild_detects_retained_physical_sensor_owner_conflicts(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "unresolved_native_sensor_owners"
+        )
+        physical = configuration.DeviceIdentity(0, 0x6651, "Module", "gateway")
+        other = configuration.DeviceIdentity(0, 0x6654, "Other", "gateway")
+        target = SimpleNamespace(id="native")
+        row = SimpleNamespace(
+            entity_id="sensor.original",
+            unique_id="uid",
+            platform="deltasol",
+            config_entry_id="entry",
+            device_id="native",
+        )
+        registry = SimpleNamespace(
+            async_get_entity_id=Mock(return_value=row.entity_id),
+            async_get=Mock(return_value=row),
+            async_update_entity=Mock(),
+        )
+        devices = SimpleNamespace(async_get_device=Mock(return_value=target))
+        local = Mock(return_value=[target])
+        physical_binding = Mock(return_value={("sensor", "uid"): {physical}})
+        namespace = {
+            "DOMAIN": "deltasol",
+            "er": SimpleNamespace(async_get=lambda hass: registry),
+            "dr": SimpleNamespace(async_get=lambda hass: devices),
+            "exclusive_entry_devices": local,
+            "module_command_field": lambda profile, controller, key, endpoint: (
+                key == "command"
+            ),
+            "telemetry_device_owner": lambda *args: physical,
+            "physical_registry_bindings": physical_binding,
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        check = namespace["unresolved_native_sensor_owners"]
+        current = {"live": object(), "command": object()}
+        planned = {"uid": "live", "technical": "command", "historical": "old"}
+        for case in (
+            "correct",
+            "wrong_device",
+            "missing_device",
+            "shared_device",
+            "foreign_entry",
+            "ambiguous",
+            "missing_entity",
+        ):
+            with self.subTest(case=case):
+                row.device_id = "old" if case == "wrong_device" else "native"
+                row.config_entry_id = "foreign" if case == "foreign_entry" else "entry"
+                registry.async_get.return_value = (
+                    None if case == "missing_entity" else row
+                )
+                devices.async_get_device.return_value = (
+                    None if case == "missing_device" else target
+                )
+                local.return_value = [] if case == "shared_device" else [target]
+                physical_binding.return_value = {
+                    ("sensor", "uid"): (
+                        {physical, other} if case == "ambiguous" else {physical}
+                    )
+                }
+                self.assertEqual(
+                    check(None, "entry", current, (), None, None, planned),
+                    set()
+                    if case in ("correct", "missing_entity")
+                    else {("sensor", "uid")},
+                )
+                self.assertEqual(
+                    physical_binding.call_args.args[3],
+                    {"live": {"uid"}, "command": set()},
+                )
+        registry.async_update_entity.assert_not_called()
+
+    def test_native_rebuild_expectations_use_current_native_snapshot(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "expected_native_registrations"
+        )
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        module = configuration.DeviceIdentity(1, 0x6651, "EM", "gateway")
+        profile = SimpleNamespace(
+            groups=(
+                SimpleNamespace(key="controller", address=controller.address),
+                SimpleNamespace(key="M1", address=module.address),
+            )
+        )
+        device = SimpleNamespace(id="controller")
+        registry = object()
+        functions = {"Anlage_Wf1": {"status": "configured"}}
+        native_plan = Mock(return_value={"Anlage_Wf1": ({}, None)})
+        local_owner = Mock(return_value=(device, ("deltasol", "controller")))
+        switch_plan = Mock(return_value=({"native_switch": object()}, set()))
+        admitted = SimpleNamespace(setting=SimpleNamespace(kind="number"))
+        unverified = SimpleNamespace(setting=SimpleNamespace(kind="switch"))
+        relay_cap = object()
+        snapshot = SimpleNamespace(
+            controller=controller,
+            profile=profile,
+            configuration={"admitted": admitted, "unverified": unverified},
+            capabilities={"relay": relay_cap},
+            unverified_bindings={"unverified"},
+            command_binding=lambda uid: {
+                "admitted": admitted,
+                "unverified": unverified,
+                "relay": relay_cap,
+            }.get(uid),
+            native_functions=lambda catalog: functions,
+            native_readable_hardware_groups=lambda catalog, inventory: {
+                "controller",
+                "M1",
+            },
+        )
+        relay = SimpleNamespace(
+            data=snapshot,
+            last_update_success=True,
+            telemetry=SimpleNamespace(last_update_success=True),
+            _configuration_catalog=lambda: "catalog",
+        )
+        entry = SimpleNamespace(
+            entry_id="entry",
+            runtime_data=SimpleNamespace(vbus_coordinator=relay),
+        )
+        namespace = {
+            "dr": SimpleNamespace(async_get=lambda hass: registry),
+            "exclusive_entry_devices": lambda registry, entry_id: [device],
+            "native_function_device_plan": native_plan,
+            "native_read_only_owner": local_owner,
+            "native_switch_registration_plan": switch_plan,
+            "find_device": lambda inventory, address: next(
+                (item for item in inventory if item.address == address), None
+            ),
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        resolve = namespace["expected_native_registrations"]
+        inventory = (controller, module)
+        self.assertEqual(
+            resolve(None, entry, profile, controller, inventory),
+            {
+                ("number", "admitted"),
+                ("select", "relay"),
+                ("sensor", "gateway_00_7112_function_Anlage_Wf1_inventory"),
+                ("sensor", "gateway_00_7112_rpt_settings"),
+                ("binary_sensor", "native_switch"),
+            },
+        )
+        switch_plan.assert_called_once_with(
+            None, "entry", controller, inventory, snapshot, "catalog"
+        )
+        native_plan.assert_called_once_with(
+            registry, {"controller"}, controller, profile, inventory, functions
+        )
+        local_owner.assert_called_once_with(registry, {"controller"}, controller)
+        native_plan.return_value = {}
+        local_owner.return_value = None
+        switch_plan.return_value = ({}, {"native_switch"})
+        unresolved = set()
+        self.assertEqual(
+            resolve(None, entry, profile, controller, inventory, unresolved=unresolved),
+            {("number", "admitted"), ("select", "relay")},
+        )
+        self.assertEqual(
+            unresolved,
+            {
+                ("sensor", "gateway_00_7112_function_Anlage_Wf1_inventory"),
+                ("sensor", "gateway_00_7112_rpt_settings"),
+                ("sensor", "gateway_00_6651_rpt_settings"),
+                ("binary_sensor", "native_switch"),
+            },
+        )
+        relay.last_update_success = False
+        self.assertFalse(resolve(None, entry, profile, controller, inventory))
+        relay.last_update_success = True
+        relay.telemetry.last_update_success = False
+        self.assertFalse(resolve(None, entry, profile, controller, inventory))
+        relay.telemetry.last_update_success = True
+        self.assertFalse(resolve(None, entry, profile, module, inventory))
+
     def test_canonical_presentation_preserves_and_reverses_native_aliases(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         names = {
             "canonical_sensor_groups",
             "canonical_sensor_primary",
+            "canonical_sensor_display_name",
             "reconcile_sensor_presentation",
             "module_command_field",
             "command_registry_candidates",
@@ -1103,6 +2597,18 @@ class TelemetryContinuityTests(unittest.TestCase):
         equivalent = dict.fromkeys(("direct", "aggregate"), ("direct", "aggregate"))
         group_rows = ns["canonical_sensor_groups"]
         select = ns["canonical_sensor_primary"]
+        display_name = ns["canonical_sensor_display_name"]
+        legacy.name = "Buffer temperature"
+        self.assertEqual(display_name((primary, legacy), primary), legacy.name)
+        self.assertIs(select((primary, legacy)), primary)
+        aggregate.name = "Other temperature"
+        self.assertIsNone(display_name((primary, legacy, aggregate), primary))
+        self.assertIsNone(display_name((primary,), primary))
+        primary.name = "Primary temperature"
+        self.assertEqual(
+            display_name((primary, legacy, aggregate), primary), primary.name
+        )
+        primary.name = legacy.name = aggregate.name = None
         reconcile = ns["reconcile_sensor_presentation"]
 
         def update(entity_id, **changes):
@@ -1370,6 +2876,118 @@ class TelemetryContinuityTests(unittest.TestCase):
         device.config_entries.remove("foreign")
         device.identifiers.add(("deltasol", "vbus:another"))
         self.assertIsNone(select([device], attached.get, "entry", owner, bindings))
+
+    def test_physical_telemetry_reconciliation_uses_exact_native_registry_owner(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "reconcile_native_sensor_owners"
+        )
+        ns = {"DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            ns,
+        )
+        owner = configuration.DeviceIdentity(0, 0x6651, "Module", "gateway")
+        old = SimpleNamespace(id="old", identifiers={("deltasol", "gateway_Packet")})
+        target = SimpleNamespace(
+            id="native", identifiers={("deltasol", "vbus:gateway/00/6651")}
+        )
+        row = SimpleNamespace(
+            entity_id="sensor.original",
+            unique_id="uid",
+            platform="deltasol",
+            config_entry_id="entry",
+            device_id="old",
+            options={},
+            name=None,
+        )
+        registry = SimpleNamespace(
+            async_get_entity_id=lambda platform, domain, uid: row.entity_id,
+            async_get=lambda entity_id: row,
+            async_update_entity=Mock(),
+        )
+        reconcile = ns["reconcile_native_sensor_owners"]
+        bindings = {("sensor", "uid"): {owner}}
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_called_once_with(
+            row.entity_id, device_id="native"
+        )
+        registry.async_update_entity.reset_mock()
+        row.options = {"deltasol": {"canonical_alias_of": "primary"}}
+        for name in (None, "Historical input"):
+            row.name = name
+            reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_not_called()
+        row.options = {}
+        row.name = None
+        old.name_by_user = "User device"
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        old.name_by_user = None
+        target.area_id = "room"
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        target.area_id = None
+        duplicate = SimpleNamespace(id="duplicate", identifiers=target.identifiers)
+        reconcile(registry, [old, target, duplicate], "entry", bindings, {"uid"})
+        row.config_entry_id = "foreign"
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_not_called()
+        row.config_entry_id = "entry"
+        row.device_id = "foreign-device"
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_not_called()
+        row.device_id = None
+        reconcile(registry, [old, target, duplicate], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_not_called()
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_called_once_with(
+            row.entity_id, device_id="native"
+        )
+        registry.async_update_entity.reset_mock()
+        row.device_id = "native"
+        reconcile(registry, [old, target], "entry", bindings, {"uid"})
+        registry.async_update_entity.assert_not_called()
+
+    def test_physical_registry_claims_are_entry_scoped(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "physical_registry_claim_available"
+        )
+        namespace = {}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        available = namespace["physical_registry_claim_available"]
+        native = ("deltasol", "vbus:gateway/00/6651")
+        legacy = ("deltasol", "gateway_Module")
+        devices = SimpleNamespace(async_get_device=Mock())
+        for identifier in (native, legacy):
+            for entries, expected in (
+                (None, True),
+                ({"entry"}, True),
+                ({"foreign"}, False),
+                ({"entry", "foreign"}, False),
+            ):
+                with self.subTest(identifier=identifier, entries=entries):
+                    devices.async_get_device.return_value = (
+                        None
+                        if entries is None
+                        else SimpleNamespace(config_entries=entries)
+                    )
+                    self.assertEqual(available(devices, "entry", identifier), expected)
+                    devices.async_get_device.assert_called_with(
+                        identifiers={identifier}
+                    )
 
     def test_sensor_device_binding_preserves_historical_owner_and_name(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
@@ -2292,6 +3910,1078 @@ class TelemetryNamingTests(unittest.TestCase):
 
 
 class ConfigurationPresentationTests(unittest.TestCase):
+    def test_native_function_publication_reconciles_only_changed_property_owners(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "register_native_function_entities"
+        )
+        callbacks = {}
+        registry_callbacks = {}
+        mapper = Mock(return_value={})
+        controller = SimpleNamespace(serial="gateway", channel=0, address=0x7112)
+        profile = SimpleNamespace(groups=())
+        catalog = object()
+
+        def snapshot(configuration, functions=None):
+            return SimpleNamespace(
+                controller=controller,
+                profile=profile,
+                changeset=123,
+                configuration=configuration,
+                native_functions=lambda _catalog: functions or {},
+                native_readable_function_settings=lambda *_args: {},
+                native_readable_hardware_settings=lambda *_args: {},
+                native_function_relationship_report=lambda *_args: {},
+            )
+
+        def capability(setting, raw):
+            return SimpleNamespace(setting=setting, controller=controller, raw=raw)
+
+        original = capability("setting", 1)
+        telemetry = SimpleNamespace(
+            observed_inventory=(controller,),
+            structure_revision=1,
+            last_update_success=True,
+            async_add_listener=lambda callback: callbacks.setdefault(
+                "telemetry", callback
+            ),
+        )
+        relay = SimpleNamespace(
+            telemetry=telemetry,
+            data=snapshot({"existing": original}),
+            last_update_success=True,
+            defer_inventory_projection=False,
+            _configuration_catalog=lambda: catalog,
+            async_add_listener=lambda callback: callbacks.setdefault("relay", callback),
+            hass=SimpleNamespace(
+                bus=SimpleNamespace(
+                    async_listen=lambda event, callback: registry_callbacks.setdefault(
+                        event, callback
+                    )
+                )
+            ),
+        )
+        registry = SimpleNamespace(async_get_entity_id=Mock(return_value=None))
+        namespace = {
+            "callback": lambda fn: fn,
+            "DOMAIN": "deltasol",
+            "find_profile": lambda inventory: (profile, controller),
+            "native_function_devices": mapper,
+            "exclusive_entry_devices": lambda *_args: (),
+            "dr": SimpleNamespace(
+                async_get=lambda hass: registry,
+                EVENT_DEVICE_REGISTRY_UPDATED="device_registry_updated",
+            ),
+            "er": SimpleNamespace(
+                async_get=lambda hass: registry,
+                EVENT_ENTITY_REGISTRY_UPDATED="entity_registry_updated",
+            ),
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        entry = SimpleNamespace(
+            entry_id="entry",
+            runtime_data=SimpleNamespace(vbus_coordinator=relay),
+            async_on_unload=Mock(),
+        )
+        add = Mock()
+        namespace["register_native_function_entities"](entry, add)
+        self.assertEqual(mapper.call_args.args[-1], {"existing": original})
+
+        renewed = capability("setting", 2)
+        relay.data = snapshot({"existing": renewed})
+        mapper.reset_mock()
+        callbacks["relay"]()
+        mapper.assert_not_called()
+
+        changed = capability("different contract", 2)
+        added = capability("new setting", 1)
+        relay.data = snapshot({"existing": changed, "new": added})
+        callbacks["relay"]()
+        self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
+
+        # A late registry association or device change restores the complete
+        # reconciliation scope even without a new parameter snapshot.
+        for event in ("entity_registry_updated", "device_registry_updated"):
+            registry_callbacks[event](None)
+            callbacks["relay"]()
+            self.assertEqual(
+                mapper.call_args.args[-1], {"existing": changed, "new": added}
+            )
+
+        # An interrupted same-snapshot registry reconciliation must not
+        # establish an incremental baseline or suppress the next callback.
+        registry_callbacks["entity_registry_updated"](None)
+        mapper.side_effect = RuntimeError("interrupted registry publication")
+        with self.assertRaises(RuntimeError):
+            callbacks["relay"]()
+        mapper.side_effect = None
+        mapper.reset_mock()
+        callbacks["relay"]()
+        mapper.assert_called_once()
+        self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
+
+        # A changed function can alter every setting's native owner.
+        relay.data = snapshot(
+            {"existing": changed, "new": added},
+            {"Wmz1": {"status": "configured"}},
+        )
+        callbacks["relay"]()
+        self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
+        relay.last_update_success = False
+        mapper.reset_mock()
+        callbacks["relay"]()
+        mapper.assert_not_called()
+        relay.last_update_success = True
+        callbacks["relay"]()
+        self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
+
+        # A failed handoff must not reserve an entity that HA never accepted.
+        # The next publication retries the same native identity exactly once.
+        meter = SimpleNamespace(identifiers={("deltasol", "meter")})
+        mapper.return_value = {"Wmz1": meter}
+        native = Mock(
+            return_value=SimpleNamespace(
+                slot="Wmz1",
+                unique_id="gateway_00_7112_function_Wmz1_inventory",
+                update_function=Mock(),
+            )
+        )
+        namespace["NativeFunctionSensor"] = native
+        namespace["DeviceInfo"] = dict
+        registry_callbacks["device_registry_updated"](None)
+        add.side_effect = RuntimeError("interrupted entity handoff")
+        with self.assertRaises(RuntimeError):
+            callbacks["relay"]()
+        add.side_effect = None
+        add.reset_mock()
+        callbacks["relay"]()
+        self.assertEqual(native.call_count, 2)
+        add.assert_called_once_with([native.return_value])
+        callbacks["relay"]()
+        add.assert_called_once()
+
+        # Scalar-only renewal retains the same admitted owner but still
+        # publishes the current read-only function values.
+        mapper.reset_mock()
+        native.return_value.update_function.reset_mock()
+        relay.data = snapshot(
+            {"existing": capability("different contract", 3), "new": added},
+            {"Wmz1": {"status": "configured"}},
+        )
+        callbacks["relay"]()
+        mapper.assert_not_called()
+        native.return_value.update_function.assert_called_once()
+        # Activity is current presentation, not a registry identity. Every
+        # mode transition must reach the native sensor without remapping.
+        configuration = relay.data.configuration
+        for mode in ("enabled", "disabled", "switch_controlled", None):
+            with self.subTest(activity=mode):
+                function = {"status": "configured", "activity_mode": mode}
+                relay.data = snapshot(configuration, {"Wmz1": function})
+                native.return_value.update_function.reset_mock()
+                callbacks["relay"]()
+                mapper.assert_not_called()
+                native.return_value.update_function.assert_called_once_with(
+                    function, {}, []
+                )
+        # Every other function evidence change retains fresh admission.
+        for key, value in (
+            ("type_value", 1),
+            ("type_index", 100),
+            ("number", 2),
+            ("native_alias", "Other"),
+            ("identity_conflict", True),
+            ("initialized", False),
+            ("status", "unknown"),
+        ):
+            with self.subTest(identity=key):
+                function = {**function, key: value}
+                relay.data = snapshot(configuration, {"Wmz1": function})
+                mapper.reset_mock()
+                callbacks["relay"]()
+                mapper.assert_called_once()
+                self.assertEqual(mapper.call_args.args[-1], configuration)
+        mapper.reset_mock()
+        # A changed structure or registry claim must not reuse admission.
+        telemetry.structure_revision += 1
+        callbacks["telemetry"]()
+        mapper.assert_called_once()
+        registry_callbacks["device_registry_updated"](None)
+        mapper.return_value = {}
+        callbacks["relay"]()
+        self.assertEqual(mapper.call_count, 2)
+        self.assertEqual(
+            native.return_value.update_function.call_args.args, (None, {}, [])
+        )
+
+    def test_native_function_device_registration_and_legacy_control_ownership(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        methods = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name
+            in (
+                "exclusive_entry_devices",
+                "native_setting_root",
+                "native_physical_matches",
+                "native_read_only_owner",
+                "native_function_publishable",
+                "current_function_matches",
+                "logical_function_device_info",
+                "native_function_device_plan",
+                "current_function_device",
+                "configuration_owner_admitted",
+                "native_function_devices",
+                "configuration_device_info",
+            )
+        ]
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        parent = SimpleNamespace(
+            id="controller",
+            identifiers={("deltasol", "vbus:gateway/00/7112")},
+            via_device_id=None,
+            config_entry_id="entry",
+        )
+        devices = [parent]
+        foreign = SimpleNamespace(
+            id="foreign",
+            identifiers={("deltasol", "gateway_00_7112_function_Anlage_Wf5")},
+            via_device_id=None,
+            config_entry_id="foreign",
+        )
+
+        def lookup(*, identifiers):
+            return next(
+                (
+                    device
+                    for device in [*devices, foreign]
+                    if identifiers & device.identifiers
+                ),
+                None,
+            )
+
+        def create(**kwargs):
+            self.assertEqual(kwargs["config_entry_id"], "entry")
+            self.assertIn(kwargs["via_device"], parent.identifiers)
+            target = SimpleNamespace(
+                id=f"new{len(devices)}",
+                identifiers=kwargs["identifiers"],
+                via_device_id=parent.id,
+                config_entry_id="entry",
+                name=kwargs["name"],
+                name_by_user=None,
+            )
+            devices.append(target)
+            return target
+
+        def update_device(device_id, **kwargs):
+            target = next(device for device in devices if device.id == device_id)
+            self.assertNotIn("name_by_user", kwargs)
+            for key, value in kwargs.items():
+                setattr(target, key, value)
+            return target
+
+        registry = SimpleNamespace(
+            async_get_device=Mock(side_effect=lookup),
+            async_get=Mock(
+                side_effect=lambda device_id: next(
+                    (device for device in devices if device.id == device_id), None
+                )
+            ),
+            async_get_or_create=Mock(side_effect=create),
+            async_update_device=Mock(side_effect=update_device),
+        )
+        entry = SimpleNamespace(
+            entity_id="number.threshold",
+            unique_id="threshold",
+            config_entry_id="entry",
+            platform="deltasol",
+            device_id=parent.id,
+        )
+
+        def update(entity_id, *, device_id):
+            self.assertEqual(entity_id, entry.entity_id)
+            entry.device_id = device_id
+
+        entities = SimpleNamespace(
+            async_get_entity_id=Mock(return_value=entry.entity_id),
+            async_get=Mock(return_value=entry),
+            async_update_entity=Mock(side_effect=update),
+        )
+        namespace = {
+            "DOMAIN": "deltasol",
+            "DeviceInfo": dict,
+            "find_profile": lambda inventory: (parameters.PROFILES[0], controller),
+            "physical_identifier": lambda hass, device, *_: (
+                "deltasol",
+                f"vbus:{device.native_key}",
+            ),
+            "dr": SimpleNamespace(
+                async_get=lambda hass: registry,
+                async_entries_for_config_entry=lambda registry, entry_id: list(devices),
+            ),
+            "er": SimpleNamespace(async_get=lambda hass: entities),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        mapper = namespace["native_function_devices"]
+        fn = {
+            "slot": 1,
+            "family": "arrangement",
+            "type": "Funktionsblock",
+            "number": 1,
+            "type_index": 6559,
+            "type_value": 9,
+            "status": "configured",
+            "activity_mode": "switch_controlled",
+        }
+        functions = {
+            "Anlage_Wf1": fn,
+            "Anlage_Wf2": {**fn, "slot": 2, "number": 2},
+            "Anlage_Wf3": {**fn, "status": "unused"},
+            "Anlage_Wf4": {**fn, "identity_conflict": True},
+            "Anlage_Wf5": {**fn, "slot": 5, "number": 5},
+            "Anlage_Wf6": {**fn, "slot": 6, "number": None},
+            "Solar_Wf1": {
+                **fn,
+                "family": "solar_optional",
+                "type": "Bypass",
+                "number": None,
+            },
+        }
+        setting = SimpleNamespace(
+            native_slot=("Anlage_Wf1", "Anlage_Wf", 1),
+            weekly_slot=None,
+            kind="number",
+            installed_by=configuration.Dependency("Anlage_Wf1_Type", 6559, (9,)),
+        )
+        cap = SimpleNamespace(
+            setting=setting, controller=controller, unique_id=entry.unique_id
+        )
+        config = {entry.unique_id: cap}
+        profile = parameters.PROFILES[0]
+        # Legacy alias reconciliation must not assign one HA device to two
+        # distinct current native functions, or move a control to that owner.
+        collision = SimpleNamespace(
+            id="collision",
+            identifiers={
+                ("deltasol", "gateway_00_7112_function_Anlage_Wf1"),
+                ("deltasol", "gateway_00_7112_function_Anlage_Wf2"),
+            },
+            via_device_id=parent.id,
+            config_entry_id="entry",
+        )
+        devices.append(collision)
+        competing = {name: functions[name] for name in ("Anlage_Wf1", "Anlage_Wf2")}
+        self.assertEqual(
+            mapper(
+                None, "entry", controller, profile, (controller,), competing, config
+            ),
+            {},
+        )
+        registry.async_get_or_create.assert_not_called()
+        entities.async_update_entity.assert_not_called()
+        collision_coordinator = SimpleNamespace(
+            hass=None,
+            last_update_success=True,
+            telemetry=SimpleNamespace(
+                entry_id="entry",
+                last_update_success=True,
+                observed_inventory=(controller,),
+            ),
+            data=SimpleNamespace(
+                controller=controller,
+                configuration=config,
+                native_functions=lambda catalog: competing,
+            ),
+            _configuration_catalog=lambda: None,
+        )
+        self.assertIsNone(
+            namespace["current_function_device"](collision_coordinator, cap)[0]
+        )
+        fallback = namespace["configuration_device_info"]
+        self.assertEqual(
+            fallback(collision_coordinator, cap),
+            {"identifiers": parent.identifiers},
+        )
+        entry.device_id = collision.id
+        self.assertEqual(
+            fallback(collision_coordinator, cap),
+            {"identifiers": {min(collision.identifiers)}},
+        )
+        entry.device_id = parent.id
+        entities.async_get.return_value = None
+        self.assertEqual(
+            fallback(collision_coordinator, cap),
+            {"identifiers": parent.identifiers},
+        )
+        entities.async_get.return_value = entry
+        # A slot with two conflicting existing aliases must still prevent
+        # a second slot from claiming either of those devices.
+        alias = SimpleNamespace(
+            id="alias",
+            identifiers={("deltasol", "gateway_00_7112_function_Dedicated")},
+            via_device_id=parent.id,
+            config_entry_id="entry",
+        )
+        devices.append(alias)
+        competing["Anlage_Wf1"] = {
+            **competing["Anlage_Wf1"],
+            "native_alias": "Dedicated",
+        }
+        self.assertEqual(
+            mapper(
+                None, "entry", controller, profile, (controller,), competing, config
+            ),
+            {},
+        )
+        devices.remove(alias)
+        devices.remove(collision)
+        result = mapper(
+            None, "entry", controller, profile, (controller,), functions, config
+        )
+        self.assertEqual(set(result), {"Anlage_Wf1", "Anlage_Wf2", "Anlage_Wf6"})
+        self.assertEqual(registry.async_get_or_create.call_count, 3)
+        self.assertEqual(
+            registry.async_get_or_create.call_args.kwargs["name"],
+            "Function block (slot 6)",
+        )
+        self.assertEqual(entry.device_id, result["Anlage_Wf1"].id)
+        entities.async_update_entity.assert_called_once_with(
+            entry.entity_id, device_id=result["Anlage_Wf1"].id
+        )
+        # The second function has no setting at all and still has a native device.
+        self.assertNotEqual(result["Anlage_Wf1"].id, result["Anlage_Wf2"].id)
+        existing = result["Anlage_Wf1"]
+        existing.name = "RESOL Arrangement function 1"
+        existing.name_by_user = "Fireplace pump"
+        again = mapper(
+            None, "entry", controller, profile, (controller,), functions, config
+        )
+        self.assertEqual(again, result)
+        self.assertEqual(existing.name, "Function block 1")
+        self.assertEqual(existing.name_by_user, "Fireplace pump")
+        registry.async_update_device.assert_called_once_with(
+            existing.id, name="Function block 1"
+        )
+        self.assertEqual(registry.async_get_or_create.call_count, 3)
+        entities.async_update_entity.assert_called_once()
+        # A control registering later must reuse that same native owner.
+        owner = SimpleNamespace(
+            hass=None,
+            last_update_success=True,
+            telemetry=SimpleNamespace(
+                entry_id="entry",
+                last_update_success=True,
+                observed_inventory=(controller,),
+            ),
+            data=SimpleNamespace(
+                controller=controller,
+                configuration=config,
+                native_functions=lambda catalog: functions,
+            ),
+            _configuration_catalog=lambda: None,
+        )
+        self.assertEqual(
+            namespace["current_function_device"](owner, cap)[0],
+            {"identifiers": result["Anlage_Wf1"].identifiers},
+        )
+        owner.last_update_success = False
+        self.assertIsNone(namespace["current_function_device"](owner, cap)[0])
+        owner.last_update_success = True
+        # A foreign row or a mismatched native type cannot be relocated.
+        entry.device_id = parent.id
+        entry.config_entry_id = "foreign"
+        mapper(None, "entry", controller, profile, (controller,), functions, config)
+        self.assertEqual(entry.device_id, parent.id)
+        entry.config_entry_id = "entry"
+        setting.installed_by = configuration.Dependency("Anlage_Wf1_Type", 6559, (2,))
+        mapper(None, "entry", controller, profile, (controller,), functions, config)
+        self.assertEqual(entry.device_id, parent.id)
+        entities.async_update_entity.assert_called_once()
+        setting.installed_by = configuration.Dependency("Anlage_Wf1_Type", 6559, (9,))
+        for device_id in ("foreign", result["Anlage_Wf2"].id):
+            entry.device_id = device_id
+            self.assertEqual(
+                namespace["current_function_device"](owner, cap), (None, None)
+            )
+            mapper(None, "entry", controller, profile, (controller,), functions, config)
+            self.assertEqual(entry.device_id, device_id)
+        entry.device_id = None
+        self.assertEqual(
+            namespace["current_function_device"](owner, cap)[1],
+            result["Anlage_Wf1"],
+        )
+        mapper(None, "entry", controller, profile, (controller,), functions, config)
+        self.assertEqual(entry.device_id, result["Anlage_Wf1"].id)
+        self.assertEqual(entities.async_update_entity.call_count, 2)
+
+    def test_native_switch_registration_uses_existing_owner_and_retains_identity(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "native_switch_registration_plan"
+        )
+        physical = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        owner = SimpleNamespace(id="owner")
+        registry = Mock()
+        registry.async_get_entity_id.return_value = None
+        devices = object()
+        local_owner = Mock(return_value=(owner, ("deltasol", "owner")))
+        namespace = {
+            "DOMAIN": "deltasol",
+            "er": SimpleNamespace(async_get=lambda hass: registry),
+            "dr": SimpleNamespace(async_get=lambda hass: devices),
+            "exclusive_entry_devices": lambda registry, entry_id: [owner],
+            "native_read_only_owner": local_owner,
+            "find_device": lambda inventory, address: next(
+                (device for device in inventory if device.address == address), None
+            ),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        plan = namespace["native_switch_registration_plan"]
+        evidence = {
+            "address": 0x7112,
+            "port": "input/S1",
+            "enum_verified": True,
+            "configured": True,
+            "source_observed": True,
+            "status": "read",
+            "value": False,
+        }
+        snapshot = SimpleNamespace(
+            native_switch_observations=lambda *_: {"state": evidence}
+        )
+
+        def resolve():
+            return plan(None, "entry", physical, (physical,), snapshot, "catalog")
+
+        uid = "gateway_00_7112_input_S1_switch_state"
+        self.assertEqual(
+            resolve(), ({uid: (owner, ("deltasol", "owner"), evidence)}, set())
+        )
+        evidence["configured"] = False
+        evidence["value"] = None
+        evidence["status"] = "inactive"
+        self.assertEqual(resolve(), ({}, set()))
+        registry.async_get_entity_id.return_value = "binary_sensor.retained"
+        registry.async_get.return_value = SimpleNamespace(
+            config_entry_id="entry",
+            platform="deltasol",
+            unique_id=uid,
+            device_id="owner",
+        )
+        self.assertIn(uid, resolve()[0])
+        evidence.update(configured=True, status="read", value=True)
+        registry.async_get.return_value.config_entry_id = "foreign"
+        self.assertEqual(resolve(), ({}, {uid}))
+        registry.async_get.return_value.config_entry_id = "entry"
+        local_owner.return_value = None
+        self.assertEqual(resolve(), ({}, {uid}))
+        local_owner.return_value = (owner, ("deltasol", "owner"))
+        registry.async_get.return_value.device_id = None
+        self.assertIn(uid, resolve()[0])
+        evidence.update(configured=False, status="inactive", value=None)
+        self.assertEqual(resolve(), ({}, {uid}))
+        evidence.update(configured=True, status="read", value=True)
+        registry.async_get.return_value.device_id = "foreign"
+        self.assertEqual(resolve(), ({}, {uid}))
+        other = SimpleNamespace(id="other")
+        namespace["exclusive_entry_devices"] = lambda *_: [owner, other]
+        registry.async_get.return_value.device_id = other.id
+        self.assertEqual(resolve(), ({}, {uid}))
+        registry.async_get.return_value.device_id = owner.id
+        snapshot.native_switch_observations = lambda *_: {
+            "first": evidence,
+            "second": {**evidence},
+        }
+        self.assertEqual(resolve(), ({}, {uid}))
+
+    def test_native_switch_entity_reports_off_not_unknown_and_never_acts(self):
+        path = SENSOR_SOURCE.with_name("binary_sensor.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        entity = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "NativeSwitchSensor"
+        )
+        namespace = {
+            "BinarySensorEntity": object,
+            "callback": lambda fn: fn,
+            "DeviceInfo": lambda **kwargs: kwargs,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[entity], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        sensor = namespace["NativeSwitchSensor"](
+            "uid", ("deltasol", "owner"), "input/S1"
+        )
+        sensor.async_write_ha_state = Mock()
+        evidence = {
+            "parameter": "SensorSchalter_Regler_S1_Wert",
+            "slot": "controller/S1",
+            "status": "read",
+            "observed_at": "2026-12-13T00:00:00+00:00",
+            "value": False,
+        }
+        sensor.update_observation(evidence)
+        self.assertTrue(sensor._attr_available)
+        self.assertIs(sensor._attr_is_on, False)
+        sensor.async_write_ha_state.assert_not_called()
+        sensor._added = True
+        sensor.update_observation({**evidence, "value": True})
+        self.assertIs(sensor._attr_is_on, True)
+        sensor.async_write_ha_state.assert_called_once()
+        sensor.update_observation({**evidence, "value": True})
+        sensor.async_write_ha_state.assert_called_once()
+        sensor.update_observation(None)
+        self.assertFalse(sensor._attr_available)
+        self.assertIsNone(sensor._attr_is_on)
+        self.assertEqual(sensor._attr_unique_id, "uid")
+        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
+
+    def test_native_read_only_owner_requires_unique_exclusive_physical_alias(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "native_read_only_owner"
+        )
+        physical_matches = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "native_physical_matches"
+        )
+        namespace = {"DOMAIN": "deltasol"}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[physical_matches, method], type_ignores=[]),
+                str(path),
+                "exec",
+            ),
+            namespace,
+        )
+        resolve = namespace["native_read_only_owner"]
+        physical = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        native = ("deltasol", f"vbus:{physical.native_key}")
+        legacy = ("deltasol", f"{physical.serial}_{physical.source}")
+        owner = SimpleNamespace(id="local", identifiers={legacy})
+        devices = [owner]
+        registry = SimpleNamespace(
+            async_get_device=lambda *, identifiers: next(
+                (device for device in devices if identifiers & device.identifiers),
+                None,
+            )
+        )
+        self.assertEqual(resolve(registry, {"local"}, physical), (owner, legacy))
+        owner.identifiers.add(native)
+        self.assertEqual(resolve(registry, {"local"}, physical), (owner, native))
+        self.assertIsNone(resolve(registry, set(), physical))
+        owner.identifiers.remove(legacy)
+        foreign = SimpleNamespace(id="foreign", identifiers={legacy})
+        devices.append(foreign)
+        self.assertIsNone(resolve(registry, {"local"}, physical))
+        self.assertIsNone(resolve(registry, {"local", "foreign"}, physical))
+        devices.clear()
+        self.assertIsNone(resolve(registry, {"local"}, physical))
+
+    def test_native_function_sensor_keeps_configuration_and_runtime_distinct(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        entity = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "NativeFunctionSensor"
+        )
+        entity.bases = []
+        entity.body = [
+            node for node in entity.body if not isinstance(node, ast.AsyncFunctionDef)
+        ]
+        namespace = {"callback": lambda fn: fn, "DeviceInfo": dict}
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=[entity], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        sensor = namespace["NativeFunctionSensor"](
+            "uid", ("deltasol", "native"), "Anlage_Wf1"
+        )
+        sensor.async_write_ha_state = Mock()
+        function = {
+            "status": "configured",
+            "type": "Funktionsblock",
+            "family": "arrangement",
+            "number": 2,
+            "activity_mode": "switch_controlled",
+        }
+        sensor.update_function(function)
+        self.assertTrue(sensor._attr_available)
+        self.assertEqual(sensor._attr_native_value, "switch_controlled")
+        self.assertEqual(
+            sensor._attr_extra_state_attributes["native_function_status"], "configured"
+        )
+        sensor.async_write_ha_state.assert_not_called()
+        sensor._added = True
+        sensor.update_function(function)
+        sensor.async_write_ha_state.assert_not_called()
+        sensor.update_function({**function, "activity_mode": None})
+        self.assertEqual(sensor._attr_native_value, "configured")
+        sensor.update_function(
+            {**function, "status": "unused", "activity_mode": "disabled"}
+        )
+        self.assertEqual(sensor._attr_native_value, "unused")
+        sensor.update_function(None)
+        self.assertFalse(sensor._attr_available)
+        self.assertIsNone(sensor._attr_native_value)
+        self.assertEqual(
+            sensor._attr_extra_state_attributes, {"native_function_slot": "Anlage_Wf1"}
+        )
+        self.assertEqual(sensor.async_write_ha_state.call_count, 3)
+        historical = {"type": "Funktionsblock", "number": 2}
+        sensor.update_function(
+            {
+                **function,
+                "status": "unknown",
+                "type": None,
+                "number": None,
+                "retained_identity": historical,
+            },
+            {"old": {"value": 1}},
+            [{"role": "old"}],
+        )
+        self.assertTrue(sensor._attr_available)
+        self.assertEqual(sensor._attr_native_value, "unknown")
+        attributes = sensor._attr_extra_state_attributes
+        self.assertEqual(attributes["retained_identity"], historical)
+        self.assertIsNone(attributes["configured_activity"])
+        self.assertNotIn("rpt_settings", attributes)
+        self.assertNotIn("native_relationships", attributes)
+        sensor.update_function(
+            {**function, "identity_conflict": True},
+            {"old": {"value": 1}},
+            [{"role": "old"}],
+        )
+        self.assertEqual(sensor._attr_native_value, "unknown")
+        attributes = sensor._attr_extra_state_attributes
+        self.assertTrue(attributes["identity_conflict"])
+        self.assertIsNone(attributes["native_function_number"])
+        self.assertNotIn("retained_identity", attributes)
+        self.assertNotIn("native_relationships", attributes)
+        sensor.update_function(
+            {**function, "ownership_unconfirmed": True},
+            {"old": {"value": 1}},
+            [{"role": "old"}],
+        )
+        self.assertEqual(sensor._attr_native_value, "unknown")
+        attributes = sensor._attr_extra_state_attributes
+        self.assertTrue(attributes["ownership_unconfirmed"])
+        self.assertNotIn("identity_conflict", attributes)
+        self.assertNotIn("rpt_settings", attributes)
+        self.assertNotIn("native_relationships", attributes)
+        sensor.update_function(function, {"new": {"value": 2}}, [{"role": "new"}])
+        self.assertEqual(sensor._attr_native_value, "switch_controlled")
+        self.assertNotIn("ownership_unconfirmed", sensor._attr_extra_state_attributes)
+        self.assertEqual(
+            sensor._attr_extra_state_attributes["rpt_settings"], {"new": {"value": 2}}
+        )
+        namespace["EntityCategory"] = SimpleNamespace(DIAGNOSTIC="diagnostic")
+        module = namespace["NativeFunctionSensor"](
+            "module", ("deltasol", "module"), None
+        )
+        module.async_write_ha_state = Mock()
+        module.update_hardware({"offset": {"value": 0.1}})
+        self.assertTrue(module._attr_available)
+        self.assertEqual(module._attr_native_value, 1)
+        self.assertNotIn("native_function_slot", module._attr_extra_state_attributes)
+        relation = {"kind": "sensor_reference", "parameter": "Solar_VorlaufSensor_Nr"}
+        module.update_hardware({"offset": {"value": 0.1}}, [relation])
+        self.assertEqual(
+            module._attr_extra_state_attributes["native_relationships"], [relation]
+        )
+        self.assertNotIn("native_function_slot", module._attr_extra_state_attributes)
+        module.update_hardware({}, [relation])
+        self.assertTrue(module._attr_available)
+        self.assertEqual(module._attr_native_value, 0)
+        module.update_hardware(None)
+        self.assertFalse(module._attr_available)
+        self.assertNotIn("native_relationships", module._attr_extra_state_attributes)
+        module.async_write_ha_state.assert_not_called()
+
+    def test_native_meter_reconciliation_is_current_entry_scoped(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        methods = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name
+            in (
+                "current_function_device",
+                "configuration_owner_admitted",
+                "native_setting_root",
+                "native_function_publishable",
+                "current_function_matches",
+                "native_function_device_plan",
+                "logical_function_device_info",
+                "native_physical_matches",
+                "native_read_only_owner",
+                "exclusive_entry_devices",
+            )
+        ]
+        entity = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "ConfigurationEntity"
+        )
+        methods.extend(
+            node
+            for node in entity.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_reconcile_meter_owner"
+        )
+        profile = parameters.PROFILES[0]
+        setting = next(
+            setting
+            for setting in profile.settings
+            if setting.name == "Wmz1_Aktiviert_Modus"
+        )
+        controller = configuration.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        meter = configuration.DeviceIdentity(0, 0x7131, "HQM", "gateway")
+        target = SimpleNamespace(
+            id="meter",
+            identifiers={("deltasol", "vbus:gateway/00/7131")},
+            config_entry_id="entry",
+        )
+        parent = SimpleNamespace(
+            id="controller",
+            identifiers={("deltasol", "vbus:gateway/00/7112")},
+            config_entry_id="entry",
+        )
+        capability = SimpleNamespace(
+            setting=setting,
+            unique_id="activity",
+            controller=controller,
+            device=controller,
+        )
+        row = SimpleNamespace(
+            entity_id="select.activity",
+            unique_id="activity",
+            platform="deltasol",
+            config_entry_id="entry",
+            device_id="controller",
+        )
+
+        def update(entity_id, *, device_id):
+            self.assertEqual(entity_id, row.entity_id)
+            row.device_id = device_id
+
+        registry = SimpleNamespace(
+            async_get_entity_id=Mock(return_value=row.entity_id),
+            async_get=Mock(return_value=row),
+            async_update_entity=Mock(side_effect=update),
+        )
+        devices = Mock(return_value=[parent, target])
+        device_registry = SimpleNamespace(
+            async_get_device=lambda *, identifiers: next(
+                (
+                    device
+                    for device in devices.return_value
+                    if identifiers & device.identifiers
+                ),
+                None,
+            )
+        )
+        namespace = {
+            "DOMAIN": "deltasol",
+            "callback": lambda fn: fn,
+            "DeviceInfo": dict,
+            "find_profile": lambda inventory: (profile, controller),
+            "er": SimpleNamespace(async_get=lambda hass: registry),
+            "dr": SimpleNamespace(
+                async_get=lambda hass: device_registry,
+                async_entries_for_config_entry=devices,
+            ),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        owner = SimpleNamespace(
+            hass=None,
+            last_update_success=True,
+            telemetry=SimpleNamespace(
+                entry_id="entry",
+                last_update_success=True,
+                observed_inventory=(controller, meter),
+            ),
+            data=SimpleNamespace(
+                controller=controller,
+                configuration={"activity": capability},
+                native_functions=lambda catalog: {
+                    "Wmz1": {
+                        "family": "heat_meter",
+                        "type": "HQM",
+                        "status": "configured",
+                        "slot": 1,
+                        "number": 1,
+                        "type_index": setting.installed_by.index,
+                        "type_value": setting.installed_by.allowed[0],
+                    },
+                },
+            ),
+            _configuration_catalog=lambda: None,
+        )
+        control = SimpleNamespace(
+            hass=None,
+            coordinator=owner,
+            setting=setting,
+            entity_id=row.entity_id,
+            unique_id=row.unique_id,
+            capability=capability,
+        )
+        reconcile = namespace["_reconcile_meter_owner"]
+        owner.last_update_success = False
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        owner.last_update_success = True
+        row.config_entry_id = "foreign"
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        row.config_entry_id = "entry"
+        devices.return_value = [
+            parent,
+            target,
+            SimpleNamespace(
+                id="duplicate",
+                identifiers={("deltasol", "gateway_HQM")},
+                config_entry_id="entry",
+            ),
+        ]
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        devices.return_value = [parent, target]
+        target.config_entry_id = "foreign"
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        target.config_entry_id = "entry"
+        owner.telemetry.observed_inventory = (controller,)
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        owner.telemetry.observed_inventory = (controller, meter)
+        live_functions = owner.data.native_functions
+        owner.data.native_functions = lambda catalog: {}
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        owner.data.native_functions = live_functions
+        with patch.object(
+            parameters.ControllerProfile,
+            "dependent_settings",
+            wraps=profile.dependent_settings,
+        ) as indexed:
+            reconcile(control)
+            indexed.assert_called_once_with(
+                profile.configuration_changeset, setting.installed_by.name
+            )
+        devices.assert_called_with(device_registry, "entry")
+        registry.async_update_entity.assert_called_once_with(
+            "select.activity", device_id="meter"
+        )
+        self.assertEqual(control._attr_device_info["identifiers"], target.identifiers)
+        self.assertIs(capability.device, controller)
+        # One synchronous registration turn derives the same global claim
+        # plan once. Individual row admission must still be checked each time.
+        registration = {}
+        resolve = namespace["current_function_device"]
+        with patch.dict(
+            namespace,
+            native_function_device_plan=Mock(
+                wraps=namespace["native_function_device_plan"]
+            ),
+            native_function_publishable=Mock(
+                wraps=namespace["native_function_publishable"]
+            ),
+            find_profile=Mock(wraps=namespace["find_profile"]),
+        ):
+            self.assertIs(
+                resolve(owner, capability, registration=registration)[1], target
+            )
+            checked = namespace["native_function_publishable"].call_count
+            self.assertGreater(checked, 0)
+            self.assertIs(
+                resolve(owner, capability, registration=registration)[1], target
+            )
+            namespace["native_function_device_plan"].assert_called_once()
+            namespace["find_profile"].assert_called_once()
+            self.assertEqual(
+                namespace["native_function_publishable"].call_count, checked
+            )
+            row.device_id = "foreign-device"
+            self.assertEqual(
+                resolve(owner, capability, registration=registration), (None, None)
+            )
+            row.device_id = target.id
+            # A separate registration turn must not inherit the plan.
+            resolve(owner, capability, registration={})
+            self.assertEqual(namespace["native_function_device_plan"].call_count, 2)
+        # Repeated value-only callbacks must not rebuild the complete
+        # ownership plan for an already attached native meter.
+        with patch.dict(
+            namespace,
+            native_function_device_plan=Mock(
+                wraps=namespace["native_function_device_plan"]
+            ),
+        ):
+            for _ in range(10):
+                reconcile(control)
+            namespace["native_function_device_plan"].assert_not_called()
+        registry.async_update_entity.assert_called_once()
+        registry.async_update_entity.reset_mock()
+        row.device_id = "foreign-device"
+        self.assertEqual(
+            namespace["current_function_device"](owner, capability), (None, None)
+        )
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        row.device_id = None
+        reconcile(control)
+        registry.async_update_entity.assert_called_once_with(
+            "select.activity", device_id="meter"
+        )
+        # Reattachment to a legacy controller must not reuse the no-op
+        # decision; current positive evidence is required again.
+        registry.async_update_entity.reset_mock()
+        row.device_id = parent.id
+        owner.telemetry.observed_inventory = (controller,)
+        reconcile(control)
+        registry.async_update_entity.assert_not_called()
+        owner.telemetry.observed_inventory = (controller, meter)
+        reconcile(control)
+        registry.async_update_entity.assert_called_once_with(
+            "select.activity", device_id="meter"
+        )
+
     def test_daily_names_are_consistent_across_native_languages(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -2307,12 +4997,29 @@ class ConfigurationPresentationTests(unittest.TestCase):
             )
             or (isinstance(node, ast.FunctionDef) and node.name == "configuration_name")
         ]
-        ns = {"re": re}
+        ns = {
+            "re": re,
+            "bx_plus_function_property_name": importlib.import_module(
+                f"{package.__name__}.bx_plus"
+            ).bx_plus_function_property_name,
+        }
         exec(  # noqa: S102
             compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"),
             ns,
         )
         cases = (
+            (
+                "Anlage_Wf6_Funktionsblock_dTEin",
+                "number",
+                "function_differential_on",
+                {},
+            ),
+            (
+                "Anlage_Wf7_Funktionsblock_TTh1Aus",
+                "number",
+                "function_thermostat_off",
+                {"thermostat": "A"},
+            ),
             ("Heizung_Heizkreis1_Betriebsart", "select", "coupled_heating_mode", {}),
             ("Heizung_Heizkreis7_Betriebsart", "select", "heating_mode", {}),
             ("Heizung_Heizkreis3_TVorlaufVorgabe", "number", "flow_setpoint", {}),
@@ -2327,7 +5034,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         files = [path.with_name("strings.json")] + [
             path.parent / "translations" / f"{lang}.json"
-            for lang in ("en", "nl", "fr", "de")
+            for lang in ("en", "nl", "fr", "de", "it")
         ]
         for name, kind, key, placeholders in cases:
             with self.subTest(name=name):
@@ -2343,6 +5050,170 @@ class ConfigurationPresentationTests(unittest.TestCase):
             ns["configuration_name"](SimpleNamespace(name="Unknown_Tsoll")),
             (None, {}),
         )
+
+    def test_control_publication_tracks_binding_value_and_evidence(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "control_publication_changed"
+        )
+        namespace = {}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        changed = namespace["control_publication_changed"]
+        binding = SimpleNamespace(options=("Auto", "On"))
+        coordinator = SimpleNamespace(command_binding=Mock(return_value=binding))
+        entity = SimpleNamespace(
+            coordinator=coordinator,
+            unique_id="control",
+            capability=SimpleNamespace(value="Auto"),
+            extra_state_attributes={"observed_at": "original", "retry_count": 0},
+        )
+        entity._control_projection = lambda: (
+            coordinator.command_binding(entity.unique_id),
+            entity.capability,
+            entity.extra_state_attributes,
+        )
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
+        for attributes in (
+            {"observed_at": "renewed", "retry_count": 0},
+            {"observed_at": "renewed", "retry_count": 1},
+        ):
+            entity.extra_state_attributes = attributes
+            self.assertTrue(changed(entity))
+            self.assertFalse(changed(entity))
+        coordinator.command_binding.return_value = SimpleNamespace(
+            options=("Auto", "Min", "Max")
+        )
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
+        entity.capability = None
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
+        coordinator.command_binding.return_value = None
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
+        coordinator.command_binding.return_value = binding
+        self.assertTrue(changed(entity))
+        entity.capability = SimpleNamespace(value="On")
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
+
+    def test_native_control_projection_resolves_binding_once(self):
+        for filename, cls in (
+            ("configuration_entity.py", "ConfigurationEntity"),
+            ("select.py", "DeltasolRelaySelect"),
+        ):
+            with self.subTest(cls=cls):
+                path = SENSOR_SOURCE.with_name(filename)
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                owner = next(
+                    node
+                    for node in tree.body
+                    if isinstance(node, ast.ClassDef) and node.name == cls
+                )
+                method = next(
+                    node
+                    for node in owner.body
+                    if isinstance(node, ast.FunctionDef)
+                    and node.name == "_control_projection"
+                )
+                profile = Mock(return_value=(None, "controller"))
+                activity = Mock(return_value=None)
+                ns = {
+                    "OBSERVED_MODES": {},
+                    "find_profile": profile,
+                    "configured_activity": activity,
+                }
+                exec(  # noqa: S102
+                    compile(
+                        ast.Module(body=[method], type_ignores=[]), str(path), "exec"
+                    ),
+                    ns,
+                )
+                project = ns["_control_projection"]
+                setting = SimpleNamespace(
+                    name="setting",
+                    native_slot=None,
+                    save=True,
+                    timer_reference=False,
+                    weekly_slot=None,
+                )
+                snapshot = SimpleNamespace(
+                    controller="controller",
+                    configuration={},
+                    capabilities={},
+                    last_observation=Mock(return_value=(None, None)),
+                    source_attributes=Mock(return_value={}),
+                    property_quality=Mock(return_value="unknown"),
+                    retry_counts={},
+                    property_reasons={},
+                )
+                coordinator = SimpleNamespace(
+                    command_binding=Mock(return_value=None),
+                    data=snapshot,
+                    last_update_success=True,
+                    telemetry=SimpleNamespace(
+                        last_update_success=True, observed_inventory={}
+                    ),
+                    relay_recovery_observation=Mock(return_value=None),
+                )
+                entity = SimpleNamespace(
+                    coordinator=coordinator, unique_id="control", setting=setting
+                )
+                binding, capability, attributes = project(entity)
+                coordinator.command_binding.assert_called_once_with("control")
+                self.assertIsNone(binding)
+                self.assertIsNone(capability)
+                self.assertFalse(attributes["command_identity_current"])
+                self.assertNotIn("configured_activity", attributes)
+                profile.assert_not_called()
+                if cls == "ConfigurationEntity":
+                    activity.return_value = "active"
+                    coordinator.command_binding.reset_mock()
+                    coordinator.command_binding.return_value = SimpleNamespace(
+                        setting=setting
+                    )
+                    snapshot.configuration["control"] = SimpleNamespace(changeset=1)
+                    binding, capability, attributes = project(entity)
+                    coordinator.command_binding.assert_called_once_with("control")
+                    self.assertIs(capability, snapshot.configuration["control"])
+                    self.assertEqual(attributes["configured_activity"], "active")
+                    profile.assert_called_once()
+                    profile.return_value = (None, "different")
+                    self.assertNotIn("configured_activity", project(entity)[2])
+                    # An unrelated update must not rebuild native attributes.
+                    snapshot.source_attributes.reset_mock()
+                    self.assertIsNotNone(project(entity, changed_only=True))
+                    self.assertIsNone(project(entity, changed_only=True))
+                    snapshot.source_attributes.assert_called_once()
+                    # Observation, retry and actual controller changes must
+                    # still produce a new projection immediately.
+                    known = SimpleNamespace(value=1, setting=setting)
+                    snapshot.last_observation.return_value = (known, None)
+                    self.assertIsNotNone(project(entity, changed_only=True))
+                    self.assertIsNone(project(entity, changed_only=True))
+                    snapshot.retry_counts[setting.name] = 1
+                    self.assertIsNotNone(project(entity, changed_only=True))
+                    snapshot.property_reasons[setting.name] = "inactive"
+                    self.assertIsNotNone(project(entity, changed_only=True))
+                    profile.return_value = (None, "controller")
+                    self.assertEqual(
+                        project(entity, changed_only=True)[2]["configured_activity"],
+                        "active",
+                    )
+                    coordinator.command_binding.return_value = None
+                    self.assertFalse(
+                        project(entity, changed_only=True)[2][
+                            "command_identity_current"
+                        ]
+                    )
 
     def test_select_metadata_follows_current_verified_contract(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")

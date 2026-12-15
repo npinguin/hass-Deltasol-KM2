@@ -205,6 +205,9 @@ class Dependency:
     name: str
     index: int
     allowed: tuple[int, ...]
+    # Optional reviewed universe for three-valued read-only applicability.
+    # Existing writer admission continues to use allowed alone.
+    known_values: tuple[int, ...] | None = None
 
     def matches(self, values):
         raw = values.get(self.name)
@@ -510,20 +513,25 @@ class FunctionSelection:
 
     @property
     def expected(self):
+        return self.selection_layout()
+
+    def selection_layout(self, *, require_assignments=True):
+        """Keep logical selection identity separate from writer I/O guards."""
         result = {self.name: self.index}
         for root, base in self.slots:
             result.update({root + "_Type": base, root + "_Nr": base + 1})
             if self.heating:
-                result.update(
-                    {
-                        root + "_System": base + 13,
-                        root + "_Sensor1_Nr": base + 112,
-                        root + "_Relais1_Nr": base + 80,
-                    }
-                )
+                result[root + "_System"] = base + 13
+                if require_assignments:
+                    result.update(
+                        {
+                            root + "_Sensor1_Nr": base + 112,
+                            root + "_Relais1_Nr": base + 80,
+                        }
+                    )
         return result
 
-    def selected_slots(self, values):
+    def selected_slots(self, values, *, require_assignments=True):
         """Resolve every selected native instance, or none on ambiguity."""
         mask = values.get(self.name)
         if type(mask) is not int or not 0 < mask < (1 << len(self.slots)):
@@ -546,10 +554,11 @@ class FunctionSelection:
                 # Runtime indexes the internal circuit registry directly.
                 if nr != slot or values.get(root + "_System") not in (0, 2):
                     return ()
-                for field, maximum in (("Sensor1_Nr", 65), ("Relais1_Nr", 100)):
-                    assigned = values.get(root + "_" + field)
-                    if type(assigned) is not int or not 1 <= assigned <= maximum:
-                        return ()
+                if require_assignments:
+                    for field, maximum in (("Sensor1_Nr", 65), ("Relais1_Nr", 100)):
+                        assigned = values.get(root + "_" + field)
+                        if type(assigned) is not int or not 1 <= assigned <= maximum:
+                            return ()
             available |= bit
             if mask & bit:
                 selected.append(root)
@@ -656,15 +665,20 @@ class SolarSelection:
             PeerComparison(target, ti, maximum, mi, "le"),
         )
 
+    def selection_layout(self, *, require_assignments=True):
+        """Read logical topology separately from the writer's assignment guards."""
+        result = {"Solar_SystemId": 3416, self.name: self.index}
+        if require_assignments:
+            result.update(
+                _dependency_layout(dep for group in self.assignments for dep in group)
+            )
+        return result
+
     @property
     def expected(self):
-        return {
-            "Solar_SystemId": 3416,
-            self.name: self.index,
-            **_dependency_layout(dep for group in self.assignments for dep in group),
-        }
+        return self.selection_layout()
 
-    def selected_slots(self, values):
+    def selected_slots(self, values, *, require_assignments=True):
         system = values.get("Solar_SystemId")
         mask = values.get(self.name)
         if type(system) is not int or system not in BX_PLUS_SOLAR_SYSTEMS:
@@ -676,7 +690,9 @@ class SolarSelection:
         selected = []
         for bit, group in enumerate(self.assignments):
             if mask & (1 << bit):
-                if not all(dep.matches(values) for dep in group):
+                if require_assignments and not all(
+                    dep.matches(values) for dep in group
+                ):
                     return ()
                 selected.append(f"{prefix}{bit + 1}")
         return tuple(selected)
@@ -844,6 +860,20 @@ class Setting:
             current = raw if values is None else values.get(self.name)
             if (values is None and raw is None) or current == condition.raw:
                 yield from walk(condition.alternatives)
+
+    def reference_observation_layout(self, raw=None):
+        """Read exact predicate words, independently of write-only constraints."""
+        installed = (self.installed_by,) if self.installed_by else ()
+        requested = tuple(
+            dependency
+            for condition in self.requested_conditions
+            if type(raw) is int and raw == condition.raw
+            for dependency in condition.alternatives
+        )
+        return {
+            self.name: self.index,
+            **_dependency_layout((*installed, *self.dependencies, *requested)),
+        }
 
     def function_selections(self):
         def walk(dependencies):
@@ -1307,6 +1337,52 @@ def bind_setting(setting, definitions):
     else:
         raise CatalogError("Unsupported configuration contract")
     return setting
+
+
+def configured_activity(setting, capability, availability, parameter_current):
+    """Return configured activation evidence, never actual operation."""
+    if not parameter_current:
+        return None
+    slot = setting.native_slot
+    name = f"{slot[0]}_Aktiviert_Modus" if slot else None
+    if name and setting.name == name and availability == "inactive":
+        return "inactive"
+    if capability is None or availability != "available":
+        return None
+    if setting.weekly_slot is not None and capability.owners:
+        return "active" if capability.active_owners else "inactive"
+    if not slot:
+        return None
+    if setting.name == name:
+        option = next(
+            (label for label, raw in setting.options if raw == capability.raw),
+            None,
+        )
+        if option in ("Deactivated", "Activated", "External switch"):
+            return "inactive" if option == "Deactivated" else "active"
+        return None
+
+    def requires_enabled(dependency):
+        if isinstance(dependency, Dependency):
+            return (
+                dependency.name == name
+                and bool(dependency.allowed)
+                and set(dependency.allowed) <= {1, 2}
+            )
+        if isinstance(dependency, AnyDependencies):
+            return bool(dependency.groups) and all(
+                any(requires_enabled(item) for item in group)
+                for group in dependency.groups
+            )
+        return False
+
+    # A collector's admitted native sensor assignment is its presence proof.
+    # Other slots require their own positive activity, never just a property.
+    if slot[1] == "Solar_Kol" or any(
+        requires_enabled(dependency) for dependency in setting.dependencies
+    ):
+        return "active"
+    return None
 
 
 def project_assignments(

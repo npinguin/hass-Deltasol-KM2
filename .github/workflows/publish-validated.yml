@@ -727,7 +727,7 @@ jobs:
     name: Basic source regression and exact TEST package
     if: >-
       github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'work' && github.event.pull_request.base.ref == 'dev' && startsWith(github.event.pull_request.title, 'release: DeltaSol ') && endsWith(github.event.pull_request.title, ' BASIC TEST') &&
-      github.event.action != 'converted_to_draft'
+      !github.event.pull_request.draft && github.event.action != 'converted_to_draft'
     runs-on: ubuntu-latest
     # Bound Basic validation to two minutes; timeout is not a PASS.
     timeout-minutes: 2
@@ -885,22 +885,35 @@ jobs:
               echo "::error::Version $VERSION already exists; refusing automatic promotion."
               exit 1
             fi
-            MERGE="$(gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge" \
-              -f sha="$PR_HEAD" -f merge_method=squash -f commit_title="$TITLE" \
-              -f commit_message="Exact validated PR #$PR_NUMBER; $QUALIFICATION; run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT. Physical acceptance separate.")"
-            RELEASE_SHA="$(jq -er 'select(.merged == true) | .sha' <<<"$MERGE")"
-            git fetch --no-tags origin dev
-            test "$(git rev-parse FETCH_HEAD)" = "$RELEASE_SHA"
-            git checkout --detach "$RELEASE_SHA"
-            test "$(git rev-parse HEAD^{tree})" = "$TREE"
-            test "$(git rev-parse HEAD^)" = "$PR_BASE"
-            python tests/verify_qualified_package.py "$PACKAGE"
-            # GITHUB_TOKEN merges do not trigger another workflow. Publish
-            # the same qualified bytes here, not through a second build/run.
+            if [[ "$BASIC" == true ]]; then
+              # Basic TEST is an immutable field candidate, not source closure.
+              git fetch --no-tags origin "$PR_HEAD"
+              test "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD"
+              test "$(git rev-parse FETCH_HEAD^{tree})" = "$TREE"
+              RELEASE_SHA="$PR_HEAD"
+              git checkout --detach "$RELEASE_SHA"
+              python tests/verify_qualified_package.py "$PACKAGE"
+            else
+              MERGE="$(gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge" \
+                -f sha="$PR_HEAD" -f merge_method=squash -f commit_title="$TITLE" \
+                -f commit_message="Exact validated PR #$PR_NUMBER; $QUALIFICATION; run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT. Physical acceptance separate.")"
+              RELEASE_SHA="$(jq -er 'select(.merged == true) | .sha' <<<"$MERGE")"
+              git fetch --no-tags origin dev
+              test "$(git rev-parse FETCH_HEAD)" = "$RELEASE_SHA"
+              git checkout --detach "$RELEASE_SHA"
+              test "$(git rev-parse HEAD^{tree})" = "$TREE"
+              test "$(git rev-parse HEAD^)" = "$PR_BASE"
+              python tests/verify_qualified_package.py "$PACKAGE"
+              # GITHUB_TOKEN merges do not trigger another workflow. Publish
+              # the same qualified bytes here, not through a second build/run.
+            fi
           fi
 
           DEV_SHA="$(gh api "repos/$GITHUB_REPOSITORY/branches/dev" --jq '.commit.sha')"
-          if [[ "$DEV_SHA" != "$RELEASE_SHA" ]]; then
+          if [[ "$BASIC" == true ]]; then
+            test "$DEV_SHA" = "$PR_BASE"
+            test "$(gh api "repos/$GITHUB_REPOSITORY/branches/work" --jq '.commit.sha')" = "$RELEASE_SHA"
+          elif [[ "$DEV_SHA" != "$RELEASE_SHA" ]]; then
             echo "::error::Dev advanced; refusing to publish a stale candidate."
             exit 1
           fi
@@ -922,8 +935,10 @@ jobs:
           fi
 
           RELEASE_NOTES="$(git show -s --format=%b "$RELEASE_SHA")"
+          RELEASE_TITLE="DeltaSol $VERSION TEST"
           if [[ "$BASIC" == true ]]; then
-            RELEASE_NOTES="$(printf '%s\n\n%s' 'Basic Validation TEST: source regressions and exact package integrity passed. Full native Home Assistant lifecycle, comparative performance, upgrade/rollback execution and physical acceptance NOT RUN for this version. Install only for owner-authorized field testing; retain the preceding release for rollback.' "$RELEASE_NOTES")"
+            RELEASE_TITLE="DeltaSol $VERSION BASIC TEST"
+            RELEASE_NOTES="$(printf '%s\n\n%s' 'Basic Validation TEST: source regressions and exact package integrity passed. Full packaged Home Assistant lifecycle, comparative performance, upgrade/rollback execution and physical acceptance are not qualified for this version. Install only for owner-authorized field testing; retain the preceding release for rollback.' "$RELEASE_NOTES")"
           elif [[ -z "$RELEASE_NOTES" ]]; then
             RELEASE_NOTES="Qualified DeltaSol $VERSION TEST. Isolated Home Assistant install, upgrade, restart and rollback passed; physical installation acceptance is separate."
           fi
@@ -931,7 +946,7 @@ jobs:
           gh release create "$VERSION" "$PACKAGE" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$RELEASE_SHA" \
-            --title "DeltaSol $VERSION TEST" \
+            --title "$RELEASE_TITLE" \
             --prerelease \
             --notes "$RELEASE_NOTES"
           echo "Published $VERSION with deltasol.zip for HACS."

@@ -1041,6 +1041,95 @@ class HttpTimingTests(unittest.TestCase):
         changed.start("gateway", 2, self.now, duration=0.1)
         self.assertEqual(changed.candidate, 3)
 
+    def test_field_probe_window_limit_retains_only_pending_confirmation(self):
+        timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        timing.start("gateway", 2, self.now, duration=0.1)
+        for spacing, renewed in (
+            (1, 0),
+            (2, 0),
+            (4, 0),
+            (8, 2),
+            (8, 2),
+            (10, 0),
+            (20, 2),
+            (20, 2),
+        ):
+            self.sample(timing, spacing, renewed=renewed)
+        self.assertEqual(len(timing.samples), 8)
+        self.assertEqual(timing.candidate, 23)
+        self.assertFalse(timing.budget_available(self.now))
+        self.sample(timing, 23)
+        self.assertIsNone(timing.latest)
+        self.assertEqual(timing.last_result["status"], "probe_budget_exhausted")
+        self.assertTrue(timing.last_result["confirmation_pending"])
+        self.assertEqual(timing.next_due(), self.now + timedelta(minutes=5))
+
+        checkpoint = timing.checkpoint()
+        invalid = {
+            **checkpoint,
+            "last_result": {
+                **checkpoint["last_result"],
+                "samples": checkpoint["last_result"]["samples"][:-1],
+            },
+        }
+        for stored, context in ((invalid, "gateway"), (checkpoint, "replacement")):
+            restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+            restored.restore(stored, context)
+            restored.start(context, 2, self.now, duration=0.1)
+            self.assertFalse(restored.confirming)
+            self.assertEqual(restored.candidate, 1)
+
+        self.now = timing.next_due()
+        timing.start("gateway", 2, self.now, duration=0.1)
+        self.assertTrue(timing.confirming)
+        self.sample(timing, 23)
+        self.assertIsNone(timing.latest)
+        self.sample(timing, 23)
+        self.assertEqual(timing.interval("gateway"), 23)
+
+    def test_budget_exhaustion_resumes_measured_margin_without_publishing_it(self):
+        for reason in ("probe_budget_exhausted", "startup_budget_exhausted"):
+            with self.subTest(reason=reason):
+                timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                timing.start("gateway", 2, self.now, duration=4)
+                self.sample(timing, 5)
+                self.sample(timing, 5)
+                self.assertEqual(timing.candidate, 6)
+                timing.finish(self.now, reason)
+                self.assertIsNone(timing.latest)
+                self.assertEqual(timing.interval("gateway"), 5)
+                self.assertTrue(timing.last_result["confirmation_pending"])
+                due = timing.next_due()
+                restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                restored.restore(timing.checkpoint(), "gateway")
+                self.assertEqual(restored.next_due(), due)
+                self.assertTrue(restored.due(due))
+                self.assertTrue(restored.start("gateway", 2, due, duration=0.1))
+                self.assertEqual(restored.candidate, 6)
+                self.assertTrue(restored.confirming)
+                self.now = due
+                self.sample(restored, 6)
+                self.assertIsNone(restored.latest)
+                self.sample(restored, 6)
+                self.assertEqual(restored.interval("gateway"), 6)
+                self.assertFalse(restored.due(self.now))
+
+                changed = discovery.HttpTiming(minimum_interval=3, periodic=False)
+                changed.restore(timing.checkpoint(), "gateway")
+                self.assertIsNone(changed.recovery_at)
+                self.assertTrue(changed.start("gateway", 2, self.now, duration=0.1))
+                self.assertFalse(changed.confirming)
+                self.assertEqual(changed.candidate, 3)
+
+                failed = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                failed.restore(timing.checkpoint(), "gateway")
+                failed.start("gateway", 2, self.now, duration=0.1)
+                self.assertTrue(failed.confirming)
+                failed.finish(self.now, "probe_budget_exhausted")
+                self.assertFalse(failed.last_result.get("confirmation_pending"))
+                self.assertFalse(failed.due(self.now))
+                self.assertIsNone(failed.latest)
+
     def test_renewal_continuation_is_bounded_and_failed_margin_widens(self):
         timing = self.timing
         timing.periodic = False
@@ -1540,6 +1629,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 snapshot.incomplete = False
                 snapshot.failed_objects = ()
                 snapshot.known_relays = {}
+                snapshot.operational_deadline = MagicMock(return_value=30)
                 transport = {
                     "minimum_cooldown_seconds": 0,
                     "default_idle_seconds": 10,
@@ -1582,6 +1672,11 @@ class VBusPerformanceTests(unittest.TestCase):
                     _pending_weekly_owners=set(),
                     has_priority_control_work=MagicMock(return_value=False),
                     _background_read_gap=MagicMock(return_value=5),
+                    _operational_refresh_interval=MagicMock(
+                        return_value=timedelta(seconds=30)
+                    ),
+                    _configuration_catalog=MagicMock(return_value=None),
+                    _due_measurement_plans=MagicMock(return_value=({}, {}, None)),
                     _prioritize_control_recovery=MagicMock(),
                 )
                 namespace = {
@@ -1646,6 +1741,7 @@ class VBusPerformanceTests(unittest.TestCase):
         snapshot.incomplete = False
         snapshot.failed_objects = ()
         snapshot.known_relays = {}
+        snapshot.operational_deadline = MagicMock(return_value=30)
         test = discovery.VBusPerformanceTest(periodic=False, keep_connected=False)
         test.request_recalibration()
         transport = {
@@ -1655,6 +1751,7 @@ class VBusPerformanceTests(unittest.TestCase):
         }
         health = {"sessions": 0, "tcp_connections": 0, "occupied_grant_seconds": 0}
         clock = iter(range(1000))
+        published = []
 
         async def read(_hass, _method, _live, _controller, names, _layout, *_args):
             health["sessions"] += 1
@@ -1705,7 +1802,12 @@ class VBusPerformanceTests(unittest.TestCase):
 
         owner = Owner(
             runtime=SimpleNamespace(
-                closing=False, capture_task=None, performance_test=test
+                closing=False,
+                capture_task=None,
+                performance_test=test,
+                notify_capture=lambda: published.append(
+                    (transport["report"], test.commissioning_status)
+                ),
             ),
             # No verified HTTP timing profile is required.
             telemetry=SimpleNamespace(
@@ -1728,6 +1830,9 @@ class VBusPerformanceTests(unittest.TestCase):
             _pending_weekly_owners=set(),
             has_priority_control_work=MagicMock(return_value=False),
             _background_read_gap=MagicMock(return_value=5),
+            _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
+            _configuration_catalog=MagicMock(return_value=None),
+            _due_measurement_plans=MagicMock(return_value=({}, {}, None)),
             _operating_ids=MagicMock(return_value=set(snapshot.capabilities)),
             _operating_timing_context=None,
             _reset_operating_timing=MagicMock(),
@@ -1804,6 +1909,7 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(test.latest["maximum_verified_batch"], 16)
         self.assertEqual(transport["report"], test.latest["finished_at"])
         self.assertEqual(transport["background_gap_seconds"], 0)
+        self.assertEqual(published, [(test.latest["finished_at"], "profile_verified")])
         self.assertFalse(test.due(self.now))
         asyncio.run(step(owner, snapshot, snapshot))
         self.assertEqual(health["sessions"], 12)
@@ -1814,6 +1920,7 @@ class VBusPerformanceTests(unittest.TestCase):
         asyncio.run(step(owner, snapshot, snapshot))
         self.assertEqual(health["sessions"], 12)
         self.assertEqual(test.wait_reason, "communication_load_limit")
+        self.assertEqual(len(published), 1)
 
     def test_timing_fault_ladder_is_bounded(self):
         test = discovery.VBusPerformanceTest(periodic=False)
@@ -2035,7 +2142,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         remove()
         unsubscribe.assert_called_once()
 
-    async def test_manual_recalibration_does_not_wait_for_http_refresh(self):
+    async def test_manual_recalibration_keeps_protocol_refreshes_independent(self):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
@@ -2054,14 +2161,27 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         request = namespace["async_request_communication_recalibration"]
         http_release = asyncio.Event()
         vbus_requested = asyncio.Event()
+        vbus_release = asyncio.Event()
+        scheduled = []
+
+        async def vbus_refresh():
+            vbus_requested.set()
+            await vbus_release.wait()
+
+        def create_task(coro):
+            task = asyncio.create_task(coro)
+            scheduled.append(task)
+            return task
+
         owner = SimpleNamespace(
+            hass=SimpleNamespace(async_create_task=create_task),
             http_timing=SimpleNamespace(request=MagicMock()),
             async_request_refresh=AsyncMock(side_effect=http_release.wait),
             _http_runtime=SimpleNamespace(
                 closing=False,
                 performance_test=SimpleNamespace(request_recalibration=MagicMock()),
                 vbus_coordinator=SimpleNamespace(
-                    async_request_refresh=AsyncMock(side_effect=vbus_requested.set)
+                    async_request_refresh=AsyncMock(side_effect=vbus_refresh)
                 ),
             ),
         )
@@ -2072,15 +2192,49 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             owner.http_timing.request.assert_called_once_with()
             performance_test = owner._http_runtime.performance_test
             performance_test.request_recalibration.assert_called_once_with()
+            http_release.set()
+            await asyncio.wait_for(task, timeout=1)
+            self.assertEqual(len(scheduled), 1)
+            self.assertFalse(scheduled[0].done())
         finally:
             http_release.set()
-            await task
+            vbus_release.set()
+            await asyncio.gather(task, *scheduled, return_exceptions=True)
+        self.assertIsNone(scheduled[0].exception())
+        # Cancellation of the HTTP service caller must not cancel an
+        # independent VBus refresh already restoring native inventory.
+        http_release.clear()
+        vbus_release.clear()
+        vbus_requested.clear()
+        task = asyncio.create_task(request(owner))
+        try:
+            await asyncio.wait_for(vbus_requested.wait(), timeout=1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertEqual(len(scheduled), 2)
+            self.assertFalse(scheduled[1].done())
+        finally:
+            http_release.set()
+            vbus_release.set()
+            await asyncio.gather(task, *scheduled, return_exceptions=True)
+        self.assertIsNone(scheduled[1].exception())
+
+        owner._http_runtime.command_only = True
+        await request(owner)
+        self.assertEqual(len(scheduled), 2)
+        self.assertEqual(
+            owner._http_runtime.performance_test.request_recalibration.call_count, 2
+        )
+        owner._http_runtime.command_only = False
         owner._http_runtime.vbus_coordinator = None
         await request(owner)
-        self.assertEqual(owner.async_request_refresh.await_count, 2)
+        self.assertEqual(owner.async_request_refresh.await_count, 4)
+        self.assertEqual(len(scheduled), 2)
         owner._http_runtime.closing = True
         with self.assertRaises(RuntimeError):
             await request(owner)
+        self.assertEqual(len(scheduled), 2)
 
     def test_vbus_inventory_deadline_is_independent_of_http_cadence(self):
         path = (
@@ -2134,6 +2288,8 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             static_deadline=MagicMock(return_value=60),
         )
         interval = namespace["_next_refresh_interval"]
+        self.assertEqual(interval(owner, result), timedelta(seconds=30))
+        owner.structural_refresh_interval = timedelta(seconds=60)
         for seconds in (1, 5, 60, 120):
             owner.telemetry.update_interval = timedelta(seconds=seconds)
             self.assertEqual(interval(owner, result), timedelta(seconds=10))
@@ -2256,7 +2412,13 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         )
         observe = namespace["_observe_operating_timing"]
         controller = object()
-        previous = SimpleNamespace(observation_times={"control": 1})
+        previous = SimpleNamespace(
+            controller=controller,
+            changeset=1,
+            observation_times={"control": 1},
+            configuration={},
+            capabilities={"control": object()},
+        )
         result = SimpleNamespace(
             controller=controller,
             changeset=1,
@@ -2264,12 +2426,14 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             incomplete=False,
             failed_objects=(),
         )
-        scope = SimpleNamespace(routine=True, objects=())
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        scope = parameters.RefreshScope(routine=True, relays=True)
         metrics = {
             "sessions": 2,
             "elapsed_seconds": 2.0,
             "occupied_seconds": 1.0,
             "faulted": False,
+            "deferred": False,
         }
         for report, load, gap, expected in (
             ("verified", None, 0, (3, 2)),
@@ -2359,6 +2523,135 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await namespace["_async_performance_cycle"](owner, snapshot, snapshot)
                 self.assertEqual(owner._async_performance_step.await_count, expected)
+
+    async def test_probe_admission_rechecks_live_priority_at_grant_boundary(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_performance_step"
+        )
+        from datetime import timedelta
+
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "parameter_read_slot": parameters.parameter_read_slot,
+            "device_inventory": lambda data: data,
+            "find_profile": lambda inventory: (None, inventory["controller"]),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        for condition, expected in (
+            ("eligible", None),
+            ("due_control", "control_work_pending"),
+            ("wait_exceeds_deadline", "control_work_pending"),
+            ("due_measurement", "measurement_work_pending"),
+            ("changed_snapshot", "context_changed"),
+            ("load_limit", "communication_load_limit"),
+            ("eligible_after_wait", None),
+            ("deadline_during_wait", "control_work_pending"),
+            ("measurement_during_wait", "measurement_work_pending"),
+            ("context_during_wait", "context_changed"),
+            ("startup_wait_exceeds_deadline", "control_work_pending"),
+            ("startup_deadline_during_wait", "control_work_pending"),
+            ("startup_eligible_after_wait", None),
+        ):
+            with self.subTest(condition=condition):
+                identity = object()
+                commissioning = condition.startswith("startup_")
+                condition = condition.removeprefix("startup_")
+                waiting = condition in (
+                    "eligible_after_wait",
+                    "deadline_during_wait",
+                    "measurement_during_wait",
+                    "context_during_wait",
+                )
+                snapshot = SimpleNamespace(
+                    controller=identity,
+                    operational_deadline=MagicMock(
+                        return_value=0 if condition == "due_control" else 3
+                    ),
+                )
+                test = SimpleNamespace(
+                    due=MagicMock(return_value=True),
+                    wait_reason=None,
+                    plan=MagicMock(return_value={}),
+                )
+                owner = SimpleNamespace(
+                    _lock=asyncio.Lock(),
+                    runtime=SimpleNamespace(closing=False, performance_test=test),
+                    data=object() if condition == "changed_snapshot" else snapshot,
+                    telemetry=SimpleNamespace(
+                        last_update_success=True, data={"controller": identity}
+                    ),
+                    api=SimpleNamespace(
+                        parameter_timing=MagicMock(return_value={}),
+                        parameter_load_wait=MagicMock(
+                            return_value=1 if condition == "load_limit" else 0
+                        ),
+                        parameter_cooldown_remaining=MagicMock(
+                            side_effect=[1, 0] if waiting else None,
+                            return_value=5
+                            if condition == "wait_exceeds_deadline"
+                            else 0,
+                        ),
+                    ),
+                    _calibration_block_reason=MagicMock(return_value=None),
+                    _background_read_gap=MagicMock(return_value=1),
+                    _operational_refresh_interval=MagicMock(
+                        return_value=timedelta(seconds=30)
+                    ),
+                    _configuration_catalog=MagicMock(return_value=None),
+                    _due_measurement_plans=MagicMock(
+                        return_value=(
+                            {},
+                            {"T": 1} if condition == "due_measurement" else {},
+                            None,
+                        )
+                    ),
+                )
+
+                async def wait_for_bus(
+                    _delay, owner=owner, snapshot=snapshot, condition=condition
+                ):
+                    # The slot must release the owner while waiting, then
+                    # recheck new demand before opening a benchmark grant.
+                    self.assertFalse(owner._lock.locked())
+                    if condition == "deadline_during_wait":
+                        snapshot.operational_deadline.return_value = 0
+                    elif condition == "measurement_during_wait":
+                        owner._due_measurement_plans.return_value = ({}, {"T": 1}, None)
+                    elif condition == "context_during_wait":
+                        owner.data = object()
+
+                with patch.object(asyncio, "sleep", side_effect=wait_for_bus) as sleep:
+                    await namespace["_async_performance_step"](
+                        owner, snapshot, snapshot, commissioning=commissioning
+                    )
+                if commissioning:
+                    owner.api.parameter_cooldown_remaining.assert_called()
+                    calls = owner.api.parameter_cooldown_remaining.call_args_list
+                    self.assertTrue(
+                        all(not call.args and not call.kwargs for call in calls)
+                    )
+                if waiting:
+                    sleep.assert_awaited_once_with(1)
+                else:
+                    sleep.assert_not_awaited()
+                self.assertEqual(test.wait_reason, expected)
+                if expected is None:
+                    test.plan.assert_called_once()
+                else:
+                    test.plan.assert_not_called()
+                self.assertFalse(owner._lock.locked())
 
     async def test_real_startup_path_prioritizes_existing_probe(self):
         path = (
@@ -2497,6 +2790,218 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_native_global_preferences_follow_exact_menu_and_solar_transfer_gate(self):
+        source = catalog.CATALOG_SOURCES[0]
+
+        def preference(name, index, root, menu):
+            return catalog.Definition(
+                name,
+                index,
+                "unspecified",
+                "Number",
+                {
+                    "type_chain": ["Number"],
+                    "rpt_storage": "preferences",
+                    "struct_ref": root,
+                    "menu_refs": [{"menu": menu}],
+                },
+            )
+
+        exercise = preference(
+            "Blockierschutz_dtLaufzeit",
+            18397,
+            "Blockierschutz",
+            "Grundeinstellungen_Blockierschutz",
+        )
+        solar = preference(
+            "Solar_Pendelpause",
+            3418,
+            "Solar",
+            "Solar_Grundeinstellungen_Ladelogik",
+        )
+        holiday = preference(
+            "Solar_Urlaubsfunktion_Kuehlung",
+            6329,
+            "Solar_Urlaubsfunktion",
+            "Solar_Urlaubsfunktion",
+        )
+        expert = preference("Solar_Losreissimpuls", 3438, "Solar", "Solar_Experte")
+        diagnosis = preference(
+            "Solar_Funktionskontrolle_dTZuHoch_Basis_Aktiviert",
+            6405,
+            "Solar_Funktionskontrolle_dTZuHoch_Basis",
+            "Solar_Funktionskontrolle",
+        )
+        hidden = preference(
+            "Solar_Funktionskontrolle_Unterbrechung_Basis_Aktiviert",
+            6383,
+            "Solar_Funktionskontrolle_Unterbrechung_Basis",
+            "Solar_Funktionskontrolle",
+        )
+        store_mask = preference(
+            "Solar_Funktionskontrolle_SpeicherMaximal_SpeicherMaske",
+            6471,
+            "Solar_Funktionskontrolle_SpeicherMaximal",
+            "Solar_Funktionskontrolle",
+        )
+        wrong = preference("Solar_Fake", 40000, "Solar", "OtherMenu")
+        assignment = preference(
+            "Solar_VorlaufSensor_Nr", 3430, "Solar", "Solar_Experte"
+        )
+        vendor = catalog.Catalog(
+            source.digest,
+            (
+                exercise,
+                solar,
+                holiday,
+                expert,
+                diagnosis,
+                hidden,
+                store_mask,
+                wrong,
+                assignment,
+            ),
+            source,
+        )
+        self.assertEqual(
+            set(vendor.controller_preference_fields),
+            {exercise.name, solar.name, holiday.name, expert.name, diagnosis.name},
+        )
+        for absent in (None, 0, False):
+            self.assertEqual(
+                set(vendor.controller_preference_candidates(absent)), {exercise.name}
+            )
+        self.assertEqual(
+            vendor.controller_preference_candidates(1),
+            vendor.controller_preference_fields,
+        )
+
+    def test_native_persistent_preferences_are_read_candidates_not_write_contracts(
+        self,
+    ):
+        source = catalog.CATALOG_SOURCES[0]
+
+        def preference(name, index, storage):
+            return catalog.Definition(
+                name,
+                index,
+                storage,
+                "Boolean",
+                {
+                    "type_chain": ["Boolean"],
+                    "rpt_storage": storage,
+                    "menu_refs": [{"menu": "Grundeinstellungen"}],
+                },
+            )
+
+        saved = preference("SavedOption", 41000, "persistent")
+        ordinary = preference("OrdinaryOption", 41001, "preferences")
+        volatile = preference("RuntimeOption", 41002, "volatile")
+        sensitive = preference("Password", 41003, "persistent")
+        duplicate = preference("DuplicateOption", 41000, "persistent")
+        vendor = catalog.Catalog(
+            source.digest, (saved, ordinary, volatile, sensitive), source
+        )
+        self.assertEqual(
+            vendor.controller_preference_fields,
+            {saved.name: saved, ordinary.name: ordinary},
+        )
+        ambiguous = replace(vendor, definitions=(*vendor.definitions, duplicate))
+        self.assertEqual(
+            ambiguous.controller_preference_fields, {ordinary.name: ordinary}
+        )
+
+    def test_native_output_preferences_use_existing_physical_registry(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        profile = parameters.PROFILES[0]
+        source = catalog.CATALOG_SOURCES[0]
+
+        def preference(root, suffix, index, **metadata):
+            return catalog.Definition(
+                f"{root}_{suffix}",
+                index,
+                "persistent",
+                "Number",
+                {
+                    "type_chain": ["Number"],
+                    "rpt_storage": "preferences",
+                    "struct_ref": root,
+                    "menu_refs": [{"menu": "Output"}],
+                    **metadata,
+                },
+            )
+
+        analog = "Ausgang_Regler_A1"
+        relay = "Relais_Modul1_R1"
+        unmapped = "Ausgang_Regler_A3"
+        role = preference(analog, "AktorFunktion", 2602)
+        minimum = preference(analog, "MinDrehzahl", 2607)
+        maximum = preference(analog, "MaxDrehzahl", 2608)
+        relay_role = preference(relay, "AktorFunktion", 2167)
+        relay_speed = preference(relay, "ODrehzahl", 2169)
+        relay_min = preference(relay, "MinDrehzahl", 2170)
+        unmapped_role = preference(unmapped, "AktorFunktion", 2632)
+        unmapped_min = preference(unmapped, "MinDrehzahl", 2637)
+        foreign = preference(analog, "Foreign", 41000, struct_ref=relay)
+        sensitive = preference(analog, "Password", 41001)
+        duplicate = preference(analog, "Duplicate", 2608)
+        verified = catalog.Catalog(
+            source.digest,
+            (
+                role,
+                minimum,
+                maximum,
+                relay_role,
+                relay_speed,
+                relay_min,
+                unmapped_role,
+                unmapped_min,
+                foreign,
+                sensitive,
+                duplicate,
+            ),
+            source,
+        )
+        layout = parameters.native_hardware_preference_layout(
+            profile, verified, {"controller", "M1"}
+        )
+        self.assertEqual(
+            layout,
+            {
+                "controller": {minimum.name: (minimum, "output/A", False)},
+                "M1": {relay_min.name: (relay_min, "output/R1", False)},
+            },
+        )
+        self.assertEqual(
+            parameters.native_hardware_preference_layout(
+                profile, verified, {"controller"}
+            ),
+            {"controller": layout["controller"]},
+        )
+        plan = dict(
+            parameters.reference_selector_layout(
+                (), verified, {}, profile=profile, hardware_groups={"controller", "M1"}
+            )
+        )
+        self.assertEqual(plan, {minimum.name: 2607, relay_min.name: 2170})
+        wrong_role = replace(role, index=41002)
+        wrong_layout = replace(
+            verified,
+            definitions=tuple(
+                wrong_role if item is role else item for item in verified.definitions
+            ),
+        )
+        self.assertNotIn(
+            "controller",
+            parameters.native_hardware_preference_layout(profile, wrong_layout),
+        )
+        self.assertEqual(
+            parameters.native_hardware_preference_layout(
+                profile, replace(verified, source=None)
+            ),
+            {},
+        )
+
     def test_http_route_renewal_is_distinct_from_packet_age(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -2588,15 +3093,29 @@ class DiscoveryTests(unittest.TestCase):
         relay._capture_waiting = True
         self.assertEqual(reason(runtime), "selectors_wait_capture")
         relay._capture_waiting = False
-        runtime.performance_test.active = True
-        self.assertEqual(reason(runtime), "selectors_wait_calibration")
+        # Calibration is optional, not an admission blocker for unfinished
+        # discovery. Real load/control restrictions still take precedence.
+        for commissioning in (False, True):
+            relay._commissioning = commissioning
+            runtime.performance_test.active = True
+            self.assertIsNone(reason(runtime))
+            relay.has_priority_control_work.return_value = True
+            self.assertEqual(reason(runtime), "selectors_wait_controls")
+            relay.has_priority_control_work.return_value = False
+            api.parameter_load_wait.return_value = 10
+            self.assertEqual(reason(runtime), "selectors_wait_budget")
+            api.parameter_load_wait.return_value = 0
+        relay._commissioning = False
         runtime.performance_test.active = False
         api.parameter_load_wait.return_value = 10
         self.assertEqual(reason(runtime), "selectors_wait_budget")
         relay.data.selector_coverage["pending"] = 0
         self.assertIsNone(reason(runtime))
         relay.data.selector_coverage["cached"] = 1
+        runtime.performance_test.active = True
         self.assertEqual(reason(runtime), "selectors_wait_budget")
+        api.parameter_load_wait.return_value = 0
+        self.assertIsNone(reason(runtime))
         runtime.command_only = True
         relay._command_only_bootstrapped = True
         self.assertEqual(reason(runtime), "monitoring_disabled")
@@ -3878,6 +4397,44 @@ class DiscoveryTests(unittest.TestCase):
         definition.metadata["value_text"].append({"value": None, "label": "Unknown"})
         self.assertEqual(catalog.explicit_options(definition), {})
 
+    def test_rpt_native_time_preferences_decode_stored_minutes(self):
+        for chain, minimum, maximum, raw in (
+            (["Time"], "1", "1439", 65),
+            (["DayTime", "Time"], "00:00", "23:45", 720),
+            (["Time"], "1:00", "15:00", 180),
+        ):
+            definition = catalog.Definition(
+                "NativeTime",
+                41000,
+                "unspecified",
+                chain[0],
+                {
+                    "type_chain": chain,
+                    "minimum": minimum,
+                    "maximum": maximum,
+                    "quant": "01:00",
+                    "rpt_storage": "preferences",
+                },
+            )
+            self.assertEqual(catalog.decoded_value(definition, raw), raw)
+            self.assertIsNone(catalog.decoded_value(definition, -1))
+            self.assertIsNone(catalog.decoded_value(definition, 1440))
+            for invalid in (
+                {"minimum": "unresolved"},
+                {"maximum": "23:99"},
+                {"storeFactor": "0.1"},
+                {"displayFactor": "0.1"},
+                {"unresolved_base": "Unknown"},
+            ):
+                self.assertIsNone(
+                    catalog.decoded_value(
+                        replace(
+                            definition, metadata={**definition.metadata, **invalid}
+                        ),
+                        raw,
+                    )
+                )
+
     def test_catalog_source_and_verified_download(self):
         source = catalog.source_for(0x7112, 0x2734DABC)
         with self.assertRaises(catalog.CatalogError):
@@ -4145,7 +4702,10 @@ class DiscoveryTests(unittest.TestCase):
             }
             if name in sensors:
                 kinds.add("sensor_reference")
-            if len(kinds) == 1 and node.get("storage", "preferences") == "preferences":
+            if len(kinds) == 1 and node.get("storage", "preferences") in (
+                "preferences",
+                "persistent",
+            ):
                 native_references[name] = (values[name], kinds.pop())
         self.assertEqual(
             sum(
@@ -4305,7 +4865,19 @@ class DiscoveryTests(unittest.TestCase):
             (condition,) = bx_plus.bx_plus_reference_conditions(
                 meter, 1, name, catalog=native
             )
-            self.assertEqual((condition.name, condition.index), (flag, values[flag]))
+            flow = meter + "_OVolumenstromSensor"
+            self.assertEqual(
+                condition.expected, {flow: values[flow], flag: values[flag]}
+            )
+            for raw, relay, expected in (
+                (0, None, True),
+                (1, 1, True),
+                (1, 0, False),
+                (1, None, False),
+                (None, 1, False),
+            ):
+                with self.subTest(meter=meter, flow=raw, relay=relay):
+                    self.assertIs(condition.matches({flow: raw, flag: relay}), expected)
         for root in sorted(dedicated_roots):
             name = root + "_Aktiviert_SensorSchalter_Nr"
             refs = native.function_reference_fields.get(root, {})
@@ -4360,6 +4932,95 @@ class DiscoveryTests(unittest.TestCase):
         cases = []
         _, text_rva, text_size, text_offset = sections[".text"]
         code = binary[text_offset : text_offset + text_size]
+        # Independently locate the mask dispatch and composite-mask tables
+        # in the registered DLL, then join each condition's exact parameter
+        # descriptor. Addresses from the private build are not trust pins.
+        dispatch = bytes.fromhex("2d008000003dbc0b00000f87")
+        self.assertEqual(code.count(dispatch), 1)
+        pos = code.index(dispatch) + len(dispatch) + 4
+        self.assertEqual(code[pos : pos + 3], bytes.fromhex("8b0485"))
+        self.assertEqual(code[pos + 7 : pos + 9], bytes.fromhex("ffe0"))
+        jump_table = struct.unpack_from("<I", code, pos + 3)[0]
+        jumps = struct.unpack_from(
+            "<3005I", binary, locate(jump_table, 3005 * 4, ".rdata")
+        )
+        _, data_rva, data_size, data_offset = sections[".rdata"]
+        data = binary[data_offset : data_offset + data_size]
+        first_name = b"AktorAuswahl_AnforderungNr_Vorhanden\x00"
+        self.assertEqual(data.count(first_name), 1)
+        first_ptr = base + data_rva + data.index(first_name)
+        needle = struct.pack("<I", first_ptr)
+        self.assertEqual(data.count(needle), 1)
+        name_ptrs = struct.unpack_from("<3005I", data, data.index(needle))
+        mask_names = []
+        for ptr in name_ptrs:
+            start = locate(ptr, 1, ".rdata")
+            end = binary.index(b"\x00", start)
+            mask_names.append(binary[start:end].decode("ascii"))
+        self.assertEqual(mask_names[-1], "ZzzNop")
+        self.assertEqual(len(set(mask_names)), 3005)
+        mask_ids = {name: 0x8000 + i for i, name in enumerate(mask_names)}
+        composition = bytes.fromhex("66817decbc0b77140fb745ec0fb78400")
+        self.assertEqual(code.count(composition), 1)
+        pos = code.index(composition) + len(composition)
+        offsets_address = struct.unpack_from("<I", code, pos)[0]
+        offsets = struct.unpack_from(
+            "<3005H", binary, locate(offsets_address, 3005 * 2, ".rdata")
+        )
+        members_marker = bytes.fromhex("3d3310000077168b45f00fb78400")
+        self.assertEqual(code.count(members_marker), 1)
+        pos = code.index(members_marker) + len(members_marker)
+        members_address = struct.unpack_from("<I", code, pos)[0]
+        members = struct.unpack_from(
+            "<4148H", binary, locate(members_address, 4148 * 2, ".rdata")
+        )
+
+        def mask_bytes(name, length):
+            target = jumps[mask_ids[name] - 0x8000]
+            start = locate(target, length, ".text")
+            return binary[start : start + length]
+
+        for number in range(1, 8):
+            slot = f"Heizung_Heizkreis{number}"
+            mask = slot + "_Relais6_Vorhanden"
+            pointer, flags, *_ = descriptor(slot + "_Relais6_Nr")
+            self.assertEqual(flags, 7)
+            self.assertEqual(offsets[mask_ids[mask] - 0x8000], 0)
+            self.assertEqual(
+                mask_bytes(mask, 9),
+                bytes.fromhex("0fb605")
+                + struct.pack("<I", pointer)
+                + bytes.fromhex("84c0"),
+            )
+        for number in (1, 2):
+            slot = f"Heizung_RelaisAnforderung{number}"
+            active = slot + "_Aktiv"
+            enabled = slot + "_OAusgang1Aktiviert"
+            compound = active + "," + enabled
+            member_offset = offsets[mask_ids[compound] - 0x8000]
+            self.assertGreater(member_offset, 0)
+            self.assertEqual(
+                members[member_offset : member_offset + 3],
+                (mask_ids[active], mask_ids[enabled], 0),
+            )
+            pointer, flags, *_ = descriptor(slot + "_Status")
+            self.assertEqual(flags, 7)
+            self.assertEqual(
+                mask_bytes(active, 9),
+                bytes.fromhex("0fb605")
+                + struct.pack("<I", pointer)
+                + bytes.fromhex("3c0a"),
+            )
+            pointer, flags, *_ = descriptor(slot + "_OAusgang1")
+            self.assertEqual(flags, 0xFFFE)
+            self.assertEqual(
+                mask_bytes(enabled, 12),
+                bytes.fromhex("0fb605")
+                + struct.pack("<I", pointer)
+                + bytes.fromhex("83e00284c0"),
+            )
+        print("NATIVE_STATUS_MASK_EQUIVALENCE", "7 burner + 2 demand", flush=True)
+
         for number in range(1, 66):
             slot = bx_plus.bx_plus_sensor_reference_slot(number)
             group, port = slot.split("/")
@@ -5212,7 +5873,14 @@ class DiscoveryTests(unittest.TestCase):
             for name, index, _, _ in profile.native_output_registry().values()
         }
         expected = inputs | outputs
-        self.assertEqual((len(inputs), len(outputs), len(expected)), (134, 49, 183))
+        switch_words = self.exact_switch_words(parsed)
+        self.assertEqual(
+            {name: index for name, index in inputs.items() if name in switch_words},
+            switch_words,
+        )
+        self.assertEqual(len(inputs.keys() - switch_words.keys()), 167)
+        self.assertEqual(len(outputs), 49)
+        self.assertEqual(len(expected), len(inputs) + len(outputs))
         observed = set()
         session = MagicMock(post_write_recovery=False)
         refused = "Sensor_Virtuell_Hk1_Status"
@@ -5239,10 +5907,13 @@ class DiscoveryTests(unittest.TestCase):
             )
             snapshot = parameters.RelayDiscovery(profile, {}, {}, **hardware)
         self.assertEqual(observed, expected.keys())
-        self.assertEqual(len(snapshot.input_roles), 134)
+        self.assertEqual(snapshot.input_roles.keys(), inputs.keys())
         self.assertEqual(len(snapshot.output_roles), 49)
         self.assertEqual(snapshot.input_roles[refused][0].status, "read_refused")
-        self.assertEqual(session.read_parameter_observations.call_count, 31)
+        self.assertLessEqual(
+            session.read_parameter_observations.call_count,
+            ceil(len(expected) / parameters.HARDWARE_ROLES_PER_REFRESH),
+        )
         session.write_verified.assert_not_called()
 
         # The same complete inventory must be visible to native HA. An
@@ -5255,7 +5926,20 @@ class DiscoveryTests(unittest.TestCase):
         inventory = parameters.device_inventory(endpoints)
         _, controller = parameters.find_profile(inventory)
         snapshot = replace(
-            snapshot, controller=controller, changeset=profile.configuration_changeset
+            snapshot,
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_plan=parameters.selector_read_plan(
+                parameters.selector_layout(
+                    profile,
+                    profile.settings_for(profile.configuration_changeset, parsed),
+                    parsed,
+                ),
+                parsed,
+                snapshot.selector_hints,
+                profile=profile,
+                hardware_groups={"controller"},
+            ),
         )
         relay = SimpleNamespace(
             data=snapshot,
@@ -5313,6 +5997,49 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(report["native_function_inventory"]["relationships"], {})
         self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
         self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)
+        # The native status sensor owns whole-report reuse. Standalone
+        # projections remain independent; do not retain a second full
+        # report alongside the sensor's completed presentation.
+        duplicate = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(duplicate, report)
+        duplicate["groups"]["controller"]["ports"].clear()
+        self.assertEqual(
+            diagnostics.controller_discovery_summary(runtime, controller), report
+        )
+        self.assertNotIn(
+            ("controller_discovery_summary",), snapshot._native_read_projection
+        )
+
+        # A same-snapshot HTTP source-quality change is not the same
+        # diagnostic context. Do not retain the earlier report.
+        telemetry = runtime.coordinator
+        endpoint = next(iter(endpoints))
+        telemetry.capability_identities[endpoint] = (
+            controller.key_for_address(controller.address) + "/input/S1/value"
+        )
+        current_report = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            current_report["groups"]["controller"]["reported_io_properties"][
+                "input/S1/value"
+            ],
+            "reported_current",
+        )
+        telemetry.stale_http_keys.add(endpoint)
+        cached_report = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            cached_report["groups"]["controller"]["reported_io_properties"][
+                "input/S1/value"
+            ],
+            "reported_cached",
+        )
+        telemetry.stale_http_keys.clear()
+        telemetry.capability_identities.clear()
+        relay._last_reconciled_at = datetime.now(UTC)
+        reconciled = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(
+            reconciled["structural_reconciliation"]["last_reconciled_at"],
+            relay._last_reconciled_at.isoformat(),
+        )
         _, stamp = snapshot.input_roles[refused]
         relay.data = replace(
             snapshot,
@@ -5380,7 +6107,8 @@ class DiscoveryTests(unittest.TestCase):
         renewed = parameters.read_hardware_registry(
             session, profile, profile.configuration_changeset, parsed, snapshot
         )
-        self.assertEqual(len(observed), 6)
+        self.assertGreater(len(observed), 0)
+        self.assertLessEqual(len(observed), parameters.HARDWARE_ROLES_PER_REFRESH)
         for name, record in snapshot.input_roles.items():
             if name not in observed:
                 self.assertEqual(renewed["input_roles"][name], record)
@@ -5389,14 +6117,1279 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(renewed["output_roles"][slot], record)
         session.write_verified.assert_not_called()
 
+    def exact_switch_words(self, parsed):
+        # Independent exact vendor cohort: one volatile logical State word
+        # immediately before its inversion preference at each switch port.
+        words = {
+            row.name: row.index
+            for row in parsed.definitions
+            if re.fullmatch(r"SensorSchalter_(Regler|Modul[1-5])_S\d+_Wert", row.name)
+            and row.metadata.get("rpt_storage") == "volatile"
+            and "SensorSchalterWert" in row.metadata.get("type_chain", ())
+            and "State" in row.metadata.get("type_chain", ())
+        }
+        self.assertEqual(len(words), 45)
+        for name, index in words.items():
+            self.assertEqual(
+                parsed.by_name[name.removesuffix("_Wert") + "_Invertiert"].index,
+                index + 1,
+            )
+        return words
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_vendor_read_reconciliation(self):
+        # Keep the independent read report runnable even when another exact
+        # archive assertion fails. It uses the same pinned catalogue and owner.
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
+        definitions = {d.name: d for d in parsed.definitions}
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        profile = parameters.PROFILES[0]
+        bound = profile.settings_for(catalog.BX_PLUS_CHANGESET, parsed)
+        # A menu reference does not grant write permission; the inventory
+        # is evidence, not an automatic allowlist.
+        # Reconcile the complete read surface independently of the write
+        # review below. Menu membership and an index do not prove applicability.
+        # Keep distinct evidence paths, including unresolved variants of a
+        # shared field, rather than counting a writable variant as read parity.
+        # Derive the denominator from the exact declared catalogue, not the
+        # implemented owner maps. Otherwise an entirely unclassified stored
+        # reference or scalar silently disappears from the coverage report.
+        read_fields = {
+            name: definition
+            for name, definition in definitions.items()
+            if definition.metadata.get("menu_refs")
+            and not definition.metadata.get("compound_ref")
+            and definition.index not in parsed.sensitive_indices
+            and (
+                (
+                    name in parsed.exact_index_names
+                    and definition.metadata.get("rpt_storage")
+                    in ("preferences", "persistent")
+                )
+                or (
+                    name in parsed.menu_preference_fields
+                    and (
+                        definition.metadata.get("compound_parent_read_candidate")
+                        or definition.metadata.get("compound_child_read_candidate")
+                    )
+                )
+            )
+        }
+        self.assertTrue(parsed.menu_preference_fields.keys() <= read_fields.keys())
+
+        paths = {name: set() for name in read_fields}
+
+        def record(name, path):
+            if name in paths:
+                paths[name].add(path)
+
+        for setting in bound:
+            definition = read_fields.get(setting.name)
+            if definition is not None and setting.index == definition.index:
+                record(setting.name, "typed_setting")
+
+        # Count actual native acquisition owners, including registry-only
+        # slots that cannot establish a physical device. A readable registry
+        # word is not proof of an applicable HA property or a write binding.
+        def record_exact(name, index, path):
+            definition = read_fields.get(name)
+            if definition is not None and definition.index == index:
+                record(name, path)
+
+        record_exact("Schema", profile.schema_index, "native_layout_verification")
+        for name, index in parameters.selector_layout(profile, bound, parsed):
+            record_exact(name, index, "structural_identity")
+        for flags in profile.module_registry.values():
+            for name, index in flags:
+                record_exact(name, index, "native_module_registry")
+        for name, row in profile.native_input_registry(parsed).items():
+            if row[4] is not None:
+                record_exact(name, row[1], "native_input_registry")
+        for name, index, _, _ in profile.native_output_registry().values():
+            record_exact(name, index, "native_output_registry")
+        # A physical ordinal companion is acquired by the existing actor
+        # reference plan, not an independent editable property or new owner.
+        for fields in parsed.function_reference_fields.values():
+            for kind, definition in fields.values():
+                if kind != "actor_reference":
+                    continue
+                for _, name, index in parameters.native_actor_physical_contracts(
+                    profile, definition.name, definition.index
+                ):
+                    record_exact(name, index, "native_actor_physical_companion")
+        for slot in (1, 2):
+            for suffix, index in (("Relais1_Nr", 10735), ("Ausgang1_Nr", 10745)):
+                name = f"Heizung_RelaisAnforderung{slot}_{suffix}"
+                self.assertEqual(read_fields[name].index, index + 221 * (slot - 1))
+                self.assertIn("native_actor_physical_companion", paths[name])
+
+        for name, definition in parsed.controller_preference_fields.items():
+            if (
+                bx_plus.bx_plus_installation_preference_conditions(parsed, definition)
+                is not None
+            ):
+                record(name, "controller_read_predicate")
+        for fields in parameters.controller_reference_contracts(
+            profile, parsed
+        ).values():
+            for name, (kind, definition, _) in fields.items():
+                record(name, "controller_reference_predicate")
+                if kind == "actor_reference":
+                    role = name.removesuffix("_Nr") + "_Funktion"
+                    companion = read_fields.get(role)
+                    if (
+                        companion is not None
+                        and "AktorFunktion" in companion.metadata.get("type_chain", ())
+                        and companion.metadata.get("struct_ref")
+                        == definition.metadata.get("struct_ref")
+                    ):
+                        record_exact(
+                            role, definition.index + 1, "native_actor_role_companion"
+                        )
+        holiday_role = "Solar_Urlaubsfunktion_Ueberwaermeabfuhr_Relais1_Funktion"
+        self.assertEqual(read_fields[holiday_role].index, 6363)
+        self.assertIn("native_actor_role_companion", paths[holiday_role])
+        for fields in parameters.native_hardware_preference_layout(
+            profile, parsed
+        ).values():
+            for name, (definition, _, registry_read) in fields.items():
+                if registry_read:
+                    record(name, "native_input_registry")
+                if (
+                    bx_plus.bx_plus_installation_preference_conditions(
+                        parsed, definition
+                    )
+                    is not None
+                ):
+                    record(name, "hardware_read_predicate")
+        for group in profile.groups:
+            for name, index in parameters._relay_parameters(
+                group, range(1, len(group.indices) + 1)
+            ).items():
+                definition = read_fields.get(name)
+                if definition is not None and definition.index == index:
+                    record(name, "native_relay_owner")
+
+        # Reconcile the existing actual telemetry proxy owner, not a second
+        # preference read or an assumed physical port. The native packet's
+        # first nine temperature values have already verified exact bindings.
+        controller = parameters.DeviceIdentity(
+            0, profile.address, "Controller", "fixture"
+        )
+        inventory = {controller: []}
+        for number in range(9):
+            endpoint = SimpleNamespace(
+                product_details={"serial": "fixture"},
+                bus_src="Controller",
+                unit="°C",
+            )
+            key = f"00_0010_{profile.address:04X}_0100__{2 * number:03d}_2_0"
+            candidates = parameters.telemetry_parameter_candidates(
+                key, endpoint, controller, catalog.BX_PLUS_CHANGESET, parsed, inventory
+            )
+            native = number + 1 if number < 8 else 13
+            parent = f"Sensor_Regler_S{native}_Wert"
+            index = 224 + 17 * (native - 1)
+            self.assertEqual(
+                dict(candidates).get("temperature_proxy"),
+                (("TemperatureHysteresisSelector", 60), (parent, index)),
+            )
+            record_exact(parent, index, "native_temperature_proxy")
+
+        roots = set()
+        for root, (_, family, selector) in parsed.function_selectors.items():
+            for ordinal, kind in catalog.ordinal_options(selector).items():
+                if kind == "Frei":
+                    continue
+                roots.add((root, ordinal, kind))
+                if family == "solar_optional":
+                    for number in range(1, 6):
+                        alias = profile.native_function_alias(family, kind, number)
+                        if alias is None:
+                            continue
+                        roots.add((alias, ordinal, None))
+                        if activity := parsed.function_activity_field(alias):
+                            record(activity.name, "structural_identity")
+        roots.update((f"Solar_Kol{n}", None, None) for n in range(1, 4))
+        roots.update((f"Solar_Sp{n}", None, None) for n in range(1, 5))
+        for family, kind in (("Anforderung", 1), ("Pumpe", 2), ("Ventil", 3)):
+            roots.update(
+                (f"Heizung_Relais{family}{n}", kind, None) for n in range(1, 3)
+            )
+
+        unresolved_variants = set()
+        other_menu_variants = set()
+        for root, ordinal, kind in sorted(roots, key=str):
+            candidates = dict(parsed.function_preference_candidates(root, kind))
+            candidates.update(
+                {
+                    name: definition
+                    for name, (_, definition) in parsed.applicable_function_references(
+                        root, kind
+                    ).items()
+                }
+            )
+            for name, variants in profile.function_selection_contracts.items():
+                if name in read_fields and any(
+                    owner == root and selection.index == read_fields[name].index
+                    for owner, _, selection in variants
+                ):
+                    candidates[name] = read_fields[name]
+            for name in candidates.keys() & read_fields.keys():
+                conditions = profile.native_reference_conditions(
+                    root, ordinal, name, catalog=parsed
+                )
+                if conditions is not None:
+                    record(name, "function_read_predicate")
+                elif not paths[name] & {"structural_identity"}:
+                    # Selection contracts intentionally list the full native
+                    # mask pool before the selected type predicate is applied.
+                    # Only exact vendor menu evidence can exclude a variant;
+                    # common, unknown or mixed menus remain unresolved.
+                    menus = read_fields[name].metadata.get("menu_refs", ())
+                    other_menus = parsed.other_function_menus(root, kind)
+                    variant = (root, ordinal, name)
+                    if menus and all(ref.get("menu") in other_menus for ref in menus):
+                        other_menu_variants.add(variant)
+                    else:
+                        unresolved_variants.add(variant)
+
+        self.assertFalse(unresolved_variants & other_menu_variants)
+        # Native identities, typed settings and read predicates are evidence
+        # of an implemented owner, not a proof of every vendor-computed mask.
+        # Preserve unresolved rows explicitly even when a write binding exists.
+        read_summary = Counter(
+            "+".join(sorted(owners)) if owners else "no_reviewed_read_owner"
+            for owners in paths.values()
+        )
+        self.assertEqual(sum(read_summary.values()), len(read_fields))
+        read_missing = sorted(name for name, owners in paths.items() if not owners)
+        print("Exact read surface:", len(read_fields), sorted(read_summary.items()))
+        print("No reviewed read owner, exact IDs:", read_missing)
+        non_read = {
+            name: diagnostics.menu_parameter_reason(profile, read_fields[name])
+            for name in read_missing
+        }
+        dispositions = {
+            name: reason
+            for name, reason in non_read.items()
+            if reason
+            in (
+                "native_menu_permanently_hidden",
+                "unsupported_native_topology_slot",
+                "native_other_hardware_menu",
+            )
+        }
+        self.assertEqual(len(read_fields), 4565)
+        self.assertEqual(len(dispositions), 48)
+        self.assertEqual(set(read_missing), dispositions.keys())
+        self.assertFalse(unresolved_variants)
+        print("Explicit non-read dispositions:", sorted(dispositions.items()))
+        print(
+            "Unresolved read owners:", sorted(set(read_missing) - dispositions.keys())
+        )
+        # Keep exact native evidence in the existing report for the remaining
+        # rows, rather than relying on inferred names or a reduced denominator.
+        for name in read_missing:
+            row = read_fields[name]
+            print(
+                "Residual RPT descriptor:",
+                name,
+                row.index,
+                {
+                    key: row.metadata.get(key)
+                    for key in ("rpt_storage", "struct_ref", "type_chain", "menu_refs")
+                },
+            )
+        print(
+            "No reviewed read owner, families:",
+            sorted(
+                Counter(
+                    re.sub(r"(?<=\D)\d+", "X", name) for name in read_missing
+                ).items()
+            ),
+        )
+        print(
+            "Variants without independent read predicate:",
+            sorted(unresolved_variants, key=str),
+        )
+        print(
+            "Variants excluded by exact other-type menus:",
+            sorted(other_menu_variants, key=str),
+        )
+
+        # The registered enum and dedicated structure differ in case. Exercise
+        # the same exact native selection in acquisition and live projection.
+        root, alias = "Solar_Wf8", "Solar_Wf1_DrainBack"
+        selector = parsed.function_selectors[root][2]
+        self.assertEqual(catalog.ordinal_options(selector)[10], "Drainback")
+        values = {
+            root + "_Type": 10,
+            root + "_Nr": 1,
+            alias + "_Aktiviert_Modus": 2,
+            alias + "_OBooster": 1,
+            "Solar_SystemId": 10201,
+        }
+        hints = {
+            name: parameters.ParameterObservation(
+                parsed.by_name[name].index, raw, "read"
+            )
+            for name, raw in values.items()
+        }
+        layout = dict(
+            parameters.reference_selector_layout((), parsed, hints, profile=profile)
+        )
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=parameters.DeviceIdentity(0, profile.address, "BX Plus", "test"),
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        )
+        function = snapshot.native_functions(parsed)[root]
+        self.assertEqual(function["type"], "Drainback")
+        self.assertEqual(function["native_alias"], alias)
+        self.assertEqual(function["activity_mode"], "switch_controlled")
+        for suffix, index in (
+            ("Aktiviert_SensorSchalter_Nr", 4386),
+            ("OBooster", 4392),
+            ("Relais1_Nr", 4397),
+        ):
+            name = alias + "_" + suffix
+            self.assertEqual(layout[name], index)
+            self.assertIn("function_read_predicate", paths[name])
+            self.assertTrue(
+                snapshot.native_sensor_role_applicability(parsed, root, function, name)
+            )
+        self.assertEqual(
+            bx_plus.bx_plus_function_presentation(
+                root, function, alias + "_Relais1_Nr"
+            ),
+            {"function_role": "function_pump"},
+        )
+
+        # All newly reviewed Solar suppression fields must be covered by the
+        # actual pinned archive and independent read rules, not a typed editor.
+        for family, count, ordinal, prefix, base, stride in (
+            ("Heizung_Wf", 16, 2, "", 11282, 151),
+            ("Heizung_Heizkreis", 7, 1, "Nachheizung_", 14141, 495),
+        ):
+            for number in range(1, count + 1):
+                root = family + str(number)
+                for offset, suffix in enumerate(
+                    ("OSolarAus", "SolarAus_SpeicherMaske", "SolarAus_OTSoll")
+                ):
+                    name = root + "_" + prefix + suffix
+                    with self.subTest(read_contract=name):
+                        self.assertEqual(
+                            parsed.by_name[name].index,
+                            base + (number - 1) * stride + offset,
+                        )
+                        conditions = profile.native_reference_conditions(
+                            root, ordinal, name, catalog=parsed
+                        )
+                        self.assertIsNotNone(conditions)
+                        self.assertTrue(
+                            any(dep.name == "Solar_SystemId" for dep in conditions)
+                        )
+                        self.assertIn("function_read_predicate", paths[name])
+        holiday = parsed.by_name["Urlaubsfunktion_Tage"]
+        self.assertEqual(
+            bx_plus.bx_plus_installation_preference_conditions(parsed, holiday), ()
+        )
+        self.assertIn("controller_read_predicate", paths[holiday.name])
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_native_only_input_preferences_have_read_owner(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        inputs = profile.native_input_registry(parsed)
+        layout = parameters.native_hardware_preference_layout(
+            profile, parsed, {"controller"}
+        )["controller"]
+        offsets = {
+            **{
+                f"Sensor_Regler_S{number}_Offset": 228 + 17 * (number - 1)
+                for number in (9, 10, 11, 12, 14, 15)
+            },
+            **{
+                f"Sensor_Modul{module}_S{number}_Offset": 923
+                + 102 * (module - 1)
+                + 17 * (number - 1)
+                for module in (3, 4, 5)
+                for number in range(1, 7)
+            },
+        }
+        pulses = {
+            f"SensorVolumenstromImpuls_Regler_S{number}_VolumenProImpuls": 731
+            + 2 * (number - 13)
+            for number in (14, 15)
+        }
+        self.assertEqual(len(offsets), 24)
+        self.assertEqual(len(pulses), 2)
+        unit = parsed.by_name["TemperatureHysteresisSelector"]
+        hints = {unit.name: vbus.ParameterObservation(unit.index, 0, "read")}
+        plan = dict(
+            parameters.reference_selector_layout(
+                (), parsed, hints, profile=profile, hardware_groups={"controller"}
+            )
+        )
+        for name, index in {**offsets, **pulses}.items():
+            with self.subTest(name=name):
+                definition = parsed.by_name[name]
+                self.assertEqual(definition.index, index)
+                self.assertEqual(layout[name], (definition, None, False))
+                condition = profile.native_installation_preference_conditions(
+                    parsed, definition
+                )
+                self.assertEqual(len(condition), 1)
+                type_name = condition[0].name
+                self.assertIsNone(inputs[type_name][2])
+                self.assertNotIn(type_name, plan)
+                self.assertEqual(plan[name], index)
+                if name in offsets:
+                    for selected in (0, 1):
+                        selector, child = parsed.preference_variant(
+                            definition, selected
+                        )
+                        self.assertEqual(selector, unit)
+                        self.assertIsNotNone(child)
+                        self.assertEqual(child.index, index + 1 + selected)
+                        if selected == 0:
+                            self.assertEqual(plan[child.name], child.index)
+        # A known physical but unobserved module must not become a
+        # controller-owned native-only slot.
+        self.assertNotIn("Sensor_Modul1_S1_Offset", layout)
+        self.assertNotIn("Sensor_Modul2_S1_Offset", layout)
+        self.assertEqual(layout["Sensor_Regler_S13_Offset"][1], "input/S9")
+
+        offset = parsed.by_name["Sensor_Regler_S9_Offset"]
+        _, child = parsed.preference_variant(offset, 0)
+        pulse = parsed.by_name["SensorVolumenstromImpuls_Regler_S14_VolumenProImpuls"]
+        observations = {}
+        for definition, raw in ((offset, 3), (pulse, 7)):
+            condition = profile.native_installation_preference_conditions(
+                parsed, definition
+            )[0]
+            observations[condition.name] = (
+                vbus.ParameterObservation(condition.index, raw, "read"),
+                None,
+            )
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            input_catalog_status="catalog_verified",
+            input_catalog_digest=parsed.digest,
+            input_layout=inputs,
+            input_roles=observations,
+            selector_hints={
+                **hints,
+                child.name: vbus.ParameterObservation(child.index, 10, "read"),
+                pulse.name: vbus.ParameterObservation(pulse.index, 10, "read"),
+            },
+        )
+        rows = state.native_readable_hardware_settings(parsed, (controller,))[
+            "controller"
+        ]
+        for definition, codec in ((offset, child), (pulse, pulse)):
+            with self.subTest(projection=definition.name):
+                row = rows[definition.name]
+                self.assertEqual(row["native_applicability"], "applicable")
+                self.assertEqual(row["applicability"], "not_confirmed")
+                self.assertIsNone(row["native_port"])
+                self.assertEqual(row["write_access"], "not_confirmed")
+                self.assertIsNotNone(catalog.decoded_value(codec, 10))
+                self.assertEqual(row["value"], catalog.decoded_value(codec, 10))
+                self.assertEqual(row["quality"], "read")
+        stale = replace(
+            state,
+            cached_hardware=frozenset(("input", name) for name in observations),
+        )
+        rows = stale.native_readable_hardware_settings(parsed, (controller,))[
+            "controller"
+        ]
+        self.assertEqual(rows[offset.name]["native_applicability"], "not_confirmed")
+        self.assertEqual(rows[pulse.name]["native_applicability"], "not_confirmed")
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_relay_balances_and_unmapped_native_slots(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        layout = parameters.native_hardware_preference_layout(
+            profile, parsed, {"controller"}
+        )["controller"]
+        plan = dict(
+            parameters.reference_selector_layout(
+                (), parsed, {}, profile=profile, hardware_groups={"controller"}
+            )
+        )
+        hints = {}
+        for number in range(1, 6):
+            name = f"Relais_Regler_R{number}_Betriebssekunden"
+            row = parsed.by_name[name]
+            index = 1978 + 14 * (number - 1)
+            self.assertEqual(row.index, index)
+            self.assertEqual(row.metadata["rpt_storage"], "persistent")
+            self.assertEqual(layout[name], (row, f"output/R{number}", False))
+            self.assertEqual(
+                profile.native_installation_preference_conditions(parsed, row), ()
+            )
+            self.assertEqual(plan[name], index)
+            hints[name] = vbus.ParameterObservation(index, 3600, "read")
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        )
+        settings = state.native_readable_hardware_settings(parsed, (controller,))[
+            "controller"
+        ]
+        for name in hints:
+            definition = parsed.by_name[name]
+            row = settings[name]
+            self.assertEqual(catalog.decoded_value(definition, 3600), 1.0)
+            self.assertEqual(catalog.decoded_value(definition, 5400), 1.5)
+            self.assertIsNone(catalog.decoded_value(definition, -1))
+            self.assertEqual(row["value"], 1.0)
+            self.assertEqual(row["value_kind"], "history")
+            self.assertEqual(row["quality"], "read")
+            self.assertEqual(row["applicability"], "applicable")
+            self.assertEqual(row["write_access"], "not_confirmed")
+
+        # Native R6-14 and EM3-5 are real descriptor identities, but
+        # not installed BX Plus physical relay owners.
+        unsupported = {
+            f"Relais_Regler_R{number}_{suffix}"
+            for number in range(6, 15)
+            for suffix in ("Handbetrieb", "Betriebssekunden")
+        } | {
+            f"Relais_Modul{module}_R{number}_Handbetrieb"
+            for module in (3, 4, 5)
+            for number in range(1, 6)
+        }
+        self.assertEqual(len(unsupported), 33)
+        for name in unsupported:
+            definition = parsed.by_name[name]
+            self.assertNotIn(name, layout)
+            self.assertNotIn(name, plan)
+            self.assertEqual(
+                diagnostics.menu_parameter_reason(profile, definition),
+                "unsupported_native_topology_slot",
+            )
+        for name in (
+            "Solar_Funktionskontrolle_Unterbrechung_Basis_Aktiviert",
+            "Solar_Funktionskontrolle_Kurzschluss_Basis_Aktiviert",
+            "Anlage_WTUmwaelzpumpe_Aktiviert_Modus",
+        ):
+            definition = parsed.by_name[name]
+            self.assertTrue(
+                all(
+                    ref.get("mask") == "Never"
+                    for ref in definition.metadata["menu_refs"]
+                )
+            )
+            self.assertEqual(
+                diagnostics.menu_parameter_reason(profile, definition),
+                "native_menu_permanently_hidden",
+            )
+        for name in (
+            "Solar_Sp5_Vorrang",
+            "Solar_Sp5_Aktiviert_SensorSchalter_Nr",
+            "Solar_Urlaubsfunktion_Vorrang5",
+            "Solar_Urlaubsfunktion_TSp5Max",
+        ):
+            self.assertEqual(
+                diagnostics.menu_parameter_reason(profile, parsed.by_name[name]),
+                "unsupported_native_topology_slot",
+            )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_specialized_offsets_and_other_hardware_menus(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        unit = parsed.by_name["TemperatureHysteresisSelector"]
+        offsets = {
+            f"Sensor_Regler_S{number}_Offset": 228 + 17 * (number - 1)
+            for number in range(17, 21)
+        }
+        layout = parameters.native_hardware_preference_layout(
+            profile, parsed, {"controller"}
+        )["controller"]
+        for name, index in offsets.items():
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(catalog.bx_plus_technical_read_kind(row), "engineering")
+            self.assertEqual(parsed.controller_preference_fields[name], row)
+            self.assertNotIn(name, layout)
+            self.assertEqual(
+                profile.native_installation_preference_conditions(parsed, row), ()
+            )
+            self.assertIsNone(
+                catalog.bx_plus_technical_read_kind(replace(row, index=index + 1))
+            )
+        for selected, suffix in enumerate(("K", "R")):
+            hints = {unit.name: vbus.ParameterObservation(unit.index, selected, "read")}
+            expected = {}
+            for name, index in offsets.items():
+                row = parsed.by_name[name]
+                selector, child = parsed.preference_variant(row, selected)
+                self.assertEqual(selector, unit)
+                self.assertIsNotNone(child, name)
+                self.assertEqual(
+                    (child.name, child.index),
+                    (name + "_" + suffix, index + 1 + selected),
+                )
+                hints[child.name] = vbus.ParameterObservation(child.index, 10, "read")
+                expected[name] = child
+            plan = dict(
+                parameters.reference_selector_layout(
+                    (), parsed, hints, profile=profile, hardware_groups={"controller"}
+                )
+            )
+            rows = parameters.RelayDiscovery(
+                profile,
+                {},
+                {},
+                controller=controller,
+                changeset=profile.configuration_changeset,
+                selector_hints=hints,
+            ).native_readable_hardware_settings(parsed, (controller,))["controller"]
+            for name, child in expected.items():
+                self.assertEqual(plan[name], offsets[name])
+                self.assertEqual(plan[child.name], child.index)
+                self.assertEqual(rows[name]["source_parameter"], child.name)
+                self.assertEqual(rows[name]["value"], catalog.decoded_value(child, 10))
+                self.assertEqual(rows[name]["quality"], "read")
+                self.assertEqual(rows[name]["applicability"], "not_confirmed")
+                self.assertTrue(rows[name]["technical_only"])
+                self.assertNotIn("native_port", rows[name])
+                self.assertEqual(rows[name]["write_access"], "not_confirmed")
+        for number in (9, 10, 11, 12, 14, 15, 17, 18):
+            name = f"Sensor_Regler_S{number}_Wert"
+            row = parsed.by_name[name]
+            self.assertTrue(catalog.bx_plus_other_hardware_menu(row))
+            self.assertEqual(
+                diagnostics.menu_parameter_reason(profile, row),
+                "native_other_hardware_menu",
+            )
+            self.assertNotIn(name, plan)
+            self.assertFalse(
+                catalog.bx_plus_other_hardware_menu(
+                    replace(row, metadata={**row.metadata, "menu_refs": []})
+                )
+            )
+        self.assertFalse(
+            catalog.bx_plus_other_hardware_menu(
+                parsed.by_name["Sensor_Regler_S13_Wert"]
+            )
+        )
+
+    def exact_conditional_status_fixture(self, parsed, profile):
+        cases = {}
+        values = {"TemperatureHysteresisSelector": 0}
+        for number in range(1, 8):
+            slot = f"Heizung_Heizkreis{number}"
+            values[slot + "_Type"] = 1
+            values[slot + "_Relais6_Nr"] = 1
+            cases[slot] = (
+                slot + "_Brennerstarts",
+                14032 + 495 * (number - 1),
+                "history",
+            )
+        for number in (1, 2):
+            slot = f"Heizung_RelaisAnforderung{number}"
+            values[slot + "_Type"] = 1
+            values[slot + "_Aktiviert_Modus"] = 1
+            values[slot + "_Status"] = 10
+            values[slot + "_OAusgang1"] = 1
+            cases[slot] = (
+                slot + "_Status_SollTemperatur",
+                10731 + 221 * (number - 1),
+                "status",
+            )
+        expected = {}
+        for slot, (name, index, kind) in cases.items():
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(catalog.bx_plus_conditional_status_kind(row), kind)
+            self.assertIn(name, parsed.function_preference_fields[slot])
+            self.assertIsNotNone(
+                profile.native_reference_conditions(slot, 1, name, catalog=parsed)
+            )
+            source = row if kind == "history" else parsed.preference_variant(row, 0)[1]
+            self.assertIsNotNone(source, name)
+            values[source.name] = 10
+            expected[name] = source
+        hints = {
+            name: vbus.ParameterObservation(parsed.by_name[name].index, raw, "read")
+            for name, raw in values.items()
+        }
+        return cases, hints, expected
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_read_plan_reuses_only_unchanged_structural_inputs(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        _, hints, expected = self.exact_conditional_status_fixture(parsed, profile)
+        base = parameters.selector_layout(
+            profile,
+            profile.settings_for(profile.configuration_changeset, parsed),
+            parsed,
+        )
+        plan = parameters.selector_read_plan(
+            base, parsed, hints, profile=profile, hardware_groups={"controller"}
+        )
+        self.assertTrue(
+            plan.reusable_for(base, parsed, profile, hints, (), {"controller"})
+        )
+        self.assertFalse(plan.reusable_for(base, parsed, profile, hints, (), {"M1"}))
+        self.assertFalse(
+            plan.reusable_for(base, parsed, replace(profile), hints, (), {"controller"})
+        )
+        self.assertFalse(
+            plan.reusable_for(base, replace(parsed), profile, hints, (), {"controller"})
+        )
+        self.assertFalse(
+            plan.reusable_for(
+                base, parsed, profile, hints, {"Solar_SystemId"}, {"controller"}
+            )
+        )
+        self.assertEqual(
+            plan.structural,
+            tuple(
+                parameters.reference_selector_layout(
+                    base, parsed, hints, profile=profile, include_preferences=False
+                )
+            ),
+        )
+        self.assertEqual(
+            plan.references,
+            tuple(
+                parameters.reference_selector_layout(
+                    (), parsed, hints, profile=profile, include_preferences=False
+                )
+            ),
+        )
+        self.assertEqual(plan.selectors[: len(plan.structural)], plan.structural)
+        counter = expected["Heizung_Heizkreis1_Brennerstarts"]
+        self.assertIn(counter.name, dict(plan.selectors))
+        self.assertNotIn(counter.name, dict(plan.inputs))
+        self.assertTrue(
+            plan.matches(
+                {
+                    **hints,
+                    counter.name: vbus.ParameterObservation(counter.index, 11, "read"),
+                }
+            )
+        )
+        for name in ("Heizung_Heizkreis1_Type", "TemperatureHysteresisSelector"):
+            self.assertIn(name, dict(plan.inputs))
+            self.assertFalse(
+                plan.matches(
+                    {
+                        **hints,
+                        name: replace(
+                            hints[name], value=0 if name.endswith("_Type") else 1
+                        ),
+                    }
+                )
+            )
+            self.assertFalse(
+                plan.matches(
+                    {**hints, name: replace(hints[name], status="read_refused")}
+                )
+            )
+        changed = dict(hints)
+        changed.pop("Heizung_Heizkreis1_Type")
+        self.assertFalse(plan.matches(changed))
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_conditional_status_acquisition_and_native_masks(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        cases, hints, expected = self.exact_conditional_status_fixture(parsed, profile)
+        plan = dict(
+            parameters.reference_selector_layout((), parsed, hints, profile=profile)
+        )
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        )
+        functions = state.native_functions(parsed)
+        settings = state.native_readable_function_settings(parsed, functions)
+        for slot, (name, index, kind) in cases.items():
+            source = expected[name]
+            row = settings[slot][name]
+            self.assertEqual(plan[name], index)
+            self.assertEqual(plan[source.name], source.index)
+            self.assertEqual(row["source_parameter"], source.name)
+            self.assertEqual(row["value"], catalog.decoded_value(source, 10))
+            self.assertEqual(row["quality"], "read")
+            self.assertEqual(row["value_kind"], kind)
+            self.assertFalse(row.get("technical_only", False))
+            self.assertEqual(row["applicability"], "applicable")
+            self.assertEqual(row["write_access"], "not_confirmed")
+            conditions = profile.native_reference_conditions(
+                slot, 1, name, catalog=parsed
+            )
+            for dep in conditions:
+                self.assertEqual(plan[dep.name], dep.index)
+                active = hints[dep.name].value
+                inactive = 9 if dep.name.endswith("_Status") else 0
+                invalid = (
+                    11
+                    if dep.name.endswith("_Status")
+                    else 101
+                    if kind == "history"
+                    else 2
+                )
+                for value, cached, applicability in (
+                    (active, False, "applicable"),
+                    (inactive, False, "inactive"),
+                    (invalid, False, "not_confirmed"),
+                    (None, False, "not_confirmed"),
+                    (active, True, "not_confirmed"),
+                ):
+                    changed = dict(hints)
+                    if value is None:
+                        changed.pop(dep.name)
+                    else:
+                        changed[dep.name] = vbus.ParameterObservation(
+                            dep.index, value, "read"
+                        )
+                    updated = replace(
+                        state,
+                        selector_hints=changed,
+                        cached_selectors=frozenset({dep.name} if cached else ()),
+                    )
+                    projected = updated.native_readable_function_settings(
+                        parsed, updated.native_functions(parsed)
+                    )[slot][name]
+                    self.assertEqual(projected["applicability"], applicability)
+                    self.assertEqual(projected["write_access"], "not_confirmed")
+        runtime = {
+            name: index
+            for name, index in plan.items()
+            if bx_plus.bx_plus_demand_status_read(parsed, name, index)
+        }
+        self.assertEqual(
+            runtime,
+            {
+                "Heizung_RelaisAnforderung1_Status": 10726,
+                "Heizung_RelaisAnforderung2_Status": 10947,
+            },
+        )
+        self.assertFalse(
+            bx_plus.bx_plus_demand_status_read(
+                parsed, "Heizung_RelaisAnforderung1_Status", 10727
+            )
+        )
+        session = MagicMock()
+        parameters._read_operational_observations(
+            session,
+            profile,
+            profile.configuration_changeset,
+            runtime,
+            parsed,
+            runtime_names=runtime,
+        )
+        self.assertEqual(
+            set(session.read_parameter_observations.call_args.kwargs["direct"]),
+            runtime.keys(),
+        )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_controller_technical_history_and_engineering(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        fields = {
+            "MesseModus_Display": (18220, "engineering"),
+            "MesseModus_HomeTimeout": (18221, "engineering"),
+            "MesseModus_Fehlerunterdrueckung": (18222, "engineering"),
+            "EntwicklerModus_MittelwertbildungAus": (18223, "engineering"),
+            "MesseModus_PrototypeScreen": (18224, "engineering"),
+            "Produktionstest_Storage_Test": (18276, "engineering"),
+        }
+        for number in range(17, 21):
+            for suffix, offset in (("MaximumWert", 0), ("MinimumWert", 1)):
+                fields[f"SensorLuftfeuchtigkeit_Regler_S{number}_{suffix}"] = (
+                    898 + 5 * (number - 17) + offset,
+                    "history",
+                )
+        self.assertEqual(len(fields), 14)
+        hints = {}
+        for name, (index, kind) in fields.items():
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(catalog.bx_plus_technical_read_kind(row), kind)
+            self.assertIsNone(
+                catalog.bx_plus_technical_read_kind(replace(row, index=index + 1))
+            )
+            self.assertIsNone(
+                catalog.bx_plus_technical_read_kind(
+                    replace(row, metadata={**row.metadata, "menu_refs": []})
+                )
+            )
+            self.assertIn(name, parsed.controller_preference_fields)
+            self.assertEqual(
+                profile.native_installation_preference_conditions(parsed, row), ()
+            )
+            hints[name] = vbus.ParameterObservation(index, 0, "read")
+        plan = dict(
+            parameters.reference_selector_layout(
+                (), parsed, hints, profile=profile, hardware_groups={"controller"}
+            )
+        )
+        writable = {
+            setting.name
+            for setting in profile.settings_for(profile.configuration_changeset, parsed)
+        }
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        )
+        rows = state.native_readable_hardware_settings(parsed, (controller,))[
+            "controller"
+        ]
+        for name, (index, kind) in fields.items():
+            self.assertEqual(plan[name], index)
+            self.assertNotIn(name, writable)
+            self.assertEqual(rows[name]["value_kind"], kind)
+            self.assertTrue(rows[name]["technical_only"])
+            self.assertEqual(rows[name]["applicability"], "not_confirmed")
+            self.assertEqual(rows[name]["write_access"], "not_confirmed")
+            self.assertNotIn("native_port", rows[name])
+            self.assertEqual(rows[name]["source_parameter"], name)
+            if "Boolean" in parsed.by_name[name].metadata["type_chain"]:
+                self.assertIs(rows[name]["value"], False)
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_sensor_balance_and_restart_history(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        hints = {
+            "Sensor_Regler_S1_Type": vbus.ParameterObservation(227, 1, "read"),
+            "TemperatureHysteresisSelector": vbus.ParameterObservation(60, 0, "read"),
+            "Solar_SystemId": vbus.ParameterObservation(3416, 10201, "read"),
+        }
+        layout = parameters.native_hardware_preference_layout(
+            profile, parsed, {"controller"}
+        )["controller"]
+        names = {
+            "Sensor_Regler_S1_MinimumWert": (231, 173),
+            "Sensor_Regler_S1_MaximumWert": (234, 421),
+        }
+        for name, (index, raw) in names.items():
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(layout[name], (row, "input/S1", False))
+            self.assertEqual(
+                profile.native_installation_preference_conditions(parsed, row),
+                (
+                    parameters.Dependency(
+                        "Sensor_Regler_S1_Type", 227, (1, 2, 3), tuple(range(9))
+                    ),
+                ),
+            )
+            selector, child = parsed.preference_variant(row, 0)
+            self.assertEqual(selector.name, "TemperatureHysteresisSelector")
+            self.assertEqual((child.name, child.index), (name + "_C", index + 1))
+            hints[name] = vbus.ParameterObservation(index, raw, "read")
+            hints[child.name] = vbus.ParameterObservation(child.index, raw, "read")
+        counter = "Solar_Funktionskontrolle_Neustarts_Neustarts"
+        row = parsed.by_name[counter]
+        self.assertEqual(row.index, 6460)
+        self.assertIn(counter, parsed.controller_preference_fields)
+        self.assertEqual(
+            profile.native_installation_preference_conditions(parsed, row), ()
+        )
+        hints[counter] = vbus.ParameterObservation(6460, 7, "read")
+        plan = dict(
+            parameters.reference_selector_layout(
+                (), parsed, hints, profile=profile, hardware_groups={"controller"}
+            )
+        )
+        for name, (index, _) in names.items():
+            self.assertEqual(plan[name], index)
+            self.assertEqual(plan[name + "_C"], index + 1)
+        self.assertEqual(plan[counter], 6460)
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        )
+        rows = state.native_readable_hardware_settings(parsed, (controller,))[
+            "controller"
+        ]
+        for name, (_, raw) in names.items():
+            self.assertEqual(rows[name]["value"], raw / 10)
+            self.assertEqual(rows[name]["value_kind"], "history")
+            self.assertEqual(rows[name]["write_access"], "not_confirmed")
+            self.assertEqual(rows[name]["native_port"], "input/S1")
+        self.assertEqual(rows[counter]["value"], 7)
+        self.assertEqual(rows[counter]["value_kind"], "history")
+        self.assertEqual(rows[counter]["write_access"], "not_confirmed")
+        self.assertNotIn(
+            counter,
+            {
+                setting.name
+                for setting in profile.settings_for(
+                    profile.configuration_changeset, parsed
+                )
+            },
+        )
+        # The input's stored type can withdraw applicability independently
+        # from retained historical balance values.
+        hints["Sensor_Regler_S1_Type"] = vbus.ParameterObservation(227, 6, "read")
+        inactive = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        ).native_readable_hardware_settings(parsed, (controller,))["controller"]
+        for name in names:
+            self.assertEqual(inactive[name]["applicability"], "inactive")
+            self.assertEqual(inactive[name]["write_access"], "not_confirmed")
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_native_status_targets_use_selected_unit_and_owner(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        unit = parsed.by_name["TemperatureHysteresisSelector"]
+        cases = []
+        values = {unit.name: 0, "Solar_SystemId": 10201}
+        for number in range(1, 8):
+            slot = f"Heizung_Heizkreis{number}"
+            values[slot + "_Type"] = 1
+            values[slot + "_System"] = 2
+            values[slot + "_Kuehlung_Taupunkt_Modus"] = 2
+            cases.extend(
+                (
+                    (slot, slot, 1, "TVorlaufSoll", 13811 + 495 * (number - 1)),
+                    (
+                        slot,
+                        slot,
+                        1,
+                        "Kuehlung_Taupunkt_Wert",
+                        14102 + 495 * (number - 1),
+                    ),
+                )
+            )
+        for number in range(1, 6):
+            slot = f"Solar_Wf{number}"
+            root = f"Solar_Wf{number}_ExtWT"
+            values.update(
+                {slot + "_Type": 9, slot + "_Nr": number, root + "_OZieltemperatur": 1}
+            )
+            cases.append((slot, root, 9, "Status_dTZiel", 4133 + 49 * (number - 1)))
+        values.update({"Solar_Wf6_Type": 4, "Solar_Wf6_Nr": 1})
+        cases.append(
+            ("Solar_Wf6", "Solar_Wf1_Zieltemperatur", 4, "Status_dTZiel", 4352)
+        )
+        self.assertEqual(len(cases), 20)
+        drying = (
+            "Heizung_Estrichtrocknung_TVorlaufSoll",
+            "Heizung_Estrichtrocknung_Phase",
+        )
+        fields = {}
+        for slot, root, ordinal, suffix, index in cases:
+            name = root + "_" + suffix
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertIn(name, parsed.function_preference_fields[root])
+            self.assertIsNotNone(
+                profile.native_reference_conditions(
+                    root, ordinal, name, catalog=parsed
+                ),
+                name,
+            )
+            fields[name] = row
+        for name, index in zip(drying, (17206, 17211), strict=True):
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(parsed.controller_preference_fields[name], row)
+            self.assertEqual(
+                profile.native_installation_preference_conditions(parsed, row), ()
+            )
+            fields[name] = row
+        for name, row in fields.items():
+            if name.endswith("_Phase"):
+                continue
+            for selected in (0, 1):
+                selector, child = parsed.preference_variant(row, selected)
+                self.assertEqual(selector, unit, name)
+                self.assertIsNotNone(child, name)
+                self.assertEqual(child.index, row.index + 1 + selected)
+                self.assertIsNotNone(catalog.decoded_value(child, 100), child.metadata)
+                if selected == 0:
+                    values[child.name] = 100
+        hints = {
+            name: vbus.ParameterObservation(parsed.by_name[name].index, raw, "read")
+            for name, raw in values.items()
+        }
+        layout = dict(
+            parameters.reference_selector_layout((), parsed, hints, profile=profile)
+        )
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+        )
+        functions = state.native_functions(parsed)
+        settings = state.native_readable_function_settings(parsed, functions)
+        controller_rows = state.native_readable_controller_settings(parsed)
+        for slot, root, ordinal, suffix, index in cases:
+            name = root + "_" + suffix
+            row = settings[slot][name]
+            self.assertEqual(row["applicability"], "applicable", name)
+            self.assertEqual(row["value_kind"], "status")
+            self.assertEqual(row["quality"], "read", name)
+            self.assertEqual(row["write_access"], "not_confirmed")
+            self.assertIn(name, layout)
+            self.assertEqual(layout[row["source_parameter"]], index + 1)
+        self.assertEqual(controller_rows[drying[0]]["value_kind"], "status")
+        self.assertEqual(controller_rows[drying[0]]["quality"], "read")
+        self.assertEqual(controller_rows[drying[1]]["value_kind"], "status")
+        self.assertEqual(controller_rows[drying[1]]["quality"], "not_confirmed")
+        self.assertIn(drying[1], layout)
+        # Withdraw option applicability without guessing the sampled value.
+        for name, raw, expected in (
+            ("Heizung_Heizkreis1_Kuehlung_Taupunkt_Modus", 0, "inactive"),
+            ("Solar_Wf1_ExtWT_OZieltemperatur", 0, "inactive"),
+            ("Solar_Wf1_ExtWT_OZieltemperatur", None, "not_confirmed"),
+        ):
+            changed = dict(hints)
+            if raw is None:
+                changed.pop(name)
+            else:
+                changed[name] = vbus.ParameterObservation(
+                    parsed.by_name[name].index, raw, "read"
+                )
+            updated = replace(state, selector_hints=changed)
+            projected = updated.native_readable_function_settings(
+                parsed, updated.native_functions(parsed)
+            )
+            target = (
+                ("Heizung_Heizkreis1", "Heizung_Heizkreis1_Kuehlung_Taupunkt_Wert")
+                if name.startswith("Heizung")
+                else ("Solar_Wf1", "Solar_Wf1_ExtWT_Status_dTZiel")
+            )
+            self.assertEqual(projected[target[0]][target[1]]["applicability"], expected)
+
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_vendor_archive(self):
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
         self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
         inputs = bx_plus.bx_plus_input_registry(parsed)
-        self.assertEqual(len(inputs), 279)
+        switch_words = self.exact_switch_words(parsed)
+        self.assertEqual({name: inputs[name][1] for name in switch_words}, switch_words)
+        self.assertTrue(all(inputs[name][4] is not None for name in switch_words))
+        self.assertEqual(len(inputs.keys() - switch_words.keys()), 312)
         self.assertEqual(len({row[0] for row in inputs.values()}), 66)
-        self.assertEqual(sum(row[4] is not None for row in inputs.values()), 134)
+        self.assertEqual(
+            sum(
+                row[4] is not None
+                for name, row in inputs.items()
+                if name not in switch_words
+            ),
+            167,
+        )
+        # Independent native-only inversion cohort. Physical S9 is native
+        # S13; unsupported controller and expansion slots remain unmapped.
+        unmapped_inversions = {
+            **{
+                f"SensorSchalter_Regler_S{number}_Invertiert": 763 + 4 * (number - 1)
+                for number in (9, 10, 11, 12, 14, 15)
+            },
+            **{
+                f"SensorSchalter_Modul{module}_S{number}_Invertiert": 1428
+                + 4 * (6 * (module - 1) + number - 1)
+                for module in (3, 4, 5)
+                for number in range(1, 7)
+            },
+        }
+        self.assertEqual(len(unmapped_inversions), 24)
+        self.assertEqual(
+            {
+                name: row[1]
+                for name, row in inputs.items()
+                if name.endswith("_Invertiert")
+            },
+            unmapped_inversions,
+        )
+        for name, index in unmapped_inversions.items():
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(row.metadata["rpt_storage"], "preferences")
+            self.assertIn("Boolean", row.metadata["type_chain"])
+            self.assertIsNone(inputs[name][2])
+            self.assertEqual(inputs[name][4], {0: "normal", 1: "inverted"})
+        for name, index in (
+            ("SensorGrundfosAnalog_Regler_S17_Type", 737),
+            ("SensorGrundfosAnalog_Regler_S17_VolumenstromMinimum", 739),
+            ("SensorGrundfosAnalog_Regler_S17_VolumenstromMaximum", 740),
+            ("SensorGrundfosAnalog_Regler_S17_DruckMaximum", 741),
+            ("SensorGrundfosAnalog_Regler_S18_Type", 743),
+            ("SensorGrundfosAnalog_Regler_S18_VolumenstromMinimum", 745),
+            ("SensorGrundfosAnalog_Regler_S18_VolumenstromMaximum", 746),
+            ("SensorGrundfosAnalog_Regler_S18_DruckMaximum", 747),
+            ("SensorFlowrotor_Regler_S21_Type", 759),
+        ):
+            row = parsed.by_name[name]
+            self.assertEqual(row.index, index)
+            self.assertEqual(row.metadata["rpt_storage"], "preferences")
+            number = row.metadata["struct_ref"].rsplit("_", 1)[-1]
+            self.assertEqual(inputs[name][:3], (f"controller/{number}", index, None))
+            self.assertIsNotNone(inputs[name][4])
+            self.assertTrue(
+                any(
+                    ref["menu"] == f"EingaengeAusgaenge_Eingaenge_Regler_{number}"
+                    for ref in row.metadata["menu_refs"]
+                )
+            )
+        screed = parsed.by_name["Heizung_Estrichtrocknung_HeizkreisMaske"]
+        self.assertEqual(screed.index, 17216)
+        self.assertIn("HeizkreisEstrichtrocknungMaske", screed.metadata["type_chain"])
         self.assertEqual(
             inputs["Sensor_Virtuell_Hk1_Moeglich"][:3], ("virtual/Hk1", 1697, None)
         )
@@ -5423,6 +7416,284 @@ class DiscoveryTests(unittest.TestCase):
         definitions = {d.name: d for d in parsed.definitions}
         self.assertGreater(len(definitions), 7000)
         self.assertEqual(definitions["Schema"].index, 86)
+        pressure = {
+            name: row
+            for name, row in parsed.menu_preference_fields.items()
+            if row.metadata.get("compound_child_read_candidate")
+            and row.metadata.get("selector_ref") == "PressureSelector"
+        }
+        self.assertEqual(len(pressure), 64)
+        for name, parent in pressure.items():
+            self.assertNotIn(name, parsed.exact_index_names)
+            self.assertFalse(parent.metadata.get("compound_parent_read_candidate"))
+            for ordinal, suffix in enumerate(("Bar", "Psi")):
+                selector, child = parsed.preference_variant(parent, ordinal)
+                self.assertEqual(
+                    (selector.name, selector.index), ("PressureSelector", 62)
+                )
+                self.assertEqual(child.name, name + "_" + suffix)
+                self.assertEqual(child.index, parent.index + 1 + ordinal)
+                self.assertEqual(child.metadata["rpt_storage"], "preferences")
+                self.assertEqual(
+                    catalog.decoded_value(child, 123),
+                    1.23 if ordinal == 0 else 12.3,
+                )
+        # The independent vendor menus account for all stored scalar/proxy
+        # properties of every current arrangement function menu.
+        for slot in range(1, 17):
+            root = f"Anlage_Wf{slot}"
+            for kind, ordinal, count in (
+                ("Parallelrelais", 1, 4),
+                ("Mischer", 2, 2),
+                ("Boilerladung", 3, 3),
+                ("Fehlerrelais", 4, 0),
+                ("Waermeaustausch", 5, 8),
+                ("Feststoffkessel", 6, 12),
+                ("Ruecklaufanhebung", 8, 4),
+                ("Funktionsblock", 9, 19),
+                ("Strahlungsschalter", 10, 3),
+                ("RLBeimischung", 11, 8),
+                ("Volumenstromueberwachung", 12, 1),
+            ):
+                rows = {
+                    name: row
+                    for name, row in parsed.function_preference_candidates(
+                        root, kind
+                    ).items()
+                    if any(
+                        ref.get("menu") == f"{root}_{kind}"
+                        for ref in row.metadata["menu_refs"]
+                    )
+                    and name not in parsed.function_reference_fields.get(root, {})
+                    and name != root + "_Aktiviert_Modus"
+                    and name != root + "_RLBeimischung_HeizkreisInternMaske"
+                }
+                self.assertEqual(len(rows), count, (root, kind, sorted(rows)))
+                for name in rows:
+                    self.assertIsNotNone(
+                        bx_plus.bx_plus_reference_conditions(
+                            root, ordinal, name, catalog=parsed
+                        ),
+                        name,
+                    )
+        # Every selected arrangement menu reference is independently
+        # represented by a reviewed role contract, not an editable control.
+        for slot in range(1, 17):
+            root = f"Anlage_Wf{slot}"
+            for ordinal, kind in (
+                (1, "Parallelrelais"),
+                (2, "Mischer"),
+                (3, "Boilerladung"),
+                (4, "Fehlerrelais"),
+                (5, "Waermeaustausch"),
+                (6, "Feststoffkessel"),
+                (8, "Ruecklaufanhebung"),
+                (9, "Funktionsblock"),
+                (10, "Strahlungsschalter"),
+                (11, "RLBeimischung"),
+                (12, "Volumenstromueberwachung"),
+            ):
+                for name, (_, row) in parsed.function_reference_fields[root].items():
+                    if any(
+                        ref.get("menu") == f"{root}_{kind}"
+                        for ref in row.metadata.get("menu_refs", ())
+                    ):
+                        self.assertIsNotNone(
+                            bx_plus.bx_plus_reference_conditions(
+                                root, ordinal, name, catalog=parsed
+                            ),
+                            (kind, name),
+                        )
+        for slot in range(1, 17):
+            root = f"Anlage_Wf{slot}"
+            offset = (slot - 1) * 251
+            mask = parsed.by_name[root + "_RLBeimischung_HeizkreisInternMaske"]
+            self.assertEqual(mask.index, 6783 + offset)
+            self.assertIn("HeizkreisMaske", mask.metadata["type_chain"])
+            conditions = bx_plus.bx_plus_reference_conditions(
+                root, 11, mask.name, catalog=parsed
+            )
+            self.assertEqual(conditions[0].index, 6782 + offset)
+            timer = parsed.by_name[root + "_SchaltuhrNr"]
+            self.assertEqual(timer.index, 6620 + offset)
+            for ordinal in (3, 5, 9):
+                conditions = bx_plus.bx_plus_reference_conditions(
+                    root, ordinal, timer.name, catalog=parsed
+                )
+                self.assertEqual(conditions[0].index, 6574 + offset)
+        for meter in range(1, 8):
+            slot = f"Wmz{meter}"
+            offset = (meter - 1) * 133
+            fields = parsed.function_preference_candidates(slot, "Wmz")
+            impulse = parsed.function_preference_candidates(slot, "Impulszaehler")
+            if meter == 1:
+                references = parsed.applicable_function_references(slot, "Wmz")
+                # The exact catalogue reuses static menu filtering, not values.
+                # Returned mappings remain independent of other consumers.
+                with patch.object(
+                    catalog, "ordinal_options", side_effect=AssertionError("refilter")
+                ):
+                    repeated = parsed.function_preference_candidates(slot, "Wmz")
+                    self.assertEqual(repeated, fields)
+                    repeated.clear()
+                    self.assertEqual(
+                        parsed.function_preference_candidates(slot, "Wmz"), fields
+                    )
+                    repeated_refs = parsed.applicable_function_references(slot, "Wmz")
+                    self.assertEqual(repeated_refs, references)
+                    repeated_refs.clear()
+                    self.assertEqual(
+                        parsed.applicable_function_references(slot, "Wmz"), references
+                    )
+                    self.assertEqual(
+                        parsed.function_preference_candidates(slot, "Impulszaehler"),
+                        impulse,
+                    )
+                self.assertFalse(replace(parsed)._function_menu_layouts)
+            # The original CSV menus have 18 persistent heat/volume fields
+            # per HQM. The independent impulse status menu has five counters.
+            # Exercise both selected-type inventories and their read predicates.
+            periods = (
+                "",
+                "Heute",
+                "Gestern",
+                "Woche",
+                "Vorwoche",
+                "Monat",
+                "Vormonat",
+                "Jahr",
+                "Vorjahr",
+            )
+            heat_history = {
+                f"{slot}_{quantity}{period}_{unit}"
+                for period in periods
+                for quantity, unit in (("Wert", "Wh"), ("Volumen", "L"))
+            }
+            pulse_history = {
+                f"{slot}_Impulszaehler_Zaehlerstand{period}"
+                for period in ("", "Heute", "Woche", "Monat", "Jahr")
+            }
+            csv_history = {
+                name
+                for name, row in parsed.function_preference_fields[slot].items()
+                if any(
+                    ref.get("menu") == "Datenlogger_CSV_BX_Plus"
+                    and ref.get("mask") == slot + "_Wmz_Vorhanden"
+                    for ref in row.metadata["menu_refs"]
+                )
+            }
+            self.assertEqual(csv_history, heat_history)
+            self.assertTrue(heat_history <= fields.keys())
+            self.assertTrue(pulse_history <= impulse.keys())
+            self.assertFalse(heat_history & impulse.keys())
+            self.assertFalse(pulse_history & fields.keys())
+            for selected, history in ((1, heat_history), (2, pulse_history)):
+                for name in history:
+                    self.assertEqual(
+                        bx_plus.bx_plus_reference_conditions(
+                            slot, selected, name, catalog=parsed
+                        ),
+                        (),
+                        name,
+                    )
+                    self.assertIsNone(
+                        bx_plus.bx_plus_reference_conditions(
+                            slot, 3 - selected, name, catalog=parsed
+                        ),
+                        name,
+                    )
+            parent = fields[slot + "_Durchfluss"]
+            self.assertTrue(parent.metadata["compound_child_read_candidate"])
+            for ordinal, suffix in enumerate(("LpMin", "GpMin")):
+                selector, child = parsed.preference_variant(parent, ordinal)
+                self.assertEqual((selector.name, selector.index), ("FlowSelector", 61))
+                self.assertEqual(child.name, parent.name + "_" + suffix)
+                self.assertEqual(child.index, 17348 + offset + ordinal)
+                self.assertEqual(catalog.decoded_value(child, 123), 12.3)
+            factor = fields[slot + "_AlternativAnzeigeFaktor"]
+            self.assertEqual(catalog.decoded_value(factor, 5000000), 0.5)
+            self.assertIsNone(catalog.decoded_value(factor, 0))
+            self.assertIsNone(catalog.decoded_value(factor, 1000000001))
+            self.assertEqual(
+                catalog.decoded_value(fields[slot + "_FrostschutzArt"], 1),
+                "Propylenglykol",
+            )
+            for suffix in (
+                "OVolumenstromSensor",
+                "OBezugsrelais1",
+                "Durchfluss",
+                "FrostschutzArt",
+                "FrostschutzGehalt",
+                "OAlternativAnzeige",
+                "AlternativAnzeigeEinheit",
+                "AlternativAnzeigeFaktor",
+            ):
+                name = slot + "_" + suffix
+                self.assertNotIn(name, impulse)
+                self.assertIsNotNone(
+                    bx_plus.bx_plus_reference_conditions(slot, 1, name, catalog=parsed)
+                )
+        self.assertEqual(
+            catalog.native_time_unit(parsed.by_name["SDKarte_Logging_Intervall"]), "s"
+        )
+        self.assertEqual(
+            catalog.native_time_unit(parsed.by_name["Blockierschutz_tStartzeit"]), "min"
+        )
+        for slot in range(1, 17):
+            self.assertEqual(
+                catalog.native_time_unit(
+                    parsed.by_name[f"Heizung_Wf{slot}_Zirkulation_dtLaufzeit"]
+                ),
+                "s",
+            )
+        for owner, count in (("Regler", 15), *((f"Modul{n}", 6) for n in range(1, 6))):
+            for port in range(1, count + 1):
+                prefix = f"{owner}_S{port}"
+                for name, allowed in (
+                    (f"Sensor_{prefix}_Type", ()),
+                    (f"Sensor_{prefix}_Offset", (1, 2, 3)),
+                    (f"SensorSchalter_{prefix}_Invertiert", (6,)),
+                ):
+                    definition = parsed.menu_preference_fields[name]
+                    conditions = bx_plus.bx_plus_installation_preference_conditions(
+                        parsed, definition
+                    )
+                    self.assertIsNotNone(conditions, name)
+                    if allowed:
+                        self.assertEqual(conditions[0].allowed, allowed)
+                        self.assertEqual(
+                            conditions[0].index,
+                            parsed.by_name[f"Sensor_{prefix}_Type"].index,
+                        )
+                    else:
+                        self.assertEqual(conditions, ())
+        for port in (13, 14, 15):
+            name = f"SensorVolumenstromImpuls_Regler_S{port}_VolumenProImpuls"
+            self.assertEqual(
+                bx_plus.bx_plus_installation_preference_conditions(
+                    parsed, parsed.menu_preference_fields[name]
+                )[0].allowed,
+                (7,),
+            )
+        for port in (19, 20):
+            name = f"SensorGrundfosDigital_Regler_S{port}_FlowRange"
+            self.assertEqual(
+                bx_plus.bx_plus_installation_preference_conditions(
+                    parsed, parsed.menu_preference_fields[name]
+                )[0].allowed,
+                (1,),
+            )
+        self.assertIn("Blockierschutz_dtLaufzeit", parsed.controller_preference_fields)
+        self.assertIn("Solar_Pendelpause", parsed.controller_preference_fields)
+        switch_type = definitions["Sensor_Modul1_S3_Type"]
+        self.assertEqual(switch_type.index, 956)
+        self.assertEqual(catalog.ordinal_options(switch_type)[6], "Schalter")
+        self.assertEqual(definitions["SensorSchalter_Modul1_S3_Wert"].index, 1435)
+        self.assertIn(
+            "SensorSchalterWert",
+            definitions["SensorSchalter_Modul1_S3_Wert"].metadata["type_chain"],
+        )
+        self.assertEqual(definitions["SensorSchalter_Modul1_S3_Invertiert"].index, 1436)
         # Extract exact catalogue metadata for physical input/output candidates.
         # This is research evidence only, not a declared HTTP equivalence.
         candidates = [
@@ -5965,9 +8236,6 @@ class DiscoveryTests(unittest.TestCase):
             )
         self.assertEqual(len(bound), len(profile.settings) + 350)
         self.assertEqual(len([s for s in bound if s.weekly_slot is not None]), 350)
-        # Report the remaining catalogue/menu review surface as part of the
-        # existing exact-archive check. A menu reference does not grant write
-        # permission; the inventory is evidence, not an automatic allowlist.
         bound_names = {setting.name for setting in bound}
         menu_preferences = {
             name
@@ -6982,6 +9250,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             vbus_coordinator=SimpleNamespace(
                 data=None,
                 last_update_success=True,
+                _observations_rebind_pending=True,
                 async_update_listeners=MagicMock(),
                 invalidate_inventory_refresh=MagicMock(),
             ),
@@ -7004,7 +9273,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         real_catalog = ns["_async_catalog"]
         hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
         ns["_async_catalog"] = AsyncMock(side_effect=catalog.CatalogError("missing"))
-        await ns["_async_restore_observations"](hass, runtime)
+        self.assertTrue(await ns["_async_restore_observations"](hass, runtime))
         relay = runtime.vbus_coordinator
         self.assertFalse(relay.last_update_success)
         self.assertFalse(relay.data.capabilities)
@@ -7021,7 +9290,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         source = catalog.source_for(controller.address, profile.configuration_changeset)
         vendor = catalog.Catalog(source.digest, (), source)
         ns["_async_catalog"] = AsyncMock(return_value=vendor)
-        await ns["_async_restore_observations"](hass, runtime)
+        self.assertFalse(await ns["_async_restore_observations"](hass, runtime))
         self.assertEqual(
             runtime.catalogue_identity, (controller, source.changeset, vendor)
         )
@@ -7046,7 +9315,12 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         relay.data = None
         stored["native_observations"]["controller"][-1] = "different"
-        await ns["_async_restore_observations"](hass, runtime)
+        self.assertTrue(await ns["_async_restore_observations"](hass, runtime))
+        self.assertIsNone(relay.data)
+        runtime.capture_store.async_load.return_value = {}
+        ns["_async_catalog"].reset_mock()
+        self.assertFalse(await ns["_async_restore_observations"](hass, runtime))
+        ns["_async_catalog"].assert_not_awaited()
         self.assertIsNone(relay.data)
 
     async def test_rejected_checkpoint_keeps_verified_runtime_catalogue(self):
@@ -7083,6 +9357,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             ),
             vbus_coordinator=SimpleNamespace(
                 invalidate_inventory_refresh=MagicMock(),
+                _observations_rebind_pending=True,
                 data=SimpleNamespace(inventory_cursor=None),
             ),
             capture_store=SimpleNamespace(

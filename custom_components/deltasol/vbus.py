@@ -335,6 +335,8 @@ class VBusSession:
         self._last_frame_started_at = None
         self._last_frame_received_at = None
         self._read_lookup_cache = None
+        self._coalesce_read_checks = False
+        self._adjacent_read_changeset = None
         self._verified_read_schema = None
         self._initial_changeset = None
         self._offer_received = None
@@ -897,6 +899,8 @@ class VBusSession:
         ):
             raise VBusError("Optional capability probe requires an owned grant")
         self._initial_changeset = None
+        # Any wire request breaks adjacency, including lookups and recovery.
+        self._adjacent_read_changeset = None
         if (
             not acquisition
             and not master_contact
@@ -1016,13 +1020,17 @@ class VBusSession:
         return result.index or None
 
     @contextmanager
-    def read_only_lookup_cache(self, verified=None):
-        """Reuse exact mappings, never values, in one owner-held transaction."""
+    def read_only_lookup_cache(self, verified=None, *, coalesce_checks=False):
+        """Reuse mappings and adjacent layout proof in a read-only grant."""
         self._read_lookup_cache = {} if verified is None else verified
+        self._coalesce_read_checks = coalesce_checks
+        self._adjacent_read_changeset = None
         try:
             yield
         finally:
             self._read_lookup_cache = None
+            self._coalesce_read_checks = False
+            self._adjacent_read_changeset = None
 
     def _resolve_observation(self, address, name, changeset, expected):
         # Do not cache the schema anchor, unknown mappings or mismatches.
@@ -1072,6 +1080,13 @@ class VBusSession:
         )
         if reply.command != ack:
             raise VBusReadRefused("Controller refused parameter read")
+        if (
+            self._coalesce_read_checks
+            and self._target_address == address
+            and index == 0
+            and subindex == 0
+        ):
+            self._adjacent_read_changeset = (address, reply.value)
         return reply.value
 
     def _drop_prefix(self, count):
@@ -1181,6 +1196,7 @@ class VBusSession:
         single_release = raw_test or self.single_release
         self._initial_changeset = None
         self._verified_read_schema = None
+        self._adjacent_read_changeset = None
         started = monotonic()
         self._acquisition_address = master
         received_before = self._reader_bytes
@@ -1283,6 +1299,7 @@ class VBusSession:
         finally:
             self._initial_changeset = None
             self._verified_read_schema = None
+            self._adjacent_read_changeset = None
             self._master_address = None
             self._target_address = None
             self._master_contacted_at = None
@@ -1428,7 +1445,13 @@ class VBusSession:
                 # The wire lookup uses a hash; retain only the safe catalogue index.
                 error.index = expected.get(name) if expected is not None else None
                 raise
-        if self.read(address, 0) != changeset:
+        # The preceding group's final live check is also this group's
+        # entry check only if no intervening wire request has occurred.
+        # The final check below is never omitted; actions do not opt in.
+        if (
+            self._adjacent_read_changeset != (address, changeset)
+            and self.read(address, 0) != changeset
+        ):
             self._verified_read_schema = None
             raise VBusError("Controller changeset changed during discovery")
         observations = {}

@@ -173,6 +173,7 @@ class HttpTiming:
 
     def start(self, context, count, now, *, duration=None, revalidate=False):
         """Start from actual response time or revalidate a matching warm profile."""
+        manual_request = self.requested
         self.requested = False
         self.context, self.route_count = context, count
         # The healthy poll consumes the due attempt even if its source
@@ -195,12 +196,57 @@ class HttpTiming:
             if self.continuation_pending and self.last_result["context"] == context
             else None
         )
+        confirmation = (
+            self.last_result
+            if self.last_result and self.last_result["context"] == context
+            else {}
+        )
+        pending_margin = False
+        if confirmation.get("confirmation_pending"):
+            base = confirmation.get("base")
+            candidate = confirmation.get("candidate")
+            if (
+                type(base) is int
+                and type(candidate) is int
+                and 0 < base < candidate <= self.search_limit
+                and candidate == min(self.search_limit, ceil(base * 1.15))
+                and confirmation.get("route_count") == count
+            ):
+                try:
+                    samples = [
+                        sample
+                        for sample in confirmation["samples"]
+                        if sample["interval"] == base
+                    ]
+                    pending_margin = len(samples) >= 2 and all(
+                        sample["passed"] is True and self.supported(sample, base, count)
+                        for sample in samples[-2:]
+                    )
+                except (KeyError, TypeError, ValueError):
+                    pass
+        if (
+            pending_margin
+            and not manual_request
+            and type(confirmation.get("candidate")) is int
+            and initial <= confirmation["candidate"] <= self.search_limit
+            and confirmation.get("route_count") == count
+        ):
+            pending = confirmation["candidate"]
         continuing = type(pending) is int and 0 < pending <= self.search_limit
         self.confirming = bool(
-            not continuing
-            and revalidate
-            and self.latest
-            and self.latest["context"] == context
+            (
+                continuing
+                and pending_margin
+                and not manual_request
+                and initial <= pending
+                and confirmation.get("route_count") == count
+            )
+            or (
+                not continuing
+                and revalidate
+                and self.latest
+                and self.latest["context"] == context
+            )
         )
         if continuing:
             initial = max(initial, pending)
@@ -230,6 +276,15 @@ class HttpTiming:
 
     def finish(self, now, reason):
         self.last_attempt = now
+        # A trial may reach its measured margin just as the bounded window
+        # budget expires. Keep that candidate, not an accepted timing profile.
+        pending_margin = (
+            reason in ("startup_budget_exhausted", "probe_budget_exhausted")
+            and self.confirming
+            and not self.lower_trial
+            and self.candidate is not None
+            and self.base < self.candidate
+        )
         self.last_result = {
             "finished_at": now.isoformat(),
             "status": reason,
@@ -237,8 +292,19 @@ class HttpTiming:
             "candidate": self.candidate,
             "samples": list(self.samples),
             "discarded_windows": self.discarded_windows,
+            **(
+                {
+                    "confirmation_pending": True,
+                    "route_count": self.route_count,
+                    "base": self.base,
+                }
+                if pending_margin
+                else {}
+            ),
         }
-        if reason == "probe_budget_exhausted" and self.discarded_windows:
+        if reason == "probe_budget_exhausted" and (
+            self.discarded_windows or pending_margin
+        ):
             # A disrupted trial is not evidence that the source is slow.
             # Retry on the existing poller, even with periodic opt-out.
             self.recovery_at = now + timedelta(minutes=5)
@@ -614,9 +680,10 @@ class HttpTiming:
                 ):
                     # An unfinished trial is policy-specific, not a measured profile.
                     # Legacy checkpoints lack the minimum that produced the candidate.
-                    if last_result["status"] not in (
-                        "startup_budget_exhausted",
-                        "renewal_degraded",
+                    if (
+                        last_result["status"]
+                        not in ("startup_budget_exhausted", "renewal_degraded")
+                        and not last_result.get("confirmation_pending")
                     ) or (same_preference and row.get("timing_policy") == 2):
                         self.last_result = last_result
                         scheduled_from = datetime.fromisoformat(row["last_attempt"])
@@ -625,7 +692,10 @@ class HttpTiming:
                             and scheduled_from <= finished
                         ):
                             self.last_attempt = scheduled_from
-                    if isinstance(row.get("recovery_at"), str):
+                    if isinstance(row.get("recovery_at"), str) and (
+                        not last_result.get("confirmation_pending")
+                        or self.last_result is last_result
+                    ):
                         recovery_at = datetime.fromisoformat(row["recovery_at"])
                         if recovery_at.tzinfo is not None and recovery_at >= finished:
                             self.recovery_at = recovery_at
@@ -1884,30 +1954,12 @@ class ConfigurationCapture:
 
     @cached_property
     def packed_days(self):
-        definitions = {d.name: d for d in self.base_candidates}
-        result = {}
-        for definition in self.base_candidates:
-            match = re.fullmatch(
-                r"(Wsu[0-9]+)_Schaltuhr_Woche_Tag(Mo|Di|Mi|Do|Fr|Sa|So)_Daten",
-                definition.name,
-            )
-            if (
-                not match
-                or "Blob" not in definition.metadata.get("type_chain", ())
-                or self.weekly_day_shape(definition)[0] != 12
-            ):
-                continue
-            flags = (
-                definitions.get(f"{match[1]}_Belegt"),
-                definitions.get(f"{match[1]}_Schaltuhr_Woche_Initialisiert"),
-            )
-            if not all(
-                flag and "Boolean" in flag.metadata.get("type_chain", ())
-                for flag in flags
-            ):
-                continue
-            result[definition.name] = {flag.name: flag.index for flag in flags}
-        return result
+        candidates = {definition.name for definition in self.base_candidates}
+        return {
+            name: flags
+            for name, flags in self.catalog.packed_weekly_fields.items()
+            if name in candidates and flags.keys() <= candidates
+        }
 
     def next_batch(self, limit=None):
         limit = BATCH_SIZE if limit is None else min(BATCH_SIZE, limit)

@@ -2,10 +2,12 @@
 
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 import unittest
 import warnings
+from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +20,7 @@ from qualify_ha import (
     Peer,
     paired_performance,
     qualification_peer_state,
+    recorder_archive_observations,
     restore_qualification_peer,
 )
 from verify_qualified_package import ROOT, verify
@@ -191,6 +194,9 @@ class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
                 )
                 entry = SimpleNamespace(entry_id="entry", runtime_data=runtime)
                 hass = SimpleNamespace(async_block_till_done=AsyncMock())
+                registry = Mock()
+                observations = {"status": "measured", "state_rows": 1}
+                recorder = AsyncMock(return_value=observations)
                 refresh = AsyncMock(
                     side_effect=InventoryRefreshTimeout("deadline", evidence)
                     if timeout
@@ -205,6 +211,7 @@ class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
                         return_value=["Schema"],
                     ),
                     patch("qualify_ha.refresh_external_inventory", refresh),
+                    patch("qualify_ha.native_archive_recorder", recorder),
                     patch(
                         "qualify_ha.await_native_control_recovery", AsyncMock()
                     ) as recovery,
@@ -217,18 +224,108 @@ class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
                     if timeout:
                         with self.assertRaises(InventoryRefreshTimeout) as raised:
                             await paired_performance(
-                                hass, entry, Path(directory), "cold", 0, counters, 0
+                                hass,
+                                entry,
+                                Path(directory),
+                                "cold",
+                                0,
+                                counters,
+                                0,
+                                registry=registry,
                             )
                         self.assertEqual(raised.exception.args[1], evidence)
                     else:
                         await paired_performance(
-                            hass, entry, Path(directory), "cold", 0, counters, 0
+                            hass,
+                            entry,
+                            Path(directory),
+                            "cold",
+                            0,
+                            counters,
+                            0,
+                            registry=registry,
                         )
                     recovery.assert_not_awaited()
                     self.assertIsNone(Peer.cadence_trace)
                 refresh.assert_awaited_once_with(relay)
                 self.assertEqual(output.exists(), not timeout)
+                if timeout:
+                    recorder.assert_not_awaited()
+                else:
+                    recorder.assert_awaited_once()
+                    args = recorder.await_args.args
+                    self.assertEqual(args[:4], (hass, entry, registry, Path(directory)))
+                    self.assertLessEqual(args[4], args[5])
                 if output.exists():
                     proof = json.loads(output.read_text(encoding="utf-8"))
                     self.assertEqual(proof["archive_status"], "complete")
                     self.assertEqual(len(proof["controls"]), 184)
+                    self.assertEqual(proof["archive_recorder"], observations)
+
+
+class RecorderArchiveTests(unittest.TestCase):
+    def test_scoped_rows_and_linked_attribute_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recorder.db"
+            payload = '{"note":"é"}'
+            with closing(sqlite3.connect(path)) as db:
+                db.executescript(
+                    """
+                    CREATE TABLE states_meta (metadata_id INTEGER, entity_id TEXT);
+                    CREATE TABLE state_attributes (attributes_id INTEGER,
+                                                   shared_attrs TEXT);
+                    CREATE TABLE states (metadata_id INTEGER, attributes_id INTEGER,
+                                         last_updated_ts REAL);
+                    INSERT INTO states_meta VALUES (1, 'sensor.resol'),
+                                                   (2, 'sensor.other'),
+                                                   (3, 'sensor.resol_second');
+                    INSERT INTO states VALUES (1, 10, 1), (1, 10, 2), (1, NULL, 3),
+                                              (1, 10, 4), (2, 10, 2),
+                                              (3, 10, 2), (3, 11, 2);
+                    """
+                )
+                db.execute("INSERT INTO state_attributes VALUES (10, ?)", (payload,))
+                db.execute("INSERT INTO state_attributes VALUES (11, ?)", ("{}",))
+                db.commit()
+            observed = recorder_archive_observations(
+                path, {"sensor.resol", "sensor.resol_second", "sensor.unrecorded"}, 1, 3
+            )
+            self.assertEqual(
+                observed,
+                {
+                    "status": "measured",
+                    "registered_entities": 3,
+                    "state_rows": 5,
+                    "linked_attribute_bytes": 3 * len(payload.encode()) + 2,
+                    "distinct_attribute_ids": 2,
+                    "unique_attribute_payload_bytes": len(payload.encode()) + 2,
+                    "entities": {
+                        "sensor.resol": {
+                            "state_rows": 3,
+                            "distinct_attribute_ids": 1,
+                            "linked_attribute_bytes": 2 * len(payload.encode()),
+                            "unique_attribute_payload_bytes": len(payload.encode()),
+                        },
+                        "sensor.resol_second": {
+                            "state_rows": 2,
+                            "distinct_attribute_ids": 2,
+                            "linked_attribute_bytes": len(payload.encode()) + 2,
+                            "unique_attribute_payload_bytes": len(payload.encode()) + 2,
+                        },
+                    },
+                },
+            )
+
+    def test_missing_database_and_schema_are_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recorder.db"
+            self.assertEqual(
+                recorder_archive_observations(path, set(), 1, 2),
+                {"status": "unavailable", "reason": "sqlite_database_missing"},
+            )
+            with closing(sqlite3.connect(path)):
+                pass
+            self.assertEqual(
+                recorder_archive_observations(path, set(), 1, 2),
+                {"status": "unavailable", "reason": "OperationalError"},
+            )

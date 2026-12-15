@@ -7,7 +7,11 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import physical_identifier
-from .configuration_entity import ConfigurationEntity, register_configuration_entities
+from .configuration_entity import (
+    ConfigurationEntity,
+    control_publication_changed,
+    register_configuration_entities,
+)
 from .const import DOMAIN
 from .parameters import OBSERVED_MODES, device_inventory
 
@@ -52,9 +56,9 @@ async def async_setup_entry(hass, entry, async_add_entities):
             for key, capability in coordinator.data.known_relays.items()
             if key not in registered
         ]
-        registered.update(entity.unique_id for entity in new)
         if new:
             async_add_entities(new)
+            registered.update(entity.unique_id for entity in new)
 
     entry.async_on_unload(coordinator.async_add_listener(discover_entities))
     discover_entities()
@@ -66,7 +70,7 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
     _attr_has_entity_name = True
 
     def __init__(self, coordinator, capability, name):
-        super().__init__(coordinator)
+        super().__init__(coordinator, context=("deltasol_relay", capability.unique_id))
         self._attr_unique_id = capability.unique_id
         self._attr_translation_placeholders = {"number": str(capability.number)}
         suffix = f" (R{capability.number}) mode"
@@ -84,6 +88,11 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
                 )
             },
         )
+
+    @callback
+    def _handle_coordinator_update(self):
+        if control_publication_changed(self):
+            super()._handle_coordinator_update()
 
     @property
     def capability(self):
@@ -108,17 +117,19 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
 
     @property
     def extra_state_attributes(self):
-        cap = self.capability
+        return self._control_projection()[2]
+
+    def _control_projection(self):
+        binding = self.coordinator.command_binding(self.unique_id)
         snapshot = self.coordinator.data
+        cap = snapshot.capabilities.get(self.unique_id) if binding else None
         known, stamp = (
             snapshot.last_observation(self.unique_id) if snapshot else (None, None)
         )
         evidence = {
             "last_observed_mode": OBSERVED_MODES.get(known.value) if known else None,
             "last_observed_at": stamp.isoformat() if stamp else None,
-            "command_identity_current": (
-                self.coordinator.command_binding(self.unique_id) is not None
-            ),
+            "command_identity_current": binding is not None,
         }
         if snapshot:
             evidence.update(
@@ -127,16 +138,20 @@ class DeltasolRelaySelect(CoordinatorEntity, SelectEntity):
         if recovery := self.coordinator.relay_recovery_observation(self.unique_id):
             evidence["relay_recovery"] = recovery
         if cap is None:
-            return evidence
-        return {
-            **evidence,
-            "observed_mode": OBSERVED_MODES[cap.value],
-            "observed_mode_value": cap.value,
-            "speed_control": cap.speed_control,
-            "registration_source": cap.registration_source,
-            "changeset": f"{cap.changeset & 0xFFFFFFFF:08X}",
-            "parameter": cap.name,
-        }
+            return binding, cap, evidence
+        return (
+            binding,
+            cap,
+            {
+                **evidence,
+                "observed_mode": OBSERVED_MODES[cap.value],
+                "observed_mode_value": cap.value,
+                "speed_control": cap.speed_control,
+                "registration_source": cap.registration_source,
+                "changeset": f"{cap.changeset & 0xFFFFFFFF:08X}",
+                "parameter": cap.name,
+            },
+        )
 
     async def async_select_option(self, option):
         await self.coordinator.async_set_mode(self.unique_id, option)

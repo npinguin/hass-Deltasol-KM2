@@ -1,10 +1,12 @@
 """Sensor entities."""
 
+import json
 import logging
 import re
 from collections import defaultdict
 from collections.abc import Mapping
 from datetime import date
+from hashlib import sha256
 from typing import Any, ClassVar
 
 from homeassistant.components.sensor import (
@@ -15,6 +17,7 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import SOURCE_IMPORT
 from homeassistant.const import PERCENTAGE, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -34,6 +37,14 @@ from . import (
     normalized_unit,
     physical_identifier,
     reserved_temperature,
+)
+from .configuration_entity import (
+    exclusive_entry_devices,
+    native_function_device_plan,
+    native_function_devices,
+    native_read_only_owner,
+    native_switch_registration_plan,
+    obsolete_native_registrations,
 )
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
@@ -106,6 +117,72 @@ def sensor_identity(registry, entry_id, serial, field):
     return None if registry.async_get_entity_id("sensor", DOMAIN, scoped) else scoped
 
 
+def sensor_registration_plan(
+    registry,
+    entry_id,
+    known,
+    current,
+    groups,
+    unobserved,
+    profile,
+    controller,
+    *,
+    registered=None,
+    owned_ids=None,
+):
+    """Use one registration decision for native setup and reset expectations."""
+    registered = registered or {}
+    if owned_ids is None:
+        owned_ids = {
+            key: registered_sensor_ids(
+                registry, entry_id, endpoint.product_details["serial"], key
+            )
+            for key, endpoint in known.items()
+        }
+    existing_keys = set(registered.values()) | {
+        key for key, ids in owned_ids.items() if ids
+    }
+    planned = {}
+    blocked = set()
+    for key, endpoint in known.items():
+        ids = owned_ids[key]
+        if not ids:
+            # Historical or transport-only evidence cannot create a new entity.
+            if (
+                module_command_field(profile, controller, key, endpoint)
+                or key not in current
+                or key in existing_keys
+                or key in unobserved
+            ):
+                continue
+            if (group := groups.get(key)) and (
+                existing_keys.intersection(group)
+                or key != next((route for route in group if route in current), None)
+            ):
+                continue
+            serial = endpoint.product_details["serial"]
+            uid = sensor_identity(registry, entry_id, serial, key)
+            if uid is None:
+                blocked.add(f"{serial}_{key}")
+                continue
+            ids = (uid,)
+        for uid in ids:
+            if uid in registered or uid in planned:
+                continue
+            planned[uid] = key
+            existing_keys.add(key)
+    return planned, blocked
+
+
+def communication_diagnostic_kinds(runtime):
+    """The existing entry diagnostic cohort, shared with rebuild readback."""
+    return (
+        ("http_communication", "vbus_communication", "vbus_performance")
+        if runtime.vbus_coordinator
+        else ("http_communication",)
+    )
+
+
 def module_command_field(profile, controller, key, endpoint):
     """Return the exact semantic command identity, not a sensor label."""
     if profile is None or controller is None or not profile.telemetry_binding:
@@ -136,7 +213,8 @@ def command_registry_candidates(
         if not any(evidence):
             continue
         options = row.options.get(DOMAIN, {})
-        consumers = sorted(set(references(row.entity_id))) if references else []
+        observed_consumers = references(row.entity_id) if references else None
+        consumers = sorted(set(observed_consumers or ()))
         if None in evidence or len(evidence) != 1:
             action, reason = None, "ambiguous"
         elif row.name is not None or options.get("canonical_alias_of"):
@@ -157,7 +235,9 @@ def command_registry_candidates(
         else:
             action, reason = "hide", "transport_only"
         can_disable = (
-            references is not None and not consumers and action in ("hide", "restore")
+            observed_consumers is not None
+            and not consumers
+            and action in ("hide", "restore")
         )
         candidates.append(
             {
@@ -210,6 +290,870 @@ def apply_command_registry_cleanup(registry, candidates, selection, action):
         registry.async_update_entity_options(row.entity_id, DOMAIN, options or None)
 
 
+def registry_reset_metadata(row):
+    """Reviewable native registry metadata; no controller data or credentials."""
+    user_options = dict(row.options)
+    native_options = dict(user_options.pop(DOMAIN, {}))
+    for name in (
+        "canonical_alias_of",
+        "canonical_hidden",
+        "command_cleanup_hidden",
+        "command_cleanup_disabled",
+    ):
+        native_options.pop(name, None)
+    if native_options:
+        user_options[DOMAIN] = native_options
+    computed_name = getattr(er, "COMPUTED_NAME", None)
+    aliases = getattr(row, "aliases", ()) or ()
+    # HA 2026.12 stores the automatic name as a non-string alias sentinel.
+    # Preserve user aliases and their order; older HA uses ordinary strings.
+    aliases = (
+        [None if alias is computed_name else alias for alias in aliases]
+        if computed_name is not None
+        else sorted(aliases)
+    )
+    return {
+        "entity_id": row.entity_id,
+        "unique_id": row.unique_id,
+        "device_id": row.device_id,
+        "name": row.name,
+        "original_name": row.original_name,
+        "icon": getattr(row, "icon", None),
+        "area_id": getattr(row, "area_id", None),
+        "labels": sorted(getattr(row, "labels", ()) or ()),
+        "disabled_by": str(row.disabled_by) if row.disabled_by is not None else None,
+        "hidden_by": str(row.hidden_by) if row.hidden_by is not None else None,
+        "options": dict(row.options.get(DOMAIN, {})),
+        "device_class": getattr(row, "device_class", None),
+        "aliases": aliases,
+        # HA persists the default non-exposure to Assist as an entity option.
+        # It is safe to remove a proven obsolete, non-exposed identity; HA
+        # retains the option in its deleted registry entry. All other options
+        # still protect removal, and the complete digest guards the review.
+        "has_protected_options": bool(
+            user_options and user_options != {"conversation": {"should_expose": False}}
+        ),
+        # Fingerprint user options instead of exporting other integrations'
+        # private option values. Canonical alias/cleanup flags may change.
+        "user_options_digest": sha256(
+            json.dumps(user_options, sort_keys=True, default=str).encode()
+        ).hexdigest(),
+    }
+
+
+def registry_reset_plan(
+    rows,
+    entry_id,
+    current,
+    profile,
+    controller,
+    groups,
+    references,
+    *,
+    obsolete=(),
+    devices=(),
+    obsolete_identifiers=(),
+    device_rows=None,
+    device_references=None,
+    child_owners=(),
+    expected_native=(),
+):
+    """Remove only proven redundant registrations; keep all uncertain identities."""
+    rows = tuple(
+        row
+        for row in rows
+        if row.config_entry_id == entry_id and row.platform == DOMAIN
+    )
+    devices = tuple(devices)
+    by_id = {row.entity_id: row for row in rows}
+    entity_consumers = {}
+    for row in rows:
+        observed = references(row.entity_id)
+        entity_consumers[row.entity_id] = (
+            sorted(set(observed)) if observed is not None else None
+        )
+    device_consumers = {
+        device.id: device_references(device.id) if device_references else None
+        for device in devices
+    }
+    command = command_registry_candidates(
+        rows, entry_id, current, profile, controller, entity_consumers.__getitem__
+    )
+    candidates = {}
+    for item in command:
+        candidates[item["entity_id"]] = (
+            item["reason"],
+            (
+                item["action"] is not None
+                or item["reason"] == "existing_choice"
+                and by_id[item["entity_id"]].disabled_by
+                == er.RegistryEntryDisabler.INTEGRATION
+            )
+            and not item["references"],
+            item["references"],
+        )
+    for members in canonical_sensor_groups(rows, entry_id, current, groups):
+        if len(members) < 2:
+            continue
+        primary = canonical_sensor_primary(members)
+        if primary.disabled_by is not None or primary.hidden_by is not None:
+            continue
+        for row in members:
+            if row.unique_id == primary.unique_id or row.entity_id in candidates:
+                continue
+            options = row.options.get(DOMAIN, {})
+            if options.get("canonical_alias_of") != primary.unique_id:
+                continue
+            consumers = entity_consumers[row.entity_id]
+            # A user can explicitly unhide an automatically hidden alias.
+            # Preserve that choice even though the migration marker is ours.
+            explicitly_unhidden = (
+                options.get("canonical_hidden") is True and row.hidden_by is None
+            )
+            candidates[row.entity_id] = (
+                "canonical_alias",
+                not consumers and not explicitly_unhidden,
+                consumers,
+            )
+    for row in rows:
+        kind = row.entity_id.partition(".")[0]
+        if (kind, row.unique_id) in obsolete and row.entity_id not in candidates:
+            consumers = entity_consumers[row.entity_id]
+            candidates[row.entity_id] = (
+                "unused_native_function",
+                not consumers,
+                consumers,
+            )
+    remove, protected = [], []
+    for entity_id, (reason, eligible, consumers) in sorted(candidates.items()):
+        row = by_id[entity_id]
+        metadata = registry_reset_metadata(row)
+        # A user's explicit choices and unrelated integration options survive.
+        eligible = (
+            eligible
+            and entity_consumers[entity_id] is not None
+            and not metadata["name"]
+            and not metadata["icon"]
+            and not metadata["area_id"]
+            and not metadata["labels"]
+            and not metadata["has_protected_options"]
+            and metadata["device_class"] is None
+            and metadata["aliases"]
+            == ([None] if getattr(er, "COMPUTED_NAME", None) is not None else [])
+            and row.disabled_by in (None, er.RegistryEntryDisabler.INTEGRATION)
+            and row.hidden_by in (None, er.RegistryEntryHider.INTEGRATION)
+        )
+        target = remove if eligible else protected
+        target.append(
+            {
+                **metadata,
+                "reason": reason,
+                "references": entity_consumers[entity_id],
+            }
+        )
+    remove_devices, protected_devices = [], []
+    removing = {item["entity_id"] for item in remove}
+    if device_rows is not None:
+        for device in sorted(devices, key=lambda item: item.id):
+            if not device.identifiers or not device.identifiers <= set(
+                obsolete_identifiers
+            ):
+                continue
+            metadata = registry_reset_device_metadata(device)
+            consumers = device_consumers[device.id]
+            eligible = (
+                consumers is not None
+                and not consumers
+                and not metadata["name_by_user"]
+                and not metadata["area_id"]
+                and not metadata["labels"]
+                and not metadata["connections"]
+                and metadata["disabled_by"] is None
+                and device.id not in child_owners
+                and all(row.entity_id in removing for row in device_rows(device.id))
+            )
+            target = remove_devices if eligible else protected_devices
+            target.append(
+                {
+                    **metadata,
+                    "references": sorted(set(consumers or ())),
+                    "reference_check_complete": consumers is not None,
+                }
+            )
+    removed_device_ids = {item["device_id"] for item in remove_devices}
+    plan = {
+        "entry_id": entry_id,
+        "controller": controller.native_key,
+        "remove": remove,
+        "protected": protected,
+        "remove_devices": remove_devices,
+        "protected_devices": protected_devices,
+        "retained_count": len(rows) - len(remove),
+        # Rebuild missing current native configuration identities through the
+        # normal platform lifecycle. Never turn a historical hint into a target.
+        "expected_native": [
+            {"kind": kind, "unique_id": uid}
+            for kind, uid in sorted(set(expected_native))
+            if not any(
+                row.entity_id.partition(".")[0] == kind and row.unique_id == uid
+                for row in rows
+            )
+        ],
+        # Include the exact retained identities in the reviewed plan. Native
+        # owner reconciliation may move entities, but must not replace IDs.
+        "retained_entities": [
+            {
+                **{
+                    key: value
+                    for key, value in registry_reset_metadata(row).items()
+                    if key
+                    in (
+                        "entity_id",
+                        "unique_id",
+                        "name",
+                        "icon",
+                        "area_id",
+                        "labels",
+                        "device_class",
+                        "aliases",
+                        "user_options_digest",
+                    )
+                    or (
+                        key in ("disabled_by", "hidden_by")
+                        and value not in (None, "integration")
+                    )
+                },
+                "references": entity_consumers[row.entity_id],
+            }
+            for row in sorted(rows, key=lambda row: row.entity_id)
+            if row.entity_id not in removing
+        ],
+        "retained_devices": [
+            {
+                **{
+                    key: value
+                    for key, value in registry_reset_device_metadata(device).items()
+                    if key
+                    in (
+                        "device_id",
+                        "identifiers",
+                        "name_by_user",
+                        "area_id",
+                        "labels",
+                        "disabled_by",
+                        "connections",
+                    )
+                },
+                "references": (
+                    sorted(set(device_consumers[device.id]))
+                    if device_consumers[device.id] is not None
+                    else None
+                ),
+            }
+            for device in sorted(devices, key=lambda device: device.id)
+            if device.id not in removed_device_ids
+        ],
+    }
+    plan["review"] = sha256(
+        json.dumps(plan, sort_keys=True, default=str).encode()
+    ).hexdigest()
+    return plan
+
+
+def registry_reset_device_metadata(device):
+    """Keep enough native identity and user metadata for a reviewed recovery."""
+    return {
+        "device_id": device.id,
+        "identifiers": [list(item) for item in sorted(device.identifiers)],
+        "connections": [
+            list(item) for item in sorted(getattr(device, "connections", ()))
+        ],
+        "name": device.name,
+        "name_by_user": getattr(device, "name_by_user", None),
+        "area_id": getattr(device, "area_id", None),
+        "labels": sorted(getattr(device, "labels", ()) or ()),
+        "via_device_id": device.via_device_id,
+        "disabled_by": (
+            str(device.disabled_by) if getattr(device, "disabled_by", None) else None
+        ),
+    }
+
+
+def source_only_device(device, inventory, owners):
+    """An observed packet route whose fields all have another proven owner."""
+    keys = inventory.get(device, ())
+    return bool(keys) and all(
+        owners.get(key) is not None and owners[key] != device for key in keys
+    )
+
+
+def expected_native_registrations(
+    hass, entry, profile, controller, inventory, *, unresolved=None
+):
+    """Current native configuration cohort; no new read or registration owner."""
+    relay = entry.runtime_data.vbus_coordinator
+    snapshot = relay.data if relay else None
+    if (
+        snapshot is None
+        or not relay.last_update_success
+        or not relay.telemetry.last_update_success
+        or snapshot.controller != controller
+        or snapshot.profile != profile
+    ):
+        return set()
+    catalog = relay._configuration_catalog()
+    expected = {
+        (cap.setting.kind, uid)
+        for uid, cap in snapshot.configuration.items()
+        if uid not in snapshot.unverified_bindings
+        and snapshot.command_binding(uid) == cap
+    } | {
+        ("select", uid)
+        for uid, cap in snapshot.capabilities.items()
+        if uid not in snapshot.unverified_bindings
+        and snapshot.command_binding(uid) == cap
+    }
+    # The existing native planner owns admission, even for an as-yet
+    # unregistered function device. Do not infer identity from the menu.
+    registry = dr.async_get(hass)
+    local = {device.id for device in exclusive_entry_devices(registry, entry.entry_id)}
+    functions = snapshot.native_functions(catalog)
+    plan = native_function_device_plan(
+        registry, local, controller, profile, inventory, functions
+    )
+    prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+    expected.update(("sensor", f"{prefix}_function_{slot}_inventory") for slot in plan)
+    if unresolved is not None:
+        unresolved.update(
+            ("sensor", f"{prefix}_function_{slot}_inventory")
+            for slot, function in functions.items()
+            if function.get("status") == "configured" and slot not in plan
+        )
+    readable = snapshot.native_readable_hardware_groups(catalog, inventory)
+    for group in profile.groups:
+        if group.key not in readable and not (
+            group.key == "controller"
+            and snapshot.native_controller_relationship_report(
+                catalog, functions=functions
+            )
+        ):
+            continue
+        physical = find_device(inventory, group.address)
+        if (
+            physical is not None
+            and physical.serial == controller.serial
+            and physical.channel == controller.channel
+            and native_read_only_owner(registry, local, physical) is not None
+        ):
+            expected.add(
+                (
+                    "sensor",
+                    f"{physical.serial}_{physical.channel:02X}_{physical.address:04X}_rpt_settings",
+                )
+            )
+        elif unresolved is not None:
+            unresolved.add(
+                (
+                    "sensor",
+                    f"{controller.serial}_{controller.channel:02X}_{group.address:04X}_rpt_settings",
+                )
+            )
+    switches, blocked = native_switch_registration_plan(
+        hass, entry.entry_id, controller, inventory, snapshot, catalog
+    )
+    expected.update(("binary_sensor", uid) for uid in switches)
+    if unresolved is not None:
+        unresolved.update(("binary_sensor", uid) for uid in blocked)
+    return expected
+
+
+def unresolved_native_sensor_owners(
+    hass, entry_id, current, inventory, profile, controller, planned
+):
+    """Read back current physical owner links using the existing discovery evidence."""
+    owned_ids = {key: set() for key in current}
+    for uid, key in planned.items():
+        if key in current and not module_command_field(
+            profile, controller, key, current[key]
+        ):
+            owned_ids[key].add(uid)
+    owners = {
+        key: telemetry_device_owner(key, endpoint, inventory, profile, controller)
+        for key, endpoint in current.items()
+    }
+    bindings = physical_registry_bindings(
+        entry_id, current, owners, owned_ids, inventory, profile, controller
+    )
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    local = {device.id for device in exclusive_entry_devices(devices, entry_id)}
+    unresolved = set()
+    for (kind, uid), candidates in bindings.items():
+        if kind != "sensor" or uid not in planned:
+            continue
+        entity_id = registry.async_get_entity_id(kind, DOMAIN, uid)
+        row = registry.async_get(entity_id) if entity_id else None
+        if row is None:
+            continue  # Missing entities are already part of pending rebuild.
+        target = (
+            devices.async_get_device(
+                identifiers={(DOMAIN, f"vbus:{next(iter(candidates)).native_key}")}
+            )
+            if len(candidates) == 1
+            else None
+        )
+        if (
+            target is None
+            or target.id not in local
+            or row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or row.unique_id != uid
+            or row.device_id != target.id
+        ):
+            unresolved.add((kind, uid))
+    return unresolved
+
+
+def native_registry_rebuild_cohort(hass, entry, controller_key):
+    """Reuse the current registration cohort and coordinator convergence evidence."""
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is None or runtime.closing:
+        return set(), "controller_unverified", set()
+    telemetry = runtime.coordinator
+    current = (telemetry.data or {}) if telemetry.last_update_success else {}
+    inventory = telemetry.observed_inventory
+    profile, controller = find_profile(inventory if current else {})
+    if profile is None or controller is None or controller.native_key != controller_key:
+        return set(), "controller_unverified", set()
+    registry = er.async_get(hass)
+    known = {**telemetry.historical_data, **current}
+    planned, blocked = sensor_registration_plan(
+        registry,
+        entry.entry_id,
+        known,
+        current,
+        telemetry.equivalent_sensor_identity_groups,
+        telemetry.unobserved_module_keys,
+        profile,
+        controller,
+    )
+    unresolved = unresolved_native_sensor_owners(
+        hass, entry.entry_id, current, inventory, profile, controller, planned
+    )
+    expected = expected_native_registrations(
+        hass, entry, profile, controller, inventory, unresolved=unresolved
+    )
+    expected.update(("sensor", uid) for uid in planned.keys() | blocked)
+    expected.update(
+        ("sensor", f"{entry.entry_id}_{kind}")
+        for kind in communication_diagnostic_kinds(runtime)
+    )
+    expected.add(("button", f"{entry.entry_id}_vbus_performance_test"))
+    if telemetry.api.supports_parameter_access:
+        expected.add(("button", f"{entry.entry_id}_configuration_discovery"))
+        expected.update(
+            ("sensor", f"{entry.entry_id}_configuration_discovery_{suffix}")
+            for suffix in ("status", "progress")
+        )
+    relay = runtime.vbus_coordinator
+    snapshot = relay.data if relay is not None else None
+    if (
+        snapshot is None
+        or not relay.last_update_success
+        or snapshot.controller != controller
+        or snapshot.profile != profile
+    ):
+        return expected, "discovery_pending", unresolved
+    catalog = relay._configuration_catalog()
+    if (
+        catalog is None
+        or snapshot.changeset != profile.configuration_changeset
+        or not catalog.matches(controller.address, snapshot.changeset)
+    ):
+        return expected, "catalogue_unverified", unresolved
+    if profile.native_input_registry is not None and (
+        snapshot.input_catalog_status != "catalog_verified"
+        or snapshot.input_catalog_digest != catalog.digest
+    ):
+        return expected, "discovery_pending", unresolved
+    if (
+        getattr(relay, "_last_reconciled_at", None) is None
+        or snapshot.inventory_cursor is not None
+        or snapshot.inventory_pending is not None
+        or snapshot.selector_coverage["pending"] != 0
+        or snapshot.cached_selectors
+        or snapshot.hardware_pending
+        or snapshot.cached_hardware
+        or snapshot.failed_objects
+    ):
+        return expected, "discovery_pending", unresolved
+    if unresolved:
+        return expected, "ownership_pending", unresolved
+    return expected, "current", unresolved
+
+
+def native_registry_reset_plan(
+    hass, entry, current, profile, controller, references, device_references
+):
+    """Use one current native inventory for registry cleanup and rebuild."""
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    runtime = entry.runtime_data
+    obsolete, identifiers = obsolete_native_registrations(runtime.vbus_coordinator)
+    inventory = runtime.coordinator.observed_inventory
+    owners = {
+        key: telemetry_device_owner(key, endpoint, inventory, profile, controller)
+        for key, endpoint in current.items()
+    }
+    for native in inventory:
+        if not source_only_device(native, inventory, owners):
+            continue
+        identifiers.add((DOMAIN, f"vbus:{native.native_key}"))
+        if (
+            sum(
+                other.serial == native.serial and other.source == native.source
+                for other in inventory
+            )
+            == 1
+        ):
+            identifiers.add((DOMAIN, f"{native.serial}_{native.source}"))
+    expected, _, _ = native_registry_rebuild_cohort(hass, entry, controller.native_key)
+    return registry_reset_plan(
+        er.async_entries_for_config_entry(registry, entry.entry_id),
+        entry.entry_id,
+        current,
+        profile,
+        controller,
+        runtime.coordinator.equivalent_sensor_identity_groups,
+        references,
+        obsolete=obsolete,
+        devices=exclusive_entry_devices(devices, entry.entry_id),
+        obsolete_identifiers=identifiers,
+        device_rows=lambda device_id: er.async_entries_for_device(
+            registry, device_id, include_disabled_entities=True
+        ),
+        device_references=device_references,
+        expected_native=expected,
+        child_owners={
+            device.via_device_id
+            for device in devices.devices.values()
+            if device.via_device_id
+        },
+    )
+
+
+def apply_registry_reset(
+    registry,
+    plan,
+    entry_id,
+    review,
+    *,
+    device_registry=None,
+    device_rows=None,
+    references=None,
+    device_references=None,
+):
+    """Recheck the complete reviewed set before any destructive registry edit."""
+    if not review or plan["review"] != review or plan["entry_id"] != entry_id:
+        raise ValueError("Registry reset review changed; preview again")
+    for item in plan["remove"]:
+        row = registry.async_get(item["entity_id"])
+        observed = (
+            references(item["entity_id"])
+            if references is not None
+            else item["references"]
+        )
+        if (
+            observed is None
+            or bool(observed)
+            or row is None
+            or row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or any(
+                item[key] != value
+                for key, value in registry_reset_metadata(row).items()
+            )
+        ):
+            raise ValueError("Registry identity changed; preview again")
+    removing_devices = plan.get("remove_devices", ())
+    if removing_devices:
+        if device_registry is None or device_rows is None:
+            raise ValueError("Device registry reset unavailable")
+        local = {
+            device.id: device
+            for device in exclusive_entry_devices(device_registry, entry_id)
+        }
+        removing = {item["entity_id"] for item in plan["remove"]}
+        for item in removing_devices:
+            device = local.get(item["device_id"])
+            observed = (
+                device_references(item["device_id"])
+                if device_references is not None
+                else item["references"]
+            )
+            if (
+                observed is None
+                or bool(observed)
+                or device is None
+                or any(
+                    item[key] != value
+                    for key, value in registry_reset_device_metadata(device).items()
+                )
+                or any(row.entity_id not in removing for row in device_rows(device.id))
+                or any(
+                    child.via_device_id == device.id
+                    for child in device_registry.devices.values()
+                )
+            ):
+                raise ValueError("Device registry identity changed; preview again")
+    removed = []
+    removed_devices = []
+    failed = None
+    for item in plan["remove"]:
+        try:
+            registry.async_remove(item["entity_id"])
+        except (ValueError, KeyError) as error:
+            failed = str(error)
+            break
+        removed.append(item["entity_id"])
+    if failed is None:
+        for item in removing_devices:
+            device_id = item["device_id"]
+            if device_registry.async_get(device_id) is not None:
+                if device_rows(device_id) or any(
+                    child.via_device_id == device_id
+                    for child in device_registry.devices.values()
+                ):
+                    failed = "Device has remaining native registrations"
+                    break
+                try:
+                    device_registry.async_remove_device(device_id)
+                except (ValueError, KeyError) as error:
+                    failed = str(error)
+                    break
+            removed_devices.append(device_id)
+    return {
+        "removed": removed,
+        "removed_devices": removed_devices,
+        "failure": failed,
+    }
+
+
+def registry_reset_readback(
+    registry,
+    device_registry,
+    plan,
+    result,
+    *,
+    references=None,
+    device_references=None,
+    current_expected=(),
+    inventory_status="current",
+    unresolved_owners=(),
+):
+    """Observe retained identities, user choices and known direct references.
+
+    Immediate readback is not proof of future discovery convergence,
+    Recorder history, dynamic/external references or physical acceptance.
+    """
+    entry_id = plan["entry_id"]
+    missing_entities = []
+    reappeared_entities = []
+    changed_references = []
+    unverified_references = []
+
+    def check_references(identity, expected, finder):
+        observed = finder(identity) if finder is not None else None
+        if expected is None or observed is None:
+            unverified_references.append(identity)
+        elif sorted(set(observed)) != expected:
+            changed_references.append(identity)
+
+    for item in plan["retained_entities"]:
+        row = registry.async_get(item["entity_id"])
+        actual = registry_reset_metadata(row) if row is not None else {}
+        if (
+            row is None
+            or row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or any(
+                actual.get(key) != value
+                for key, value in item.items()
+                if key != "references"
+            )
+        ):
+            missing_entities.append(item["entity_id"])
+        check_references(item["entity_id"], item["references"], references)
+    rebuilt = []
+    pending_rebuild = []
+    retained = {
+        (item["entity_id"].partition(".")[0], item["unique_id"])
+        for item in plan["retained_entities"]
+    }
+    expected = {
+        (item["kind"], item["unique_id"]) for item in plan.get("expected_native", ())
+    } | (set(current_expected) - retained)
+    for kind, uid in sorted(expected):
+        item = {"kind": kind, "unique_id": uid}
+        entity_id = registry.async_get_entity_id(item["kind"], DOMAIN, uid)
+        row = registry.async_get(entity_id) if entity_id else None
+        if (
+            row is None
+            or row.config_entry_id != entry_id
+            or row.platform != DOMAIN
+            or row.unique_id != uid
+        ):
+            pending_rebuild.append(item)
+        else:
+            rebuilt.append({**item, "entity_id": entity_id})
+    removed = set(result["removed"])
+    for item in plan["remove"]:
+        if item["entity_id"] not in removed:
+            continue
+        kind = item["entity_id"].partition(".")[0]
+        if (
+            registry.async_get(item["entity_id"]) is not None
+            or registry.async_get_entity_id(kind, DOMAIN, item["unique_id"]) is not None
+        ):
+            reappeared_entities.append(item["entity_id"])
+
+    missing_devices = []
+    reappeared_devices = []
+    local_devices = (
+        {device.id for device in exclusive_entry_devices(device_registry, entry_id)}
+        if plan["retained_devices"]
+        else set()
+    )
+    for item in plan["retained_devices"]:
+        device = device_registry.async_get(item["device_id"])
+        if device is None:
+            missing_devices.append(item["device_id"])
+            continue
+        actual = registry_reset_device_metadata(device)
+        if (
+            not {tuple(value) for value in item["identifiers"]} <= device.identifiers
+            or any(
+                actual.get(key) != value
+                for key, value in item.items()
+                if key not in ("device_id", "identifiers", "references")
+            )
+            or device.id not in local_devices
+        ):
+            missing_devices.append(item["device_id"])
+        check_references(item["device_id"], item["references"], device_references)
+    removed_devices = set(result["removed_devices"])
+    for item in plan["remove_devices"]:
+        if item["device_id"] not in removed_devices:
+            continue
+        if device_registry.async_get(item["device_id"]) is not None or any(
+            device_registry.async_get_device(identifiers={tuple(identifier)})
+            is not None
+            for identifier in item["identifiers"]
+        ):
+            reappeared_devices.append(item["device_id"])
+    return {
+        "status": (
+            "incomplete"
+            if (
+                not result.get("reload_succeeded")
+                or inventory_status != "current"
+                or unresolved_owners
+                or result.get("failure")
+                or missing_entities
+                or reappeared_entities
+                or missing_devices
+                or reappeared_devices
+                or changed_references
+                or unverified_references
+                or pending_rebuild
+            )
+            else "observed"
+        ),
+        "inventory_status": inventory_status,
+        "unresolved_native_owners": [
+            {"kind": kind, "unique_id": uid}
+            for kind, uid in sorted(set(unresolved_owners))
+        ],
+        "retained_entities_changed": missing_entities,
+        "removed_entities_reappeared": reappeared_entities,
+        "retained_devices_changed": missing_devices,
+        "removed_devices_reappeared": reappeared_devices,
+        "retained_references_changed": changed_references,
+        "retained_references_unverified": unverified_references,
+        "rebuilt_native": rebuilt,
+        "pending_native_rebuild": pending_rebuild,
+    }
+
+
+def current_registry_reset_readback(
+    hass, entry, plan, result, *, references, device_references
+):
+    """Observe the reviewed result plus newly admitted native identities."""
+    expected, status, unresolved = native_registry_rebuild_cohort(
+        hass, entry, plan["controller"]
+    )
+    return registry_reset_readback(
+        er.async_get(hass),
+        dr.async_get(hass),
+        plan,
+        result,
+        references=references,
+        device_references=device_references,
+        current_expected=expected,
+        inventory_status=status,
+        unresolved_owners=unresolved,
+    )
+
+
+async def async_reset_registry(
+    hass, entry, plan, review, *, references, device_references
+):
+    """Rebuild through the existing native entry lifecycle, never a controller reset."""
+    runtime = entry.runtime_data
+    if runtime.registry_reset_in_progress or runtime.closing:
+        raise ValueError("Registry reset already in progress")
+    runtime.registry_reset_in_progress = True
+    try:
+        registry = er.async_get(hass)
+        result = apply_registry_reset(
+            registry,
+            plan,
+            entry.entry_id,
+            review,
+            device_registry=dr.async_get(hass),
+            device_rows=lambda device_id: er.async_entries_for_device(
+                registry, device_id, include_disabled_entities=True
+            ),
+            references=references,
+            device_references=device_references,
+        )
+        # Re-register missing supported native entities and reconcile retained
+        # devices via the normal platform setup. No factory reset or SET/SAVE.
+        try:
+            result["reload_succeeded"] = bool(
+                await hass.config_entries.async_reload(entry.entry_id)
+            )
+        except (HomeAssistantError, ValueError) as error:
+            result["reload_succeeded"] = False
+            result["failure"] = str(error)
+        result["registry_readback"] = current_registry_reset_readback(
+            hass,
+            entry,
+            plan,
+            result,
+            references=references,
+            device_references=device_references,
+        )
+        # Reload may replace RuntimeData. Keep the reviewed operation only
+        # on the currently loaded entry, not a second registry or disk store.
+        loaded = getattr(entry, "runtime_data", None)
+        if loaded is not None and not loaded.closing:
+            loaded.registry_reset_result = (plan, result)
+        return result
+    finally:
+        runtime.registry_reset_in_progress = False
+
+
 def canonical_sensor_groups(rows, entry_id, known, equivalent_groups):
     """Group registered sensors only through existing proven route bindings."""
     by_uid = {
@@ -253,6 +1197,14 @@ def canonical_sensor_primary(rows):
             row.unique_id,
         ),
     )
+
+
+def canonical_sensor_display_name(rows, primary):
+    """Reuse an unambiguous readable user label without moving the primary."""
+    if primary.name:
+        return primary.name
+    names = {row.name for row in rows if row.name}
+    return next(iter(names)) if len(names) == 1 else None
 
 
 def reconcile_sensor_presentation(registry, groups):
@@ -376,6 +1328,62 @@ def physical_registry_bindings(
     return bindings
 
 
+def reconcile_native_sensor_owners(registry, entry_devices, entry_id, bindings, uids):
+    """Correct an exact native association without replacing entity or device IDs."""
+    devices = {device.id: device for device in entry_devices}
+    for uid in sorted(uids):
+        owners = bindings.get(("sensor", uid), ())
+        if len(owners) != 1:
+            continue
+        owner = next(iter(owners))
+        identifier = (DOMAIN, f"vbus:{owner.native_key}")
+        targets = [
+            device for device in devices.values() if identifier in device.identifiers
+        ]
+        if len(targets) != 1:
+            continue
+        target = targets[0]
+        entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+        row = registry.async_get(entity_id) if entity_id else None
+        if (
+            row is None
+            or row.platform != DOMAIN
+            or row.config_entry_id != entry_id
+            or row.unique_id != uid
+            or row.device_id == target.id
+        ):
+            continue
+        if row.device_id is None:
+            # Recover a proven orphan without replacing its entity identity.
+            registry.async_update_entity(row.entity_id, device_id=target.id)
+            continue
+        old = devices.get(row.device_id)
+        if old is None:
+            continue
+        # The preceding presentation reconciliation positively established
+        # this compatibility alias. Its historical registry device link is
+        # part of the retained identity, not an incorrect primary owner.
+        if row.options.get(DOMAIN, {}).get("canonical_alias_of"):
+            continue
+        # A legacy source must not silently broaden a device/area assignment.
+        # Keep customized or conflicting associations for explicit review.
+        if (
+            getattr(old, "name_by_user", None)
+            or getattr(old, "area_id", None) != getattr(target, "area_id", None)
+            or getattr(old, "labels", set()) != getattr(target, "labels", set())
+            or getattr(old, "connections", set())
+            or any(domain != DOMAIN for domain, _ in old.identifiers)
+        ):
+            continue
+        registry.async_update_entity(row.entity_id, device_id=target.id)
+
+
+def physical_registry_claim_available(devices, entry_id, identifier):
+    """A free alias or an exclusive same-entry device may be used for registration."""
+    claim = devices.async_get_device(identifiers={identifier})
+    return claim is None or claim.config_entries == {entry_id}
+
+
 def sensor_device_binding(hass, registry, entry_devices, entry_id, uid, source, owner):
     """Preserve the exact registry device link; use logical ownership for new IDs."""
     entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
@@ -436,13 +1444,10 @@ async def async_setup_entry(
         sw_version=product["version"],
         hw_version=product["build"],
     )
-    diagnostic_kinds = ["http_communication"]
-    if config.runtime_data.vbus_coordinator:
-        diagnostic_kinds.extend(("vbus_communication", "vbus_performance"))
     async_add_entities(
         [
             CommunicationDiagnosticSensor(config, gateway_identifier, kind)
-            for kind in diagnostic_kinds
+            for kind in communication_diagnostic_kinds(config.runtime_data)
         ]
     )
     registered = {}
@@ -526,7 +1531,9 @@ async def async_setup_entry(
                 for registered in entry_devices
                 if native in registered.identifiers
             ]
-            if len(native_matches) > 1:
+            if len(native_matches) > 1 or not physical_registry_claim_available(
+                devices, config.entry_id, native
+            ):
                 continue
             existing = native_matches[0] if native_matches else None
             legacy_matches = [
@@ -534,10 +1541,7 @@ async def async_setup_entry(
                 for registered in entry_devices
                 if legacy in registered.identifiers
             ]
-            if existing is None and all(
-                owners.get(key) is not None and owners[key] != device
-                for key in inventory[device]
-            ):
+            if existing is None and source_only_device(device, inventory, owners):
                 # All current fields already have another observed physical
                 # owner. Do not create a device solely for their packet source.
                 continue
@@ -558,7 +1562,11 @@ async def async_setup_entry(
                         new_identifiers=candidate.identifiers | {native},
                     )
             identifiers = {native}
-            if unique_label and not legacy_matches:
+            if (
+                unique_label
+                and not legacy_matches
+                and physical_registry_claim_available(devices, config.entry_id, legacy)
+            ):
                 identifiers.add(legacy)
             parent = (
                 controller_device
@@ -581,64 +1589,80 @@ async def async_setup_entry(
                 )
             if device == controller:
                 controller_device = existing
+        if profile is not None and controller is not None:
+            reconcile_native_sensor_owners(
+                registry,
+                exclusive_entry_devices(devices, config.entry_id),
+                config.entry_id,
+                bindings,
+                {
+                    uid
+                    for key, endpoint in current.items()
+                    if not module_command_field(profile, controller, key, endpoint)
+                    for uid in owned_ids.get(key, ())
+                },
+            )
         new = []
-        groups = coordinator.equivalent_sensor_identity_groups
-        existing_keys = set(registered.values()) | {
-            key for key, ids in owned_ids.items() if ids
-        }
+        planned, _ = sensor_registration_plan(
+            registry,
+            config.entry_id,
+            known,
+            current,
+            coordinator.equivalent_sensor_identity_groups,
+            coordinator.unobserved_module_keys,
+            profile,
+            controller,
+            registered=registered,
+            owned_ids=owned_ids,
+        )
         entry_devices = {
             device.id: device
             for device in dr.async_entries_for_config_entry(devices, config.entry_id)
         }
-        for key, endpoint in known.items():
-            ids = owned_ids[key]
-            if not ids:
-                if (
-                    key not in current
-                    or key in existing_keys
-                    or key in coordinator.unobserved_module_keys
-                ):
-                    continue
-                if (group := groups.get(key)) and (
-                    existing_keys.intersection(group)
-                    or key != next((route for route in group if route in current), None)
-                ):
-                    continue
-                uid = sensor_identity(
-                    registry, config.entry_id, endpoint.product_details["serial"], key
-                )
-                if uid is None:
-                    continue
-                ids = (uid,)
+        for uid, key in planned.items():
+            endpoint = known[key]
             identity = http_field_identity(key, endpoint)
             source = identity[0] if identity is not None else None
-            for uid in ids:
-                if uid in registered:
-                    continue
-                identifier, device_name = sensor_device_binding(
-                    hass,
-                    registry,
-                    entry_devices,
-                    config.entry_id,
-                    uid,
-                    source,
-                    owners.get(key),
+            identifier, device_name = sensor_device_binding(
+                hass,
+                registry,
+                entry_devices,
+                config.entry_id,
+                uid,
+                source,
+                owners.get(key),
+            )
+            # Preserve established registry identities, but a new sensor must
+            # never attach this entry to another entry's physical device.
+            if uid not in owned_ids.get(key, ()):
+                effective_identifier = identifier or (
+                    DOMAIN,
+                    endpoint.product_details["serial"] + "_" + endpoint.bus_src,
                 )
-                new.append(
-                    DeltasolSensor(
-                        coordinator,
-                        uid,
-                        endpoint,
-                        data_key=key,
-                        device_identifier=identifier,
-                        device_name=device_name,
-                        technical_command=bool(
-                            module_command_field(profile, controller, key, endpoint)
-                        ),
+                owner = owners.get(key)
+                if not physical_registry_claim_available(
+                    devices, config.entry_id, effective_identifier
+                ) or (
+                    owner is not None
+                    and not physical_registry_claim_available(
+                        devices, config.entry_id, (DOMAIN, f"vbus:{owner.native_key}")
                     )
+                ):
+                    continue
+            new.append(
+                DeltasolSensor(
+                    coordinator,
+                    uid,
+                    endpoint,
+                    data_key=key,
+                    device_identifier=identifier,
+                    device_name=device_name,
+                    technical_command=bool(
+                        module_command_field(profile, controller, key, endpoint)
+                    ),
                 )
-                registered[uid] = key
-                existing_keys.add(key)
+            )
+            registered[uid] = key
         if not current:
             _, controller = find_profile(device_inventory(coordinator.historical_data))
         if (
@@ -665,6 +1689,362 @@ async def async_setup_entry(
     )
     config.async_on_unload(coordinator.async_add_listener(discover_entities))
     discover_entities()
+    register_native_function_entities(config, async_add_entities)
+
+
+def register_native_function_entities(entry, async_add_entities):
+    """Project the existing parameter snapshot through the native HA lifecycle."""
+    relay = entry.runtime_data.vbus_coordinator
+    if relay is None:
+        return
+    telemetry = relay.telemetry
+    registered = {}
+    hardware_entities = {}
+    last_snapshot = last_catalog = last_structure = last_current = None
+    last_inventory = last_functions = last_owners = None
+    registry_dirty = True
+
+    @callback
+    def registry_changed(event):
+        nonlocal registry_dirty
+        registry_dirty = True
+
+    @callback
+    def publish():
+        nonlocal last_snapshot, last_catalog, last_structure, last_current
+        nonlocal last_inventory, last_functions, last_owners, registry_dirty
+        snapshot = relay.data
+        inventory = telemetry.observed_inventory
+        profile, controller = find_profile(inventory)
+        current = (
+            snapshot is not None
+            and relay.last_update_success
+            and telemetry.last_update_success
+            and controller is not None
+            and snapshot.controller == controller
+        )
+        catalog = relay._configuration_catalog() if current else None
+        structure = telemetry.structure_revision
+        if (
+            (
+                snapshot is last_snapshot
+                or (relay.defer_inventory_projection and current and last_current)
+            )
+            and catalog is last_catalog
+            and structure == last_structure
+            and current == last_current
+            and not registry_dirty
+        ):
+            return
+        functions = snapshot.native_functions(catalog) if current else {}
+        configuration = snapshot.configuration if current else {}
+        # Ownership is structural. Reuse only the last successful native
+        # publication, never command admission, when the exact identity,
+        # function and registry evidence is unchanged. Configured activity
+        # is presentation evidence; it does not select a registry owner.
+        stable_ownership = (
+            current
+            and last_current
+            and not registry_dirty
+            and catalog is last_catalog
+            and structure == last_structure
+            and inventory == last_inventory
+            and snapshot.controller == last_snapshot.controller
+            and snapshot.profile is last_snapshot.profile
+            and snapshot.changeset == last_snapshot.changeset
+            and (
+                functions == last_functions
+                or (
+                    functions.keys() == last_functions.keys()
+                    and all(
+                        function == last_functions[slot]
+                        or (function | {"activity_mode": None})
+                        == (last_functions[slot] | {"activity_mode": None})
+                        for slot, function in functions.items()
+                    )
+                )
+            )
+        )
+        if stable_ownership:
+            configuration = {
+                uid: cap
+                for uid, cap in configuration.items()
+                if (prior := last_snapshot.configuration.get(uid)) is None
+                or cap.setting != prior.setting
+                or cap.controller != prior.controller
+            }
+        registry_dirty = False
+        # Only completed publication establishes an incremental baseline.
+        # A failed edit or entity handoff must force fresh admission.
+        last_snapshot = last_current = None
+        if not current:
+            owners = {}
+        elif stable_ownership and not configuration:
+            owners = last_owners
+        else:
+            owners = native_function_devices(
+                relay.hass,
+                entry.entry_id,
+                controller,
+                profile,
+                inventory,
+                functions,
+                configuration,
+            )
+        readable = (
+            snapshot.native_readable_function_settings(
+                catalog, {slot: functions[slot] for slot in owners}
+            )
+            if owners
+            else {}
+        )
+        relationships = (
+            snapshot.native_function_relationship_report(catalog, functions)
+            if functions
+            else {}
+        )
+        active = {}
+        new = []
+        if current:
+            prefix = (
+                f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+            )
+            registry = er.async_get(relay.hass)
+            for slot, function in functions.items():
+                uid = f"{prefix}_function_{slot}_inventory"
+                if slot in owners:
+                    continue
+                # A known slot without an admitted current owner must not
+                # expose current settings or relationships. Keep its original
+                # registry identity and explicitly report unresolved ownership.
+                entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+                row = registry.async_get(entity_id) if entity_id else None
+                if row is None or (
+                    row.config_entry_id != entry.entry_id
+                    or row.platform != DOMAIN
+                    or row.unique_id != uid
+                ):
+                    continue
+                historical = function
+                if function["status"] == "configured":
+                    historical = {**function, "ownership_unconfirmed": True}
+                active[uid] = (historical, {}, [])
+                if uid not in registered:
+                    device = dr.async_get(relay.hass).async_get(row.device_id)
+                    if device is None:
+                        continue
+                    identifiers = {
+                        item for item in device.identifiers if item[0] == DOMAIN
+                    }
+                    if not identifiers:
+                        continue
+                    entity = NativeFunctionSensor(uid, min(identifiers), slot)
+                    entity.update_function(*active[uid])
+                    new.append(entity)
+            for slot, owner in owners.items():
+                uid = f"{prefix}_function_{slot}_inventory"
+                identifiers = {item for item in owner.identifiers if item[0] == DOMAIN}
+                identifier = min(identifiers)
+                entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+                row = registry.async_get(entity_id) if entity_id else None
+                if row is not None:
+                    if (
+                        row.config_entry_id != entry.entry_id
+                        or row.platform != DOMAIN
+                        or row.unique_id != uid
+                    ):
+                        continue
+                    if row.device_id != owner.id:
+                        registry.async_update_entity(row.entity_id, device_id=owner.id)
+                active[uid] = (
+                    functions[slot],
+                    readable.get(slot, {}),
+                    relationships.get(slot, []),
+                )
+                if uid in registered:
+                    registered[uid]._attr_device_info = DeviceInfo(
+                        identifiers={identifier}
+                    )
+                else:
+                    entity = NativeFunctionSensor(uid, identifier, slot)
+                    entity.update_function(*active[uid])
+                    new.append(entity)
+        for uid, entity in registered.items():
+            entity.update_function(*active.get(uid, (None, {}, [])))
+
+        active_hardware = {}
+        if current and profile is not None:
+            readable_hardware = snapshot.native_readable_hardware_settings(
+                catalog, inventory
+            )
+            device_registry = dr.async_get(relay.hass)
+            local = {
+                device.id
+                for device in exclusive_entry_devices(device_registry, entry.entry_id)
+            }
+            for group in profile.groups:
+                relationships = (
+                    snapshot.native_controller_relationship_report(
+                        catalog, functions=functions
+                    )
+                    if group.key == "controller"
+                    else []
+                )
+                settings = readable_hardware.get(group.key)
+                if not settings and not relationships:
+                    continue
+                physical = find_device(inventory, group.address)
+                if (
+                    physical is None
+                    or physical.serial != controller.serial
+                    or physical.channel != controller.channel
+                ):
+                    continue
+                target = native_read_only_owner(device_registry, local, physical)
+                if target is None:
+                    continue
+                owner, identifier = target
+                uid = (
+                    f"{physical.serial}_{physical.channel:02X}_"
+                    f"{physical.address:04X}_rpt_settings"
+                )
+                entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+                row = registry.async_get(entity_id) if entity_id else None
+                if row is not None:
+                    if (
+                        row.config_entry_id != entry.entry_id
+                        or row.platform != DOMAIN
+                        or row.unique_id != uid
+                        or row.device_id not in local
+                    ):
+                        continue
+                    if row.device_id != owner.id:
+                        registry.async_update_entity(row.entity_id, device_id=owner.id)
+                active_hardware[uid] = (settings or {}, relationships)
+                if uid in hardware_entities:
+                    hardware_entities[uid]._attr_device_info = DeviceInfo(
+                        identifiers={identifier}
+                    )
+                else:
+                    entity = NativeFunctionSensor(uid, identifier, None)
+                    entity.update_hardware(*active_hardware[uid])
+                    new.append(entity)
+        for uid, entity in hardware_entities.items():
+            entity.update_hardware(*active_hardware.get(uid, (None, ())))
+        if new:
+            # Do not mark an entity registered before HA accepts the
+            # handoff. A failed synchronous handoff must be retryable.
+            async_add_entities(new)
+            for entity in new:
+                target = hardware_entities if entity.slot is None else registered
+                target[entity.unique_id] = entity
+        last_snapshot, last_catalog = snapshot, catalog
+        last_structure, last_current = structure, current
+        last_inventory, last_functions, last_owners = inventory, functions, owners
+
+    entry.async_on_unload(relay.async_add_listener(publish))
+    entry.async_on_unload(telemetry.async_add_listener(publish))
+    entry.async_on_unload(
+        relay.hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, registry_changed)
+    )
+    # A late native entity registration or a user registry edit can change
+    # association evidence without changing the parameter snapshot.
+    entry.async_on_unload(
+        relay.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, registry_changed)
+    )
+    publish()
+
+
+class NativeFunctionSensor(SensorEntity):
+    """Read-only configured function state; never an assertion of runtime activity."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "configured_activity"
+    _attr_available = False
+
+    def __init__(self, uid, identifier, slot):
+        self._attr_unique_id = uid
+        self._attr_device_info = DeviceInfo(identifiers={identifier})
+        self.slot = slot
+        self._added = False
+        self._attr_native_value = None
+        self._attr_extra_state_attributes = (
+            {"native_function_slot": slot} if slot is not None else {}
+        )
+        if slot is None:
+            self._attr_translation_key = "rpt_read_only"
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self._added = True
+        self.async_on_remove(lambda: setattr(self, "_added", False))
+
+    @callback
+    def update_function(self, function, settings=None, relationships=None):
+        value = None
+        attributes = {"native_function_slot": self.slot}
+        if function:
+            conflict = bool(function.get("identity_conflict"))
+            unconfirmed = bool(function.get("ownership_unconfirmed"))
+            unresolved = conflict or unconfirmed
+            configured = function["status"] == "configured" and not unresolved
+            value = (
+                "unknown"
+                if unresolved
+                else function.get("activity_mode") or "configured"
+                if configured
+                else function["status"]
+            )
+            attributes.update(
+                native_function_type=function["type"] if not unresolved else None,
+                native_function_status="unknown" if unresolved else function["status"],
+                native_function_family=function["family"],
+                native_function_number=function["number"] if configured else None,
+                configured_activity=function.get("activity_mode")
+                if configured
+                else None,
+            )
+            if conflict:
+                attributes["identity_conflict"] = True
+            if unconfirmed:
+                attributes["ownership_unconfirmed"] = True
+            if function.get("retained_identity") and function["status"] == "unknown":
+                attributes["retained_identity"] = function["retained_identity"]
+            if configured:
+                if "initialized" in function:
+                    attributes["initialized"] = function["initialized"]
+                if settings:
+                    attributes["rpt_settings"] = settings
+                if relationships:
+                    attributes["native_relationships"] = relationships
+        self._publish_inventory(value, attributes, function is not None)
+
+    @callback
+    def update_hardware(self, settings, relationships=()):
+        attributes = {"rpt_settings": settings} if settings else {}
+        if relationships:
+            attributes["native_relationships"] = relationships
+        self._publish_inventory(
+            len(settings or {}) if settings is not None else None,
+            attributes,
+            settings is not None,
+        )
+
+    @callback
+    def _publish_inventory(self, value, attributes, available):
+        if (
+            value == self._attr_native_value
+            and attributes == self._attr_extra_state_attributes
+            and available == self._attr_available
+        ):
+            return
+        self._attr_native_value = value
+        self._attr_extra_state_attributes = attributes
+        self._attr_available = available
+        if self._added:
+            self.async_write_ha_state()
 
 
 class CommunicationDiagnosticSensor(SensorEntity):
@@ -747,10 +2127,28 @@ class DiscoverySensor(SensorEntity):
             }
         )
 
+    def _refresh_projection(self):
+        """One coherent capture presentation, including its current evidence."""
+        value, attributes = self._projection()
+        if (
+            value == self._attr_native_value
+            and attributes == self._attr_extra_state_attributes
+        ):
+            return False
+        self._attr_native_value = value
+        self._attr_extra_state_attributes = attributes
+        return True
+
+    @callback
+    def _publish_capture(self):
+        if self._refresh_projection():
+            self.async_write_ha_state()
+
     async def async_added_to_hass(self):
-        self.runtime.capture_listeners.add(self.async_write_ha_state)
+        self._refresh_projection()
+        self.runtime.capture_listeners.add(self._publish_capture)
         self.async_on_remove(
-            lambda: self.runtime.capture_listeners.discard(self.async_write_ha_state)
+            lambda: self.runtime.capture_listeners.discard(self._publish_capture)
         )
 
 
@@ -763,44 +2161,82 @@ class DiscoveryStatusSensor(DiscoverySensor):
     def __init__(self, entry, controller):
         super().__init__(entry, controller, "status")
         self.controller = controller
+        self._hardware_context = None
+        self._refresh_projection()
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         self.async_on_remove(
-            self.runtime.coordinator.async_add_listener(self.async_write_ha_state)
+            self.runtime.coordinator.async_add_listener(self._publish_capture)
         )
         relay = self.runtime.vbus_coordinator
         if relay:
-            self.async_on_remove(relay.async_add_listener(self.async_write_ha_state))
+            self.async_on_remove(
+                relay.async_add_listener(self._publish_relay_inventory)
+            )
 
-    @property
-    def native_value(self):
-        capture = self.runtime.capture
-        if not capture:
-            return "not_started"
-        if self.runtime.capture_needs_confirmation:
-            return "awaiting_controller"
-        if self.runtime.stop_capture and capture.status in ("running", "recovering"):
-            return "pausing"
-        return capture.status
+    @callback
+    def _publish_relay_inventory(self):
+        if not self.runtime.vbus_coordinator.defer_inventory_projection:
+            self._publish_capture()
 
-    @property
-    def extra_state_attributes(self):
+    def _projection(self):
         capture = self.runtime.capture
-        hardware = controller_discovery_summary(self.runtime, self.controller)
-        if not capture:
-            return {
-                "checkpoint_error": self.runtime.checkpoint_error,
-                "hardware_discovery": hardware,
+        status = (
+            "not_started"
+            if not capture
+            else "awaiting_controller"
+            if self.runtime.capture_needs_confirmation
+            else "pausing"
+            if self.runtime.stop_capture and capture.status in ("running", "recovering")
+            else capture.status
+        )
+        telemetry = self.runtime.coordinator
+        relay = self.runtime.vbus_coordinator
+        snapshot = relay.data if relay else None
+        catalog = relay._configuration_catalog() if relay else None
+        # These are precisely the independent source inputs to the hardware
+        # report. The telemetry revision covers current and retained packet
+        # identities and metadata, not ordinary measurement values.
+        source = (
+            telemetry.structure_revision,
+            telemetry.last_update_success,
+            frozenset(telemetry.stale_http_keys),
+            frozenset(telemetry.unobserved_module_keys),
+            relay.last_update_success if relay else False,
+            getattr(relay, "_last_reconciled_at", None),
+        )
+        previous = self._hardware_context
+        if (
+            previous is not None
+            and previous[0] is snapshot
+            and previous[1] is catalog
+            and previous[2] == source
+        ):
+            # Reuse the entity's own completed presentation, not a mutable
+            # shared observation or a second diagnostic store.
+            hardware = self._attr_extra_state_attributes["hardware_discovery"]
+            controller_settings = self._attr_extra_state_attributes["rpt_settings"]
+        else:
+            hardware = controller_discovery_summary(self.runtime, self.controller)
+            controller_settings = {
+                **hardware.get("read_only_controller_settings", {}),
+                **hardware.get("read_only_hardware_settings", {}).get("controller", {}),
             }
-        return {
-            **capture.summary(),
+        attributes = {
+            **(capture.summary() if capture else {}),
             "checkpoint_error": self.runtime.checkpoint_error,
             "hardware_discovery": hardware,
-            "last_error": ERROR_CODES.get(capture.error, "parameter_error")
-            if capture.error
-            else None,
+            "rpt_settings": controller_settings,
         }
+        if capture:
+            attributes["last_error"] = (
+                ERROR_CODES.get(capture.error, "parameter_error")
+                if capture.error
+                else None
+            )
+        self._hardware_context = (snapshot, catalog, source)
+        return status, attributes
 
 
 class DiscoveryProgressSensor(DiscoverySensor):
@@ -813,13 +2249,13 @@ class DiscoveryProgressSensor(DiscoverySensor):
 
     def __init__(self, entry, controller):
         super().__init__(entry, controller, "progress")
+        self._refresh_projection()
 
-    @property
-    def native_value(self):
+    def _projection(self):
         capture = self.runtime.capture
         if self.runtime.capture_needs_confirmation:
-            return None
-        return capture.progress_percent if capture else 0
+            return None, None
+        return (capture.progress_percent if capture else 0), None
 
 
 def telemetry_name_translation(name, unit):

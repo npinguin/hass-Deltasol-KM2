@@ -103,6 +103,11 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "native_switch_state": {
+        "name": "Ingresso interruttore {port}"
+      }
+    },
     "sensor": {
       "http_communication": {
         "name": "Comunicazione HTTP"
@@ -154,6 +159,12 @@
       },
       "discovery_progress": {
         "name": "Avanzamento del rilevamento configurazione"
+      },
+      "configured_activity": {
+        "name": "Attività configurata"
+      },
+      "rpt_read_only": {
+        "name": "Impostazioni di sola lettura"
       }
     },
     "button": {
@@ -191,6 +202,12 @@
       },
       "coupled_heating_mode": {
         "name": "Modalità riscaldamento configurata (inclusi circuiti accoppiati)"
+      },
+      "function_activity": {
+        "name": "Attività"
+      },
+      "function_reference_mode": {
+        "name": "Logica di riferimento"
       }
     },
     "switch": {
@@ -199,6 +216,27 @@
       },
       "daylight_saving": {
         "name": "Ora legale automatica"
+      },
+      "function_thermostat_enabled": {
+        "name": "Termostato {thermostat} attivo"
+      },
+      "function_differential_enabled": {
+        "name": "Differenziale attivo"
+      },
+      "function_flow_enabled": {
+        "name": "Condizione di portata attiva"
+      },
+      "function_reference_enabled": {
+        "name": "Logica di riferimento attiva"
+      },
+      "function_restart_enabled": {
+        "name": "Ritardo di riavvio attivo"
+      },
+      "function_overrun_enabled": {
+        "name": "Post-funzionamento attivo"
+      },
+      "function_delay_enabled": {
+        "name": "Ritardo attivo"
       }
     },
     "number": {
@@ -216,6 +254,33 @@
       },
       "holiday_remaining_days": {
         "name": "Giorni di vacanza rimanenti del regolatore"
+      },
+      "function_thermostat_on": {
+        "name": "Termostato {thermostat} temperatura di attivazione"
+      },
+      "function_thermostat_off": {
+        "name": "Termostato {thermostat} temperatura di disattivazione"
+      },
+      "function_differential_on": {
+        "name": "Differenziale di attivazione"
+      },
+      "function_differential_off": {
+        "name": "Differenziale di disattivazione"
+      },
+      "function_differential_target": {
+        "name": "Differenziale obiettivo"
+      },
+      "function_rise": {
+        "name": "Incremento"
+      },
+      "function_restart_delay": {
+        "name": "Ritardo di riavvio"
+      },
+      "function_overrun": {
+        "name": "Post-funzionamento"
+      },
+      "function_delay": {
+        "name": "Ritardo"
       }
     },
     "text": {

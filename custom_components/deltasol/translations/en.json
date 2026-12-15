@@ -103,6 +103,11 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "native_switch_state": {
+        "name": "Switch input {port}"
+      }
+    },
     "sensor": {
       "http_communication": {
         "name": "HTTP Communication"
@@ -154,6 +159,12 @@
       },
       "discovery_progress": {
         "name": "Configuration discovery progress"
+      },
+      "configured_activity": {
+        "name": "Configured activity"
+      },
+      "rpt_read_only": {
+        "name": "Read-only settings"
       }
     },
     "select": {
@@ -183,6 +194,12 @@
       },
       "coupled_heating_mode": {
         "name": "Configured heating mode (including coupled circuits)"
+      },
+      "function_activity": {
+        "name": "Activity"
+      },
+      "function_reference_mode": {
+        "name": "Reference logic"
       }
     },
     "switch": {
@@ -191,6 +208,27 @@
       },
       "daylight_saving": {
         "name": "Automatic daylight saving time"
+      },
+      "function_thermostat_enabled": {
+        "name": "Thermostat {thermostat} enabled"
+      },
+      "function_differential_enabled": {
+        "name": "Differential enabled"
+      },
+      "function_flow_enabled": {
+        "name": "Flow condition enabled"
+      },
+      "function_reference_enabled": {
+        "name": "Reference logic enabled"
+      },
+      "function_restart_enabled": {
+        "name": "Restart delay enabled"
+      },
+      "function_overrun_enabled": {
+        "name": "Overrun enabled"
+      },
+      "function_delay_enabled": {
+        "name": "Delay enabled"
       }
     },
     "number": {
@@ -208,6 +246,33 @@
       },
       "holiday_remaining_days": {
         "name": "Controller-wide remaining holiday days"
+      },
+      "function_thermostat_on": {
+        "name": "Thermostat {thermostat} switch-on temperature"
+      },
+      "function_thermostat_off": {
+        "name": "Thermostat {thermostat} switch-off temperature"
+      },
+      "function_differential_on": {
+        "name": "Switch-on differential"
+      },
+      "function_differential_off": {
+        "name": "Switch-off differential"
+      },
+      "function_differential_target": {
+        "name": "Target differential"
+      },
+      "function_rise": {
+        "name": "Rise"
+      },
+      "function_restart_delay": {
+        "name": "Restart delay"
+      },
+      "function_overrun": {
+        "name": "Overrun"
+      },
+      "function_delay": {
+        "name": "Delay"
       }
     },
     "button": {

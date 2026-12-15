@@ -103,6 +103,11 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "native_switch_state": {
+        "name": "Entrée de commutation {port}"
+      }
+    },
     "sensor": {
       "http_communication": {
         "name": "Communication HTTP"
@@ -154,6 +159,12 @@
       },
       "discovery_progress": {
         "name": "Progression de la découverte de configuration"
+      },
+      "configured_activity": {
+        "name": "Activité configurée"
+      },
+      "rpt_read_only": {
+        "name": "Paramètres en lecture seule"
       }
     },
     "select": {
@@ -183,6 +194,12 @@
       },
       "coupled_heating_mode": {
         "name": "Mode de chauffage configuré (circuits couplés inclus)"
+      },
+      "function_activity": {
+        "name": "Activité"
+      },
+      "function_reference_mode": {
+        "name": "Logique de référence"
       }
     },
     "switch": {
@@ -191,6 +208,27 @@
       },
       "daylight_saving": {
         "name": "Changement d’heure automatique"
+      },
+      "function_thermostat_enabled": {
+        "name": "Thermostat {thermostat} activé"
+      },
+      "function_differential_enabled": {
+        "name": "Différentiel activé"
+      },
+      "function_flow_enabled": {
+        "name": "Condition de débit activée"
+      },
+      "function_reference_enabled": {
+        "name": "Logique de référence activée"
+      },
+      "function_restart_enabled": {
+        "name": "Délai de redémarrage activé"
+      },
+      "function_overrun_enabled": {
+        "name": "Temporisation d’arrêt activée"
+      },
+      "function_delay_enabled": {
+        "name": "Temporisation activée"
       }
     },
     "number": {
@@ -208,6 +246,33 @@
       },
       "holiday_remaining_days": {
         "name": "Jours de vacances restants (régulateur entier)"
+      },
+      "function_thermostat_on": {
+        "name": "Thermostat {thermostat} température d’activation"
+      },
+      "function_thermostat_off": {
+        "name": "Thermostat {thermostat} température de désactivation"
+      },
+      "function_differential_on": {
+        "name": "Différentiel d’activation"
+      },
+      "function_differential_off": {
+        "name": "Différentiel de désactivation"
+      },
+      "function_differential_target": {
+        "name": "Différentiel cible"
+      },
+      "function_rise": {
+        "name": "Augmentation"
+      },
+      "function_restart_delay": {
+        "name": "Délai de redémarrage"
+      },
+      "function_overrun": {
+        "name": "Temporisation d’arrêt"
+      },
+      "function_delay": {
+        "name": "Temporisation"
       }
     },
     "button": {

@@ -47,17 +47,21 @@ from .backup import MAX_SET_SIZE, backup_report
 from .catalog import CatalogError, configuration_evidence, is_sensitive
 from .configuration import (
     ActorReferences,
-    AnyDependencies,
-    Dependency,
     WeeklyReview,
     capability_device_key,
     configuration_change_view,
+    configured_activity,
     format_weekly_day,
     is_operating_control,
     parse_weekly_day,
     project_assignments,
 )
-from .configuration_entity import configuration_name
+from .configuration_entity import (
+    configuration_name,
+    exclusive_entry_devices,
+    native_function_device_plan,
+    native_switch_registration_plan,
+)
 from .const import (
     CONF_DASHBOARD,
     CONF_ENGINEERING,
@@ -93,9 +97,13 @@ from .parameters import (
 )
 from .sensor import (
     apply_command_registry_cleanup,
+    async_reset_registry,
+    canonical_sensor_display_name,
     canonical_sensor_groups,
     canonical_sensor_primary,
     command_registry_candidates,
+    current_registry_reset_readback,
+    native_registry_reset_plan,
     registered_sensor_ids,
 )
 from .vbus import ERROR_CODES, VBusError
@@ -182,52 +190,6 @@ def object_kind(setting):
         "Heizung_Wf": "heating_function",
         "Wmz": "meter",
     }.get(family, "solar_function"), number
-
-
-def network_activity(setting, capability, availability, parameter_current):
-    """Reuse the accepted native setting contract as positive activity evidence."""
-    if not parameter_current:
-        return None
-    slot = setting.native_slot
-    name = f"{slot[0]}_Aktiviert_Modus" if slot else None
-    if name and setting.name == name and availability == "inactive":
-        return "inactive"
-    if capability is None or availability != "available":
-        return None
-    if setting.weekly_slot is not None and capability.owners:
-        return "active" if capability.active_owners else "inactive"
-    if not slot:
-        return None
-    if setting.name == name:
-        option = next(
-            (label for label, raw in setting.options if raw == capability.raw),
-            None,
-        )
-        if option in ("Deactivated", "Activated", "External switch"):
-            return "inactive" if option == "Deactivated" else "active"
-        return None
-
-    def requires_enabled(dependency):
-        if isinstance(dependency, Dependency):
-            return (
-                dependency.name == name
-                and bool(dependency.allowed)
-                and set(dependency.allowed) <= {1, 2}
-            )
-        if isinstance(dependency, AnyDependencies):
-            return bool(dependency.groups) and all(
-                any(requires_enabled(item) for item in group)
-                for group in dependency.groups
-            )
-        return False
-
-    # A collector's admitted native sensor assignment is its presence proof.
-    # Other slots require their own positive activity, never just a property.
-    if slot[1] == "Solar_Kol" or any(
-        requires_enabled(dependency) for dependency in setting.dependencies
-    ):
-        return "active"
-    return None
 
 
 def network_object_status(asset, telemetry_current, parameter_current):
@@ -398,9 +360,39 @@ def weekly_reference_sources(asset, objects, observations):
     return result
 
 
+def controller_reference_owner_readable(
+    hass, registry, entry_id, controller, device_id, user
+):
+    """Require the actual same-entry native controller relationship entity."""
+    if not user.is_admin:
+        return False
+    uid = (
+        f"{controller.serial}_{controller.channel:02X}_"
+        f"{controller.address:04X}_rpt_settings"
+    )
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, uid)
+    row = registry.async_get(entity_id) if entity_id else None
+    state = hass.states.get(entity_id) if entity_id else None
+    return bool(
+        row is not None
+        and row.platform == DOMAIN
+        and row.config_entry_id == entry_id
+        and row.unique_id == uid
+        and row.device_id == device_id
+        and row.disabled_by is None
+        and row.hidden_by is None
+        and user.permissions.check_entity(entity_id, POLICY_READ)
+        and state is not None
+        and state.state not in ("unknown", "unavailable")
+        and state.attributes.get("native_relationships")
+    )
+
+
 def function_reference_sources(asset, objects, observations, sources):
     """Navigate only to unique visible targets of an exact controller-local mask."""
     owner = asset.get("physical_owner")
+    if owner is None and asset.get("category") == "physical":
+        owner = asset["id"]
     if owner is None:
         return {}
     result = {}
@@ -642,133 +634,25 @@ def dashboard_route_category(device, routes, profile, controller, inventory):
     return next(iter(categories)) if len(categories) == 1 else None
 
 
-def canonical_dashboard_device(
-    row, device, observations, identities, visible_targets, inventory=()
-):
-    """Project a permitted sensor under its unique visible physical owner.
-
-    Registry identity and command scope remain the original native entity.
-    Never use a hidden/inaccessible target or a label as ownership evidence.
-    """
-    if not row.entity_id.startswith("sensor."):
-        return device
-    routes = observations.get(row.unique_id, ())
-    if not routes or any(key not in identities for key, _, _ in routes):
-        return device
-    owners = {capability_device_key(identities[key]) for key, _, _ in routes}
-    if len(owners) != 1:
-        return device
-    owner = next(iter(owners))
-    targets = dict(visible_targets.get((DOMAIN, f"vbus:{owner}"), {}))
-    for native in inventory:
-        if native.native_key == owner:
-            targets.update(
-                visible_targets.get((DOMAIN, f"{native.serial}_{native.source}"), {})
-            )
-    return next(iter(targets.values())) if len(targets) == 1 else device
-
-
-def dashboard_aggregate_device(routes, profile, controller, inventory, visible_targets):
-    """An aggregate packet is a transport source, not a physical module.
-
-    Retain unobserved module fields on the readable controller's technical
-    view; an observed module keeps its own exact canonical projection.
-    """
-    if not routes or controller is None or profile is None:
-        return None
-    if not profile.telemetry_binding or not profile.telemetry_route_role:
-        return None
-    for key, endpoint, _ in routes:
-        route = http_field_identity(key, endpoint)
-        binding = profile.telemetry_binding(key, endpoint, controller)
-        if (
-            route is None
-            or binding is None
-            or profile.telemetry_route_role(binding, route[0].address)
-            != "module_aggregate_temperature"
-            or any(
-                native.native_key == controller.key_for_address(binding[0])
-                for native in inventory
-            )
-        ):
-            return None
-    return visible_native_device(controller, visible_targets)
-
-
-def dashboard_meter_device(setting, binding, profile, inventory, visible_targets):
-    """Reuse the profile's exact HQM telemetry owner, not its command owner.
-
-    A controller-owned activity setting must never turn the controller into
-    a meter. Only a unique permitted existing meter device can receive its
-    dashboard projection. Native registry and command binding stay unchanged.
-    """
-    if (
-        binding is None
-        or profile is None
-        or binding.controller.address != profile.address
-    ):
-        return None
-    addresses = {
-        candidate.owner_address
-        for candidate in profile.settings
-        if candidate.owner_address is not None
-        and candidate.native_slot == setting.native_slot
-        and candidate.installed_by == setting.installed_by
-    }
-    if len(addresses) != 1:
-        return None
-    address = next(iter(addresses))
-    controller = binding.controller
-    targets = {}
-    for native in set(inventory) | {binding.device}:
-        if (
-            native.address != address
-            or native.serial != controller.serial
-            or native.channel != controller.channel
-        ):
-            continue
-        for identifier in (
-            f"vbus:{native.native_key}",
-            f"{native.serial}_{native.source}",
-        ):
-            targets.update(visible_targets.get((DOMAIN, identifier), {}))
-    return next(iter(targets.values())) if len(targets) == 1 else None
-
-
 def project_native_inventory(
-    objects,
-    functions,
-    profile,
-    controller,
-    inventory,
-    visible_targets,
-    admin,
-    *,
-    shared_controls=None,
-    relation_maps=(),
+    objects, functions, controller, visible_targets, native_owners
 ):
-    """Reuse exact visible assets; show other configured slots without entities."""
-    if not functions or controller is None or profile is None:
+    """Present admitted native owners, never select one from the visible subset."""
+    if not functions or controller is None:
         return
     physical = visible_native_device(controller, visible_targets)
     if physical is None or objects.get(physical.id, {}).get("category") != "physical":
         return
     prefix = f"{controller.serial}_{controller.channel:02X}_{controller.address:04X}"
+    # Visible historical identities are not independent ownership evidence.
+    claims = {}
+    matches = {}
+    conflicts = set()
+    rejected = set()
     for slot, function in functions.items():
-        if function.get("identity_conflict"):
-            continue
         native_slots = {slot}
         if function.get("native_alias"):
             native_slots.add(function["native_alias"])
-        shared_rows = (
-            [
-                row
-                for row in objects[physical.id].get("capabilities", ())
-                if (shared_controls or {}).get(row["entity_id"]) in native_slots
-            ]
-            if function["status"] == "configured"
-            else []
-        )
         candidates = {
             asset["id"]
             for asset in objects.values()
@@ -794,82 +678,56 @@ def project_native_inventory(
                 )
                 if key in objects and objects[key]["category"] == "logical"
             )
-        if function["family"] == "heat_meter" and function["status"] == "configured":
-            addresses = {
-                setting.owner_address
-                for setting in profile.settings
-                if setting.owner_address is not None
-                and setting.native_slot
-                and setting.native_slot[0] == slot
-                and setting.installed_by.name == slot + "_Type"
-                and setting.installed_by.index == function.get("type_index")
-                and setting.installed_by.matches(
-                    {slot + "_Type": function.get("type_value")}
-                )
-            }
-            if len(addresses) == 1:
-                for device in inventory:
-                    if (
-                        device.address in addresses
-                        and device.channel == controller.channel
-                        and device.serial == controller.serial
-                        and (meter := visible_native_device(device, visible_targets))
-                        and meter.id in objects
-                        and meter.id != physical.id
-                    ):
-                        candidates.add(meter.id)
-        if len(candidates) > 1:
-            continue
-        if candidates:
-            asset = objects[next(iter(candidates))]
-            if asset.get("physical_owner") not in (None, physical.id):
+        candidates = {
+            key
+            for key in candidates
+            if objects[key].get("physical_owner") in (None, physical.id)
+        }
+        if function["status"] == "configured":
+            owner = native_owners.get(slot)
+            if owner is None or function.get("identity_conflict"):
+                conflicts.update(native_slots)
+                rejected.update(candidates)
                 continue
-        elif (admin or shared_rows) and function["status"] == "configured":
-            # A view of a positively read slot, not a second registry entry.
-            # Only already permitted native rows may carry an action.
-            key = (
-                "native:"
-                + sha256(f"{controller.native_key}/{slot}".encode()).hexdigest()
+            # The full native registry was checked before applying ACL.
+            # A hidden owner cannot make a readable legacy alias authoritative.
+            rejected.update(candidates - {owner})
+            candidates = (
+                {owner}
+                if owner in objects
+                and objects[owner]["category"] == "logical"
+                and objects[owner].get("physical_owner") in (None, physical.id)
+                else set()
             )
-            asset = objects.setdefault(
-                key,
-                {
-                    "id": key,
-                    "name": "",
-                    "renamed": False,
-                    "native_name": slot,
-                    "rename_allowed": False,
-                    "capabilities": [],
-                    "object_confirmed": True,
-                    "network_status": "unresolved",
-                },
-            )
-        else:
+        for key in candidates:
+            claims.setdefault(key, set()).add(slot)
+        if len(candidates) == 1 and not function.get("identity_conflict"):
+            matches[slot] = next(iter(candidates))
+
+    # A current admitted owner takes precedence over a historical/free slot.
+    # Multiple current owners for one device must never be projected.
+    for key, slots in claims.items():
+        current = {slot for slot in slots if functions[slot]["status"] == "configured"}
+        selected = current or slots
+        if len(selected) != 1:
+            conflicts.update(selected)
+            rejected.add(key)
+        for slot in slots - selected:
+            matches.pop(slot, None)
+    for key in rejected:
+        asset = objects[key]
+        asset["network_status"] = "unresolved"
+        asset["_native_owner_conflict"] = True
+        asset.pop("native_function", None)
+        asset.pop("object_number", None)
+    for slot, key in matches.items():
+        if slot in conflicts:
             continue
-        if shared_rows:
-            # Move only the existing permission-filtered presentation rows.
-            # Registry ownership, commands and physical source links stay
-            # with the controller; do not render the same control twice.
-            ids = {row["entity_id"] for row in shared_rows}
-            objects[physical.id]["capabilities"] = [
-                row
-                for row in objects[physical.id]["capabilities"]
-                if row["entity_id"] not in ids
-            ]
-            asset["capabilities"].extend(shared_rows)
-            for relations in relation_maps:
-                current = relations.get(physical.id, set())
-                moved = {
-                    relation
-                    for relation in current
-                    if any(
-                        relation[1].startswith(native_slot + "_")
-                        for native_slot in native_slots
-                    )
-                }
-                if moved:
-                    relations[physical.id] = current - moved
-                    relations.setdefault(asset["id"], set()).update(moved)
+        function = functions[slot]
+        asset = objects[key]
+        if key in rejected and function["status"] != "configured":
+            continue
+        asset.pop("_native_owner_conflict", None)
         asset["category"] = "logical"
         asset["physical_owner"] = physical.id
         asset["native_serial"] = None
@@ -894,6 +752,8 @@ def project_native_inventory(
             asset["network_status"] = "inactive"
         elif function["activity_mode"] in ("enabled", "switch_controlled"):
             asset["network_status"] = "active"
+    # The caller withdraws relationship navigation for all competing slots.
+    return conflicts
 
 
 def conflicting_function_slots(functions, profile):
@@ -1036,6 +896,18 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             if parameter_current and target_entity is None
             else {}
         )
+        native_switches = (
+            native_switch_registration_plan(
+                hass,
+                entry.entry_id,
+                controller,
+                telemetry.observed_inventory,
+                snapshot,
+                catalog,
+            )[0]
+            if parameter_current and target_entity is None and controller is not None
+            else {}
+        )
         conflicting_slots = conflicting_function_slots(native_functions, profile)
         controls = snapshot.configuration if snapshot else {}
         relays = snapshot.capabilities if snapshot else {}
@@ -1052,7 +924,6 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         }
         assignments = {}
         retained_assignments = {}
-        shared_controls = {}
         semantic_sources = {}
         visible_devices = {}
         observations = {}
@@ -1178,6 +1049,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         # visibility filtering. A denied primary cannot disclose its state.
         current = telemetry.data or {} if telemetry_current else {}
         duplicates = set()
+        display_names = {}
         if target_entity is None:
             for group in canonical_sensor_groups(
                 (row for row, *_ in visible_rows),
@@ -1186,6 +1058,11 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 equivalent_identity_groups,
             ):
                 primary = canonical_sensor_primary(group)
+                # The cohort already passed ACL and visibility checks. A user
+                # label on an equivalent alias is not a new identity or value.
+                name = canonical_sensor_display_name(group, primary)
+                if name:
+                    display_names[primary.entity_id] = name
                 duplicates.update(row.entity_id for row in group if row != primary)
         visible_targets = {}
         for row, device, *_ in visible_rows:
@@ -1351,49 +1228,19 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 if len(numbers) == 1:
                     output_number = int(next(iter(numbers)).removeprefix("R"))
                     section, role = "outputs", "actual_speed"
-            device = canonical_dashboard_device(
-                row,
-                device,
-                observations,
-                capability_identities,
-                visible_targets,
-                telemetry.observed_inventory,
-            )
-            aggregate = (
-                dashboard_aggregate_device(
-                    routes,
-                    profile,
-                    controller,
-                    telemetry.observed_inventory,
-                    visible_targets,
-                )
-                if row.entity_id.startswith("sensor.") and presence == {"not_observed"}
-                else None
-            )
-            if aggregate is not None:
-                device = aggregate
+            # The registry is the native owner, including a retained legacy
+            # association that still needs a reviewed migration.
+            source_only = presence == {"not_observed"}
             binding = cap or known
             kind = object_kind(setting)
-            if kind and kind[0] == "meter":
-                meter = dashboard_meter_device(
-                    setting,
-                    cap or known,
-                    snapshot.profile if snapshot else None,
-                    telemetry.observed_inventory,
-                    visible_targets,
-                )
-                if meter is None:
-                    # Keep controller-owned settings accessible on their
-                    # existing device when a meter cannot be bound.
-                    kind = None
-                else:
-                    device = meter
+            # HQM properties retain their native registry owner. The HA
+            # mapper, not the dashboard, reconciles the exact meter binding.
             on_controller = dashboard_device_matches(
                 device, getattr(binding, "controller", None)
             )
-            if on_controller:
+            if on_controller or (kind and kind[0] == "meter" and binding is None):
                 # A legacy registry association does not redefine hardware.
-                # Move only positively configured function rows below.
+                # The native mapper, not the dashboard, corrects the owner.
                 kind = None
             route_category = (
                 dashboard_route_category(
@@ -1441,11 +1288,33 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "object_confirmed": False,
                 },
             )
+            # The native read-only inventory entity establishes the slot
+            # even when this function has no writable configuration entity.
+            if controller is not None and state is not None:
+                native_slot = state.attributes.get("native_function_slot")
+                prefix = (
+                    f"{controller.serial}_{controller.channel:02X}_"
+                    f"{controller.address:04X}"
+                )
+                if (
+                    native_slot in native_functions
+                    and row.unique_id == f"{prefix}_function_{native_slot}_inventory"
+                    and state.state not in ("unknown", "unavailable")
+                ):
+                    role = "configured_activity"
+                    asset["category"] = "logical"
+                    asset.setdefault("_native_slots", set()).add(native_slot)
+                    object_owners.setdefault(device.id, set()).update(
+                        (
+                            f"vbus:{controller.native_key}",
+                            physical_identifier(hass, controller)[1],
+                        )
+                    )
             for domain, identifier in device.identifiers:
                 if domain == DOMAIN:
                     visible_devices.setdefault(identifier, set()).add(device.id)
             if (
-                aggregate is None
+                not source_only
                 and row.entity_id.startswith("sensor.")
                 and availability == "available"
                 and route_category != "source"
@@ -1454,20 +1323,32 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             ):
                 identities = {capability_identities[key] for key, _, _ in routes}
                 if len(identities) == 1:
-                    semantic_sources.setdefault(next(iter(identities)), set()).add(
-                        (device.id, row.entity_id)
-                    )
-            confirmed = bool(cap and availability == "available")
+                    identity = next(iter(identities))
+                    if any(
+                        native.native_key == capability_device_key(identity)
+                        and dashboard_device_matches(device, native)
+                        for native in telemetry.observed_inventory
+                    ):
+                        semantic_sources.setdefault(identity, set()).add(
+                            (device.id, row.entity_id)
+                        )
             if (
-                on_controller
-                and setting
-                and binding.controller == controller
-                and binding.changeset == snapshot.changeset
+                row.entity_id.startswith("binary_sensor.")
+                and (native_switch := native_switches.get(row.unique_id)) is not None
+                and native_switch[0].id == device.id
+                and (evidence := native_switch[2])["value"] is not None
+                and state is not None
+                and state.state == ("on" if evidence["value"] else "off")
             ):
-                if setting.weekly_slot is not None:
-                    shared_controls[row.entity_id] = f"Wsu{setting.weekly_slot}"
-                elif setting.native_slot and setting.native_slot[1] != "Wmz":
-                    shared_controls[row.entity_id] = setting.native_slot[0]
+                identity = (
+                    f"{controller.key_for_address(evidence['address'])}/"
+                    f"{evidence['port']}/switch_state"
+                )
+                semantic_sources.setdefault(identity, set()).add(
+                    (device.id, row.entity_id)
+                )
+                section, role = "inputs", "measurement"
+            confirmed = bool(cap and availability == "available")
             if route_category and asset["category"] == "physical":
                 asset["category"] = route_category
                 if route_category == "logical":
@@ -1521,7 +1402,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                             physical_identifier(hass, owner)[1],
                         )
                     )
-                activity = network_activity(
+                activity = configured_activity(
                     setting, cap, availability, parameter_current
                 )
                 if activity is not None:
@@ -1539,15 +1420,17 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             asset["capabilities"].append(
                 {
                     "entity_id": row.entity_id,
-                    "name": row.name or row.original_name or "RESOL",
-                    "renamed": bool(row.name),
+                    "name": display_names.get(row.entity_id)
+                    or row.name
+                    or row.original_name
+                    or "RESOL",
+                    "renamed": bool(display_names.get(row.entity_id) or row.name),
                     "kind": row.entity_id.split(".", 1)[0],
                     "section": section,
                     "depth": depth,
                     "role": role,
                     "output_number": output_number,
-                    "transport_only": aggregate is not None
-                    or route_category == "source",
+                    "transport_only": source_only or route_category == "source",
                     "priority": priority,
                     "linked_program": program_reference,
                     "availability": availability,
@@ -1693,30 +1576,44 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             )
             asset.pop("native_present", None)
             inherit_object_section(asset)
-        project_native_inventory(
-            objects,
-            native_functions,
-            profile,
-            controller,
-            telemetry.observed_inventory,
-            visible_targets,
-            user.is_admin,
-            shared_controls=shared_controls,
-            relation_maps=(assignments, retained_assignments),
+        native_owners = {}
+        if native_functions and profile is not None and controller is not None:
+            plan = native_function_device_plan(
+                devices,
+                {
+                    device.id
+                    for device in exclusive_entry_devices(devices, entry.entry_id)
+                },
+                controller,
+                profile,
+                telemetry.observed_inventory,
+                native_functions,
+            )
+            native_owners = {
+                slot: target.id
+                for slot, (_, target) in plan.items()
+                if target is not None
+            }
+        conflicting_slots.update(
+            project_native_inventory(
+                objects, native_functions, controller, visible_targets, native_owners
+            )
+            or ()
         )
         stored_assignments = {}
-        if conflicting_slots:
-            physical = visible_native_device(controller, visible_targets)
-            if physical is not None:
-                for asset in objects.values():
-                    if (
-                        asset.get("physical_owner") == physical.id
-                        and asset.get("native_slot") in conflicting_slots
-                    ):
-                        asset["network_status"] = "unresolved"
-                        reconcile_native_relationships(
-                            asset, assignments, retained_assignments, (), False
-                        )
+        physical = (
+            visible_native_device(controller, visible_targets) if controller else None
+        )
+        for asset in objects.values():
+            if asset.pop("_native_owner_conflict", False) or (
+                physical is not None
+                and asset.get("physical_owner") == physical.id
+                and asset.get("native_slot") in conflicting_slots
+            ):
+                asset["network_status"] = "unresolved"
+                reconcile_native_relationships(
+                    asset, assignments, retained_assignments, (), False
+                )
         if native_functions and (user.is_admin or assignments):
             physical = visible_native_device(controller, visible_targets)
             if physical is not None:
@@ -1724,7 +1621,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     catalog, native_functions
                 )
                 for slot, function in native_functions.items():
-                    if function["status"] != "configured":
+                    if function["status"] != "configured" or slot in conflicting_slots:
                         continue
                     matches = [
                         asset
@@ -1761,6 +1658,25 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     )
                     if evidence:
                         stored_assignments[asset_id] = evidence
+        controller_reference_asset = None
+        if (
+            parameter_current
+            and target_entity is None
+            and user.is_admin
+            and physical is not None
+            and physical.id in objects
+            and objects[physical.id]["category"] == "physical"
+            and controller_reference_owner_readable(
+                hass, registry, entry.entry_id, controller, physical.id, user
+            )
+        ):
+            admitted, stored = snapshot.native_controller_relationships(
+                catalog, functions=native_functions
+            )
+            if stored:
+                controller_reference_asset = physical.id
+                assignments.setdefault(physical.id, set()).update(admitted)
+                stored_assignments.setdefault(physical.id, set()).update(stored)
         output_sources = (
             relay_output_sources(
                 relays,
@@ -1780,6 +1696,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 snapshot,
                 catalog,
                 semantic_sources,
+                functions=native_functions if target_entity is None else None,
             )
             if parameter_current and (assignments or stored_assignments)
             else {}
@@ -1792,29 +1709,29 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         for asset in objects.values():
             function = asset.get("native_function")
             presentation = None
-            if profile and profile.native_function_presentation and function:
+            if snapshot is not None and function:
+                slot = asset.get("native_slot")
 
                 def presentation(
                     name,
-                    asset=asset,
+                    slot=slot,
                     function=function,
-                    profile=profile,
-                    parameter_current=parameter_current,
-                    catalog=catalog,
+                    catalog=catalog if parameter_current else None,
                     snapshot=snapshot,
                 ):
-                    slot = asset.get("native_slot")
-                    result = profile.native_function_presentation(slot, function, name)
-                    if parameter_current and catalog is not None and name:
-                        applicable = snapshot.native_sensor_role_applicability(
-                            catalog, slot, function, name
-                        )
-                        if applicable is not None:
-                            result["function_applicable"] = applicable
-                    return result
+                    return snapshot.native_function_property_presentation(
+                        catalog, slot, function, name
+                    )
 
                 for row in asset["capabilities"]:
                     row.update(presentation(parameter_names.get(row["entity_id"])))
+            if asset["id"] == controller_reference_asset:
+
+                def presentation(name, snapshot=snapshot, catalog=catalog):
+                    return snapshot.native_controller_reference_presentation(
+                        catalog, name
+                    )
+
             current_assignments = assignments.get(asset["id"], ())
             asset["relations"] = project_assignments(
                 current_assignments,
@@ -2044,9 +1961,20 @@ async def ws_engineering(hass, connection, msg):
         vol.Required("type"): "deltasol/dashboard/registry_cleanup",
         vol.Required("entry_id"): str,
         vol.Required("action"): vol.In(
-            ("preview", "hide", "restore", "disable", "enable")
+            (
+                "preview",
+                "hide",
+                "restore",
+                "disable",
+                "enable",
+                "reset_preview",
+                "reset",
+                "reset_status",
+            )
         ),
         vol.Optional("selection", default={}): {str: str},
+        vol.Optional("review", default=""): str,
+        vol.Optional("confirmed", default=False): bool,
     }
 )
 @websocket_api.async_response
@@ -2067,12 +1995,23 @@ async def ws_registry_cleanup(hass, connection, msg):
     registry = er.async_get(hass)
 
     def references(entity_id):
-        return (
-            *automation.automations_with_entity(hass, entity_id),
-            *script.scripts_with_entity(hass, entity_id),
-            *scene.scenes_with_entity(hass, entity_id),
-            *group.groups_with_entity(hass, entity_id),
-        )
+        consumers = []
+        for component, module, method in (
+            ("automation", automation, "automations_with_entity"),
+            ("script", script, "scripts_with_entity"),
+            ("scene", scene, "scenes_with_entity"),
+            ("group", group, "groups_with_entity"),
+        ):
+            if component not in hass.config.components:
+                continue
+            finder = getattr(module, method, None)
+            if finder is None:
+                return None
+            observed = finder(hass, entity_id)
+            if observed is None:
+                return None
+            consumers.extend(observed)
+        return consumers
 
     def candidates():
         return command_registry_candidates(
@@ -2084,6 +2023,82 @@ async def ws_registry_cleanup(hass, connection, msg):
             references=references,
         )
 
+    if entry.runtime_data.registry_reset_in_progress:
+        connection.send_error(msg["id"], "busy", "Registry reset in progress")
+        return
+    if msg["action"] in ("reset_preview", "reset", "reset_status"):
+
+        def device_references(device_id):
+            consumers = []
+            for component, module, method in (
+                ("automation", automation, "automations_with_device"),
+                ("script", script, "scripts_with_device"),
+            ):
+                if component not in hass.config.components:
+                    continue
+                finder = getattr(module, method, None)
+                if finder is None:
+                    return None
+                observed = finder(hass, device_id)
+                if observed is None:
+                    return None
+                consumers.extend(observed)
+            return consumers
+
+        if msg["action"] == "reset_status":
+            previous = entry.runtime_data.registry_reset_result
+            if previous is None:
+                connection.send_result(msg["id"], {"result": None})
+                return
+            if (
+                previous[0]["entry_id"] != entry.entry_id
+                or previous[0]["controller"] != controller.native_key
+            ):
+                connection.send_error(
+                    msg["id"], "not_available", "No current registry reset result"
+                )
+                return
+            reviewed, result = previous
+            result = {
+                **result,
+                "registry_readback": current_registry_reset_readback(
+                    hass,
+                    entry,
+                    reviewed,
+                    result,
+                    references=references,
+                    device_references=device_references,
+                ),
+            }
+            entry.runtime_data.registry_reset_result = (reviewed, result)
+            connection.send_result(msg["id"], {"result": result})
+            return
+
+        plan = native_registry_reset_plan(
+            hass, entry, current, profile, controller, references, device_references
+        )
+        if msg["action"] == "reset_preview":
+            connection.send_result(msg["id"], {"reset": plan})
+            return
+        if not msg.get("confirmed") or msg.get("selection"):
+            connection.send_error(
+                msg["id"], "review_required", "Confirm the reset review"
+            )
+            return
+        try:
+            result = await async_reset_registry(
+                hass,
+                entry,
+                plan,
+                msg.get("review"),
+                references=references,
+                device_references=device_references,
+            )
+        except ValueError as error:
+            connection.send_error(msg["id"], "review_required", str(error))
+            return
+        connection.send_result(msg["id"], {"result": result})
+        return
     if msg["action"] != "preview":
         try:
             apply_command_registry_cleanup(

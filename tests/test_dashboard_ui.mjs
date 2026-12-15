@@ -36,6 +36,59 @@ test("single navigation, object context, role and unavailable state",()=>{
   assert.equal(p.allowed(p.row("select.heating")),false);
   assert.equal(p.value(p.row("select.heating")),"Niet beschikbaar");
 });
+test("native RPT read-only settings share function groups and never merge foreign slots",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";p.tab="devices";p.object=asset.id;
+  asset.native_slot="Anlage_Wf1";
+  asset.capabilities.push({entity_id:"sensor.function_inventory",depth:"status",role:"configured_activity",kind:"sensor"});
+  p._hass.states["sensor.function_inventory"]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{
+    threshold:{label:"Verified threshold",value:65,unit:"°C",quality:"read",applicability:"applicable",function_group:"function_thermostat_a"},
+    inactive:{label:"Inactive option",value:5,quality:"read",applicability:"inactive",function_group:"function_thermostat_a"},
+    target:{label:"Observed flow target",value:42,unit:"°C",quality:"cached",applicability:"applicable",value_kind:"status",observed_at:"2026-12-13T19:00:00+00:00",function_group:"function_thermostat_a"},
+    hours:{label:"Relay balance",value:1.5,unit:"h",quality:"read",applicability:"not_confirmed",value_kind:"history"},
+    humidity:{label:"Stored humidity balance",value:55,unit:"%",quality:"read",applicability:"not_confirmed",value_kind:"history",technical_only:true,observed_at:"2026-12-13T19:01:00+00:00"},
+    engineering:{label:"Stored engineering flag",value:false,quality:"read",applicability:"not_confirmed",value_kind:"engineering",technical_only:true}
+  }}};
+  p._hass.states["sensor.temperature"].attributes.rpt_settings={foreign:{label:"Foreign preference",value:123,quality:"read",applicability:"applicable"}};
+  const rows=p.readOnlyRows(asset);
+  assert.equal(rows.length,6);
+  const html=p.objectDetail(asset);
+  const measured=html.indexOf("Observed flow target"),configured=html.indexOf("Verified threshold");
+  assert.ok(measured>=0&&measured<configured);
+  assert.ok(html.indexOf("Relay balance")<configured);
+  assert.ok(html.indexOf("Stored humidity balance")>configured);
+  assert.ok(html.indexOf("Stored engineering flag")>configured);
+  assert.equal(html.split("Stored humidity balance").length-1,1);
+  assert.ok(html.includes("2026-12-13T19:01:00+00:00"));
+  assert.equal(html.split("Observed flow target").length-1,1);
+  assert.ok(html.includes("2026-12-13T19:00:00+00:00"));
+  assert.ok(html.includes(p.t("rpt_applicability_not_confirmed")));
+  assert.ok(html.includes(p.t("cached")));
+  assert.equal(html.split("Verified threshold").length-1,1);
+  assert.ok(html.includes(p.t("function_thermostat_a")));
+  assert.ok(html.includes(p.t("rpt_other_settings")));
+  assert.ok(!html.includes("Foreign preference"));
+  p._hass.states["sensor.function_inventory"].state="unavailable";
+  assert.equal(p.readOnlyRows(asset).length,0);
+  p._hass.states["sensor.function_inventory"].state="enabled";
+  asset.capabilities.push({entity_id:"sensor.duplicate_inventory",depth:"status",kind:"sensor"});
+  p._hass.states["sensor.duplicate_inventory"]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{threshold:{value:90}}}};
+  assert.equal(p.readOnlyRows(asset)[0][1].label,"mapping_ambiguous");
+  assert.ok(!p.objectDetail(asset).includes("Verified threshold"));
+});
+
+test("registry reset distinguishes reload from native identity readback",()=>{
+  const p=model(true,true);
+  p._hass.language="en";
+  const result={removed:["sensor.obsolete"],removed_devices:[],reload_succeeded:true,registry_readback:{status:"incomplete",retained_entities_changed:["sensor.retained"],removed_entities_reappeared:["sensor.obsolete"]}};
+  const html=p.registryResetView({resetResult:result},false);
+  assert.ok(html.includes(p.t("reset_reload_ok")));
+  assert.ok(html.includes(p.t("reset_readback_incomplete")));
+  assert.ok(html.includes("sensor.retained"));
+  assert.ok(html.includes("sensor.obsolete"));
+  assert.ok(!html.includes(p.t("reset_readback_observed")));
+});
+
 test("live unsupported relay mode offers Auto only, never on unavailable evidence",async()=>{
   const p=model(true,true),row=p.row("select.heating");
   p._hass.language="en";
@@ -111,7 +164,7 @@ test("valid measurement updates do not cause repeated full dashboard rebuilds",(
   const p=model();
   p.loaded=true;p.tab="devices";p.object="device";
   const row=p.row("sensor.temperature");
-  const node={dataset:{liveValue:row.entity_id},textContent:""};
+  const node={dataset:{observationValue:row.entity_id},textContent:""};
   let replacements=0;
   p.shadowRoot={querySelectorAll:()=>[node],querySelector:()=>null,set innerHTML(_markup){replacements++;}};
   p.render();
@@ -126,6 +179,42 @@ test("valid measurement updates do not cause repeated full dashboard rebuilds",(
   p.render();
   assert.equal(p.valid(row),false);
   assert.ok(replacements<=initialReplacements+1);
+});
+
+test("native sensor and switch readbacks remain live during another edit",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p.tab="devices";p.object=asset.id;
+  const sensor=p.row("sensor.temperature"),editor=p.row("select.heating");
+  const sw={entity_id:"binary_sensor.input",depth:"status",kind:"binary_sensor",section:"inputs"};
+  asset.capabilities.push(sw);
+  const nodes=[sensor,sw].map(row=>({dataset:{observationValue:row.entity_id},textContent:""}));
+  const focus={value:"Manual",matches:()=>true};
+  let renders=0;
+  p.shadowRoot={querySelectorAll:()=>nodes,activeElement:focus};
+  p.isConnected=true;p.loaded=true;p.projectionSubscription={};
+  p.connectProjection=()=>{};p.loadNativeLabels=()=>{};p.loadBrand=()=>{};
+  p.render=()=>{renders++;};p.scheduleRender=()=>{renders++;};
+  const advance=(row,state)=>{p.hass={...p._hass,states:{...p._hass.states,[row.entity_id]:state}};};
+  p._hass.states[sensor.entity_id]={state:"unavailable",attributes:{}};
+  p._hass.states[sw.entity_id]={state:"off",attributes:{}};
+  assert.ok(p.detail(sensor,false).includes('data-observation-value="sensor.temperature"'));
+  assert.ok(p.detail(sw,false).includes('data-observation-value="binary_sensor.input"'));
+  assert.ok(!p.detail(editor,true).includes("data-observation-value"));
+  p.updateObservationLabels();
+  assert.equal(nodes[0].textContent,p.t("unavailable"));
+  assert.equal(nodes[1].textContent,p.t("off"));
+  advance(sensor,{state:"42",attributes:{unit_of_measurement:"°C"}});
+  advance(sw,{state:"on",attributes:{}});
+  assert.equal(nodes[0].textContent,"42 °C");
+  assert.equal(nodes[1].textContent,p.t("on"));
+  advance(sw,{state:"unavailable",attributes:{observation_quality:"inactive"}});
+  assert.equal(nodes[1].textContent,p.t("inactive"));
+  advance(sw,{state:"unknown",attributes:{}});
+  assert.equal(nodes[1].textContent,p.t("unknown"));
+  assert.equal(p.control(sw),"");
+  assert.equal(p.shadowRoot.activeElement,focus);
+  assert.equal(focus.value,"Manual");
+  assert.equal(renders,0);
 });
 
 test("live updates preserve navigation while a relay action is pending",async()=>{
@@ -953,6 +1042,7 @@ test("all physical and logical kinds share complete foldable sections without gu
     assert.ok(html.includes('data-inspect="sensor.extra5"'),kind+" truncated measurements");
     assert.ok(html.includes('data-input="number.limit"'),kind+" missing setting");
     assert.ok(html.includes(p.t("native_reference_only")));
+    assert.ok(html.indexOf(p.t("native_reference_only"))>headings[3],kind+" unclassified reference leaked into operation");
     assert.ok(!html.includes('data-inspect="button.discovery"'));
     assert.equal((html.match(/data-inspect="sensor.temperature"/g)||[]).length,1);
   }
@@ -963,6 +1053,22 @@ test("all physical and logical kinds share complete foldable sections without gu
   p.row("number.limit").control=false;
   assert.ok(p.devicesView().includes('data-inspect="number.limit"'));
   assert.ok(!p.devicesView().includes('data-input="number.limit"'));
+});
+
+test("sparse native object cards keep only applicable sections and exact measurements",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";p.tab="devices";p.object=asset.id;
+  asset.capabilities=[{entity_id:"sensor.hqm_power",depth:"status",section:"energy",kind:"sensor",role:"power"}];
+  p._hass.states["sensor.hqm_power"]={state:"1000",attributes:{unit_of_measurement:"W"}};
+  for(const kind of [null,"meter"]){
+    asset.object_kind=kind;asset.category=kind?"logical":"physical";
+    const html=p.devicesView();
+    assert.deepEqual([...html.matchAll(/<details class="object-group [^"]*".*?<summary>(.*?)<\/summary>/g)].map(match=>match[1]),
+      [p.t("measurements"),p.t("technical_information")]);
+    assert.equal((html.match(/data-inspect="sensor.hqm_power"/g)||[]).length,1);
+    assert.ok(html.includes("1000 W"));
+    assert.ok(!html.includes("data-input="));
+  }
 });
 
 test("native meter, solar and controller preferences localize without changing their native identity",()=>{
@@ -1668,7 +1774,19 @@ test("registry cleanup previews and applies only selected same-entry reviewed vi
   assert.ok(p.registryCleanupView().includes("sensor.command"));
   assert.ok(p.registryCleanupView().includes("sensor.protected"));
   assert.equal(p.registryCleanup.selected.size,0);
-  p.registryCleanup.selected.add("sensor.command");p.registryCleanup.selected.add("sensor.protected");
+  assert.ok(p.registryCleanupView().includes('data-cleanup-select="all"'));
+  p.selectRegistryCleanup(true);
+  assert.deepEqual([...p.registryCleanup.selected],["sensor.command"]);
+  assert.ok(p.registryCleanupView().includes('data-cleanup-select="all" disabled'));
+  assert.equal(calls.length,1);
+  p.selectRegistryCleanup(false);
+  assert.equal(p.registryCleanup.selected.size,0);
+  p.selectRegistryCleanup(true);
+  p.current().engineering=false;
+  p.selectRegistryCleanup(false);
+  assert.deepEqual([...p.registryCleanup.selected],["sensor.command"]);
+  p.current().engineering=true;
+  p.registryCleanup.selected.add("sensor.protected");
   await p.reviewRegistryCleanup("hide");assert.equal(calls.length,2);
   assert.equal(JSON.stringify(calls[1].selection),JSON.stringify({"sensor.command":"command"}));
   assert.equal(p.registryCleanup.selected.size,0);
@@ -1715,7 +1833,10 @@ test("native function groups co-locate each sensor role and its settings without
   const input={kind:"sensor_reference",number:22,source_object:source.id,source_entity:"sensor.shared_input",resolution:"linked"};
   asset.relations=[{...input,function_group:"function_thermostat_a",function_role:"function_thermostat_sensor"},{...input,function_group:"function_differential",function_role:"function_differential_sink"},{kind:"actor_reference",number:null,resolution:"unresolved",function_role:"function_assigned_output",function_applicable:true}];
   const html=p.objectDetail(asset);
-  assert.ok(html.includes("<h4>Thermostat a</h4>"));
+  assert.equal(html.split("<h4>Thermostat a</h4>").length-1,1);
+  const thermostat=html.split("<h4>Thermostat a</h4>")[1].split("</section>")[0];
+  assert.ok(thermostat.includes("51.8 °C"));
+  assert.ok(thermostat.includes('data-input="number.thermostat"'));
   assert.ok(html.includes("Assigned output"));
   assert.ok(html.includes("<h4>Differential temperature</h4>"));
   assert.equal(html.split("51.8 °C").length-1,2);
@@ -1749,6 +1870,19 @@ test("room thermostat instances group exact inputs and existing controls separat
   }
   assert.ok(!operational.includes("<h4>Thermostat 4</h4>"));
   assert.ok(html.includes("Thermostat switch"));
+});
+
+test("optional reference positions stay in native assignments when a reference is linked",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const role={kind:"output_reference",function_group:"function_reference_logic",function_role:"function_reference_relay",function_applicable:true};
+  const linked={...role,resolution:"linked",number:1};
+  const empty={...role,resolution:"unassigned",number:0};
+  const unresolved={...role,resolution:"unresolved",number:2};
+  const asset={id:"wf2",category:"logical",capabilities:[],relations:[linked,empty,unresolved]};
+  assert.deepEqual(p.operationalRelations(asset),[linked,unresolved]);
+  assert.ok(asset.relations.includes(empty));
+  asset.relations=[empty,unresolved];
+  assert.deepEqual(p.operationalRelations(asset),[empty,unresolved]);
 });
 
 test("operational RPT view keeps inactive and raw candidates in technical assignments",()=>{
@@ -1792,6 +1926,29 @@ test("operational RPT view keeps inactive and raw candidates in technical assign
   const conflictHtml=p.objectDetail(asset).split('Native assignments')[0];
   assert.ok(conflictHtml.includes("Heat source"));
   assert.ok(!conflictHtml.includes("Target sensor"));
+});
+
+test("native function groups share output readback without moving the existing editor",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const source={id:"em1",name:"EM1",category:"physical",capabilities:[
+    {entity_id:"select.shared_output",name:"R1 mode",kind:"select",depth:"outputs",section:"outputs",role:"relay_mode",output_number:1,control:true},
+    {entity_id:"sensor.shared_speed",name:"R1 speed",kind:"sensor",depth:"status",section:"outputs",role:"actual_speed",output_number:1}
+  ]};
+  const asset={id:"wf6",name:"Function block",category:"logical",capabilities:[],relations:[]};
+  const rel={kind:"relay_assignment",number:15,source_object:source.id,source_entity:"sensor.shared_speed",source_output_number:1,resolution:"linked"};
+  asset.relations=[{...rel,function_group:"function_thermostat_a"},{...rel,function_group:"function_differential"},rel];
+  p.current().objects.push(asset,source);p.object=asset.id;
+  p._hass.states["select.shared_output"]={state:"Auto",attributes:{options:["Auto","On","Off"]}};
+  p._hass.states["sensor.shared_speed"]={state:"75",attributes:{unit_of_measurement:"%"}};
+  let html=p.objectDetail(asset);
+  assert.equal(html.split('data-input="select.shared_output"').length-1,1);
+  assert.equal(html.split('data-inspect="sensor.shared_speed"').length-1,1);
+  assert.ok(!p.objectDetail(source,asset).includes('data-input="select.shared_output"'));
+  asset.relations.pop();
+  html=p.objectDetail(asset);
+  assert.ok(!html.includes('data-input="select.shared_output"'));
+  assert.equal(html.split('data-inspect="sensor.shared_speed"').length-1,1);
+  assert.ok(p.objectDetail(source,asset).includes('data-input="select.shared_output"'));
 });
 
 test("linked actuator shows exact readback even without a relay mode entity",()=>{
