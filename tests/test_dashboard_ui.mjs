@@ -77,6 +77,78 @@ test("native RPT read-only settings share function groups and never merge foreig
   assert.ok(!p.objectDetail(asset).includes("Verified threshold"));
 });
 
+test("cached RPT preference does not duplicate its current permitted native property",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  asset.native_slot="Anlage_Wf1";p.object=asset.id;p.tab="devices";
+  const name="Anlage_Wf1_Feststoffkessel_dTEin";
+  const control={entity_id:"number.differential",kind:"number",depth:"settings",control:true};
+  const inventory={entity_id:"sensor.function_inventory",kind:"sensor",depth:"status",role:"function_inventory"};
+  asset.capabilities.push(control,inventory);
+  const preference={value:5,quality:"cached",applicability:"applicable"};
+  p._hass.states[inventory.entity_id]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{
+    [name]:preference,unrelated:{...preference},history:{...preference,value_kind:"history"}
+  }}};
+  const state={state:"7",attributes:{parameter:name,native_function_slot:asset.native_slot,
+    command_identity_current:true,observation_quality:"available"}};
+  p._hass.states[control.entity_id]=state;
+  const names=()=>Array.from(p.readOnlyRows(asset),([key])=>key);
+  assert.deepEqual(names(),["unrelated","history"]);
+  // A read-only resident sees the same admitted native value.
+  control.control=false;
+  assert.deepEqual(names(),["unrelated","history"]);
+  for(const [key,value] of [
+    ["command_identity_current",false],["observation_quality","parameter_unavailable"],
+    ["native_function_slot","Anlage_Wf2"],["parameter","Different"]
+  ]){
+    const original=state.attributes[key];state.attributes[key]=value;
+    assert.ok(names().includes(name));
+    state.attributes[key]=original;
+  }
+  state.state="unavailable";
+  assert.ok(names().includes(name));
+  state.state="7";
+  for(const quality of ["read","value_conflict","not_confirmed"]){
+    preference.quality=quality;assert.ok(names().includes(name));
+  }
+  preference.quality="cached";preference.technical_only=true;
+  assert.ok(names().includes(name));
+  delete preference.technical_only;preference.value_kind="history";
+  assert.ok(names().includes(name));
+  delete preference.value_kind;
+  asset.capabilities=asset.capabilities.filter(row=>row!==control);
+  assert.ok(names().includes(name));
+});
+
+test("confirmed native activity inventory is evidence, not a duplicate operating row",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";p.tab="devices";p.object=asset.id;
+  asset.category="logical";asset.native_slot="Anlage_Wf1";
+  asset.native_function={status:"configured",activity_mode:"enabled",type:"Funktionsblock",number:1};
+  const row={entity_id:"sensor.function_inventory",depth:"status",role:"function_inventory",kind:"sensor"};
+  asset.capabilities.push(row);
+  p._hass.states[row.entity_id]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{threshold:{value:65}}}};
+  assert.equal(p.confirmedInventorySummary(asset,row),true);
+  assert.equal(p.readOnlyRows(asset).length,1);
+  const html=p.objectDetail(asset);
+  const technical=html.lastIndexOf(p.t("technical_information"));
+  assert.ok(technical>=0);
+  assert.ok(html.lastIndexOf("sensor.function_inventory")>technical);
+  assert.ok(!html.slice(0,technical).includes("sensor.function_inventory"));
+  for(const [state,slot,mode,conflict] of [
+    ["unavailable",asset.native_slot,"enabled",false],
+    ["disabled",asset.native_slot,"enabled",false],
+    ["enabled","Anlage_Wf2","enabled",false],
+    ["enabled",asset.native_slot,null,false],
+    ["enabled",asset.native_slot,"enabled",true],
+  ]){
+    p._hass.states[row.entity_id].state=state;
+    p._hass.states[row.entity_id].attributes.native_function_slot=slot;
+    asset.native_function.activity_mode=mode;
+    asset.native_function.identity_conflict=conflict;
+    assert.equal(p.confirmedInventorySummary(asset,row),false);
+  }
+});
+
 test("registry reset distinguishes reload from native identity readback",()=>{
   const p=model(true,true);
   p._hass.language="en";
@@ -698,6 +770,25 @@ test("attention is grouped by observed condition and gateway failure is not repe
   p._hass.states[relay.entity_id].state="On";
   assert.ok(p.attentionItems().some(item=>item.reason==="override"));
 });
+test("attention reports the same native entity and condition only once across objects",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p.current().health={telemetry:true,parameter_access:true,parameter_current:true};
+  const row=p.row("sensor.temperature");
+  row.availability="requirements_not_confirmed";
+  p._hass.states[row.entity_id].state="unavailable";
+  const alias={...asset,id:"alias",name:"Alias",capabilities:[{...row}]};
+  p.current().objects.push(alias);
+  assert.equal(p.attentionItems().filter(item=>item.reason==="requirements_not_confirmed").length,1);
+  p.object="alias";
+  assert.equal(p.attentionItems()[0].asset.id,"alias");
+  p.object="";
+  row.availability="parameter_unavailable";
+  alias.capabilities[0].availability="parameter_unavailable";
+  row.last_observed_at="2026-12-07T10:00:00Z";
+  alias.capabilities[0].last_observed_at=row.last_observed_at;
+  const delayed=p.attentionItems().find(item=>item.reason==="refresh_incomplete");
+  assert.equal(delayed.rows.length,1);
+});
 test("pending verification and disabled monitoring are not faults but genuine failures remain",()=>{
   const p=model(true,true),row=p.row("select.heating");
   p.current().health={telemetry:true,parameter_access:true,parameter_current:false,parameter_starting:true};
@@ -843,6 +934,34 @@ test("older Engineering failure cannot mark a newer report as failed",async()=>{
   rejectOld(Error("old request"));await old;
   assert.equal(p.report.newer,true);
   assert.ok(!p.engineeringRequest.failed);
+});
+
+test("registry fallback detaches stale connections and late subscription replies",async()=>{
+  const p=model(true,true);p.isConnected=true;p.render=()=>{};
+  p.loadNativeLabels=()=>{};p.loadBrand=()=>{};p.load=()=>{loads++;};
+  let loads=0,oldCallback,newCallback,resolveOld,resolveNew,oldRemoved=0,newRemoved=0;
+  const oldConnection={subscribeEvents:callback=>{oldCallback=callback;return new Promise(resolve=>{resolveOld=resolve;});}};
+  const newConnection={subscribeEvents:callback=>{newCallback=callback;return new Promise(resolve=>{resolveNew=resolve;});}};
+  p._hass.connection=oldConnection;
+  p.subscribeRegistry();
+  p.hass={...p._hass,connected:false};
+  p.hass={...p._hass,connected:true,connection:newConnection};
+  assert.equal(p.registrySubscription.connection,newConnection);
+  resolveOld(()=>oldRemoved++);
+  await Promise.resolve();
+  assert.equal(oldRemoved,1);
+  oldCallback();
+  assert.equal(p.registryTimer,null);
+  resolveNew(()=>newRemoved++);
+  await Promise.resolve();
+  assert.equal(p.registrySubscription.connection,newConnection);
+  const baseline=loads;
+  p.hass={...p._hass,connected:false};
+  assert.equal(newRemoved,1);
+  newCallback();
+  assert.equal(loads,baseline);
+  assert.equal(p.registryTimer,null);
+  assert.equal(p.registrySubscription,null);
 });
 
 test("Engineering report requests cannot survive loss of projection or reconnect",async()=>{

@@ -4069,34 +4069,47 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     def _notify_progress(self, previous):
         """Notify immediate controls; coalesce unchanged-context read-only reports."""
         current = self.data
-        verified_context = bool(
-            previous
-            and not self.closing
-            and self.last_update_success
-            and self.telemetry.last_update_success
-            and current.controller == previous.controller
-            and current.profile is previous.profile
-            and current.changeset == previous.changeset
-            and current.controller is not None
-            and find_profile(self.telemetry.observed_inventory)[1] == current.controller
-        )
-        self.defer_inventory_projection = bool(
-            verified_context
-            and isinstance(current.selector_plan, SelectorReadPlan)
-            and current.selector_plan.same_inventory_structure(
-                previous.selector_plan, current, previous
-            )
-            and current.group_status == previous.group_status
-            and current.module_flags == previous.module_flags
-            and current.input_catalog_digest == previous.input_catalog_digest
-            and current.input_catalog_status == previous.input_catalog_status
-            and current.input_layout == previous.input_layout
-            and current.cached_hardware == previous.cached_hardware
-        )
-        self._progress_control_context = (
-            (previous, current) if verified_context else None
-        )
         try:
+            verified_context = bool(
+                previous
+                and not self.closing
+                and self.last_update_success
+                and self.telemetry.last_update_success
+                and current.controller == previous.controller
+                and current.profile is previous.profile
+                and current.changeset == previous.changeset
+                and current.controller is not None
+                and find_profile(self.telemetry.observed_inventory)[1]
+                == current.controller
+            )
+            self.defer_inventory_projection = bool(
+                verified_context
+                and isinstance(current.selector_plan, SelectorReadPlan)
+                and current.selector_plan.same_inventory_structure(
+                    previous.selector_plan, current, previous
+                )
+                and current.group_status == previous.group_status
+                and current.module_flags == previous.module_flags
+                and current.input_catalog_digest == previous.input_catalog_digest
+                and current.input_catalog_status == previous.input_catalog_status
+                and current.input_layout == previous.input_layout
+                and current.cached_hardware == previous.cached_hardware
+                # A typed property may acquire or lose its exact native owner
+                # without changing the function identity or structural layout.
+                # Do not leave an earlier read-only copy beside a live control.
+                and (
+                    current is previous
+                    or current.native_observed_setting_names(
+                        current.selector_plan.catalog
+                    )
+                    == previous.native_observed_setting_names(
+                        previous.selector_plan.catalog
+                    )
+                )
+            )
+            self._progress_control_context = (
+                (previous, current) if verified_context else None
+            )
             self.async_update_listeners()
         finally:
             # Final coordinator notification and unrelated source events
@@ -5497,7 +5510,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     )
                     # Keep previously verified failed controls in P1, ahead
                     # of optional failed discovery, with one bounded object turn.
-                    objects, retry_names = previous.failed_recovery_scope(disabled)
+                    objects, retry_names = previous.failed_recovery_scope(
+                        disabled,
+                        inventory=self.telemetry.observed_inventory,
+                        catalog=self._configuration_catalog(),
+                    )
                     if self._capture_waiting and not retry_names:
                         # Capture already owns optional inventory demand.
                         objects = frozenset()

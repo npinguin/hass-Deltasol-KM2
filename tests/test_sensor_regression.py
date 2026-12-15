@@ -226,6 +226,21 @@ class CommunicationDiagnosticTests(unittest.TestCase):
         self.assertEqual(sensor._attr_extra_state_attributes, {"successful_polls": 2})
         self.assertEqual(sensor._summary.call_count, 4)
         self.assertEqual(sensor.async_write_ha_state.call_count, 2)
+        self.assertEqual(cls._unrecorded_attributes, frozenset({"passive_observation"}))
+        passive = {"topology": [{"receipt_age_seconds": 0.1}]}
+        sensor._summary = Mock(
+            return_value={
+                "status": "connected",
+                "successful_sessions": 3,
+                "passive_observation": passive,
+            }
+        )
+        sensor._publish_summary()
+        self.assertEqual(sensor._attr_native_value, "connected")
+        self.assertEqual(sensor._attr_extra_state_attributes["successful_sessions"], 3)
+        self.assertEqual(
+            sensor._attr_extra_state_attributes["passive_observation"], passive
+        )
 
 
 class TelemetryContinuityTests(unittest.TestCase):
@@ -1109,6 +1124,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "cached_selectors": frozenset(),
             "input_roles": {},
             "output_roles": {},
+            "native_observed_setting_names": lambda _: {"existing"},
         }
         previous = SimpleNamespace(**evidence)
         relay = SimpleNamespace(
@@ -1152,6 +1168,8 @@ class TelemetryContinuityTests(unittest.TestCase):
             {"cached_selectors": frozenset({"role"})},
             {"input_roles": {"S1": 1}},
             {"output_roles": {"R1": 1}},
+            {"native_observed_setting_names": lambda _: {"existing", "new"}},
+            {"native_observed_setting_names": lambda _: set()},
         ):
             with self.subTest(change=change):
                 diagnostic._publish_capture.reset_mock()
@@ -1223,6 +1241,29 @@ class TelemetryContinuityTests(unittest.TestCase):
         diagnostic._publish_capture.assert_called_once()
 
         relay.telemetry.last_update_success = True
+        # Identical immutable progress needs no new owner projection.
+        owner_names = Mock(side_effect=RuntimeError("owner projection"))
+        same = SimpleNamespace(
+            **{**evidence, "native_observed_setting_names": owner_names}
+        )
+        relay.data = same
+        ns["_notify_progress"](relay, same)
+        owner_names.assert_not_called()
+        self.assertFalse(relay.defer_inventory_projection)
+        self.assertIsNone(relay._progress_control_context)
+
+        # A failed owner comparison must not leave transient progress flags
+        # set or publish partially derived inventory.
+        relay.defer_inventory_projection = True
+        relay._progress_control_context = (previous, same)
+        relay.async_update_listeners = Mock()
+        with self.assertRaisesRegex(RuntimeError, "owner projection"):
+            ns["_notify_progress"](relay, previous)
+        relay.async_update_listeners.assert_not_called()
+        self.assertFalse(relay.defer_inventory_projection)
+        self.assertIsNone(relay._progress_control_context)
+
+        relay.data = SimpleNamespace(**evidence)
         relay.async_update_listeners = Mock(side_effect=RuntimeError("listener"))
         with self.assertRaises(RuntimeError):
             ns["_notify_progress"](relay, previous)
@@ -1289,6 +1330,14 @@ class TelemetryContinuityTests(unittest.TestCase):
         entry = SimpleNamespace(entry_id="entry", runtime_data=runtime)
         status = namespace["DiscoveryStatusSensor"](entry, "controller")
         progress = namespace["DiscoveryProgressSensor"](entry, "controller")
+        self.assertEqual(
+            status._unrecorded_attributes, frozenset({"hardware_discovery"})
+        )
+        self.assertNotIn("rpt_settings", status._unrecorded_attributes)
+        self.assertEqual(
+            status._attr_extra_state_attributes["hardware_discovery"],
+            {"status": "observed"},
+        )
         for entity in (status, progress):
             entity.async_write_ha_state = Mock()
             asyncio.run(entity.async_added_to_hass())
@@ -1477,6 +1526,9 @@ class TelemetryContinuityTests(unittest.TestCase):
                 output_roles={},
                 configuration=live,
                 capabilities={},
+                native_observed_setting_names=lambda _: {
+                    cap.setting.name for cap in live.values()
+                },
                 command_binding=lambda uid: None if uid in withdrawn else live.get(uid),
                 last_observation=lambda uid: (
                     live.get(uid),
@@ -4378,6 +4430,33 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         self.assertEqual(registry.async_get_or_create.call_count, 3)
         entities.async_update_entity.assert_called_once()
+        # Partial instance recovery must neither rename nor replace the
+        # established native device. A later exact instance can rename it.
+        registry.async_update_device.reset_mock()
+        partial = {
+            **functions,
+            "Anlage_Wf1": {**fn, "number": None},
+        }
+        during = mapper(
+            None, "entry", controller, profile, (controller,), partial, config
+        )
+        self.assertIs(during["Anlage_Wf1"], existing)
+        self.assertEqual(existing.name, "Function block 1")
+        self.assertEqual(existing.name_by_user, "Fireplace pump")
+        registry.async_update_device.assert_not_called()
+        self.assertEqual(registry.async_get_or_create.call_count, 3)
+        recovered = {
+            **functions,
+            "Anlage_Wf1": {**fn, "number": 7},
+        }
+        after = mapper(
+            None, "entry", controller, profile, (controller,), recovered, config
+        )
+        self.assertIs(after["Anlage_Wf1"], existing)
+        self.assertEqual(existing.name, "Function block 7")
+        registry.async_update_device.assert_called_once_with(
+            existing.id, name="Function block 7"
+        )
         # A control registering later must reuse that same native owner.
         owner = SimpleNamespace(
             hass=None,

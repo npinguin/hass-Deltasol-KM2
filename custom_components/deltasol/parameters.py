@@ -1273,7 +1273,7 @@ class RelayDiscovery:
             fields = catalog.function_inventory_fields[name]
             status = function["status"]
             mode = None
-            if status == "configured":
+            if status == "configured" and not function.get("identity_conflict"):
                 alias = function.get("native_alias")
                 dedicated = (
                     self.profile
@@ -2079,6 +2079,13 @@ class RelayDiscovery:
             }
             if (alias := function.get("native_alias")) and (
                 activity := catalog.function_activity_field(alias)
+            ):
+                identity.add(activity.name)
+            # Additional native functions (for example solar stores) do not
+            # necessarily have an entry in function_inventory_fields.
+            # Their confirmed ActivityMode is already the inventory value.
+            if function.get("activity_mode") is not None and (
+                activity := catalog.function_activity_field(slot)
             ):
                 identity.add(activity.name)
             rows = self.native_readable_preferences(
@@ -3289,6 +3296,35 @@ class RelayDiscovery:
             not in ("inactive", "monitoring_disabled", "layout_mismatch")
         }
 
+    def _restoration_candidates(self, names, inventory, catalog):
+        """Use current grant contracts for both known-control recovery turns."""
+        if (
+            not names
+            or self.profile is None
+            or self.controller is None
+            or find_device(inventory, self.controller.address) != self.controller
+        ):
+            return ()
+        physical_owners = {
+            device.address
+            for device in inventory
+            if device.serial == self.controller.serial
+            and find_device(inventory, device.address) == device
+        }
+        retained_names = {
+            cap.setting.name
+            for uid, (cap, _) in self.retained_settings.items()
+            if uid not in self.configuration
+            and cap.setting.name in names
+            and find_device(inventory, cap.device.address) == cap.device
+        }
+        return tuple(
+            setting
+            for setting in self.profile.settings_for(self.changeset, catalog)
+            if setting.name in retained_names
+            and (setting.owner_address or self.controller.address) in physical_owners
+        )
+
     def restoration_read_names(
         self, *, first_attempt=False, inventory=None, catalog=None
     ):
@@ -3298,39 +3334,32 @@ class RelayDiscovery:
             return names
         if inventory is None:
             return names - self.property_reasons.keys()
-        if (
-            not names
-            or self.profile is None
-            or self.controller is None
-            or find_device(inventory, self.controller.address) != self.controller
-        ):
-            return set()
-        eligible_names = names & {
-            setting.name
-            for setting in self.profile.settings_for(self.changeset, catalog)
-        }
-        # A temporarily absent owner or unavailable binding did not receive a
-        # property grant. Re-admit it when the exact structural evidence returns.
-        # Actual failed grants remain in the existing bounded object rotation.
+        # A retained name can have a different current contract/owner. Do not
+        # occupy a priority turn if none of its current candidates can receive
+        # a grant. Actual failures belong to the bounded object rotation.
         return {
-            cap.setting.name
-            for uid, (cap, _) in self.retained_settings.items()
-            if uid not in self.configuration
-            and cap.setting.name in eligible_names
-            and cap.setting.object_key(self.controller.address)
-            not in self.failed_objects
-            and find_device(inventory, cap.device.address) == cap.device
+            setting.name
+            for setting in self._restoration_candidates(names, inventory, catalog)
+            if setting.object_key(self.controller.address) not in self.failed_objects
         }
 
-    def failed_recovery_scope(self, excluded_names=()):
+    def failed_recovery_scope(self, excluded_names=(), *, inventory=None, catalog=None):
         """Admit known adaptable recovery before optional failed objects."""
         missing = self.restoration_read_names() - set(excluded_names)
+        # Without live inventory this is a historical recovery query only.
+        candidates = (
+            self._restoration_candidates(missing, inventory, catalog)
+            if inventory is not None
+            else (
+                cap.setting
+                for uid, (cap, _) in self.retained_settings.items()
+                if uid not in self.configuration and cap.setting.name in missing
+            )
+        )
         by_object = {}
-        for uid, (cap, _) in self.retained_settings.items():
-            setting = cap.setting
-            if uid not in self.configuration and setting.name in missing:
-                key = setting.object_key(self.controller.address)
-                by_object.setdefault(key, set()).add(setting.name)
+        for setting in candidates:
+            key = setting.object_key(self.controller.address)
+            by_object.setdefault(key, set()).add(setting.name)
         priority = tuple(key for key in self.failed_objects if key in by_object)
         objects = (priority or self.failed_objects)[:FAILED_OBJECTS_PER_REFRESH]
         return frozenset(objects), frozenset(
@@ -5465,17 +5494,44 @@ def selector_read_turn(
     return batch, cursor
 
 
-def prepare_selector_read_batch(batch, catalog):
-    """Fit packed day reads and their guard rechecks in the same word budget."""
+def prepare_selector_read_batch(
+    batch, catalog, *, structural=(), hints=None, cached=frozenset()
+):
+    """Fit exact identity pairs and packed days in the same word budget."""
     if not isinstance(catalog, Catalog):
         return batch, {}, {}
+    identity_pairs = {}
+    if hints is not None:
+        layout = dict(structural)
+        missing = layout.keys() - hints.keys()
+        retained = layout.keys() & cached
+        for fields in catalog.function_inventory_fields.values():
+            pair = {
+                definition.name: definition.index
+                for role in ("type", "number")
+                if (definition := fields.get(role)) is not None
+            }
+            if len(pair) != 2 or any(
+                layout.get(name) != index for name, index in pair.items()
+            ):
+                continue
+            # Preserve the selected mixed warm/cold cohort. Otherwise an
+            # entirely pending pair can consume two words in this grant,
+            # even if the second word was just outside the original batch.
+            if pair.keys() <= batch.keys() or (
+                not (missing and retained) and pair.keys() <= (missing | retained)
+            ):
+                identity_pairs.update((name, pair) for name in pair)
     selected, packed, stable = {}, {}, {}
     cost = 0
     for name, index in batch.items():
         if name in selected:
             continue
         flags = catalog.packed_weekly_fields.get(name)
-        if flags is None:
+        identity = identity_pairs.get(name)
+        if identity is not None:
+            extra = len(identity.keys() - selected.keys())
+        elif flags is None:
             extra = 1
         else:
             slot = int(name.split("_", 1)[0].removeprefix("Wsu"))
@@ -5489,7 +5545,13 @@ def prepare_selector_read_batch(batch, catalog):
                 + len(flags.keys() - stable.keys())
             )
         if cost + extra > INITIAL_SELECTORS_PER_REFRESH:
-            break
+            if cost == INITIAL_SELECTORS_PER_REFRESH:
+                break
+            # Keep the group intact, but do not waste a remaining word when
+            # a later independent selector fits. Pending rows stay eligible.
+            continue
+        if identity is not None:
+            selected.update(identity)
         if flags is not None:
             selected.update(flags)
             packed[name] = flags
@@ -6234,6 +6296,7 @@ def _read_settings(
     *,
     schema_verified=False,
     catalog=None,
+    selector_renewals=None,
 ):
     """Re-read exact layout and conditional dependencies, never probe writes."""
     # Reuse only same-grant relay registration evidence. Both polling and
@@ -6476,6 +6539,19 @@ def _read_settings(
                 or row.value != values.get(name)
             ):
                 values.pop(name, None)
+    if selector_renewals is not None:
+        selectors = {
+            setting.installed_by.name for setting in settings if setting.installed_by
+        } | {"TemperatureHysteresisSelector", "FlowSelector", "PressureSelector"}
+        selector_renewals.update(
+            (name, row)
+            for name, row in observed.items()
+            if name in selectors
+            and row.status == "read"
+            and row.index == expected[name]
+            and type(values.get(name)) is int
+            and values[name] == row.value
+        )
     result = {}
     ambiguous = set()
     rejected = set()
@@ -6556,7 +6632,31 @@ def _read_settings(
                 reasons[cap.setting.name] = "requirements_not_confirmed"
             else:
                 reasons.pop(cap.setting.name, None)
-    return {uid: cap for uid, cap in result.items() if uid not in ambiguous}
+    result = {uid: cap for uid, cap in result.items() if uid not in ambiguous}
+    if selector_renewals is not None and isinstance(catalog, Catalog):
+        # The admitted activity control already supplied an exact positive
+        # observation in this grant. Use the existing selector owner instead
+        # of waiting for an independent inventory rotation.
+        for cap in result.values():
+            name = cap.setting.name
+            if not name.endswith("_Aktiviert_Modus"):
+                continue
+            definition = catalog.function_activity_field(
+                name.removesuffix("_Aktiviert_Modus")
+            )
+            row = observed.get(name)
+            if (
+                definition is not None
+                and definition.index == cap.setting.index
+                and row is not None
+                and row.status == "read"
+                and row.index == definition.index
+                and type(cap.raw) is int
+                and cap.raw in (0, 1, 2)
+                and row.value == cap.raw
+            ):
+                selector_renewals[name] = row
+    return result
 
 
 def _read_weekly_settings(
@@ -8172,7 +8272,11 @@ class RelayParameters:
                     # Schema in this same grant. Retain the live changeset
                     # and exact selector index checks in the read primitive.
                     batch, packed, stable = prepare_selector_read_batch(
-                        batch, exact_catalog
+                        batch,
+                        exact_catalog,
+                        structural=plan.structural,
+                        hints=selector_hints,
+                        cached=cached_selectors,
                     )
                     fresh_selectors = _read_operational_observations(
                         session,
@@ -8804,6 +8908,7 @@ class RelayParameters:
                     # Reuse the verified layout and the normal setting read
                     # contract before releasing this same serialized grant.
                     quality = {}
+                    renewals = {}
                     observed = _read_settings(
                         session,
                         profile,
@@ -8814,8 +8919,9 @@ class RelayParameters:
                         reasons=quality,
                         schema_verified=True,
                         catalog=catalog,
+                        selector_renewals=renewals,
                     )
-                    completed = batch, observed, quality, datetime.now(UTC)
+                    completed = batch, observed, quality, datetime.now(UTC), renewals
             return snapshot, settings, hints, completed
 
         def read(session):
@@ -9033,15 +9139,24 @@ class RelayParameters:
         known_by_object = {}
         known_weekly_owners = {}
         if same_layout:
+            selected_names = {setting.name for setting in settings}
             for cap in previous.known_settings.values():
                 setting = cap.setting
                 known_names.add(setting.name)
-                key = setting.object_key(profile.address)
-                known_by_object.setdefault(key, set()).add(setting.name)
+                if setting.name not in selected_names:
+                    key = setting.object_key(profile.address)
+                    known_by_object.setdefault(key, set()).add(setting.name)
                 if setting.weekly_slot is not None:
                     known_weekly_owners.setdefault(setting.weekly_slot, set()).update(
                         cap.owners
                     )
+            # Selected contracts may have a different current owner than
+            # their historical binding. Account for the exact planned grant,
+            # while retaining unresolved unselected siblings.
+            for setting in settings:
+                if setting.name in known_names:
+                    key = setting.object_key(profile.address)
+                    known_by_object.setdefault(key, set()).add(setting.name)
 
         def checked_read(session, batch, weekly=False):
             # Ordinary reads already verify the changeset and Schema before
@@ -9072,6 +9187,7 @@ class RelayParameters:
                     allocation_observations=allocation,
                 )
                 return observed, quality, allocation
+            renewals = {}
             observed = _read_settings(
                 session,
                 profile,
@@ -9082,8 +9198,9 @@ class RelayParameters:
                 reasons=quality,
                 schema_verified=entry_anchor,
                 catalog=catalog,
+                selector_renewals=renewals,
             )
-            return observed, quality, {}
+            return observed, quality, renewals
 
         grants, prior_failures = planned_setting_grants(
             profile,
@@ -9135,7 +9252,7 @@ class RelayParameters:
         )
         invalidated = set()
         invalidated_bindings = set()
-        attempted = set()
+        attempted_by_object = {}
         cohort_attempted = set(snapshot.inventory_attempted)
         transport_failed = set()
 
@@ -9163,7 +9280,10 @@ class RelayParameters:
                 key
                 for key in failed
                 if key in transport_failed
-                or not (known_by_object.get(key, set()) & attempted)
+                or not (
+                    known_by_object.get(key, set())
+                    & attempted_by_object.get(key, set())
+                )
                 or any(
                     name not in live and not settled(name)
                     for name in known_by_object[key]
@@ -9198,20 +9318,23 @@ class RelayParameters:
                 and reasons.get(cap.setting.name) != "inactive"
             }
             failures = remaining_failures()
-            if deferred:
-                pending_failures = {
-                    setting.object_key(profile.address)
-                    for setting in settings
-                    if setting.name in pending_names
-                }
-                failures = tuple(
-                    dict.fromkeys(
-                        [
-                            *failures,
-                            *(key for key in prior_failures if key in pending_failures),
-                        ]
-                    )
+            # A selected failed object is still a retry until its pending
+            # grant completes. Publish that evidence on every checkpoint,
+            # not only after explicit deferral: otherwise the coordinator
+            # can mistake its own unfinished retry for new P1 demand.
+            pending_failures = {
+                setting.object_key(profile.address)
+                for setting in settings
+                if setting.name in pending_names
+            }
+            failures = tuple(
+                dict.fromkeys(
+                    [
+                        *failures,
+                        *(key for key in prior_failures if key in pending_failures),
+                    ]
                 )
+            )
             return replace(
                 snapshot,
                 configuration={**waiting, **configuration},
@@ -9248,7 +9371,7 @@ class RelayParameters:
             allocation = {}
             try:
                 if completed is not None:
-                    _, observed, quality, stamp = completed
+                    _, observed, quality, stamp, allocation = completed
                     completed = None
                 else:
                     observed, quality, allocation = yield partial(
@@ -9314,14 +9437,59 @@ class RelayParameters:
                             profile, profile.settings_for(changeset, catalog), catalog
                         )
                     )
-                    fresh = {
-                        name: row for name, row in allocation.items() if name in base
-                    }
+                    if weekly_read:
+                        fresh = {
+                            name: row
+                            for name, row in allocation.items()
+                            if name in base
+                        }
+                    else:
+                        # Exact property guards already read in this grant
+                        # may also disprove an earlier structural observation.
+                        # Never promote an unconfirmed companion or a new ID.
+                        layout = dict(plan.selectors) if exact_plan else base
+                        fresh = {
+                            name: row
+                            for name, row in allocation.items()
+                            if name in snapshot.selector_hints
+                            and (
+                                name in snapshot.cached_selectors
+                                or row != snapshot.selector_hints[name]
+                            )
+                            and row.index == layout.get(name)
+                            and name in catalog.exact_index_names
+                            and catalog.by_name[name].index == row.index
+                            and row.index not in catalog.sensitive_indices
+                        }
                     if fresh:
                         # Commit only after the existing grant has completed.
                         # Use the same selector owner and invalidation rule as
-                        # structural discovery; a fresh day never contradicts
-                        # an older allocation observation.
+                        # structural discovery. A changed guard also invalidates
+                        # typed bindings outside this grant, without dropping
+                        # their last observed values or entity identities.
+                        if not weekly_read and dependency_previous is not None:
+                            changed = {
+                                name
+                                for name, row in fresh.items()
+                                if row != snapshot.selector_hints[name]
+                            }
+                            if changed:
+                                affected = invalidate(changed) | changed
+                                for uid, cap in {
+                                    **dependency_previous.known_settings,
+                                    **configuration,
+                                }.items():
+                                    name = cap.setting.name
+                                    if name not in affected or uid in observed:
+                                        continue
+                                    configuration.pop(uid, None)
+                                    times.pop(uid, None)
+                                    invalidated_bindings.add(uid)
+                                    if reasons.get(name) not in (
+                                        "monitoring_disabled",
+                                        "layout_mismatch",
+                                    ):
+                                        reasons[name] = "requirements_not_confirmed"
                         selector_hints = {**snapshot.selector_hints, **fresh}
                         cached_selectors = invalidate_native_function_context(
                             catalog,
@@ -9405,7 +9573,9 @@ class RelayParameters:
                 # remains P1. Only a proven invalid contract ends that demand.
                 observed_names = {cap.setting.name for cap in observed.values()}
                 batch_names = {setting.name for setting in batch}
-                attempted.update(batch_names)
+                for setting in batch:
+                    key = setting.object_key(profile.address)
+                    attempted_by_object.setdefault(key, set()).add(setting.name)
                 if snapshot.hardware_refresh_after is not None:
                     cohort_attempted.update(batch_names)
                 for name in batch_names & known_names:

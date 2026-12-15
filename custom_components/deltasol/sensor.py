@@ -2050,6 +2050,10 @@ class NativeFunctionSensor(SensorEntity):
 class CommunicationDiagnosticSensor(SensorEntity):
     """One native entity per communication concern, with related attributes."""
 
+    # The per-packet topology/receipt evidence is a live diagnostic snapshot.
+    # Keep counters and connection state in history without archiving this trace.
+    _unrecorded_attributes = frozenset({"passive_observation"})
+
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_should_poll = False
@@ -2154,6 +2158,10 @@ class DiscoverySensor(SensorEntity):
 
 class DiscoveryStatusSensor(DiscoverySensor):
     """Capture lifecycle status with existing diagnostic attributes."""
+
+    # The full engineering report duplicates detailed live registry evidence.
+    # Keep lifecycle, progress and the separately published settings recorded.
+    _unrecorded_attributes = frozenset({"hardware_discovery"})
 
     _attr_has_entity_name = True
     _attr_translation_key = "discovery_status"

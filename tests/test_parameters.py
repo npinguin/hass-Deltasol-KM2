@@ -1321,6 +1321,90 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(invalid.restoration_read_names())
         self.assertEqual(invalid.failed_recovery_scope(), ({optional}, frozenset()))
 
+    def test_restoration_requires_current_candidate_physical_owner(self):
+        old = parameters_configuration.Setting(
+            "Known", 100, "Known", "switch", True, owner_address=0x7112
+        )
+        current = replace(old, owner_address=0x7131)
+        data = telemetry()
+        present = {
+            **data,
+            **telemetry(address="7131", source="DeltaSol BX Plus [HQM #1]"),
+        }
+        inventory = parameters.device_inventory(data)
+        controller = parameters.find_device(inventory, 0x7112)
+        profile = replace(parameters.PROFILES[0], settings=(current,))
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            retained_settings={
+                "known": (SimpleNamespace(setting=old, device=controller), None)
+            },
+            property_reasons={old.name: "requirements_not_confirmed"},
+        )
+        with patch.object(
+            parameters.ControllerProfile, "settings_for", return_value=(current,)
+        ):
+            self.assertEqual(snapshot.restoration_read_names(), {old.name})
+            self.assertFalse(
+                snapshot.restoration_read_names(first_attempt=True, inventory=inventory)
+            )
+            self.assertEqual(
+                snapshot.restoration_read_names(
+                    first_attempt=True,
+                    inventory=parameters.device_inventory(present),
+                ),
+                {old.name},
+            )
+            # The current grant's owner, not the historical binding, decides
+            # whether this is first-attempt P1 or bounded failed-object work.
+            present_inventory = parameters.device_inventory(present)
+            failed = replace(
+                snapshot,
+                failed_objects=(current.object_key(controller.address),),
+            )
+            self.assertEqual(failed.restoration_read_names(), {old.name})
+            self.assertFalse(
+                failed.restoration_read_names(
+                    first_attempt=True, inventory=present_inventory
+                )
+            )
+            # Even with an older optional failure queued first, the actual
+            # failed current owner receives the existing bounded P1 retry.
+            optional = ("device", 0x7132)
+            current_key = current.object_key(controller.address)
+            old_key = old.object_key(controller.address)
+            failed = replace(failed, failed_objects=(optional, current_key))
+            self.assertEqual(
+                failed.failed_recovery_scope(inventory=present_inventory),
+                ({current_key}, {old.name}),
+            )
+            self.assertEqual(
+                failed.failed_recovery_scope({old.name}, inventory=present_inventory),
+                ({optional}, set()),
+            )
+            self.assertEqual(
+                failed.failed_recovery_scope(inventory=inventory),
+                ({optional}, set()),
+            )
+            prior_failed = replace(
+                snapshot,
+                failed_objects=(optional, old_key),
+            )
+            self.assertEqual(
+                prior_failed.failed_recovery_scope(inventory=present_inventory),
+                ({optional}, set()),
+            )
+            self.assertEqual(
+                prior_failed.restoration_read_names(
+                    first_attempt=True, inventory=present_inventory
+                ),
+                {old.name},
+            )
+
     def test_control_priority_keeps_unverified_demand_and_restores_known_settings(self):
         now = datetime.now(UTC)
         names = ("Target", "Sibling", "Inactive", "ChangedLayout")
@@ -8647,6 +8731,35 @@ class ParameterTests(unittest.TestCase):
             }
             meter_uid, main_uid = by_name[meter.name], by_name[main.name]
             self.assertEqual(len(by_name), 2)
+            # A named read of a known property whose current physical
+            # owner changed must settle that owner's existing failure,
+            # not retain it until another optional object grant.
+            moved = replace(meter, owner_address=profile.address)
+            current_key = moved.object_key(profile.address)
+            unrelated = ("function", "unresolved_optional")
+            pending = replace(
+                initial, failed_objects=(current_key, unrelated), incomplete=True
+            )
+            with patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=(moved, main)
+            ):
+                recovered = self.api.discover(
+                    present,
+                    previous=pending,
+                    scope=parameters.RefreshScope(
+                        names=frozenset({meter.name}), routine=True
+                    ),
+                ).reconcile(pending)
+            self.assertEqual(recovered.failed_objects, (unrelated,))
+            current = next(
+                cap
+                for cap in recovered.configuration.values()
+                if cap.setting.name == meter.name
+            )
+            self.assertEqual(current.device.address, profile.address)
+            self.assertEqual(
+                recovered.last_observation(main_uid), initial.last_observation(main_uid)
+            )
             for data in (telemetry(), ambiguous, foreign):
                 with self.subTest(data=data):
                     self.session.read_parameter_observations.reset_mock()
@@ -9855,6 +9968,192 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(sibling.name, names)
             self.assertIn(first.name, names)
 
+    def test_completed_property_grants_reconcile_exact_type_guards(self):
+        c = parameters_configuration
+        catalog_module = importlib.import_module(f"{PACKAGE}.catalog")
+        guard = c.Dependency("Native_Type", 41000, (1,))
+        other = c.Dependency("Other_Type", 41002, (1,))
+        first = c.Setting("Test_A", 41001, "A", "switch", True, installed_by=guard)
+        sibling = c.Setting("Test_B", 41003, "B", "switch", True, installed_by=other)
+        dependent = replace(first, name="Test_C", index=41004)
+        settings = (first, sibling, dependent)
+        profile = replace(parameters.PROFILES[0], settings=settings, weekly_owners=())
+        source = catalog_module.source_for(
+            profile.address, profile.configuration_changeset
+        )
+        catalog = catalog_module.Catalog(
+            source.digest,
+            tuple(
+                catalog_module.Definition(
+                    dep.name,
+                    dep.index,
+                    "persistent",
+                    "Boolean",
+                    {"type_chain": ["Boolean"], "rpt_storage": "persistent"},
+                )
+                for dep in (guard, other)
+            ),
+            source,
+        )
+        self.assertIn(guard.name, catalog.exact_index_names)
+        hints = {
+            dep.name: parameters.ParameterObservation(dep.index, 1, "read")
+            for dep in (guard, other)
+        }
+        stamp = datetime.now(UTC) - timedelta(minutes=10)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({row.name: (row.index, 1) for row in settings})
+        self.values.update({dep.name: (dep.index, 1) for dep in (guard, other)})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=settings
+            ),
+        ):
+            initial = self.api.discover(telemetry(), hints)
+            self.assertEqual(len(initial.configuration), 3)
+            by_name = {
+                cap.setting.name: uid for uid, cap in initial.configuration.items()
+            }
+            plan = parameters.selector_read_plan(
+                parameters.selector_layout(profile, settings, catalog),
+                catalog,
+                hints,
+                profile=profile,
+            )
+            previous = replace(
+                initial,
+                selector_hints=hints,
+                selector_plan=plan,
+                selector_total=len(plan.selectors),
+                cached_selectors=frozenset(hints),
+                selector_observation_times=dict.fromkeys(hints, stamp),
+            )
+            for routine in (False, True):
+                scope = parameters.RefreshScope(
+                    names=frozenset({first.name}), routine=routine, relays=routine
+                )
+                for reading in ((guard.index, 1), (guard.index, 0), (41009, 1), None):
+                    with self.subTest(routine=routine, reading=reading):
+                        if reading is None:
+                            self.values.pop(guard.name, None)
+                        else:
+                            self.values[guard.name] = reading
+                        result = self.api.discover(
+                            telemetry(), catalog=catalog, previous=previous, scope=scope
+                        ).reconcile(previous)
+                        if reading in ((guard.index, 1), (guard.index, 0)):
+                            self.assertNotIn(guard.name, result.cached_selectors)
+                            self.assertGreater(
+                                result.selector_observation_times[guard.name], stamp
+                            )
+                            self.assertEqual(
+                                result.selector_hints[guard.name],
+                                parameters.ParameterObservation(*reading, "read"),
+                            )
+                        else:
+                            self.assertIn(guard.name, result.cached_selectors)
+                            self.assertEqual(
+                                result.selector_observation_times[guard.name], stamp
+                            )
+                            self.assertEqual(
+                                result.selector_hints[guard.name], hints[guard.name]
+                            )
+                        uid = by_name[dependent.name]
+                        if reading == (guard.index, 0):
+                            self.assertNotIn(uid, result.configuration)
+                            self.assertIn(uid, result.unverified_bindings)
+                            self.assertEqual(
+                                result.last_observation(uid),
+                                previous.last_observation(uid),
+                            )
+                            self.assertIsNone(result.command_binding(uid))
+                        else:
+                            self.assertIn(uid, result.configuration)
+                        self.assertIn(by_name[sibling.name], result.configuration)
+                        self.assertIn(other.name, result.cached_selectors)
+                        self.assertEqual(
+                            result.selector_observation_times[other.name], stamp
+                        )
+            self.session.write_verified.assert_not_called()
+
+    def test_admitted_activity_read_renews_existing_native_selector(self):
+        c = parameters_configuration
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        profile = replace(parameters.PROFILES[0], weekly_owners=())
+        root = "Anlage_Wf7"
+        name = root + "_Aktiviert_Modus"
+        setting = c.Setting(
+            name,
+            8072,
+            "Activity",
+            "select",
+            True,
+            options=(("Deactivated", 0), ("Activated", 1), ("External switch", 2)),
+        )
+        profile = replace(profile, settings=(setting,))
+        source = catalogue.source_for(profile.address, profile.configuration_changeset)
+        definition = catalogue.Definition(
+            name,
+            setting.index,
+            "unspecified",
+            "ActivityMode",
+            {"type_chain": ["ActivityMode"], "rpt_storage": "preferences"},
+        )
+        catalog = catalogue.Catalog(source.digest, (definition,), source)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[name] = (setting.index, 1)
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=(setting,)
+            ),
+        ):
+            initial = self.api.discover(telemetry())
+            self.assertEqual(len(initial.configuration), 1)
+            hints = {name: parameters.ParameterObservation(setting.index, 1, "read")}
+            plan = parameters.selector_read_plan(
+                ((name, setting.index),), catalog, hints, profile=profile
+            )
+            stamp = datetime.now(UTC) - timedelta(minutes=10)
+            previous = replace(
+                initial,
+                selector_hints=hints,
+                selector_plan=plan,
+                selector_total=len(plan.selectors),
+                cached_selectors=frozenset(hints),
+                selector_observation_times={name: stamp},
+            )
+            for routine in (False, True):
+                scope = parameters.RefreshScope(
+                    names=frozenset({name}), routine=routine, relays=routine
+                )
+                for reading in ((setting.index, 2), (setting.index + 1, 2), None):
+                    with self.subTest(routine=routine, reading=reading):
+                        if reading is None:
+                            self.values.pop(name, None)
+                        else:
+                            self.values[name] = reading
+                        result = self.api.discover(
+                            telemetry(), catalog=catalog, previous=previous, scope=scope
+                        ).reconcile(previous)
+                        if reading == (setting.index, 2):
+                            self.assertEqual(
+                                result.selector_hints[name],
+                                parameters.ParameterObservation(*reading, "read"),
+                            )
+                            self.assertNotIn(name, result.cached_selectors)
+                            self.assertGreater(
+                                result.selector_observation_times[name], stamp
+                            )
+                        else:
+                            self.assertEqual(result.selector_hints[name], hints[name])
+                            self.assertIn(name, result.cached_selectors)
+                            self.assertEqual(
+                                result.selector_observation_times[name], stamp
+                            )
+            self.session.write_verified.assert_not_called()
+
     def test_first_selector_observation_does_not_fan_out_known_properties(self):
         setting = parameters_configuration.Setting
         dependency = parameters_configuration.Dependency
@@ -10788,6 +11087,57 @@ class ParameterTests(unittest.TestCase):
                     },
                 )
                 self.assertFalse(packed.configuration)
+                # The initial progressive retry snapshot must not turn
+                # pending failed objects into first-attempt control demand.
+                self.session.read_parameter_observations.side_effect = (
+                    self.observe_parameters
+                )
+                retry_scope = parameters.RefreshScope(
+                    objects=frozenset(packed.failed_objects)
+                )
+                batches = self.api.discovery_batches(
+                    telemetry(),
+                    hints,
+                    previous=packed,
+                    scope=retry_scope,
+                    progressive=True,
+                )
+                try:
+                    planning = next(batches)
+                    preview = batches.send(planning())
+                    self.assertEqual(preview.failed_objects, packed.failed_objects)
+                    self.assertFalse(
+                        preview.reconcile(packed).restoration_read_names(
+                            first_attempt=True,
+                            inventory=parameters.device_inventory(telemetry()),
+                        )
+                    )
+                    grant = batches.send(None)
+                    halfway = batches.send(grant())
+                    self.assertEqual(len(halfway.failed_objects), 1)
+                    self.assertIn(halfway.failed_objects[0], packed.failed_objects)
+                    self.assertEqual(len(halfway.configuration), 1)
+                    batches.send(None)
+                    with self.assertRaises(StopIteration) as stopped:
+                        batches.throw(parameters.ReadDeferred())
+                    paused = stopped.exception.value.reconcile(
+                        halfway.reconcile(packed)
+                    )
+                    self.assertEqual(paused.failed_objects, halfway.failed_objects)
+                    self.assertEqual(paused.configuration, halfway.configuration)
+                finally:
+                    batches.close()
+                resumed = self.api.discover(
+                    telemetry(),
+                    hints,
+                    previous=paused,
+                    scope=parameters.RefreshScope(
+                        objects=frozenset(paused.failed_objects)
+                    ),
+                ).reconcile(paused)
+                self.assertFalse(resumed.failed_objects)
+                self.assertEqual(len(resumed.configuration), 2)
+                self.session.read_parameter_observations.side_effect = observe
                 isolated = self.api.discover(
                     telemetry(),
                     hints,
@@ -17186,6 +17536,66 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ("Funktionsblock", 3),
             ("Funktionsblock", 4),
         )
+        # A bounded warm grant must not split an otherwise pending exact
+        # type/instance pair merely because its second word is outside the
+        # initially selected batch. No extra word or stale authority.
+        layout = parameters.selector_layout(profile, (), vendor)
+        type_name, number_name = "Anlage_Wf1_Type", "Anlage_Wf1_Nr"
+        identity = {name: dict(layout)[name] for name in (type_name, number_name)}
+        unrelated = dict(
+            [(name, index) for name, index in layout if name not in identity][:14]
+        )
+        # Use only already current unrelated fields to isolate the pair's
+        # pending status and exercise its physical word limit.
+        cached = frozenset(identity)
+        proposed = {**unrelated, type_name: identity[type_name]}
+        selected, packed, stable = parameters.prepare_selector_read_batch(
+            proposed, vendor, structural=layout, hints=hints, cached=cached
+        )
+        self.assertEqual(selected, {**unrelated, **identity})
+        self.assertEqual(len(selected), parameters.INITIAL_SELECTORS_PER_REFRESH)
+        self.assertEqual((packed, stable), ({}, {}))
+        extra_name = next(
+            name for name, _ in layout if name not in proposed and name not in identity
+        )
+        proposed = {
+            **unrelated,
+            extra_name: dict(layout)[extra_name],
+            type_name: identity[type_name],
+        }
+        selected, _, _ = parameters.prepare_selector_read_batch(
+            proposed, vendor, structural=layout, hints=hints, cached=cached
+        )
+        self.assertEqual(len(selected), parameters.INITIAL_SELECTORS_PER_REFRESH - 1)
+        self.assertFalse(selected.keys() & identity.keys())
+        # A later independent scalar may use the remaining physical word
+        # without splitting the pair or expanding the grant.
+        tail = next(
+            name for name, _ in layout if name not in proposed and name not in identity
+        )
+        selected, packed, stable = parameters.prepare_selector_read_batch(
+            {**proposed, tail: dict(layout)[tail]},
+            vendor,
+            structural=layout,
+            hints=hints,
+            cached=cached,
+        )
+        self.assertEqual(len(selected), parameters.INITIAL_SELECTORS_PER_REFRESH)
+        self.assertFalse(selected.keys() & identity.keys())
+        self.assertIn(tail, selected)
+        self.assertEqual((packed, stable), ({}, {}))
+        # A mixed missing/retained turn keeps its existing selected cohort
+        # rather than displacing an unattempted word with extra history.
+        partial_hints = {name: row for name, row in hints.items() if name != extra_name}
+        proposed = {
+            extra_name: dict(layout)[extra_name],
+            type_name: identity[type_name],
+        }
+        selected, _, _ = parameters.prepare_selector_read_batch(
+            proposed, vendor, structural=layout, hints=partial_hints, cached=cached
+        )
+        self.assertEqual(selected, proposed)
+
         retained = snapshot.native_functions(vendor)
         for slot, (kind, number) in enumerate(expected, 1):
             function = retained[f"Anlage_Wf{slot}"]
@@ -17264,6 +17674,12 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(
             {slot for slot, fn in ambiguous.items() if fn.get("identity_conflict")},
             {"Anlage_Wf6", "Anlage_Wf7"},
+        )
+        for slot in ("Anlage_Wf6", "Anlage_Wf7"):
+            self.assertIsNone(ambiguous[slot]["activity_mode"])
+        self.assertEqual(
+            ambiguous["Anlage_Wf1"]["activity_mode"],
+            live["Anlage_Wf1"]["activity_mode"],
         )
         self.assertEqual(
             duplicate.native_verified_references(
@@ -19623,6 +20039,70 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 name,
                 unresolved.native_readable_preferences(vendor, {name: parent}, {}),
             )
+
+    def test_confirmed_additional_function_activity_has_one_native_owner(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        profile = replace(parameters.PROFILES[0], settings=())
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        root = "Solar_Sp1"
+        activity = catalogue.Definition(
+            root + "_Aktiviert_Modus",
+            3604,
+            "unspecified",
+            "ActivityMode",
+            {
+                "type_chain": ["ActivityMode"],
+                "rpt_storage": "preferences",
+                "menu_refs": [{"menu": root}],
+                "value_text": [
+                    {"id": "Deactivated"},
+                    {"id": "Activated"},
+                    {"id": "External switch"},
+                ],
+            },
+        )
+        other = catalogue.Definition(
+            root + "_TestPreference",
+            41000,
+            "unspecified",
+            "Boolean",
+            {
+                "type_chain": ["Boolean"],
+                "rpt_storage": "preferences",
+                "menu_refs": [{"menu": root}],
+            },
+        )
+        source = catalogue.source_for(profile.address, profile.configuration_changeset)
+        vendor = catalogue.Catalog(source.digest, (activity, other), source)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints={
+                row.name: parameters.ParameterObservation(row.index, 1, "read")
+                for row in (activity, other)
+            },
+        )
+        function = {
+            "status": "configured",
+            "family": "solar_store",
+            "type": "store",
+            "slot": 1,
+            "number": 1,
+            "activity_mode": "enabled",
+        }
+        self.assertIn(activity.name, vendor.menu_preference_fields)
+        rows = snapshot.native_readable_function_settings(vendor, {root: function})[
+            root
+        ]
+        self.assertNotIn(activity.name, rows)
+        self.assertIn(other.name, rows)
+        unknown = {**function, "activity_mode": None}
+        rows = snapshot.native_readable_function_settings(vendor, {root: unknown})[root]
+        self.assertIn(activity.name, rows)
+        self.assertIn(other.name, rows)
 
     def test_native_protection_reads_follow_exact_installed_menu_and_options(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")

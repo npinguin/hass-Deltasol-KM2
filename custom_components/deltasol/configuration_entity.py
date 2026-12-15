@@ -576,7 +576,17 @@ def native_function_devices(
             updates = {}
             if target.via_device_id != parent.id:
                 updates["via_device_id"] = parent.id
-            if getattr(target, "name", None) != info.get("name") and info.get("name"):
+            # A partial arrangement identity may reuse its existing device,
+            # but must not replace an established name with a transient slot
+            # label. The dashboard still projects the current partial identity.
+            if (
+                getattr(target, "name", None) != info.get("name")
+                and info.get("name")
+                and (
+                    functions[slot]["family"] != "arrangement"
+                    or functions[slot]["number"] is not None
+                )
+            ):
                 # HA name_by_user is a separate field and is never changed.
                 updates["name"] = info["name"]
             if updates:

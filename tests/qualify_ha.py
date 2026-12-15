@@ -2012,6 +2012,8 @@ async def await_parameter_start(entry):
 
 async def native_reload_while_startup_waits(hass, entry, sensor, reload):
     """Hold only the replacement owner's first offer, never the retiring one."""
+    import resource
+
     from homeassistant.config_entries import ConfigEntryState
 
     previous = vbus_owner(entry.runtime_data)
@@ -2023,6 +2025,19 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
     armed = None
     started = time.monotonic()
     phases = {}
+    loop = asyncio.get_running_loop()
+    heartbeat = None
+    heartbeat_samples = 0
+    peak_loop_delay = 0.0
+    expected_heartbeat = loop.time() + 0.1
+
+    def observe_loop_delay():
+        nonlocal heartbeat, heartbeat_samples, peak_loop_delay, expected_heartbeat
+        now = loop.time()
+        peak_loop_delay = max(peak_loop_delay, now - expected_heartbeat)
+        heartbeat_samples += 1
+        expected_heartbeat = now + 0.1
+        heartbeat = loop.call_at(expected_heartbeat, observe_loop_delay)
 
     def phase_times():
         return {key: round(stamp - started, 3) for key, stamp in phases.items()}
@@ -2049,56 +2064,94 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
     Peer.offer_waiting.clear()
     Peer.offer_release.clear()
     assert not Peer.hold_next_offer
+    heartbeat = loop.call_at(expected_heartbeat, observe_loop_delay)
     try:
-        with (
-            patch.object(owner_type, "_async_update_data", new=hold_startup),
-            patch.object(
-                owner_type,
-                "_async_restore_initial_observations",
-                new=observe_restore,
-            ),
-        ):
-            try:
-                assert await asyncio.wait_for(reload(), timeout=8)
-            except TimeoutError as error:
-                raise AssertionError(
-                    {
-                        "retiring_lock": previous._lock.locked(),
-                        "retiring_closing": previous.closing,
-                        "replacement_armed": armed is not None,
-                        "offer_waiting": Peer.offer_waiting.is_set(),
-                        "retiring_transport": previous.api.parameter_transport_health(),
-                        "startup_phases_seconds": phase_times(),
-                    }
-                ) from error
-            phases["reload_finished"] = time.monotonic()
-            runtime = entry.runtime_data
-            replacement = vbus_owner(runtime)
-            task = runtime.parameter_start_task
-            assert await asyncio.to_thread(Peer.offer_waiting.wait, 5), {
-                "startup_phases_seconds": phase_times(),
-                "replacement_armed": armed is replacement,
-                "startup_done": task.done() if task is not None else None,
-                "http_current": runtime.coordinator.last_update_success,
-                "parameter_error": str(replacement.last_exception),
-                "replacement_transport": replacement.api.parameter_transport_health(),
-            }
-            phases["offer_observed"] = time.monotonic()
-            print("NATIVE_TIMING replacement startup", phase_times(), flush=True)
-            assert armed is vbus_owner(entry.runtime_data)
-            assert armed is not previous
-            assert entry.state == ConfigEntryState.LOADED
-            assert not entry.runtime_data.parameter_start_task.done()
-            assert float(hass.states.get(sensor).state) == expected
-            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        try:
+            with (
+                patch.object(owner_type, "_async_update_data", new=hold_startup),
+                patch.object(
+                    owner_type,
+                    "_async_restore_initial_observations",
+                    new=observe_restore,
+                ),
+            ):
+                try:
+                    reload_started = time.monotonic()
+                    assert await asyncio.wait_for(reload(), timeout=8)
+                    reload_elapsed = time.monotonic() - reload_started
+                    # A cooperative timeout cannot fire during a blocked event loop.
+                    assert reload_elapsed <= 8, {"reload_elapsed": reload_elapsed}
+                except TimeoutError as error:
+                    raise AssertionError(
+                        {
+                            "retiring_lock": previous._lock.locked(),
+                            "retiring_closing": previous.closing,
+                            "replacement_armed": armed is not None,
+                            "offer_waiting": Peer.offer_waiting.is_set(),
+                            "retiring_transport": previous.api.parameter_transport_health(),
+                            "startup_phases_seconds": phase_times(),
+                        }
+                    ) from error
+                phases["reload_finished"] = time.monotonic()
+                retiring_tasks = {
+                    name: task.done()
+                    for name in (
+                        "parameter_start_task",
+                        "capture_task",
+                        "observation_task",
+                        "passive_catalog_task",
+                    )
+                    if (task := getattr(previous.runtime, name, None)) is not None
+                }
+                assert previous.closing and previous.runtime.closing
+                assert all(retiring_tasks.values()), retiring_tasks
+                runtime = entry.runtime_data
+                replacement = vbus_owner(runtime)
+                task = runtime.parameter_start_task
+                assert await asyncio.to_thread(Peer.offer_waiting.wait, 5), {
+                    "startup_phases_seconds": phase_times(),
+                    "replacement_armed": armed is replacement,
+                    "startup_done": task.done() if task is not None else None,
+                    "http_current": runtime.coordinator.last_update_success,
+                    "parameter_error": str(replacement.last_exception),
+                    "replacement_transport": replacement.api.parameter_transport_health(),
+                }
+                phases["offer_observed"] = time.monotonic()
+                print("NATIVE_TIMING replacement startup", phase_times(), flush=True)
+                assert armed is vbus_owner(entry.runtime_data)
+                assert armed is not previous
+                assert entry.state == ConfigEntryState.LOADED
+                assert not entry.runtime_data.parameter_start_task.done()
+                assert float(hass.states.get(sensor).state) == expected
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        finally:
+            Peer.hold_next_offer = False
+            Peer.offer_release.set()
+        await await_parameter_start(entry)
+        phases["startup_finished"] = time.monotonic()
+        assert entry.runtime_data is runtime
+        assert entry.state == ConfigEntryState.LOADED
+        assert float(hass.states.get(sensor).state) == expected
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print(
+            "NATIVE_CONTRACT replacement owner startup independent of HTTP PASS",
+            flush=True,
+        )
     finally:
-        Peer.hold_next_offer = False
-        Peer.offer_release.set()
-    await await_parameter_start(entry)
-    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-    print(
-        "NATIVE_CONTRACT replacement owner startup independent of HTTP PASS", flush=True
-    )
+        heartbeat.cancel()
+        peak_loop_delay = max(peak_loop_delay, loop.time() - expected_heartbeat)
+        print(
+            "NATIVE_TIMING restart resource evidence",
+            {
+                "startup_phases_seconds": phase_times(),
+                "heartbeat_samples": heartbeat_samples,
+                "peak_loop_delay_seconds": round(peak_loop_delay, 3),
+                "process_peak_rss_kib": resource.getrusage(
+                    resource.RUSAGE_SELF
+                ).ru_maxrss,
+            },
+            flush=True,
+        )
 
 
 async def qualify_http_ready(hass, *, initial_boot):
@@ -4071,65 +4124,125 @@ async def qualify(directory, phase):
                 raise AssertionError("Engineering or foreign entry control leaked")
         from aiohttp import ClientSession
 
-        # A resident subscription receives real native observations. Normal
-        # parameter inventory continues independently; the global bus-session
-        # counter cannot attribute traffic to the websocket subscription.
-        token = await hass.auth.async_create_refresh_token(
-            resident, client_id=qualification_origin(hass) + "/"
-        )
-        access_token = hass.auth.async_create_access_token(token)
-        async with (
-            ClientSession() as session,
-            session.ws_connect(qualification_origin(hass) + "/api/websocket") as ws,
-        ):
-            assert (await ws.receive_json())["type"] == "auth_required"
-            await ws.send_json({"type": "auth", "access_token": access_token})
-            assert (await ws.receive_json())["type"] == "auth_ok"
-            await ws.send_json({"id": 1, "type": "deltasol/dashboard/subscribe"})
-            assert (await ws.receive_json())["success"]
-            initial = (await ws.receive_json())["event"][0]
-            assert not initial["engineering"]
-            assert initial["health"]["parameter_current"]
+        # Concurrent real clients exercise native permissions and reconnect
+        # while normal parameter inventory and HTTP continue independently.
+        # Count decoded event JSON, not framed/compressed network bytes.
+        tokens = [
+            await hass.auth.async_create_refresh_token(
+                user, client_id=qualification_origin(hass) + "/"
+            )
+            for user in (resident, admin)
+        ]
+        metrics = {}
 
-            async def observe_temperature(value):
-                async with asyncio.timeout(10):
-                    while True:
-                        message = await ws.receive_json()
-                        if message.get("type") != "event":
-                            continue
-                        for installation in message["event"]:
-                            for asset in installation["objects"]:
-                                for row in asset["capabilities"]:
-                                    if (
-                                        row["entity_id"] == sensor
-                                        and row["last_observed_value"] == value
-                                    ):
-                                        return
+        async def receive_event(ws, label):
+            message = await ws.receive_json()
+            if message.get("type") == "event":
+                stats = metrics[label]
+                stats["events"] += 1
+                stats["event_json_bytes"] += len(json.dumps(message).encode())
+            return message
 
-            temperature = Peer.temperature
-            counters = (Peer.writes, Peer.saves)
-            coordinator = entry.runtime_data.coordinator
-            try:
+        async def subscribe(ws, token, label, *, is_admin):
+            metrics[label] = {"events": 0, "event_json_bytes": 0, "latencies": []}
+            async with asyncio.timeout(10):
+                assert (await ws.receive_json())["type"] == "auth_required"
+                await ws.send_json(
+                    {
+                        "type": "auth",
+                        "access_token": hass.auth.async_create_access_token(token),
+                    }
+                )
+                assert (await ws.receive_json())["type"] == "auth_ok"
+                await ws.send_json({"id": 1, "type": "deltasol/dashboard/subscribe"})
+                assert (await ws.receive_json())["success"]
+                initial = (await receive_event(ws, label))["event"][0]
+                assert initial["engineering"] == is_admin
+                assert initial["settings"] == is_admin
+                assert initial["health"]["parameter_current"]
+                if not is_admin:
+                    assert all(
+                        "telemetry_packet" not in row
+                        for asset in initial["objects"]
+                        for row in asset["capabilities"]
+                    )
+
+        async def observe_temperature(ws, label, value, started):
+            async with asyncio.timeout(10):
+                while True:
+                    message = await receive_event(ws, label)
+                    if message.get("type") != "event":
+                        continue
+                    for installation in message["event"]:
+                        for asset in installation["objects"]:
+                            for row in asset["capabilities"]:
+                                if (
+                                    row["entity_id"] == sensor
+                                    and row["last_observed_value"] == value
+                                ):
+                                    metrics[label]["latencies"].append(
+                                        time.monotonic() - started
+                                    )
+                                    return
+
+        endpoint = qualification_origin(hass) + "/api/websocket"
+        temperature = Peer.temperature
+        counters = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        coordinator = entry.runtime_data.coordinator
+        try:
+            async with (
+                ClientSession() as session,
+                session.ws_connect(endpoint) as resident_ws,
+                session.ws_connect(endpoint) as admin_ws,
+            ):
+                await asyncio.gather(
+                    subscribe(resident_ws, tokens[0], "resident", is_admin=False),
+                    subscribe(admin_ws, tokens[1], "admin", is_admin=True),
+                )
+                started = time.monotonic()
                 Peer.temperature = (43.0, "°C")
                 await coordinator.async_refresh()
                 assert float(hass.states.get(sensor).state) == 43
-                await observe_temperature(43)
-            finally:
-                Peer.temperature = temperature
-                await coordinator.async_refresh()
-            await observe_temperature(42)
-            assert float(hass.states.get(sensor).state) == 42
-            assert (Peer.writes, Peer.saves) == counters
-            await ws.send_json(
-                {"id": 2, "type": "unsubscribe_events", "subscription": 1}
-            )
-            async with asyncio.timeout(5):
-                while True:
-                    response = await ws.receive_json()
-                    if response.get("id") == 2:
-                        assert response["success"]
-                        break
-        hass.auth.async_remove_refresh_token(token)
+                await asyncio.gather(
+                    observe_temperature(resident_ws, "resident", 43, started),
+                    observe_temperature(admin_ws, "admin", 43, started),
+                )
+                await resident_ws.close()
+                async with session.ws_connect(endpoint) as replacement:
+                    await subscribe(
+                        replacement, tokens[0], "resident_reconnect", is_admin=False
+                    )
+                    started = time.monotonic()
+                    Peer.temperature = temperature
+                    await coordinator.async_refresh()
+                    await asyncio.gather(
+                        observe_temperature(
+                            replacement, "resident_reconnect", 42, started
+                        ),
+                        observe_temperature(admin_ws, "admin", 42, started),
+                    )
+                    assert float(hass.states.get(sensor).state) == 42
+                    await replacement.send_json(
+                        {"id": 2, "type": "unsubscribe_events", "subscription": 1}
+                    )
+                    async with asyncio.timeout(5):
+                        while True:
+                            response = await receive_event(
+                                replacement, "resident_reconnect"
+                            )
+                            if response.get("id") == 2:
+                                assert response["success"]
+                                break
+        finally:
+            Peer.temperature = temperature
+            await coordinator.async_refresh()
+            for token in tokens:
+                hass.auth.async_remove_refresh_token(token)
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == counters
+        print(
+            "NATIVE_CONTRACT concurrent dashboard reconnect " + json.dumps(metrics),
+            flush=True,
+        )
 
         # Authenticate against the real HA websocket and exercise registration,
         # schemas, permissions and the native action context, not just wrappers.
@@ -10761,51 +10874,120 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         assert SENSOR_UID not in telemetry.data
         original_read = relay.api.read_configuration_batch
-        ready = threading.Event()
-        release = threading.Event()
+        original_fallback = relay._async_refresh_missing_measurements
+        original_job = deltasol.run_parameter_job
+        ready = asyncio.Event()
+        release = asyncio.Event()
+        completed = asyncio.Event()
+        fallback_tasks = set()
+        owner = None
+        evidence = {}
 
-        def held_measurement(*args, **kwargs):
-            result = original_read(*args, **kwargs)
-            if "Sensor_Regler_S1_Wert_C" in args[2]:
+        def measurement_evidence():
+            state = hass.states.get(sensor)
+            observation = telemetry.telemetry_observations.get(SENSOR_UID)
+            catalogue = runtime.catalogue_identity
+            return {
+                "state": state.state,
+                "source": state.attributes.get("source"),
+                "freshness": state.attributes.get("freshness"),
+                "fallback": SENSOR_UID in telemetry.fallback_keys,
+                "http_present": SENSOR_UID in telemetry.data,
+                "http_revision": telemetry.http_revision,
+                "observation": repr(observation),
+                "catalogue_digest": catalogue[2].digest if catalogue else None,
+            }
+
+        async def observe_measurement(*args, **kwargs):
+            task = asyncio.current_task()
+            fallback_tasks.add(task)
+            try:
+                return await original_fallback(*args, **kwargs)
+            finally:
+                fallback_tasks.discard(task)
+                if task is owner and not completed.is_set():
+                    evidence["after_fallback"] = measurement_evidence()
+                    completed.set()
+
+        async def held_measurement(hass_arg, operation, *args):
+            nonlocal owner
+            task = asyncio.current_task()
+            target = (
+                owner is None
+                and task in fallback_tasks
+                and operation == original_read
+                and "Sensor_Regler_S1_Wert_C" in args[2]
+            )
+            if target:
+                owner = task
+                evidence["before_wire"] = measurement_evidence()
+            result = await original_job(hass_arg, operation, *args)
+            if target:
+                row = result.get("Sensor_Regler_S1_Wert_C")
+                evidence["wire_result"] = (
+                    (row.status, row.index, row.value) if row else None
+                )
+                evidence["after_wire"] = measurement_evidence()
                 ready.set()
-                if not release.wait(10):
-                    raise AssertionError("Overlapping HTTP poll did not complete")
+                await asyncio.wait_for(release.wait(), 10)
             return result
 
-        # The real VBus response must survive an intervening HTTP poll
-        # in which this exact temperature remains missing.
-        with patch.object(relay.api, "read_configuration_batch", held_measurement):
-            refresh = asyncio.create_task(relay.async_refresh())
-            try:
-                assert await hass.async_add_executor_job(ready.wait, 10)
-                Peer.snapshot_timestamp += 5
-                await telemetry.async_refresh()
-                assert SENSOR_UID not in telemetry.data
-                assert telemetry.http_poll_evidence["sessions_before"] is not None
-            finally:
-                release.set()
-                await refresh
-        assert Peer.temperature_reads > before
-        assert float(hass.states.get(sensor).state) == 43.7
-        assert hass.states.get(sensor).attributes["source"] == "vbus"
+        async def overlap_measurement(recover):
+            nonlocal owner
+            owner = None
+            ready.clear()
+            release.clear()
+            completed.clear()
+            evidence.clear()
+            before = Peer.temperature_reads
+            with (
+                patch.object(
+                    relay, "_async_refresh_missing_measurements", observe_measurement
+                ),
+                patch.object(deltasol, "run_parameter_job", held_measurement),
+            ):
+                refresh = asyncio.create_task(relay.async_refresh())
+                try:
+                    await asyncio.wait_for(ready.wait(), 10)
+                    assert Peer.temperature_reads > before, evidence
+                    if recover:
+                        Peer.packet_timestamp = Peer.snapshot_timestamp
+                        Peer.temperature_missing = False
+                    else:
+                        Peer.snapshot_timestamp += 5
+                    await telemetry.async_refresh()
+                    evidence["after_http"] = measurement_evidence()
+                    assert (SENSOR_UID in telemetry.data) is recover, evidence
+                    if not recover:
+                        assert (
+                            telemetry.http_poll_evidence["sessions_before"] is not None
+                        ), evidence
+                finally:
+                    release.set()
+                    await refresh
+                # A scheduled refresh need not own the intercepted read.
+                # Require the exact native P2 coroutine to publish its result.
+                await asyncio.wait_for(completed.wait(), 10)
+            assert evidence["wire_result"] == ("read", 225, 437), evidence
+            outcome = evidence["after_fallback"]
+            expected = 42 if recover else 43.7
+            source = "http" if recover else "vbus"
+            assert outcome["state"] not in ("unknown", "unavailable"), evidence
+            assert float(outcome["state"]) == expected, evidence
+            assert outcome["source"] == source, evidence
+            state = hass.states.get(sensor)
+            assert state.state not in ("unknown", "unavailable"), evidence
+            assert float(state.state) == expected, evidence
+            assert state.attributes["source"] == source, evidence
+
+        # The exact real VBus response must survive an intervening HTTP poll
+        # in which this temperature remains missing.
+        await overlap_measurement(False)
         assert not any(
             key.startswith("00_0010_7112_") for key in telemetry.action_telemetry
         )
         # The same race must prefer an HTTP packet that actually recovered.
-        ready.clear()
-        release.clear()
-        with patch.object(relay.api, "read_configuration_batch", held_measurement):
-            refresh = asyncio.create_task(relay.async_refresh())
-            try:
-                assert await hass.async_add_executor_job(ready.wait, 10)
-                Peer.packet_timestamp = Peer.snapshot_timestamp
-                Peer.temperature_missing = False
-                await telemetry.async_refresh()
-            finally:
-                release.set()
-                await refresh
-        assert float(hass.states.get(sensor).state) == 42
-        assert hass.states.get(sensor).attributes["source"] == "http"
+        await overlap_measurement(True)
         assert SENSOR_UID not in telemetry.fallback_keys
         # The same exact demand must survive a poll while waiting to acquire
         # the serialized grant, but HTTP recovery must prevent the read.
@@ -13864,13 +14046,16 @@ def archive_wire_summary(trace, finished):
     }
 
 
-def recorder_archive_observations(path, entity_ids, started, finished):
+def recorder_archive_observations(
+    path, entity_ids, started, finished, diagnostic_keys=None, diagnostic_started=None
+):
     """Measure actual recorded rows; linked JSON bytes are not disk allocation."""
     import sqlite3
     from contextlib import closing
 
     if not path.is_file():
         return {"status": "unavailable", "reason": "sqlite_database_missing"}
+    diagnostics = {}
     try:
         with closing(
             sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
@@ -13887,6 +14072,28 @@ def recorder_archive_observations(path, entity_ids, started, finished):
                 """,
                 (started, finished),
             ).fetchall()
+            for entity_id, key in (diagnostic_keys or {}).items():
+                count, archived = db.execute(
+                    """
+                    SELECT COUNT(*),
+                           COALESCE(SUM(json_type(a.shared_attrs, ?) IS NOT NULL), 0)
+                    FROM states AS s
+                    JOIN states_meta AS m ON m.metadata_id = s.metadata_id
+                    LEFT JOIN state_attributes AS a ON a.attributes_id = s.attributes_id
+                    WHERE m.entity_id = ?
+                      AND s.last_updated_ts >= ? AND s.last_updated_ts <= ?
+                    """,
+                    (
+                        "$." + key,
+                        entity_id,
+                        started if diagnostic_started is None else diagnostic_started,
+                        finished,
+                    ),
+                ).fetchone()
+                diagnostics[key] = {
+                    "state_rows": count,
+                    "rows_with_excluded_key": archived,
+                }
     except sqlite3.Error as error:
         return {"status": "unavailable", "reason": type(error).__name__}
     entities = {}
@@ -13922,10 +14129,13 @@ def recorder_archive_observations(path, entity_ids, started, finished):
         "distinct_attribute_ids": len(attributes),
         "unique_attribute_payload_bytes": sum(attributes.values()),
         "entities": entities,
+        "diagnostic_keys": diagnostics,
     }
 
 
-async def native_archive_recorder(hass, entry, registry, directory, started, finished):
+async def native_archive_recorder(
+    hass, entry, registry, directory, started, finished, *, diagnostic_started=None
+):
     """Observe the real HA Recorder after the archive, outside its timing."""
     from homeassistant.components.recorder import get_instance
     from homeassistant.helpers import entity_registry as er
@@ -13935,13 +14145,32 @@ async def native_archive_recorder(hass, entry, registry, directory, started, fin
         row.entity_id
         for row in er.async_entries_for_config_entry(registry, entry.entry_id)
     }
-    return await hass.async_add_executor_job(
+    diagnostic_keys = {}
+    live = {}
+    for suffix, key in (
+        ("vbus_communication", "passive_observation"),
+        ("configuration_discovery_status", "hardware_discovery"),
+    ):
+        entity_id = registry.async_get_entity_id(
+            "sensor", "deltasol", f"{entry.entry_id}_{suffix}"
+        )
+        if entity_id is not None:
+            diagnostic_keys[entity_id] = key
+            state = hass.states.get(entity_id)
+            live[key] = state is not None and key in state.attributes
+        else:
+            live[key] = False
+    report = await hass.async_add_executor_job(
         recorder_archive_observations,
         directory / "home-assistant_v2.db",
         entity_ids,
         started,
         finished,
+        diagnostic_keys,
+        diagnostic_started,
     )
+    report["live_diagnostic_keys"] = live
+    return report
 
 
 async def paired_performance(
@@ -14005,7 +14234,15 @@ async def paired_performance(
         "archive_process_peak_rss_kib": archive_peak_rss_kib,
     }
     metrics["archive_recorder"] = await native_archive_recorder(
-        hass, entry, registry, directory, scan_started_at, scan_finished_at
+        hass,
+        entry,
+        registry,
+        directory,
+        scan_started_at,
+        scan_finished_at,
+        # Include initialization/capture transitions in the exclusion proof.
+        # Keep the existing archive byte/row comparison window unchanged.
+        diagnostic_started=scan_started_at - (scan_started - started),
     )
     cold_path = directory / "performance-cold.json"
     if phase == "restored":
@@ -14013,6 +14250,23 @@ async def paired_performance(
         assert cold["entry_id"] == entry.entry_id
         assert set(cold["controls"]) <= controls
         cohort = directory / "performance-cohort.json"
+        if cohort.exists():
+            # Only the exact candidate has the paired baseline cohort file.
+            # Do not impose new exclusion requirements on the predecessor.
+            archives = (cold["archive_recorder"], metrics["archive_recorder"])
+            for key in ("passive_observation", "hardware_discovery"):
+                assert all(
+                    report["status"] == "measured"
+                    and report["live_diagnostic_keys"].get(key)
+                    and key in report["diagnostic_keys"]
+                    for report in archives
+                ), (key, archives)
+                rows = [report["diagnostic_keys"][key] for report in archives]
+                assert sum(row["state_rows"] for row in rows) > 0, (key, rows)
+                assert not any(row["rows_with_excluded_key"] for row in rows), (
+                    key,
+                    rows,
+                )
         ids = (
             set(json.loads(cohort.read_text(encoding="utf-8")))
             if cohort.exists()

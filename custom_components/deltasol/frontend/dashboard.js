@@ -1073,8 +1073,7 @@ class ResolDashboard extends HTMLElement {
     const subscription=this.projectionSubscription;
     this.projectionSubscription=null;
     subscription?.unsubscribe?.();
-    clearTimeout(this.registryTimer);
-    this.unsubscribeRegistry?.();this.unsubscribeRegistry=null;
+    this.stopRegistrySubscription();
     this.projectionRevision=(this.projectionRevision||0)+1;
     this.projectionUnavailable=Boolean(this.loaded);
     this.loaded=false;this.loading=false;this.listRequest=null;this.failedSubscription=null;
@@ -1091,6 +1090,7 @@ class ResolDashboard extends HTMLElement {
     if(this.projectionSubscription?.connection===connection||this.failedSubscription===connection)return;
     this.projectionSubscription?.unsubscribe?.();
     if(!connection.subscribeMessage){this.subscribeRegistry();return;}
+    this.stopRegistrySubscription();
     const subscription={connection};
     this.projectionSubscription=subscription;
     connection.subscribeMessage(installations=>{
@@ -1107,22 +1107,34 @@ class ResolDashboard extends HTMLElement {
       }
     });
   }
+  stopRegistrySubscription(){
+    const subscription=this.registrySubscription;
+    this.registrySubscription=null;
+    if(this.registryTimer!=null)clearTimeout(this.registryTimer);
+    this.registryTimer=null;
+    subscription?.unsubscribe?.();
+  }
   subscribeRegistry(){
-    if(this.unsubscribeRegistry||this.registrySubscription||!this._hass?.connection?.subscribeEvents)return;
-    this.registrySubscription=true;
-    this._hass.connection.subscribeEvents(()=>{
-      clearTimeout(this.registryTimer);
-      this.registryTimer=setTimeout(()=>{if(this.isConnected)this.load();},250);
+    const connection=this._hass?.connection;
+    if(!connection?.subscribeEvents||this.registrySubscription?.connection===connection)return;
+    this.stopRegistrySubscription();
+    const subscription={connection};
+    this.registrySubscription=subscription;
+    const current=()=>this.isConnected&&this._hass?.connected!==false&&this._hass?.connection===connection&&this.registrySubscription===subscription;
+    connection.subscribeEvents(()=>{
+      if(!current())return;
+      if(this.registryTimer!=null)clearTimeout(this.registryTimer);
+      this.registryTimer=setTimeout(()=>{this.registryTimer=null;if(current())this.load();},250);
     },"entity_registry_updated").then(unsubscribe=>{
-      this.registrySubscription=false;
-      if(this.isConnected)this.unsubscribeRegistry=unsubscribe;else unsubscribe();
-    }).catch(()=>{this.registrySubscription=false;});
+      if(current())subscription.unsubscribe=unsubscribe;else unsubscribe();
+    }).catch(()=>{if(this.registrySubscription===subscription)this.registrySubscription=null;});
   }
   set hass(hass) {
     const previous=this._hass;
     this._hass=hass;
     if(!this.isConnected)return;
     if(previous&&previous.user?.id!==hass.user?.id){
+      this.stopRegistrySubscription();
       this.projectionSubscription?.unsubscribe?.();this.projectionSubscription=null;
       this.failedSubscription=null;this.listRequest=null;this.loading=false;
       this.projectionRevision=(this.projectionRevision||0)+1;
@@ -1130,12 +1142,14 @@ class ResolDashboard extends HTMLElement {
       this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;this.loaded=false;this.projectionUnavailable=false;
     }
     if(hass.connected===false){
+      this.stopRegistrySubscription();
       this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;
       if(!this.projectionUnavailable){this.projectionUnavailable=true;this.render();}
       return;
     }
     const reconnect=previous?.connected===false||Boolean(previous&&previous.connection!==hass.connection);
     if(reconnect){
+      this.stopRegistrySubscription();
       this.projectionRevision=(this.projectionRevision||0)+1;
       this.listRequest=null;this.loading=false;this.failedSubscription=null;
       this.projectionSubscription?.unsubscribe?.();this.projectionSubscription=null;
@@ -1546,7 +1560,7 @@ class ResolDashboard extends HTMLElement {
     if(h?.telemetry===false)items.push({reason:"telemetry_unavailable",action:"connection_action",asset:null,rows:[]});
     else if(h?.parameter_access&&h.parameter_current===false&&!h.parameter_starting)items.push({reason:"parameter_unavailable",action:"parameter_action",asset:null,rows:[]});
     else if(h?.refresh_failed)items.push({reason:"refresh_incomplete",action:"parameter_action",asset:null,rows:[]});
-    const delayed=[];
+    const delayed=[],seen=new Set();
     for(const asset of current.objects){
       if(asset.native_function?.status==="unused"||this.object&&asset.id!==this.object)continue;
       const groups=new Map();
@@ -1561,6 +1575,11 @@ class ResolDashboard extends HTMLElement {
         else continue;
         if(reason==="inactive"||reason==="monitoring_disabled"||reason==="module_not_observed"||reason==="input_unconfirmed"&&!row.renamed)continue;
         if(row.verification_pending&&["unknown","unavailable","requirements_not_confirmed","parameter_unavailable"].includes(reason))continue;
+        // Linked or retained projections can repeat the same HA entity in
+        // different objects. Keep distinct entities and conditions visible.
+        const identity=JSON.stringify([row.entity_id,reason]);
+        if(seen.has(identity))continue;
+        seen.add(identity);
         if(["parameter_unavailable","telemetry_unavailable","packet_stale","field_missing","previously_observed_unavailable"].includes(reason)||(reason==="unknown"&&row.last_observed_at)){
           delayed.push(row);continue;
         }
@@ -1697,9 +1716,19 @@ class ResolDashboard extends HTMLElement {
       return true;
     });
   }
+  confirmedInventorySummary(asset,row){
+    // The native inventory entity remains readable (including its RPT
+    // attributes), but the same confirmed mode is already in the header.
+    const native=asset.native_function,state=this.state(row);
+    return row.role==="function_inventory"&&this.valid(row)
+      &&native?.status==="configured"&&!native.identity_conflict
+      &&["enabled","disabled","switch_controlled"].includes(native.activity_mode)
+      &&state?.state===native.activity_mode
+      &&state.attributes?.native_function_slot===asset.native_slot;
+  }
   objectDetail(asset,selected=this.current()?.objects.find(item=>item.id===this.object)){
     const byPriority=(a,b)=>(b.priority||0)-(a.priority||0)||String(a.name).localeCompare(String(b.name));
-    const technicalRows=asset.capabilities.filter(row=>row.depth!=="diagnostics"&&!this.isDiscoveryRow(row)&&(row.depth==="engineering"||row.transport_only||row.role==="module_command"||this.status(row)==="module_not_observed"||this.status(row)==="input_unconfirmed"&&!row.renamed));
+    const technicalRows=asset.capabilities.filter(row=>row.depth!=="diagnostics"&&!this.isDiscoveryRow(row)&&(row.depth==="engineering"||row.transport_only||row.role==="module_command"||this.status(row)==="module_not_observed"||this.status(row)==="input_unconfirmed"&&!row.renamed||this.confirmedInventorySummary(asset,row)));
     const technicalIds=new Set(technicalRows.map(row=>row.entity_id));
     const rows=this.visibleRows(asset,"devices").filter(row=>!technicalIds.has(row.entity_id)&&!this.isDiscoveryRow(row));
     const outputs=rows.filter(row=>row.section==="outputs"&&row.output_number!=null);
@@ -1866,7 +1895,20 @@ class ResolDashboard extends HTMLElement {
     // Never merge another slot's attributes or choose between competing values.
     const owners=asset.capabilities.filter(row=>this.valid(row)).map(row=>this.state(row)?.attributes).filter(attributes=>attributes?.rpt_settings&&(attributes.native_function_slot??null)===(asset.native_slot??null));
     if(owners.length>1)return [["", {label:"mapping_ambiguous",quality:"not_confirmed",applicability:"not_confirmed"}]];
-    return owners.length?Object.entries(owners[0].rpt_settings):[];
+    if(!owners.length)return [];
+    // Native HA state can arrive before the inventory attributes are
+    // renewed. Only hide a cached copy of the exact available property
+    // on this same visible object; keep conflict and technical evidence.
+    const slots=new Set([asset.native_slot??null,asset.native_function?.native_alias??asset.native_slot??null]);
+    const current=new Set();
+    for(const row of this.visibleRows(asset,"devices")){
+      if(!["number","select","switch","text"].includes(row.kind)||!this.valid(row))continue;
+      const attrs=this.state(row)?.attributes;
+      if(attrs?.command_identity_current===true&&attrs.observation_quality==="available"
+        &&slots.has(attrs.native_function_slot??null)&&typeof attrs.parameter==="string")current.add(attrs.parameter);
+    }
+    return Object.entries(owners[0].rpt_settings).filter(([name,item])=>
+      item.quality!=="cached"||item.technical_only||["status","history"].includes(item.value_kind)||!current.has(name));
   }
   readOnlySettings(asset,rows=this.readOnlyRows(asset),wrapped=true){
     if(!rows.length)return "";
