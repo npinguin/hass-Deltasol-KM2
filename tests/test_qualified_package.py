@@ -313,6 +313,29 @@ class RecorderArchiveTests(unittest.TestCase):
                             "unique_attribute_payload_bytes": len(payload.encode()) + 2,
                         },
                     },
+                    "diagnostic_keys": {},
+                },
+            )
+            # Count actual persisted keys only on the requested entity and
+            # time window, including rows with no attributes.
+            diagnostics = recorder_archive_observations(
+                path,
+                {"sensor.resol", "sensor.resol_second"},
+                1,
+                3,
+                {
+                    "sensor.resol": "note",
+                    "sensor.resol_second": "hardware_discovery",
+                },
+            )["diagnostic_keys"]
+            self.assertEqual(
+                diagnostics,
+                {
+                    "note": {"state_rows": 3, "rows_with_excluded_key": 2},
+                    "hardware_discovery": {
+                        "state_rows": 2,
+                        "rows_with_excluded_key": 0,
+                    },
                 },
             )
 
