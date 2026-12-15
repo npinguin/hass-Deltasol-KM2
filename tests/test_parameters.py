@@ -9855,6 +9855,95 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(sibling.name, names)
             self.assertIn(first.name, names)
 
+    def test_completed_property_grants_renew_only_exact_cached_type_guards(self):
+        c = parameters_configuration
+        catalog_module = importlib.import_module(f"{PACKAGE}.catalog")
+        guard = c.Dependency("Native_Type", 41000, (1,))
+        other = c.Dependency("Other_Type", 41002, (1,))
+        first = c.Setting("Test_A", 41001, "A", "switch", True, installed_by=guard)
+        sibling = c.Setting("Test_B", 41003, "B", "switch", True, installed_by=other)
+        settings = (first, sibling)
+        profile = replace(parameters.PROFILES[0], settings=settings, weekly_owners=())
+        source = catalog_module.source_for(
+            profile.address, profile.configuration_changeset
+        )
+        catalog = catalog_module.Catalog(
+            source.digest,
+            tuple(
+                catalog_module.Definition(
+                    dep.name,
+                    dep.index,
+                    "persistent",
+                    "Boolean",
+                    {"type_chain": ["Boolean"], "rpt_storage": "persistent"},
+                )
+                for dep in (guard, other)
+            ),
+            source,
+        )
+        self.assertIn(guard.name, catalog.exact_index_names)
+        hints = {
+            dep.name: parameters.ParameterObservation(dep.index, 1, "read")
+            for dep in (guard, other)
+        }
+        stamp = datetime.now(UTC) - timedelta(minutes=10)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({row.name: (row.index, 1) for row in settings})
+        self.values.update({dep.name: (dep.index, 1) for dep in (guard, other)})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=settings
+            ),
+        ):
+            initial = self.api.discover(telemetry(), hints)
+            self.assertEqual(len(initial.configuration), 2)
+            plan = parameters.selector_read_plan(
+                parameters.selector_layout(profile, settings, catalog),
+                catalog,
+                hints,
+                profile=profile,
+            )
+            previous = replace(
+                initial,
+                selector_hints=hints,
+                selector_plan=plan,
+                selector_total=len(plan.selectors),
+                cached_selectors=frozenset(hints),
+                selector_observation_times=dict.fromkeys(hints, stamp),
+            )
+            for routine in (False, True):
+                scope = parameters.RefreshScope(
+                    names=frozenset({first.name}), routine=routine, relays=routine
+                )
+                for reading in ((guard.index, 1), (guard.index, 0), (41009, 1), None):
+                    with self.subTest(routine=routine, reading=reading):
+                        if reading is None:
+                            self.values.pop(guard.name, None)
+                        else:
+                            self.values[guard.name] = reading
+                        result = self.api.discover(
+                            telemetry(), catalog=catalog, previous=previous, scope=scope
+                        ).reconcile(previous)
+                        if reading == (guard.index, 1):
+                            self.assertNotIn(guard.name, result.cached_selectors)
+                            self.assertGreater(
+                                result.selector_observation_times[guard.name], stamp
+                            )
+                        else:
+                            self.assertIn(guard.name, result.cached_selectors)
+                            self.assertEqual(
+                                result.selector_observation_times[guard.name], stamp
+                            )
+                        self.assertEqual(
+                            result.selector_hints[guard.name], hints[guard.name]
+                        )
+                        self.assertIn(other.name, result.cached_selectors)
+                        self.assertEqual(
+                            result.selector_observation_times[other.name], stamp
+                        )
+            self.session.write_verified.assert_not_called()
+
     def test_first_selector_observation_does_not_fan_out_known_properties(self):
         setting = parameters_configuration.Setting
         dependency = parameters_configuration.Dependency
