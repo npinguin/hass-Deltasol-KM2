@@ -981,8 +981,8 @@ class TelemetryContinuityTests(unittest.TestCase):
             "retained": (retained, None),
             "override": (retained, None),
         }
-        registry.async_get_entity_id.side_effect = (
-            lambda _kind, _domain, uid: f"{kind}.{uid}" if uid == "retained" else None
+        registry.async_get_entity_id.side_effect = lambda _kind, _domain, uid: (
+            f"{kind}.{uid}" if uid == "retained" else None
         )
         registry.async_get.return_value = SimpleNamespace(
             config_entry_id="entry", platform="deltasol", unique_id="retained"
