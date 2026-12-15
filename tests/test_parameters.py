@@ -17221,7 +17221,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         # A mixed missing/retained turn keeps its existing selected cohort
         # rather than displacing an unattempted word with extra history.
         partial_hints = {name: row for name, row in hints.items() if name != extra_name}
-        proposed = {extra_name: dict(layout)[extra_name], type_name: identity[type_name]}
+        proposed = {
+            extra_name: dict(layout)[extra_name],
+            type_name: identity[type_name],
+        }
         selected, _, _ = parameters.prepare_selector_read_batch(
             proposed, vendor, structural=layout, hints=partial_hints, cached=cached
         )

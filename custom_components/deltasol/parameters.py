@@ -5490,8 +5490,7 @@ def prepare_selector_read_batch(
             # entirely pending pair can consume two words in this grant,
             # even if the second word was just outside the original batch.
             if pair.keys() <= batch.keys() or (
-                not (missing and retained)
-                and pair.keys() <= (missing | retained)
+                not (missing and retained) and pair.keys() <= (missing | retained)
             ):
                 identity_pairs.update((name, pair) for name in pair)
     selected, packed, stable = {}, {}, {}
