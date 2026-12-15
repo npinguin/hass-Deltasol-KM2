@@ -1716,9 +1716,19 @@ class ResolDashboard extends HTMLElement {
       return true;
     });
   }
+  confirmedInventorySummary(asset,row){
+    // The native inventory entity remains readable (including its RPT
+    // attributes), but the same confirmed mode is already in the header.
+    const native=asset.native_function,state=this.state(row);
+    return row.role==="function_inventory"&&this.valid(row)
+      &&native?.status==="configured"&&!native.identity_conflict
+      &&["enabled","disabled","switch_controlled"].includes(native.activity_mode)
+      &&state?.state===native.activity_mode
+      &&state.attributes?.native_function_slot===asset.native_slot;
+  }
   objectDetail(asset,selected=this.current()?.objects.find(item=>item.id===this.object)){
     const byPriority=(a,b)=>(b.priority||0)-(a.priority||0)||String(a.name).localeCompare(String(b.name));
-    const technicalRows=asset.capabilities.filter(row=>row.depth!=="diagnostics"&&!this.isDiscoveryRow(row)&&(row.depth==="engineering"||row.transport_only||row.role==="module_command"||this.status(row)==="module_not_observed"||this.status(row)==="input_unconfirmed"&&!row.renamed));
+    const technicalRows=asset.capabilities.filter(row=>row.depth!=="diagnostics"&&!this.isDiscoveryRow(row)&&(row.depth==="engineering"||row.transport_only||row.role==="module_command"||this.status(row)==="module_not_observed"||this.status(row)==="input_unconfirmed"&&!row.renamed||this.confirmedInventorySummary(asset,row)));
     const technicalIds=new Set(technicalRows.map(row=>row.entity_id));
     const rows=this.visibleRows(asset,"devices").filter(row=>!technicalIds.has(row.entity_id)&&!this.isDiscoveryRow(row));
     const outputs=rows.filter(row=>row.section==="outputs"&&row.output_number!=null);

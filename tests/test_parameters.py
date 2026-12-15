@@ -10048,6 +10048,83 @@ class ParameterTests(unittest.TestCase):
                         )
             self.session.write_verified.assert_not_called()
 
+    def test_admitted_activity_read_renews_existing_native_selector(self):
+        c = parameters_configuration
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        profile = replace(parameters.PROFILES[0], weekly_owners=())
+        root = "Anlage_Wf7"
+        name = root + "_Aktiviert_Modus"
+        setting = c.Setting(
+            name,
+            8072,
+            "Activity",
+            "select",
+            True,
+            options=(("Deactivated", 0), ("Activated", 1), ("External switch", 2)),
+        )
+        profile = replace(profile, settings=(setting,))
+        source = catalogue.source_for(profile.address, profile.configuration_changeset)
+        definition = catalogue.Definition(
+            name,
+            setting.index,
+            "unspecified",
+            "ActivityMode",
+            {"type_chain": ["ActivityMode"], "rpt_storage": "preferences"},
+        )
+        catalog = catalogue.Catalog(source.digest, (definition,), source)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values[name] = (setting.index, 1)
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=(setting,)
+            ),
+        ):
+            initial = self.api.discover(telemetry())
+            self.assertEqual(len(initial.configuration), 1)
+            hints = {name: parameters.ParameterObservation(setting.index, 1, "read")}
+            plan = parameters.selector_read_plan(
+                ((name, setting.index),), catalog, hints, profile=profile
+            )
+            stamp = datetime.now(UTC) - timedelta(minutes=10)
+            previous = replace(
+                initial,
+                selector_hints=hints,
+                selector_plan=plan,
+                selector_total=len(plan.selectors),
+                cached_selectors=frozenset(hints),
+                selector_observation_times={name: stamp},
+            )
+            for routine in (False, True):
+                scope = parameters.RefreshScope(
+                    names=frozenset({name}), routine=routine, relays=routine
+                )
+                for reading in ((setting.index, 2), (setting.index + 1, 2), None):
+                    with self.subTest(routine=routine, reading=reading):
+                        if reading is None:
+                            self.values.pop(name, None)
+                        else:
+                            self.values[name] = reading
+                        result = self.api.discover(
+                            telemetry(), catalog=catalog, previous=previous, scope=scope
+                        ).reconcile(previous)
+                        if reading == (setting.index, 2):
+                            self.assertEqual(
+                                result.selector_hints[name],
+                                parameters.ParameterObservation(*reading, "read"),
+                            )
+                            self.assertNotIn(name, result.cached_selectors)
+                            self.assertGreater(
+                                result.selector_observation_times[name], stamp
+                            )
+                        else:
+                            self.assertEqual(result.selector_hints[name], hints[name])
+                            self.assertIn(name, result.cached_selectors)
+                            self.assertEqual(
+                                result.selector_observation_times[name], stamp
+                            )
+            self.session.write_verified.assert_not_called()
+
     def test_first_selector_observation_does_not_fan_out_known_properties(self):
         setting = parameters_configuration.Setting
         dependency = parameters_configuration.Dependency

@@ -1301,7 +1301,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     and row.unique_id == f"{prefix}_function_{native_slot}_inventory"
                     and state.state not in ("unknown", "unavailable")
                 ):
-                    role = "configured_activity"
+                    role = "function_inventory"
                     asset["category"] = "logical"
                     asset.setdefault("_native_slots", set()).add(native_slot)
                     object_owners.setdefault(device.id, set()).update(

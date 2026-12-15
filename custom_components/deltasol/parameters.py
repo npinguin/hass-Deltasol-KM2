@@ -1273,7 +1273,7 @@ class RelayDiscovery:
             fields = catalog.function_inventory_fields[name]
             status = function["status"]
             mode = None
-            if status == "configured":
+            if status == "configured" and not function.get("identity_conflict"):
                 alias = function.get("native_alias")
                 dedicated = (
                     self.profile
@@ -2079,6 +2079,13 @@ class RelayDiscovery:
             }
             if (alias := function.get("native_alias")) and (
                 activity := catalog.function_activity_field(alias)
+            ):
+                identity.add(activity.name)
+            # Additional native functions (for example solar stores) do not
+            # necessarily have an entry in function_inventory_fields.
+            # Their confirmed ActivityMode is already the inventory value.
+            if function.get("activity_mode") is not None and (
+                activity := catalog.function_activity_field(slot)
             ):
                 identity.add(activity.name)
             rows = self.native_readable_preferences(
@@ -6625,7 +6632,31 @@ def _read_settings(
                 reasons[cap.setting.name] = "requirements_not_confirmed"
             else:
                 reasons.pop(cap.setting.name, None)
-    return {uid: cap for uid, cap in result.items() if uid not in ambiguous}
+    result = {uid: cap for uid, cap in result.items() if uid not in ambiguous}
+    if selector_renewals is not None and isinstance(catalog, Catalog):
+        # The admitted activity control already supplied an exact positive
+        # observation in this grant. Use the existing selector owner instead
+        # of waiting for an independent inventory rotation.
+        for cap in result.values():
+            name = cap.setting.name
+            if not name.endswith("_Aktiviert_Modus"):
+                continue
+            definition = catalog.function_activity_field(
+                name.removesuffix("_Aktiviert_Modus")
+            )
+            row = observed.get(name)
+            if (
+                definition is not None
+                and definition.index == cap.setting.index
+                and row is not None
+                and row.status == "read"
+                and row.index == definition.index
+                and type(cap.raw) is int
+                and cap.raw in (0, 1, 2)
+                and row.value == cap.raw
+            ):
+                selector_renewals[name] = row
+    return result
 
 
 def _read_weekly_settings(

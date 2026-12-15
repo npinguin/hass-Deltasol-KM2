@@ -77,6 +77,32 @@ test("native RPT read-only settings share function groups and never merge foreig
   assert.ok(!p.objectDetail(asset).includes("Verified threshold"));
 });
 
+test("confirmed native activity inventory is evidence, not a duplicate operating row",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";p.tab="devices";p.object=asset.id;
+  asset.category="logical";asset.native_slot="Anlage_Wf1";
+  asset.native_function={status:"configured",activity_mode:"enabled",type:"Funktionsblock",number:1};
+  const row={entity_id:"sensor.function_inventory",depth:"status",role:"function_inventory",kind:"sensor"};
+  asset.capabilities.push(row);
+  p._hass.states[row.entity_id]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{threshold:{value:65}}}};
+  assert.equal(p.confirmedInventorySummary(asset,row),true);
+  assert.equal(p.readOnlyRows(asset).length,1);
+  assert.ok(p.objectDetail(asset).includes("technical_information")||p.objectDetail(asset).includes(p.t("technical_information")));
+  for(const [state,slot,mode,conflict] of [
+    ["unavailable",asset.native_slot,"enabled",false],
+    ["disabled",asset.native_slot,"enabled",false],
+    ["enabled","Anlage_Wf2","enabled",false],
+    ["enabled",asset.native_slot,null,false],
+    ["enabled",asset.native_slot,"enabled",true],
+  ]){
+    p._hass.states[row.entity_id].state=state;
+    p._hass.states[row.entity_id].attributes.native_function_slot=slot;
+    asset.native_function.activity_mode=mode;
+    asset.native_function.identity_conflict=conflict;
+    assert.equal(p.confirmedInventorySummary(asset,row),false);
+  }
+});
+
 test("registry reset distinguishes reload from native identity readback",()=>{
   const p=model(true,true);
   p._hass.language="en";
