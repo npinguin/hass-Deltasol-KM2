@@ -1372,9 +1372,31 @@ class ParameterTests(unittest.TestCase):
                     first_attempt=True, inventory=present_inventory
                 )
             )
+            # Even with an older optional failure queued first, the actual
+            # failed current owner receives the existing bounded P1 retry.
+            optional = ("device", 0x7132)
+            current_key = current.object_key(controller.address)
+            old_key = old.object_key(controller.address)
+            failed = replace(failed, failed_objects=(optional, current_key))
+            self.assertEqual(
+                failed.failed_recovery_scope(inventory=present_inventory),
+                ({current_key}, {old.name}),
+            )
+            self.assertEqual(
+                failed.failed_recovery_scope({old.name}, inventory=present_inventory),
+                ({optional}, set()),
+            )
+            self.assertEqual(
+                failed.failed_recovery_scope(inventory=inventory),
+                ({optional}, set()),
+            )
             prior_failed = replace(
                 snapshot,
-                failed_objects=(old.object_key(controller.address),),
+                failed_objects=(optional, old_key),
+            )
+            self.assertEqual(
+                prior_failed.failed_recovery_scope(inventory=present_inventory),
+                ({optional}, set()),
             )
             self.assertEqual(
                 prior_failed.restoration_read_names(

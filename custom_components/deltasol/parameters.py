@@ -3289,6 +3289,35 @@ class RelayDiscovery:
             not in ("inactive", "monitoring_disabled", "layout_mismatch")
         }
 
+    def _restoration_candidates(self, names, inventory, catalog):
+        """Use current grant contracts for both known-control recovery turns."""
+        if (
+            not names
+            or self.profile is None
+            or self.controller is None
+            or find_device(inventory, self.controller.address) != self.controller
+        ):
+            return ()
+        physical_owners = {
+            device.address
+            for device in inventory
+            if device.serial == self.controller.serial
+            and find_device(inventory, device.address) == device
+        }
+        retained_names = {
+            cap.setting.name
+            for uid, (cap, _) in self.retained_settings.items()
+            if uid not in self.configuration
+            and cap.setting.name in names
+            and find_device(inventory, cap.device.address) == cap.device
+        }
+        return tuple(
+            setting
+            for setting in self.profile.settings_for(self.changeset, catalog)
+            if setting.name in retained_names
+            and (setting.owner_address or self.controller.address) in physical_owners
+        )
+
     def restoration_read_names(
         self, *, first_attempt=False, inventory=None, catalog=None
     ):
@@ -3298,47 +3327,32 @@ class RelayDiscovery:
             return names
         if inventory is None:
             return names - self.property_reasons.keys()
-        if (
-            not names
-            or self.profile is None
-            or self.controller is None
-            or find_device(inventory, self.controller.address) != self.controller
-        ):
-            return set()
-        physical_owners = {
-            device.address
-            for device in inventory
-            if device.serial == self.controller.serial
-            and find_device(inventory, device.address) == device
-        }
-        eligible_names = {
-            setting.name
-            for setting in self.profile.settings_for(self.changeset, catalog)
-            if setting.name in names
-            and (setting.owner_address or self.controller.address) in physical_owners
-            and setting.object_key(self.controller.address) not in self.failed_objects
-        }
         # A retained name can have a different current contract/owner. Do not
         # occupy a priority turn if none of its current candidates can receive
-        # a grant. Re-admit it when the exact structural evidence returns.
-        # Actual failed grants remain in the existing bounded object rotation.
+        # a grant. Actual failures belong to the bounded object rotation.
         return {
-            cap.setting.name
-            for uid, (cap, _) in self.retained_settings.items()
-            if uid not in self.configuration
-            and cap.setting.name in eligible_names
-            and find_device(inventory, cap.device.address) == cap.device
+            setting.name
+            for setting in self._restoration_candidates(names, inventory, catalog)
+            if setting.object_key(self.controller.address) not in self.failed_objects
         }
 
-    def failed_recovery_scope(self, excluded_names=()):
+    def failed_recovery_scope(self, excluded_names=(), *, inventory=None, catalog=None):
         """Admit known adaptable recovery before optional failed objects."""
         missing = self.restoration_read_names() - set(excluded_names)
+        # Without live inventory this is a historical recovery query only.
+        candidates = (
+            self._restoration_candidates(missing, inventory, catalog)
+            if inventory is not None
+            else (
+                cap.setting
+                for uid, (cap, _) in self.retained_settings.items()
+                if uid not in self.configuration and cap.setting.name in missing
+            )
+        )
         by_object = {}
-        for uid, (cap, _) in self.retained_settings.items():
-            setting = cap.setting
-            if uid not in self.configuration and setting.name in missing:
-                key = setting.object_key(self.controller.address)
-                by_object.setdefault(key, set()).add(setting.name)
+        for setting in candidates:
+            key = setting.object_key(self.controller.address)
+            by_object.setdefault(key, set()).add(setting.name)
         priority = tuple(key for key in self.failed_objects if key in by_object)
         objects = (priority or self.failed_objects)[:FAILED_OBJECTS_PER_REFRESH]
         return frozenset(objects), frozenset(

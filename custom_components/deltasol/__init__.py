@@ -5509,7 +5509,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     )
                     # Keep previously verified failed controls in P1, ahead
                     # of optional failed discovery, with one bounded object turn.
-                    objects, retry_names = previous.failed_recovery_scope(disabled)
+                    objects, retry_names = previous.failed_recovery_scope(
+                        disabled,
+                        inventory=self.telemetry.observed_inventory,
+                        catalog=self._configuration_catalog(),
+                    )
                     if self._capture_waiting and not retry_names:
                         # Capture already owns optional inventory demand.
                         objects = frozenset()
