@@ -451,6 +451,9 @@ class Catalog:
     _profile_bindings: dict = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    _function_menu_layouts: dict = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def bound_profile(self, profile, build):
         """Reuse static contracts, never live observations or write authority."""
@@ -622,6 +625,9 @@ class Catalog:
 
     def applicable_function_references(self, slot, kind):
         """Exclude only references belonging exclusively to other native types."""
+        key = ("references", slot, kind)
+        if key in self._function_menu_layouts:
+            return dict(self._function_menu_layouts[key])
         fields = self.function_reference_fields.get(slot, {})
         other_menus = self.other_function_menus(slot, kind)
         if not other_menus:
@@ -634,7 +640,9 @@ class Catalog:
             if menus and all(ref.get("menu") in other_menus for ref in menus):
                 continue
             result[name] = row
-        return result
+        return dict(
+            self._function_menu_layouts.setdefault(key, MappingProxyType(result))
+        )
 
     @cached_property
     def menu_preference_fields(self):
@@ -998,6 +1006,11 @@ class Catalog:
 
     def function_preference_candidates(self, slot, kind):
         """Read selected-type menu words, without claiming menu applicability."""
+        # The exact catalogue owns this static layout; values and their
+        # live applicability remain the existing observation owner's work.
+        key = ("preferences", slot, kind)
+        if key in self._function_menu_layouts:
+            return dict(self._function_menu_layouts[key])
         fields = self.function_preference_fields.get(slot, {})
         selector = self.function_selectors.get(slot)
         if selector is None or kind is None:
@@ -1015,7 +1028,7 @@ class Catalog:
         # Their Wmz_Vorhanden mask selects the heat meter, not a pulse counter.
         # They do not appear in the ordinary Wmz settings menu.
         other_meter_history = is_meter and kind == "Impulszaehler"
-        return {
+        result = {
             name: definition
             for name, definition in fields.items()
             if not any(name.startswith(prefix + "_") for prefix in other)
@@ -1030,6 +1043,9 @@ class Catalog:
                 for ref in definition.metadata["menu_refs"]
             )
         }
+        return dict(
+            self._function_menu_layouts.setdefault(key, MappingProxyType(result))
+        )
 
     @cached_property
     def zero_hash_names(self):

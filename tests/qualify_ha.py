@@ -13864,6 +13864,51 @@ def archive_wire_summary(trace, finished):
     }
 
 
+def recorder_archive_observations(path, entity_ids, started, finished):
+    """Measure actual recorded rows; linked JSON bytes are not disk allocation."""
+    import sqlite3
+    from contextlib import closing
+
+    if not path.is_file():
+        return {"status": "unavailable", "reason": "sqlite_database_missing"}
+    try:
+        with closing(
+            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as db:
+            rows = db.execute(
+                """
+                SELECT m.entity_id, COUNT(*), COUNT(DISTINCT s.attributes_id),
+                       COALESCE(SUM(LENGTH(CAST(a.shared_attrs AS BLOB))), 0)
+                FROM states AS s
+                JOIN states_meta AS m ON m.metadata_id = s.metadata_id
+                LEFT JOIN state_attributes AS a ON a.attributes_id = s.attributes_id
+                WHERE s.last_updated_ts >= ? AND s.last_updated_ts <= ?
+                GROUP BY m.entity_id
+                """,
+                (started, finished),
+            ).fetchall()
+    except sqlite3.Error as error:
+        return {"status": "unavailable", "reason": type(error).__name__}
+    entities = {
+        entity_id: {
+            "state_rows": count,
+            "distinct_attribute_ids": distinct,
+            "linked_attribute_bytes": size,
+        }
+        for entity_id, count, distinct, size in rows
+        if entity_id in entity_ids
+    }
+    return {
+        "status": "measured",
+        "registered_entities": len(entity_ids),
+        "state_rows": sum(row["state_rows"] for row in entities.values()),
+        "linked_attribute_bytes": sum(
+            row["linked_attribute_bytes"] for row in entities.values()
+        ),
+        "entities": entities,
+    }
+
+
 async def paired_performance(
     hass, entry, directory, phase, started, before, normal_read_gap
 ):
@@ -13883,6 +13928,7 @@ async def paired_performance(
     capture_ready = performance_delta(before, started)
     scan_before = performance_counters()
     scan_started = time.monotonic()
+    scan_started_at = time.time()
     trace = []
     initial_grant_active = Peer.owner.locked()
     assert Peer.cadence_trace is None
@@ -13893,8 +13939,14 @@ async def paired_performance(
     finally:
         Peer.cadence_trace = None
     finished = time.monotonic()
+    scan_finished_at = time.time()
     archive = performance_delta(scan_before, scan_started)
     initialized = performance_delta(before, started)
+    # Linux isolated HA process peak includes HA, peer and test workload.
+    # Sample before the Recorder query, outside the measured archive interval.
+    import resource
+
+    archive_peak_rss_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     archive_wire = archive_wire_summary(trace, finished)
     archive_wire["initial_grant_active"] = initial_grant_active
     archive_wire["untraced_grants"] = max(0, archive["grants"] - len(trace))
@@ -13915,7 +13967,23 @@ async def paired_performance(
         "controls": sorted(controls),
         "operational": sorted(operational_ids(relay.data)),
         "entry_id": entry.entry_id,
+        "archive_process_peak_rss_kib": archive_peak_rss_kib,
     }
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.helpers import entity_registry as er
+
+    await get_instance(hass).async_block_till_done()
+    entity_ids = {
+        row.entity_id
+        for row in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    }
+    metrics["archive_recorder"] = await hass.async_add_executor_job(
+        recorder_archive_observations,
+        directory / "home-assistant_v2.db",
+        entity_ids,
+        scan_started_at,
+        scan_finished_at,
+    )
     cold_path = directory / "performance-cold.json"
     if phase == "restored":
         cold = json.loads(cold_path.read_text(encoding="utf-8"))
@@ -13943,8 +14011,6 @@ async def paired_performance(
     if phase == "restored":
         # Compare actual retained/reconnect read costs, without repeating
         # the candidate's full safety and mutation lifecycle on both artifacts.
-        from homeassistant.helpers import entity_registry as er
-
         metrics["connection_modes"] = await keep_connected_lifecycle(
             hass, entry, er.async_get(hass), comparison_only=True
         )

@@ -7470,6 +7470,30 @@ class DiscoveryTests(unittest.TestCase):
             offset = (meter - 1) * 133
             fields = parsed.function_preference_candidates(slot, "Wmz")
             impulse = parsed.function_preference_candidates(slot, "Impulszaehler")
+            if meter == 1:
+                references = parsed.applicable_function_references(slot, "Wmz")
+                # The exact catalogue reuses static menu filtering, not values.
+                # Returned mappings remain independent of other consumers.
+                with patch.object(
+                    catalog, "ordinal_options", side_effect=AssertionError("refilter")
+                ):
+                    repeated = parsed.function_preference_candidates(slot, "Wmz")
+                    self.assertEqual(repeated, fields)
+                    repeated.clear()
+                    self.assertEqual(
+                        parsed.function_preference_candidates(slot, "Wmz"), fields
+                    )
+                    repeated_refs = parsed.applicable_function_references(slot, "Wmz")
+                    self.assertEqual(repeated_refs, references)
+                    repeated_refs.clear()
+                    self.assertEqual(
+                        parsed.applicable_function_references(slot, "Wmz"), references
+                    )
+                    self.assertEqual(
+                        parsed.function_preference_candidates(slot, "Impulszaehler"),
+                        impulse,
+                    )
+                self.assertFalse(replace(parsed)._function_menu_layouts)
             # The original CSV menus have 18 persistent heat/volume fields
             # per HQM. The independent impulse status menu has five counters.
             # Exercise both selected-type inventories and their read predicates.
