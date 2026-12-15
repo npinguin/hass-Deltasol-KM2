@@ -4928,6 +4928,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         test.resolve_commissioning(self.api.parameter_timing())
         if not test.requested:
             test.clear_probe_retry()
+        # Publish the applied profile before another grant or HTTP poll.
+        self.runtime.notify_capture()
 
     async def _async_performance_step(
         self, snapshot, expected_snapshot, *, commissioning=False

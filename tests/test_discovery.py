@@ -1751,6 +1751,7 @@ class VBusPerformanceTests(unittest.TestCase):
         }
         health = {"sessions": 0, "tcp_connections": 0, "occupied_grant_seconds": 0}
         clock = iter(range(1000))
+        published = []
 
         async def read(_hass, _method, _live, _controller, names, _layout, *_args):
             health["sessions"] += 1
@@ -1801,7 +1802,12 @@ class VBusPerformanceTests(unittest.TestCase):
 
         owner = Owner(
             runtime=SimpleNamespace(
-                closing=False, capture_task=None, performance_test=test
+                closing=False,
+                capture_task=None,
+                performance_test=test,
+                notify_capture=lambda: published.append(
+                    (transport["report"], test.commissioning_status)
+                ),
             ),
             # No verified HTTP timing profile is required.
             telemetry=SimpleNamespace(
@@ -1903,6 +1909,7 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(test.latest["maximum_verified_batch"], 16)
         self.assertEqual(transport["report"], test.latest["finished_at"])
         self.assertEqual(transport["background_gap_seconds"], 0)
+        self.assertEqual(published, [(test.latest["finished_at"], "profile_verified")])
         self.assertFalse(test.due(self.now))
         asyncio.run(step(owner, snapshot, snapshot))
         self.assertEqual(health["sessions"], 12)
@@ -1913,6 +1920,7 @@ class VBusPerformanceTests(unittest.TestCase):
         asyncio.run(step(owner, snapshot, snapshot))
         self.assertEqual(health["sessions"], 12)
         self.assertEqual(test.wait_reason, "communication_load_limit")
+        self.assertEqual(len(published), 1)
 
     def test_timing_fault_ladder_is_bounded(self):
         test = discovery.VBusPerformanceTest(periodic=False)
