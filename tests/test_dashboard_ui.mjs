@@ -87,7 +87,11 @@ test("confirmed native activity inventory is evidence, not a duplicate operating
   p._hass.states[row.entity_id]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{threshold:{value:65}}}};
   assert.equal(p.confirmedInventorySummary(asset,row),true);
   assert.equal(p.readOnlyRows(asset).length,1);
-  assert.ok(p.objectDetail(asset).includes("technical_information")||p.objectDetail(asset).includes(p.t("technical_information")));
+  const html=p.objectDetail(asset);
+  const technical=html.lastIndexOf(p.t("technical_information"));
+  assert.ok(technical>=0);
+  assert.ok(html.lastIndexOf("sensor.function_inventory")>technical);
+  assert.ok(!html.slice(0,technical).includes("sensor.function_inventory"));
   for(const [state,slot,mode,conflict] of [
     ["unavailable",asset.native_slot,"enabled",false],
     ["disabled",asset.native_slot,"enabled",false],

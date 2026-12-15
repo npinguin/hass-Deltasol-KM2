@@ -8731,6 +8731,35 @@ class ParameterTests(unittest.TestCase):
             }
             meter_uid, main_uid = by_name[meter.name], by_name[main.name]
             self.assertEqual(len(by_name), 2)
+            # A named read of a known property whose current physical
+            # owner changed must settle that owner's existing failure,
+            # not retain it until another optional object grant.
+            moved = replace(meter, owner_address=profile.address)
+            current_key = moved.object_key(profile.address)
+            unrelated = ("function", "unresolved_optional")
+            pending = replace(
+                initial, failed_objects=(current_key, unrelated), incomplete=True
+            )
+            with patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=(moved, main)
+            ):
+                recovered = self.api.discover(
+                    present,
+                    previous=pending,
+                    scope=parameters.RefreshScope(
+                        names=frozenset({meter.name}), routine=True
+                    ),
+                ).reconcile(pending)
+            self.assertEqual(recovered.failed_objects, (unrelated,))
+            current = next(
+                cap
+                for cap in recovered.configuration.values()
+                if cap.setting.name == meter.name
+            )
+            self.assertEqual(current.device.address, profile.address)
+            self.assertEqual(
+                recovered.last_observation(main_uid), initial.last_observation(main_uid)
+            )
             for data in (telemetry(), ambiguous, foreign):
                 with self.subTest(data=data):
                     self.session.read_parameter_observations.reset_mock()
@@ -17646,6 +17675,12 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             {slot for slot, fn in ambiguous.items() if fn.get("identity_conflict")},
             {"Anlage_Wf6", "Anlage_Wf7"},
         )
+        for slot in ("Anlage_Wf6", "Anlage_Wf7"):
+            self.assertIsNone(ambiguous[slot]["activity_mode"])
+        self.assertEqual(
+            ambiguous["Anlage_Wf1"]["activity_mode"],
+            live["Anlage_Wf1"]["activity_mode"],
+        )
         self.assertEqual(
             duplicate.native_verified_references(
                 vendor,
@@ -20004,6 +20039,68 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 name,
                 unresolved.native_readable_preferences(vendor, {name: parent}, {}),
             )
+
+    def test_confirmed_additional_function_activity_has_one_native_owner(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        profile = replace(parameters.PROFILES[0], settings=())
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        root = "Solar_Sp1"
+        activity = catalogue.Definition(
+            root + "_Aktiviert_Modus",
+            3604,
+            "unspecified",
+            "ActivityMode",
+            {
+                "type_chain": ["ActivityMode"],
+                "rpt_storage": "preferences",
+                "menu_refs": [{"menu": root}],
+                "value_text": [
+                    {"id": "Deactivated"},
+                    {"id": "Activated"},
+                    {"id": "External switch"},
+                ],
+            },
+        )
+        other = catalogue.Definition(
+            root + "_TestPreference",
+            41000,
+            "unspecified",
+            "Boolean",
+            {
+                "type_chain": ["Boolean"],
+                "rpt_storage": "preferences",
+                "menu_refs": [{"menu": root}],
+            },
+        )
+        source = catalogue.source_for(profile.address, profile.configuration_changeset)
+        vendor = catalogue.Catalog(source.digest, (activity, other), source)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints={
+                row.name: parameters.ParameterObservation(row.index, 1, "read")
+                for row in (activity, other)
+            },
+        )
+        function = {
+            "status": "configured",
+            "family": "solar_store",
+            "type": "store",
+            "slot": 1,
+            "number": 1,
+            "activity_mode": "enabled",
+        }
+        self.assertIn(activity.name, vendor.menu_preference_fields)
+        rows = snapshot.native_readable_function_settings(vendor, {root: function})[root]
+        self.assertNotIn(activity.name, rows)
+        self.assertIn(other.name, rows)
+        unknown = {**function, "activity_mode": None}
+        rows = snapshot.native_readable_function_settings(vendor, {root: unknown})[root]
+        self.assertIn(activity.name, rows)
+        self.assertIn(other.name, rows)
 
     def test_native_protection_reads_follow_exact_installed_menu_and_options(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")

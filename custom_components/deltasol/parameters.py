@@ -9139,15 +9139,24 @@ class RelayParameters:
         known_by_object = {}
         known_weekly_owners = {}
         if same_layout:
+            selected_names = {setting.name for setting in settings}
             for cap in previous.known_settings.values():
                 setting = cap.setting
                 known_names.add(setting.name)
-                key = setting.object_key(profile.address)
-                known_by_object.setdefault(key, set()).add(setting.name)
+                if setting.name not in selected_names:
+                    key = setting.object_key(profile.address)
+                    known_by_object.setdefault(key, set()).add(setting.name)
                 if setting.weekly_slot is not None:
                     known_weekly_owners.setdefault(setting.weekly_slot, set()).update(
                         cap.owners
                     )
+            # Selected contracts may have a different current owner than
+            # their historical binding. Account for the exact planned grant,
+            # while retaining unresolved unselected siblings.
+            for setting in settings:
+                if setting.name in known_names:
+                    key = setting.object_key(profile.address)
+                    known_by_object.setdefault(key, set()).add(setting.name)
 
         def checked_read(session, batch, weekly=False):
             # Ordinary reads already verify the changeset and Schema before
@@ -9243,7 +9252,7 @@ class RelayParameters:
         )
         invalidated = set()
         invalidated_bindings = set()
-        attempted = set()
+        attempted_by_object = {}
         cohort_attempted = set(snapshot.inventory_attempted)
         transport_failed = set()
 
@@ -9271,7 +9280,10 @@ class RelayParameters:
                 key
                 for key in failed
                 if key in transport_failed
-                or not (known_by_object.get(key, set()) & attempted)
+                or not (
+                    known_by_object.get(key, set())
+                    & attempted_by_object.get(key, set())
+                )
                 or any(
                     name not in live and not settled(name)
                     for name in known_by_object[key]
@@ -9561,7 +9573,9 @@ class RelayParameters:
                 # remains P1. Only a proven invalid contract ends that demand.
                 observed_names = {cap.setting.name for cap in observed.values()}
                 batch_names = {setting.name for setting in batch}
-                attempted.update(batch_names)
+                for setting in batch:
+                    key = setting.object_key(profile.address)
+                    attempted_by_object.setdefault(key, set()).add(setting.name)
                 if snapshot.hardware_refresh_after is not None:
                     cohort_attempted.update(batch_names)
                 for name in batch_names & known_names:
