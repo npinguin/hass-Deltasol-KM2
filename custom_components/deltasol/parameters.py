@@ -1980,8 +1980,11 @@ class RelayDiscovery:
             and self.selector_plan.catalog is catalog
             and (
                 controller_settings is None
+                # A caller already projected these rows. Compare against
+                # existing snapshot evidence, not another decoded/deepcopied
+                # projection. Uncached or alternate rows stay invocation-local.
                 or controller_settings
-                == self.native_readable_controller_settings(catalog)
+                == self._native_read_projection.get(("controller_settings",))
             )
         )
         key = ("hardware_settings", frozenset(groups))

@@ -14903,7 +14903,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(owner._observations_restored)
                 await initialize(owner)
                 restore.assert_awaited_once_with(owner.hass, runtime)
-                self.assertTrue(remember_catalogue(runtime, controller, source, catalog))
+                self.assertTrue(
+                    remember_catalogue(runtime, controller, source, catalog)
+                )
                 self.assertEqual(owner._observations_restored, not pending)
                 owner.invalidate_inventory_refresh.assert_called_once_with()
                 restore.return_value = False
@@ -14911,7 +14913,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(owner._observations_restored)
                 self.assertFalse(owner._observations_rebind_pending)
                 self.assertEqual(restore.await_count, 2 if pending else 1)
-                self.assertFalse(remember_catalogue(runtime, controller, source, catalog))
+                self.assertFalse(
+                    remember_catalogue(runtime, controller, source, catalog)
+                )
                 owner.invalidate_inventory_refresh.assert_called_once_with()
 
         # Acquisition during the initial restore must retain one rebind.
@@ -16067,6 +16071,42 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 expected_hardware,
             )
         self.assertEqual(controller_rows, before)
+        planned = replace(
+            general_snapshot,
+            selector_plan=parameters.selector_read_plan(
+                (), general_catalog, general_snapshot.selector_hints, profile=profile
+            ),
+        )
+        planned_rows = planned.native_readable_controller_settings(general_catalog)
+        with patch.object(
+            parameters.RelayDiscovery,
+            "native_readable_controller_settings",
+            side_effect=AssertionError("bound controller rows already projected"),
+        ):
+            self.assertEqual(
+                planned.native_readable_hardware_settings(
+                    general_catalog, (controller,), controller_settings=planned_rows
+                ),
+                expected_hardware,
+            )
+            # Alternate supplied evidence is invocation-local; it cannot
+            # contaminate the native snapshot's cached hardware projection.
+            alternate = {
+                **planned_rows,
+                general.name: {**planned_rows[general.name], "raw": 61},
+            }
+            self.assertEqual(
+                planned.native_readable_hardware_settings(
+                    general_catalog, (controller,), controller_settings=alternate
+                )["controller"][general.name]["raw"],
+                61,
+            )
+            self.assertEqual(
+                planned.native_readable_hardware_settings(
+                    general_catalog, (controller,)
+                ),
+                expected_hardware,
+            )
         input_type = catalog.Definition(
             "Sensor_Modul1_S1_Type",
             41000,
