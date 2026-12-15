@@ -1241,6 +1241,29 @@ class TelemetryContinuityTests(unittest.TestCase):
         diagnostic._publish_capture.assert_called_once()
 
         relay.telemetry.last_update_success = True
+        # Identical immutable progress needs no new owner projection.
+        owner_names = Mock(side_effect=RuntimeError("owner projection"))
+        same = SimpleNamespace(
+            **{**evidence, "native_observed_setting_names": owner_names}
+        )
+        relay.data = same
+        ns["_notify_progress"](relay, same)
+        owner_names.assert_not_called()
+        self.assertFalse(relay.defer_inventory_projection)
+        self.assertIsNone(relay._progress_control_context)
+
+        # A failed owner comparison must not leave transient progress flags
+        # set or publish partially derived inventory.
+        relay.defer_inventory_projection = True
+        relay._progress_control_context = (previous, same)
+        relay.async_update_listeners = Mock()
+        with self.assertRaisesRegex(RuntimeError, "owner projection"):
+            ns["_notify_progress"](relay, previous)
+        relay.async_update_listeners.assert_not_called()
+        self.assertFalse(relay.defer_inventory_projection)
+        self.assertIsNone(relay._progress_control_context)
+
+        relay.data = SimpleNamespace(**evidence)
         relay.async_update_listeners = Mock(side_effect=RuntimeError("listener"))
         with self.assertRaises(RuntimeError):
             ns["_notify_progress"](relay, previous)

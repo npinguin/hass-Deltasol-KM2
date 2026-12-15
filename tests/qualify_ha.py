@@ -2012,6 +2012,8 @@ async def await_parameter_start(entry):
 
 async def native_reload_while_startup_waits(hass, entry, sensor, reload):
     """Hold only the replacement owner's first offer, never the retiring one."""
+    import resource
+
     from homeassistant.config_entries import ConfigEntryState
 
     previous = vbus_owner(entry.runtime_data)
@@ -2023,6 +2025,19 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
     armed = None
     started = time.monotonic()
     phases = {}
+    loop = asyncio.get_running_loop()
+    heartbeat = None
+    heartbeat_samples = 0
+    peak_loop_delay = 0.0
+    expected_heartbeat = loop.time() + 0.1
+
+    def observe_loop_delay():
+        nonlocal heartbeat, heartbeat_samples, peak_loop_delay, expected_heartbeat
+        now = loop.time()
+        peak_loop_delay = max(peak_loop_delay, now - expected_heartbeat)
+        heartbeat_samples += 1
+        expected_heartbeat = now + 0.1
+        heartbeat = loop.call_at(expected_heartbeat, observe_loop_delay)
 
     def phase_times():
         return {key: round(stamp - started, 3) for key, stamp in phases.items()}
@@ -2049,56 +2064,91 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
     Peer.offer_waiting.clear()
     Peer.offer_release.clear()
     assert not Peer.hold_next_offer
+    heartbeat = loop.call_at(expected_heartbeat, observe_loop_delay)
     try:
-        with (
-            patch.object(owner_type, "_async_update_data", new=hold_startup),
-            patch.object(
-                owner_type,
-                "_async_restore_initial_observations",
-                new=observe_restore,
-            ),
-        ):
-            try:
-                assert await asyncio.wait_for(reload(), timeout=8)
-            except TimeoutError as error:
-                raise AssertionError(
-                    {
-                        "retiring_lock": previous._lock.locked(),
-                        "retiring_closing": previous.closing,
-                        "replacement_armed": armed is not None,
-                        "offer_waiting": Peer.offer_waiting.is_set(),
-                        "retiring_transport": previous.api.parameter_transport_health(),
-                        "startup_phases_seconds": phase_times(),
-                    }
-                ) from error
-            phases["reload_finished"] = time.monotonic()
-            runtime = entry.runtime_data
-            replacement = vbus_owner(runtime)
-            task = runtime.parameter_start_task
-            assert await asyncio.to_thread(Peer.offer_waiting.wait, 5), {
-                "startup_phases_seconds": phase_times(),
-                "replacement_armed": armed is replacement,
-                "startup_done": task.done() if task is not None else None,
-                "http_current": runtime.coordinator.last_update_success,
-                "parameter_error": str(replacement.last_exception),
-                "replacement_transport": replacement.api.parameter_transport_health(),
-            }
-            phases["offer_observed"] = time.monotonic()
-            print("NATIVE_TIMING replacement startup", phase_times(), flush=True)
-            assert armed is vbus_owner(entry.runtime_data)
-            assert armed is not previous
-            assert entry.state == ConfigEntryState.LOADED
-            assert not entry.runtime_data.parameter_start_task.done()
-            assert float(hass.states.get(sensor).state) == expected
-            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        try:
+            with (
+                patch.object(owner_type, "_async_update_data", new=hold_startup),
+                patch.object(
+                    owner_type,
+                    "_async_restore_initial_observations",
+                    new=observe_restore,
+                ),
+            ):
+                try:
+                    reload_started = time.monotonic()
+                    assert await asyncio.wait_for(reload(), timeout=8)
+                    reload_elapsed = time.monotonic() - reload_started
+                    # A cooperative timeout cannot fire during a blocked event loop.
+                    assert reload_elapsed <= 8, {"reload_elapsed": reload_elapsed}
+                except TimeoutError as error:
+                    raise AssertionError(
+                        {
+                            "retiring_lock": previous._lock.locked(),
+                            "retiring_closing": previous.closing,
+                            "replacement_armed": armed is not None,
+                            "offer_waiting": Peer.offer_waiting.is_set(),
+                            "retiring_transport": previous.api.parameter_transport_health(),
+                            "startup_phases_seconds": phase_times(),
+                        }
+                    ) from error
+                phases["reload_finished"] = time.monotonic()
+                retiring_tasks = {
+                    name: (task is None or task.done())
+                    for name in (
+                        "parameter_start_task",
+                        "capture_task",
+                        "observation_task",
+                        "passive_catalog_task",
+                    )
+                    if (task := getattr(previous.runtime, name, None)) is not None
+                }
+                assert previous.closing and previous.runtime.closing
+                assert all(retiring_tasks.values()), retiring_tasks
+                runtime = entry.runtime_data
+                replacement = vbus_owner(runtime)
+                task = runtime.parameter_start_task
+                assert await asyncio.to_thread(Peer.offer_waiting.wait, 5), {
+                    "startup_phases_seconds": phase_times(),
+                    "replacement_armed": armed is replacement,
+                    "startup_done": task.done() if task is not None else None,
+                    "http_current": runtime.coordinator.last_update_success,
+                    "parameter_error": str(replacement.last_exception),
+                    "replacement_transport": replacement.api.parameter_transport_health(),
+                }
+                phases["offer_observed"] = time.monotonic()
+                print("NATIVE_TIMING replacement startup", phase_times(), flush=True)
+                assert armed is vbus_owner(entry.runtime_data)
+                assert armed is not previous
+                assert entry.state == ConfigEntryState.LOADED
+                assert not entry.runtime_data.parameter_start_task.done()
+                assert float(hass.states.get(sensor).state) == expected
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        finally:
+            Peer.hold_next_offer = False
+            Peer.offer_release.set()
+        await await_parameter_start(entry)
+        phases["startup_finished"] = time.monotonic()
+        assert entry.runtime_data is runtime
+        assert entry.state == ConfigEntryState.LOADED
+        assert float(hass.states.get(sensor).state) == expected
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print(
+            "NATIVE_CONTRACT replacement owner startup independent of HTTP PASS", flush=True
+        )
     finally:
-        Peer.hold_next_offer = False
-        Peer.offer_release.set()
-    await await_parameter_start(entry)
-    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-    print(
-        "NATIVE_CONTRACT replacement owner startup independent of HTTP PASS", flush=True
-    )
+        heartbeat.cancel()
+        peak_loop_delay = max(peak_loop_delay, loop.time() - expected_heartbeat)
+        print(
+            "NATIVE_TIMING restart resource evidence",
+            {
+                "startup_phases_seconds": phase_times(),
+                "heartbeat_samples": heartbeat_samples,
+                "peak_loop_delay_seconds": round(peak_loop_delay, 3),
+                "process_peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+            },
+            flush=True,
+        )
 
 
 async def qualify_http_ready(hass, *, initial_boot):
