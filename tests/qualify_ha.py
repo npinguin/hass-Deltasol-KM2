@@ -4123,65 +4123,125 @@ async def qualify(directory, phase):
                 raise AssertionError("Engineering or foreign entry control leaked")
         from aiohttp import ClientSession
 
-        # A resident subscription receives real native observations. Normal
-        # parameter inventory continues independently; the global bus-session
-        # counter cannot attribute traffic to the websocket subscription.
-        token = await hass.auth.async_create_refresh_token(
-            resident, client_id=qualification_origin(hass) + "/"
-        )
-        access_token = hass.auth.async_create_access_token(token)
-        async with (
-            ClientSession() as session,
-            session.ws_connect(qualification_origin(hass) + "/api/websocket") as ws,
-        ):
-            assert (await ws.receive_json())["type"] == "auth_required"
-            await ws.send_json({"type": "auth", "access_token": access_token})
-            assert (await ws.receive_json())["type"] == "auth_ok"
-            await ws.send_json({"id": 1, "type": "deltasol/dashboard/subscribe"})
-            assert (await ws.receive_json())["success"]
-            initial = (await ws.receive_json())["event"][0]
-            assert not initial["engineering"]
-            assert initial["health"]["parameter_current"]
+        # Concurrent real clients exercise native permissions and reconnect
+        # while normal parameter inventory and HTTP continue independently.
+        # Count decoded event JSON, not framed/compressed network bytes.
+        tokens = [
+            await hass.auth.async_create_refresh_token(
+                user, client_id=qualification_origin(hass) + "/"
+            )
+            for user in (resident, admin)
+        ]
+        metrics = {}
 
-            async def observe_temperature(value):
-                async with asyncio.timeout(10):
-                    while True:
-                        message = await ws.receive_json()
-                        if message.get("type") != "event":
-                            continue
-                        for installation in message["event"]:
-                            for asset in installation["objects"]:
-                                for row in asset["capabilities"]:
-                                    if (
-                                        row["entity_id"] == sensor
-                                        and row["last_observed_value"] == value
-                                    ):
-                                        return
+        async def receive_event(ws, label):
+            message = await ws.receive_json()
+            if message.get("type") == "event":
+                stats = metrics[label]
+                stats["events"] += 1
+                stats["event_json_bytes"] += len(json.dumps(message).encode())
+            return message
 
-            temperature = Peer.temperature
-            counters = (Peer.writes, Peer.saves)
-            coordinator = entry.runtime_data.coordinator
-            try:
+        async def subscribe(ws, token, label, *, is_admin):
+            metrics[label] = {"events": 0, "event_json_bytes": 0, "latencies": []}
+            async with asyncio.timeout(10):
+                assert (await ws.receive_json())["type"] == "auth_required"
+                await ws.send_json(
+                    {
+                        "type": "auth",
+                        "access_token": hass.auth.async_create_access_token(token),
+                    }
+                )
+                assert (await ws.receive_json())["type"] == "auth_ok"
+                await ws.send_json({"id": 1, "type": "deltasol/dashboard/subscribe"})
+                assert (await ws.receive_json())["success"]
+                initial = (await receive_event(ws, label))["event"][0]
+                assert initial["engineering"] == is_admin
+                assert initial["settings"] == is_admin
+                assert initial["health"]["parameter_current"]
+                if not is_admin:
+                    assert all(
+                        "telemetry_packet" not in row
+                        for asset in initial["objects"]
+                        for row in asset["capabilities"]
+                    )
+
+        async def observe_temperature(ws, label, value, started):
+            async with asyncio.timeout(10):
+                while True:
+                    message = await receive_event(ws, label)
+                    if message.get("type") != "event":
+                        continue
+                    for installation in message["event"]:
+                        for asset in installation["objects"]:
+                            for row in asset["capabilities"]:
+                                if (
+                                    row["entity_id"] == sensor
+                                    and row["last_observed_value"] == value
+                                ):
+                                    metrics[label]["latencies"].append(
+                                        time.monotonic() - started
+                                    )
+                                    return
+
+        endpoint = qualification_origin(hass) + "/api/websocket"
+        temperature = Peer.temperature
+        counters = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        coordinator = entry.runtime_data.coordinator
+        try:
+            async with (
+                ClientSession() as session,
+                session.ws_connect(endpoint) as resident_ws,
+                session.ws_connect(endpoint) as admin_ws,
+            ):
+                await asyncio.gather(
+                    subscribe(resident_ws, tokens[0], "resident", is_admin=False),
+                    subscribe(admin_ws, tokens[1], "admin", is_admin=True),
+                )
+                started = time.monotonic()
                 Peer.temperature = (43.0, "°C")
                 await coordinator.async_refresh()
                 assert float(hass.states.get(sensor).state) == 43
-                await observe_temperature(43)
-            finally:
-                Peer.temperature = temperature
-                await coordinator.async_refresh()
-            await observe_temperature(42)
-            assert float(hass.states.get(sensor).state) == 42
-            assert (Peer.writes, Peer.saves) == counters
-            await ws.send_json(
-                {"id": 2, "type": "unsubscribe_events", "subscription": 1}
-            )
-            async with asyncio.timeout(5):
-                while True:
-                    response = await ws.receive_json()
-                    if response.get("id") == 2:
-                        assert response["success"]
-                        break
-        hass.auth.async_remove_refresh_token(token)
+                await asyncio.gather(
+                    observe_temperature(resident_ws, "resident", 43, started),
+                    observe_temperature(admin_ws, "admin", 43, started),
+                )
+                await resident_ws.close()
+                async with session.ws_connect(endpoint) as replacement:
+                    await subscribe(
+                        replacement, tokens[0], "resident_reconnect", is_admin=False
+                    )
+                    started = time.monotonic()
+                    Peer.temperature = temperature
+                    await coordinator.async_refresh()
+                    await asyncio.gather(
+                        observe_temperature(
+                            replacement, "resident_reconnect", 42, started
+                        ),
+                        observe_temperature(admin_ws, "admin", 42, started),
+                    )
+                    assert float(hass.states.get(sensor).state) == 42
+                    await replacement.send_json(
+                        {"id": 2, "type": "unsubscribe_events", "subscription": 1}
+                    )
+                    async with asyncio.timeout(5):
+                        while True:
+                            response = await receive_event(
+                                replacement, "resident_reconnect"
+                            )
+                            if response.get("id") == 2:
+                                assert response["success"]
+                                break
+        finally:
+            Peer.temperature = temperature
+            await coordinator.async_refresh()
+            for token in tokens:
+                hass.auth.async_remove_refresh_token(token)
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == counters
+        print(
+            "NATIVE_CONTRACT concurrent dashboard reconnect " + json.dumps(metrics),
+            flush=True,
+        )
 
         # Authenticate against the real HA websocket and exercise registration,
         # schemas, permissions and the native action context, not just wrappers.
@@ -13916,13 +13976,16 @@ def archive_wire_summary(trace, finished):
     }
 
 
-def recorder_archive_observations(path, entity_ids, started, finished):
+def recorder_archive_observations(
+    path, entity_ids, started, finished, diagnostic_keys=None
+):
     """Measure actual recorded rows; linked JSON bytes are not disk allocation."""
     import sqlite3
     from contextlib import closing
 
     if not path.is_file():
         return {"status": "unavailable", "reason": "sqlite_database_missing"}
+    diagnostics = {}
     try:
         with closing(
             sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
@@ -13939,6 +14002,23 @@ def recorder_archive_observations(path, entity_ids, started, finished):
                 """,
                 (started, finished),
             ).fetchall()
+            for entity_id, key in (diagnostic_keys or {}).items():
+                count, archived = db.execute(
+                    """
+                    SELECT COUNT(*),
+                           COALESCE(SUM(json_type(a.shared_attrs, ?) IS NOT NULL), 0)
+                    FROM states AS s
+                    JOIN states_meta AS m ON m.metadata_id = s.metadata_id
+                    LEFT JOIN state_attributes AS a ON a.attributes_id = s.attributes_id
+                    WHERE m.entity_id = ?
+                      AND s.last_updated_ts >= ? AND s.last_updated_ts <= ?
+                    """,
+                    ("$." + key, entity_id, started, finished),
+                ).fetchone()
+                diagnostics[key] = {
+                    "state_rows": count,
+                    "rows_with_excluded_key": archived,
+                }
     except sqlite3.Error as error:
         return {"status": "unavailable", "reason": type(error).__name__}
     entities = {}
@@ -13974,6 +14054,7 @@ def recorder_archive_observations(path, entity_ids, started, finished):
         "distinct_attribute_ids": len(attributes),
         "unique_attribute_payload_bytes": sum(attributes.values()),
         "entities": entities,
+        "diagnostic_keys": diagnostics,
     }
 
 
@@ -13987,13 +14068,31 @@ async def native_archive_recorder(hass, entry, registry, directory, started, fin
         row.entity_id
         for row in er.async_entries_for_config_entry(registry, entry.entry_id)
     }
-    return await hass.async_add_executor_job(
+    diagnostic_keys = {}
+    live = {}
+    for suffix, key in (
+        ("vbus_communication", "passive_observation"),
+        ("configuration_discovery_status", "hardware_discovery"),
+    ):
+        entity_id = registry.async_get_entity_id(
+            "sensor", "deltasol", f"{entry.entry_id}_{suffix}"
+        )
+        if entity_id is not None:
+            diagnostic_keys[entity_id] = key
+            state = hass.states.get(entity_id)
+            live[key] = state is not None and key in state.attributes
+        else:
+            live[key] = False
+    report = await hass.async_add_executor_job(
         recorder_archive_observations,
         directory / "home-assistant_v2.db",
         entity_ids,
         started,
         finished,
+        diagnostic_keys,
     )
+    report["live_diagnostic_keys"] = live
+    return report
 
 
 async def paired_performance(
@@ -14065,6 +14164,23 @@ async def paired_performance(
         assert cold["entry_id"] == entry.entry_id
         assert set(cold["controls"]) <= controls
         cohort = directory / "performance-cohort.json"
+        if cohort.exists():
+            # Only the exact candidate has the paired baseline cohort file.
+            # Do not impose new exclusion requirements on the predecessor.
+            archives = (cold["archive_recorder"], metrics["archive_recorder"])
+            for key in ("passive_observation", "hardware_discovery"):
+                assert all(
+                    report["status"] == "measured"
+                    and report["live_diagnostic_keys"].get(key)
+                    and key in report["diagnostic_keys"]
+                    for report in archives
+                ), (key, archives)
+                rows = [report["diagnostic_keys"][key] for report in archives]
+                assert sum(row["state_rows"] for row in rows) > 0, (key, rows)
+                assert not any(row["rows_with_excluded_key"] for row in rows), (
+                    key,
+                    rows,
+                )
         ids = (
             set(json.loads(cohort.read_text(encoding="utf-8")))
             if cohort.exists()
