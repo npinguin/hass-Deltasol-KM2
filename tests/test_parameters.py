@@ -1321,6 +1321,45 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(invalid.restoration_read_names())
         self.assertEqual(invalid.failed_recovery_scope(), ({optional}, frozenset()))
 
+    def test_restoration_requires_current_candidate_physical_owner(self):
+        old = parameters_configuration.Setting(
+            "Known", 100, "Known", "switch", True, owner_address=0x7112
+        )
+        current = replace(old, owner_address=0x7131)
+        data = telemetry()
+        present = {
+            **data,
+            **telemetry(address="7131", source="DeltaSol BX Plus [HQM #1]"),
+        }
+        inventory = parameters.device_inventory(data)
+        controller = parameters.find_device(inventory, 0x7112)
+        profile = replace(parameters.PROFILES[0], settings=(current,))
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            retained_settings={
+                "known": (SimpleNamespace(setting=old, device=controller), None)
+            },
+            property_reasons={old.name: "requirements_not_confirmed"},
+        )
+        with patch.object(
+            parameters.ControllerProfile, "settings_for", return_value=(current,)
+        ):
+            self.assertEqual(snapshot.restoration_read_names(), {old.name})
+            self.assertFalse(
+                snapshot.restoration_read_names(first_attempt=True, inventory=inventory)
+            )
+            self.assertEqual(
+                snapshot.restoration_read_names(
+                    first_attempt=True,
+                    inventory=parameters.device_inventory(present),
+                ),
+                {old.name},
+            )
+
     def test_control_priority_keeps_unverified_demand_and_restores_known_settings(self):
         now = datetime.now(UTC)
         names = ("Target", "Sibling", "Inactive", "ChangedLayout")

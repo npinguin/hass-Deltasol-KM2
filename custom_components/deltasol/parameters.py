@@ -3305,12 +3305,21 @@ class RelayDiscovery:
             or find_device(inventory, self.controller.address) != self.controller
         ):
             return set()
-        eligible_names = names & {
+        physical_owners = {
+            device.address
+            for device in inventory
+            if device.serial == self.controller.serial
+            and find_device(inventory, device.address) == device
+        }
+        eligible_names = {
             setting.name
             for setting in self.profile.settings_for(self.changeset, catalog)
+            if setting.name in names
+            and (setting.owner_address or self.controller.address) in physical_owners
         }
-        # A temporarily absent owner or unavailable binding did not receive a
-        # property grant. Re-admit it when the exact structural evidence returns.
+        # A retained name can have a different current contract/owner. Do not
+        # occupy a priority turn if none of its current candidates can receive
+        # a grant. Re-admit it when the exact structural evidence returns.
         # Actual failed grants remain in the existing bounded object rotation.
         return {
             cap.setting.name
