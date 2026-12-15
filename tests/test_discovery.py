@@ -2193,14 +2193,40 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             vbus_release.set()
             await asyncio.gather(task, *scheduled, return_exceptions=True)
         self.assertIsNone(scheduled[0].exception())
+        # Cancellation of the HTTP service caller must not cancel an
+        # independent VBus refresh already restoring native inventory.
+        http_release.clear()
+        vbus_release.clear()
+        vbus_requested.clear()
+        task = asyncio.create_task(request(owner))
+        try:
+            await asyncio.wait_for(vbus_requested.wait(), timeout=1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertEqual(len(scheduled), 2)
+            self.assertFalse(scheduled[1].done())
+        finally:
+            http_release.set()
+            vbus_release.set()
+            await asyncio.gather(task, *scheduled, return_exceptions=True)
+        self.assertIsNone(scheduled[1].exception())
+
+        owner._http_runtime.command_only = True
+        await request(owner)
+        self.assertEqual(len(scheduled), 2)
+        self.assertEqual(
+            owner._http_runtime.performance_test.request_recalibration.call_count, 2
+        )
+        owner._http_runtime.command_only = False
         owner._http_runtime.vbus_coordinator = None
         await request(owner)
-        self.assertEqual(owner.async_request_refresh.await_count, 2)
-        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(owner.async_request_refresh.await_count, 4)
+        self.assertEqual(len(scheduled), 2)
         owner._http_runtime.closing = True
         with self.assertRaises(RuntimeError):
             await request(owner)
-        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(len(scheduled), 2)
 
     def test_vbus_inventory_deadline_is_independent_of_http_cadence(self):
         path = (
