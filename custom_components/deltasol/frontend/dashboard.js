@@ -1073,8 +1073,7 @@ class ResolDashboard extends HTMLElement {
     const subscription=this.projectionSubscription;
     this.projectionSubscription=null;
     subscription?.unsubscribe?.();
-    clearTimeout(this.registryTimer);
-    this.unsubscribeRegistry?.();this.unsubscribeRegistry=null;
+    this.stopRegistrySubscription();
     this.projectionRevision=(this.projectionRevision||0)+1;
     this.projectionUnavailable=Boolean(this.loaded);
     this.loaded=false;this.loading=false;this.listRequest=null;this.failedSubscription=null;
@@ -1091,6 +1090,7 @@ class ResolDashboard extends HTMLElement {
     if(this.projectionSubscription?.connection===connection||this.failedSubscription===connection)return;
     this.projectionSubscription?.unsubscribe?.();
     if(!connection.subscribeMessage){this.subscribeRegistry();return;}
+    this.stopRegistrySubscription();
     const subscription={connection};
     this.projectionSubscription=subscription;
     connection.subscribeMessage(installations=>{
@@ -1107,22 +1107,34 @@ class ResolDashboard extends HTMLElement {
       }
     });
   }
+  stopRegistrySubscription(){
+    const subscription=this.registrySubscription;
+    this.registrySubscription=null;
+    if(this.registryTimer!=null)clearTimeout(this.registryTimer);
+    this.registryTimer=null;
+    subscription?.unsubscribe?.();
+  }
   subscribeRegistry(){
-    if(this.unsubscribeRegistry||this.registrySubscription||!this._hass?.connection?.subscribeEvents)return;
-    this.registrySubscription=true;
-    this._hass.connection.subscribeEvents(()=>{
-      clearTimeout(this.registryTimer);
-      this.registryTimer=setTimeout(()=>{if(this.isConnected)this.load();},250);
+    const connection=this._hass?.connection;
+    if(!connection?.subscribeEvents||this.registrySubscription?.connection===connection)return;
+    this.stopRegistrySubscription();
+    const subscription={connection};
+    this.registrySubscription=subscription;
+    const current=()=>this.isConnected&&this._hass?.connected!==false&&this._hass?.connection===connection&&this.registrySubscription===subscription;
+    connection.subscribeEvents(()=>{
+      if(!current())return;
+      if(this.registryTimer!=null)clearTimeout(this.registryTimer);
+      this.registryTimer=setTimeout(()=>{this.registryTimer=null;if(current())this.load();},250);
     },"entity_registry_updated").then(unsubscribe=>{
-      this.registrySubscription=false;
-      if(this.isConnected)this.unsubscribeRegistry=unsubscribe;else unsubscribe();
-    }).catch(()=>{this.registrySubscription=false;});
+      if(current())subscription.unsubscribe=unsubscribe;else unsubscribe();
+    }).catch(()=>{if(this.registrySubscription===subscription)this.registrySubscription=null;});
   }
   set hass(hass) {
     const previous=this._hass;
     this._hass=hass;
     if(!this.isConnected)return;
     if(previous&&previous.user?.id!==hass.user?.id){
+      this.stopRegistrySubscription();
       this.projectionSubscription?.unsubscribe?.();this.projectionSubscription=null;
       this.failedSubscription=null;this.listRequest=null;this.loading=false;
       this.projectionRevision=(this.projectionRevision||0)+1;
@@ -1130,12 +1142,14 @@ class ResolDashboard extends HTMLElement {
       this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;this.loaded=false;this.projectionUnavailable=false;
     }
     if(hass.connected===false){
+      this.stopRegistrySubscription();
       this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;
       if(!this.projectionUnavailable){this.projectionUnavailable=true;this.render();}
       return;
     }
     const reconnect=previous?.connected===false||Boolean(previous&&previous.connection!==hass.connection);
     if(reconnect){
+      this.stopRegistrySubscription();
       this.projectionRevision=(this.projectionRevision||0)+1;
       this.listRequest=null;this.loading=false;this.failedSubscription=null;
       this.projectionSubscription?.unsubscribe?.();this.projectionSubscription=null;

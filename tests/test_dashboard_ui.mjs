@@ -864,6 +864,34 @@ test("older Engineering failure cannot mark a newer report as failed",async()=>{
   assert.ok(!p.engineeringRequest.failed);
 });
 
+test("registry fallback detaches stale connections and late subscription replies",async()=>{
+  const p=model(true,true);p.isConnected=true;p.render=()=>{};
+  p.loadNativeLabels=()=>{};p.loadBrand=()=>{};p.load=()=>{loads++;};
+  let loads=0,oldCallback,newCallback,resolveOld,resolveNew,oldRemoved=0,newRemoved=0;
+  const oldConnection={subscribeEvents:callback=>{oldCallback=callback;return new Promise(resolve=>{resolveOld=resolve;});}};
+  const newConnection={subscribeEvents:callback=>{newCallback=callback;return new Promise(resolve=>{resolveNew=resolve;});}};
+  p._hass.connection=oldConnection;
+  p.subscribeRegistry();
+  p.hass={...p._hass,connected:false};
+  p.hass={...p._hass,connected:true,connection:newConnection};
+  assert.equal(p.registrySubscription.connection,newConnection);
+  resolveOld(()=>oldRemoved++);
+  await Promise.resolve();
+  assert.equal(oldRemoved,1);
+  oldCallback();
+  assert.equal(p.registryTimer,null);
+  resolveNew(()=>newRemoved++);
+  await Promise.resolve();
+  assert.equal(p.registrySubscription.connection,newConnection);
+  const baseline=loads;
+  p.hass={...p._hass,connected:false};
+  assert.equal(newRemoved,1);
+  newCallback();
+  assert.equal(loads,baseline);
+  assert.equal(p.registryTimer,null);
+  assert.equal(p.registrySubscription,null);
+});
+
 test("Engineering report requests cannot survive loss of projection or reconnect",async()=>{
   const p=model(true,true);p.tab="engineering";p.render=()=>{};p.isConnected=true;
   const connection={};
