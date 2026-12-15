@@ -6263,6 +6263,7 @@ def _read_settings(
     *,
     schema_verified=False,
     catalog=None,
+    selector_renewals=None,
 ):
     """Re-read exact layout and conditional dependencies, never probe writes."""
     # Reuse only same-grant relay registration evidence. Both polling and
@@ -6505,6 +6506,19 @@ def _read_settings(
                 or row.value != values.get(name)
             ):
                 values.pop(name, None)
+    if selector_renewals is not None:
+        selectors = {
+            setting.installed_by.name for setting in settings if setting.installed_by
+        } | {"TemperatureHysteresisSelector", "FlowSelector", "PressureSelector"}
+        selector_renewals.update(
+            (name, row)
+            for name, row in observed.items()
+            if name in selectors
+            and row.status == "read"
+            and row.index == expected[name]
+            and type(values.get(name)) is int
+            and values[name] == row.value
+        )
     result = {}
     ambiguous = set()
     rejected = set()
@@ -8837,6 +8851,7 @@ class RelayParameters:
                     # Reuse the verified layout and the normal setting read
                     # contract before releasing this same serialized grant.
                     quality = {}
+                    renewals = {}
                     observed = _read_settings(
                         session,
                         profile,
@@ -8847,8 +8862,9 @@ class RelayParameters:
                         reasons=quality,
                         schema_verified=True,
                         catalog=catalog,
+                        selector_renewals=renewals,
                     )
-                    completed = batch, observed, quality, datetime.now(UTC)
+                    completed = batch, observed, quality, datetime.now(UTC), renewals
             return snapshot, settings, hints, completed
 
         def read(session):
@@ -9105,6 +9121,7 @@ class RelayParameters:
                     allocation_observations=allocation,
                 )
                 return observed, quality, allocation
+            renewals = {}
             observed = _read_settings(
                 session,
                 profile,
@@ -9115,8 +9132,9 @@ class RelayParameters:
                 reasons=quality,
                 schema_verified=entry_anchor,
                 catalog=catalog,
+                selector_renewals=renewals,
             )
-            return observed, quality, {}
+            return observed, quality, renewals
 
         grants, prior_failures = planned_setting_grants(
             profile,
@@ -9281,7 +9299,7 @@ class RelayParameters:
             allocation = {}
             try:
                 if completed is not None:
-                    _, observed, quality, stamp = completed
+                    _, observed, quality, stamp, allocation = completed
                     completed = None
                 else:
                     observed, quality, allocation = yield partial(
@@ -9347,14 +9365,31 @@ class RelayParameters:
                             profile, profile.settings_for(changeset, catalog), catalog
                         )
                     )
-                    fresh = {
-                        name: row for name, row in allocation.items() if name in base
-                    }
+                    if weekly_read:
+                        fresh = {
+                            name: row for name, row in allocation.items() if name in base
+                        }
+                    else:
+                        # Ordinary property reads may renew only identical
+                        # cached selectors in the current exact read plan.
+                        # Changed identity/dependencies still use structural
+                        # rotation and its existing invalidation rules.
+                        layout = dict(plan.selectors) if exact_plan else base
+                        fresh = {
+                            name: row
+                            for name, row in allocation.items()
+                            if name in snapshot.cached_selectors
+                            and row == snapshot.selector_hints.get(name)
+                            and row.index == layout.get(name)
+                            and name in catalog.exact_index_names
+                            and row.index not in catalog.sensitive_indices
+                        }
                     if fresh:
                         # Commit only after the existing grant has completed.
                         # Use the same selector owner and invalidation rule as
                         # structural discovery; a fresh day never contradicts
-                        # an older allocation observation.
+                        # an older allocation observation. Ordinary identical
+                        # selector renewal grants no additional write authority.
                         selector_hints = {**snapshot.selector_hints, **fresh}
                         cached_selectors = invalidate_native_function_context(
                             catalog,
