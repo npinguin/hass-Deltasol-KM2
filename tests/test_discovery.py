@@ -5963,17 +5963,18 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(report["native_function_inventory"]["relationships"], {})
         self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
         self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)
-        with patch.object(
-            parameters.RelayDiscovery,
-            "native_function_relationship_report",
-            side_effect=AssertionError("identical diagnostic context recomputed"),
-        ):
-            duplicate = diagnostics.controller_discovery_summary(runtime, controller)
-            self.assertEqual(duplicate, report)
-            duplicate["groups"]["controller"]["ports"].clear()
-            self.assertEqual(
-                diagnostics.controller_discovery_summary(runtime, controller), report
-            )
+        # The native status sensor owns whole-report reuse. Standalone
+        # projections remain independent; do not retain a second full
+        # report alongside the sensor's completed presentation.
+        duplicate = diagnostics.controller_discovery_summary(runtime, controller)
+        self.assertEqual(duplicate, report)
+        duplicate["groups"]["controller"]["ports"].clear()
+        self.assertEqual(
+            diagnostics.controller_discovery_summary(runtime, controller), report
+        )
+        self.assertNotIn(
+            ("controller_discovery_summary",), snapshot._native_read_projection
+        )
 
         # A same-snapshot HTTP source-quality change is not the same
         # diagnostic context. Do not retain the earlier report.
