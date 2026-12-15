@@ -9449,6 +9449,47 @@ async def native_hqm_fallback(hass, entry, registry):
         17315: 789,
         17346: 2345,
     }
+    async def await_hqm_evidence(label, predicate):
+        # A coordinator refresh can service a higher-priority grant first.
+        # Require the requested observable outcome within the existing
+        # measurement recovery window, not a particular refresh count.
+        try:
+            async with asyncio.timeout(30):
+                while not predicate():
+                    await relay.async_refresh()
+                    assert relay.last_update_success, relay.last_exception
+                    if not predicate():
+                        await asyncio.sleep(0.1)
+        except TimeoutError as error:
+            state = hass.states.get(power)
+            raise AssertionError(
+                "HQM evidence did not converge",
+                {
+                    "scenario": label,
+                    "power": str(state),
+                    "attributes": dict(state.attributes),
+                    "lookups": Peer.hqm_power_lookups,
+                    "reads": Peer.hqm_reads,
+                    "fallbacks": sorted(telemetry.fallback_keys),
+                    "retry": repr(relay._measurement_retries.get(HQM_SENSOR_UID)),
+                    "priority_work": relay.has_priority_control_work(),
+                    "pending_names": sorted(relay._pending_names),
+                    "selectors": relay.data.selector_coverage,
+                    "transport": relay.api.parameter_transport_health(),
+                },
+            ) from error
+
+    def observed(entity, value, mapping):
+        state = hass.states.get(entity)
+        return (
+            state is not None
+            and state.state not in ("unknown", "unavailable")
+            and float(state.state) == value
+            and state.attributes.get("source") == "vbus"
+            and state.attributes.get("freshness") == "unknown"
+            and state.attributes.get("source_mapping", "").endswith(mapping)
+        )
+
     with (
         patch.dict(Peer.extra_lookups, {semantic_hash(n): i for n, i in names.items()}),
         patch.dict(Peer.extra_values, values),
@@ -9472,28 +9513,43 @@ async def native_hqm_fallback(hass, entry, registry):
             await relay.async_refresh()
             assert Peer.hqm_reads == before
             # Keep one observed field as positive physical meter evidence.
-            Peer.hqm_fields.clear()
-            Peer.hqm_fields["016_4_0"] = fields["016_4_0"]
-            last_power = hass.states.get(power).state
-            Peer.hqm_power_missing = True
-            await telemetry.async_refresh()
             power_hash = semantic_hash("Wmz1_Leistung_W")
-            Peer.extra_lookups.pop(power_hash)
-            await relay.async_refresh()
+            async with relay._lock:
+                last_power = hass.states.get(power).state
+                before_lookup = Peer.hqm_power_lookups
+                # Install the unresolved response BEFORE exposing missing
+                # HTTP data; an automatic fallback may run during that poll.
+                Peer.extra_lookups.pop(power_hash)
+                Peer.hqm_fields.clear()
+                Peer.hqm_fields["016_4_0"] = fields["016_4_0"]
+                Peer.hqm_power_missing = True
+            await telemetry.async_refresh()
+            await await_hqm_evidence(
+                "unresolved power lookup",
+                lambda: Peer.hqm_power_lookups > before_lookup
+                and HQM_SENSOR_UID in relay._measurement_retries,
+            )
             assert hass.states.get(power).state == last_power
             assert hass.states.get(power).attributes["freshness"] == "stale_last_known"
             assert HQM_SENSOR_UID in relay._measurement_retries
             lookup_count = Peer.hqm_power_lookups
-            Peer.extra_lookups[power_hash] = names["Wmz1_Leistung_W"]
+            async with relay._lock:
+                Peer.extra_lookups[power_hash] = names["Wmz1_Leistung_W"]
             await relay.async_refresh()
             assert Peer.hqm_power_lookups == lookup_count
             assert hass.states.get(power).state == last_power
             assert hass.states.get(power).attributes["freshness"] == "stale_last_known"
             # Advance only the retry deadline, without changing production
             # timeouts or the operational cadence in this native test.
-            retry = relay._measurement_retries[HQM_SENSOR_UID]
-            relay._measurement_retries[HQM_SENSOR_UID] = (*retry[:-1], 0)
-            await relay.async_refresh()
+            async with relay._lock:
+                retry = relay._measurement_retries[HQM_SENSOR_UID]
+                relay._measurement_retries[HQM_SENSOR_UID] = (*retry[:-1], 0)
+            await await_hqm_evidence(
+                "power retry and verified readback",
+                lambda: Peer.hqm_power_lookups > lookup_count
+                and HQM_SENSOR_UID not in relay._measurement_retries
+                and observed(power, 2345, "/17346"),
+            )
             assert Peer.hqm_power_lookups == lookup_count + 1
             assert HQM_SENSOR_UID not in relay._measurement_retries
             assert float(hass.states.get(power).state) == 2345
@@ -9510,28 +9566,65 @@ async def native_hqm_fallback(hass, entry, registry):
             Peer.hqm_fields.clear()
             Peer.hqm_fields["000_4_0"] = fields["000_4_0"]
             await telemetry.async_refresh()
-            await relay.async_refresh()
-            assert float(hass.states.get(entities["016_4_0"]).state) == 789
-            assert hass.states.get(entities["016_4_0"]).attributes["source"] == "vbus"
+            await await_hqm_evidence(
+                "volume alternative",
+                lambda: observed(entities["016_4_0"], 789, "/17315"),
+            )
             # CONFIG_SELECTORS live in extra_values, which the wire peer
-            # reads before settings. Deactivate the actual native selector;
-            # every missing fallback must be withdrawn, not the healthy HTTP.
-            assert Peer.extra_values[17260] in (1, 2)
-            with patch.dict(Peer.extra_values, {17260: 0}):
-                await relay.async_refresh()
-                assert float(hass.states.get(power).state) == 2345
-                assert (
-                    hass.states.get(power).attributes["freshness"] == "stale_last_known"
+            # reads before settings. Observe a real guarded inactive Type
+            # before checking that every missing fallback was withdrawn.
+            # Keep healthy HTTP separate from the missing-field cohort.
+            affected = [
+                power,
+                *(entities[field] for field in fields if field not in Peer.hqm_fields),
+            ]
+            required_indices = {17283, 17284, 17291, 17292, 17315, 17346}
+            trace = []
+
+            def inactive_indices():
+                return {
+                    index
+                    for row in trace
+                    if row["end"] is not None
+                    and row["read_responses"].count((17260, 0, False)) >= 2
+                    for index, _, refused in row["read_responses"]
+                    if not refused
+                }
+
+            async with relay._lock:
+                selected_type = Peer.extra_values[17260]
+                assert selected_type in (1, 2)
+                retained = {entity: hass.states.get(entity) for entity in affected}
+                for entity, state in retained.items():
+                    assert state.attributes["source"] == "vbus", (entity, state)
+                    assert state.attributes["freshness"] == "unknown", (entity, state)
+                assert Peer.cadence_trace is None
+                Peer.cadence_trace = trace
+                Peer.extra_values[17260] = 0
+            try:
+                await await_hqm_evidence(
+                    "inactive type wire guards",
+                    lambda: required_indices <= inactive_indices(),
                 )
-                assert all(
-                    hass.states.get(entities[field]).attributes["freshness"]
-                    == "stale_last_known"
-                    for field in fields
-                    if field not in Peer.hqm_fields
-                )
-                assert (
-                    hass.states.get(entities["000_4_0"]).attributes["source"] == "http"
-                )
+                # Once the real guard has been observed, the publication
+                # must reject it; no retry-until-green on the assertion.
+                async with relay._lock:
+                    for entity, prior in retained.items():
+                        state = hass.states.get(entity)
+                        assert (
+                            state.state == prior.state
+                            and state.attributes["freshness"] == "stale_last_known"
+                            and state.attributes["source"] == "vbus"
+                            and state.attributes["observed_at"]
+                            == prior.attributes["observed_at"]
+                        ), (entity, str(state), dict(state.attributes), trace)
+                    state = hass.states.get(entities["000_4_0"])
+                    assert float(state.state) == 456
+                    assert state.attributes["source"] == "http"
+            finally:
+                async with relay._lock:
+                    Peer.cadence_trace = None
+                    Peer.extra_values[17260] = selected_type
             Peer.hqm_power_missing = False
             Peer.hqm_fields.update(fields)
             await telemetry.async_refresh()
