@@ -226,6 +226,21 @@ class CommunicationDiagnosticTests(unittest.TestCase):
         self.assertEqual(sensor._attr_extra_state_attributes, {"successful_polls": 2})
         self.assertEqual(sensor._summary.call_count, 4)
         self.assertEqual(sensor.async_write_ha_state.call_count, 2)
+        self.assertEqual(cls._unrecorded_attributes, frozenset({"passive_observation"}))
+        passive = {"topology": [{"receipt_age_seconds": 0.1}]}
+        sensor._summary = Mock(
+            return_value={
+                "status": "connected",
+                "successful_sessions": 3,
+                "passive_observation": passive,
+            }
+        )
+        sensor._publish_summary()
+        self.assertEqual(sensor._attr_native_value, "connected")
+        self.assertEqual(sensor._attr_extra_state_attributes["successful_sessions"], 3)
+        self.assertEqual(
+            sensor._attr_extra_state_attributes["passive_observation"], passive
+        )
 
 
 class TelemetryContinuityTests(unittest.TestCase):
@@ -1289,6 +1304,14 @@ class TelemetryContinuityTests(unittest.TestCase):
         entry = SimpleNamespace(entry_id="entry", runtime_data=runtime)
         status = namespace["DiscoveryStatusSensor"](entry, "controller")
         progress = namespace["DiscoveryProgressSensor"](entry, "controller")
+        self.assertEqual(
+            status._unrecorded_attributes, frozenset({"hardware_discovery"})
+        )
+        self.assertNotIn("rpt_settings", status._unrecorded_attributes)
+        self.assertEqual(
+            status._attr_extra_state_attributes["hardware_discovery"],
+            {"status": "observed"},
+        )
         for entity in (status, progress):
             entity.async_write_ha_state = Mock()
             asyncio.run(entity.async_added_to_hass())
