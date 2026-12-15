@@ -10874,51 +10874,120 @@ async def native_temperature_fallback(hass, entry, registry):
         await telemetry.async_refresh()
         assert SENSOR_UID not in telemetry.data
         original_read = relay.api.read_configuration_batch
-        ready = threading.Event()
-        release = threading.Event()
+        original_fallback = relay._async_refresh_missing_measurements
+        original_job = deltasol.run_parameter_job
+        ready = asyncio.Event()
+        release = asyncio.Event()
+        completed = asyncio.Event()
+        fallback_tasks = set()
+        owner = None
+        evidence = {}
 
-        def held_measurement(*args, **kwargs):
-            result = original_read(*args, **kwargs)
-            if "Sensor_Regler_S1_Wert_C" in args[2]:
+        def measurement_evidence():
+            state = hass.states.get(sensor)
+            observation = telemetry.telemetry_observations.get(SENSOR_UID)
+            catalogue = runtime.catalogue_identity
+            return {
+                "state": state.state,
+                "source": state.attributes.get("source"),
+                "freshness": state.attributes.get("freshness"),
+                "fallback": SENSOR_UID in telemetry.fallback_keys,
+                "http_present": SENSOR_UID in telemetry.data,
+                "http_revision": telemetry.http_revision,
+                "observation": repr(observation),
+                "catalogue_digest": catalogue[2].digest if catalogue else None,
+            }
+
+        async def observe_measurement(*args, **kwargs):
+            task = asyncio.current_task()
+            fallback_tasks.add(task)
+            try:
+                return await original_fallback(*args, **kwargs)
+            finally:
+                fallback_tasks.discard(task)
+                if task is owner and not completed.is_set():
+                    evidence["after_fallback"] = measurement_evidence()
+                    completed.set()
+
+        async def held_measurement(hass_arg, operation, *args):
+            nonlocal owner
+            task = asyncio.current_task()
+            target = (
+                owner is None
+                and task in fallback_tasks
+                and operation == original_read
+                and "Sensor_Regler_S1_Wert_C" in args[2]
+            )
+            if target:
+                owner = task
+                evidence["before_wire"] = measurement_evidence()
+            result = await original_job(hass_arg, operation, *args)
+            if target:
+                row = result.get("Sensor_Regler_S1_Wert_C")
+                evidence["wire_result"] = (
+                    (row.status, row.index, row.value) if row else None
+                )
+                evidence["after_wire"] = measurement_evidence()
                 ready.set()
-                if not release.wait(10):
-                    raise AssertionError("Overlapping HTTP poll did not complete")
+                await asyncio.wait_for(release.wait(), 10)
             return result
 
-        # The real VBus response must survive an intervening HTTP poll
-        # in which this exact temperature remains missing.
-        with patch.object(relay.api, "read_configuration_batch", held_measurement):
-            refresh = asyncio.create_task(relay.async_refresh())
-            try:
-                assert await hass.async_add_executor_job(ready.wait, 10)
-                Peer.snapshot_timestamp += 5
-                await telemetry.async_refresh()
-                assert SENSOR_UID not in telemetry.data
-                assert telemetry.http_poll_evidence["sessions_before"] is not None
-            finally:
-                release.set()
-                await refresh
-        assert Peer.temperature_reads > before
-        assert float(hass.states.get(sensor).state) == 43.7
-        assert hass.states.get(sensor).attributes["source"] == "vbus"
+        async def overlap_measurement(recover):
+            nonlocal owner
+            owner = None
+            ready.clear()
+            release.clear()
+            completed.clear()
+            evidence.clear()
+            before = Peer.temperature_reads
+            with (
+                patch.object(
+                    relay, "_async_refresh_missing_measurements", observe_measurement
+                ),
+                patch.object(deltasol, "run_parameter_job", held_measurement),
+            ):
+                refresh = asyncio.create_task(relay.async_refresh())
+                try:
+                    await asyncio.wait_for(ready.wait(), 10)
+                    assert Peer.temperature_reads > before, evidence
+                    if recover:
+                        Peer.packet_timestamp = Peer.snapshot_timestamp
+                        Peer.temperature_missing = False
+                    else:
+                        Peer.snapshot_timestamp += 5
+                    await telemetry.async_refresh()
+                    evidence["after_http"] = measurement_evidence()
+                    assert (SENSOR_UID in telemetry.data) is recover, evidence
+                    if not recover:
+                        assert (
+                            telemetry.http_poll_evidence["sessions_before"] is not None
+                        ), evidence
+                finally:
+                    release.set()
+                    await refresh
+                # A scheduled refresh need not own the intercepted read.
+                # Require the exact native P2 coroutine to publish its result.
+                await asyncio.wait_for(completed.wait(), 10)
+            assert evidence["wire_result"] == ("read", 225, 437), evidence
+            outcome = evidence["after_fallback"]
+            expected = 42 if recover else 43.7
+            source = "http" if recover else "vbus"
+            assert outcome["state"] not in ("unknown", "unavailable"), evidence
+            assert float(outcome["state"]) == expected, evidence
+            assert outcome["source"] == source, evidence
+            state = hass.states.get(sensor)
+            assert state.state not in ("unknown", "unavailable"), evidence
+            assert float(state.state) == expected, evidence
+            assert state.attributes["source"] == source, evidence
+
+        # The exact real VBus response must survive an intervening HTTP poll
+        # in which this temperature remains missing.
+        await overlap_measurement(False)
         assert not any(
             key.startswith("00_0010_7112_") for key in telemetry.action_telemetry
         )
         # The same race must prefer an HTTP packet that actually recovered.
-        ready.clear()
-        release.clear()
-        with patch.object(relay.api, "read_configuration_batch", held_measurement):
-            refresh = asyncio.create_task(relay.async_refresh())
-            try:
-                assert await hass.async_add_executor_job(ready.wait, 10)
-                Peer.packet_timestamp = Peer.snapshot_timestamp
-                Peer.temperature_missing = False
-                await telemetry.async_refresh()
-            finally:
-                release.set()
-                await refresh
-        assert float(hass.states.get(sensor).state) == 42
-        assert hass.states.get(sensor).attributes["source"] == "http"
+        await overlap_measurement(True)
         assert SENSOR_UID not in telemetry.fallback_keys
         # The same exact demand must survive a poll while waiting to acquire
         # the serialized grant, but HTTP recovery must prevent the read.
