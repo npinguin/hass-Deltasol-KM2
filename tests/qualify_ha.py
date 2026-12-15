@@ -5202,8 +5202,55 @@ async def qualify(directory, phase):
             ("Heizung_Heizkreis1_Nachheizung_SolarAus_OTSoll", 14143),
             ("Solar_Wf8_NhUnterdrueckung_OSpSoll", 5302),
         ):
-            switch = entity(name, "switch")
-            assert switch and hass.states.get(switch).state == "off", name
+            # The earlier reload restores its known live cohort, not every
+            # conditional setting of a later semantic scenario. Observe
+            # this exact control autonomously before attempting its write.
+            # Do not force discovery or treat an incorrect value as delay.
+            relay = vbus_owner(entry.runtime_data)
+            uid = f"isolated-gateway_7112_{name}_configuration"
+            assert Peer.settings[index] == 0, (name, Peer.settings[index])
+            snapshot = relay.data
+            initial = entity(name, "switch")
+            initial_state = hass.states.get(initial) if initial else None
+            started = time.monotonic()
+            try:
+                await await_native_control_recovery(relay, {uid})
+                await hass.async_block_till_done()
+                switch = entity(name, "switch")
+                assert switch, name
+                assert await observed_state(switch) == "off", name
+            except AssertionError as error:
+                current = relay.data
+                controls = await native_configuration_evidence(hass, entry)
+                setting = next(
+                    (item for item in current.profile.settings if item.name == name),
+                    None,
+                )
+                expected = setting.expected if setting else {name: index}
+                raise AssertionError(
+                    "Coordination switch native precondition failed",
+                    {
+                        "parameter": name,
+                        "initial_state": str(initial_state),
+                        "initial_live": uid in snapshot.configuration,
+                        "initial_quality": snapshot.property_quality(uid),
+                        "current": controls.get(name),
+                        "peer_values": {
+                            key: Peer.extra_values.get(idx, Peer.settings.get(idx))
+                            for key, idx in expected.items()
+                        },
+                        "current_quality": current.property_quality(uid),
+                        "selectors": current.selector_coverage,
+                        "pending_names": sorted(relay._pending_names),
+                        "elapsed_seconds": time.monotonic() - started,
+                    },
+                ) from error
+            print(
+                f"NATIVE_COORDINATION {name} "
+                f"initial_live={uid in snapshot.configuration} "
+                f"ready_seconds={time.monotonic() - started:.3f}",
+                flush=True,
+            )
             before_coordination = Peer.saves
             await native_action(
                 "switch", "turn_on", {"entity_id": switch}, blocking=True
