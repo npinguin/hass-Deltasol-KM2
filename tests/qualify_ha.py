@@ -2094,7 +2094,7 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
                     ) from error
                 phases["reload_finished"] = time.monotonic()
                 retiring_tasks = {
-                    name: (task is None or task.done())
+                    name: task.done()
                     for name in (
                         "parameter_start_task",
                         "capture_task",
@@ -2145,7 +2145,9 @@ async def native_reload_while_startup_waits(hass, entry, sensor, reload):
                 "startup_phases_seconds": phase_times(),
                 "heartbeat_samples": heartbeat_samples,
                 "peak_loop_delay_seconds": round(peak_loop_delay, 3),
-                "process_peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                "process_peak_rss_kib": resource.getrusage(
+                    resource.RUSAGE_SELF
+                ).ru_maxrss,
             },
             flush=True,
         )

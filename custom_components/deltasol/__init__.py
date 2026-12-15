@@ -4069,18 +4069,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     def _notify_progress(self, previous):
         """Notify immediate controls; coalesce unchanged-context read-only reports."""
         current = self.data
-        verified_context = bool(
-            previous
-            and not self.closing
-            and self.last_update_success
-            and self.telemetry.last_update_success
-            and current.controller == previous.controller
-            and current.profile is previous.profile
-            and current.changeset == previous.changeset
-            and current.controller is not None
-            and find_profile(self.telemetry.observed_inventory)[1] == current.controller
-        )
         try:
+            verified_context = bool(
+                previous
+                and not self.closing
+                and self.last_update_success
+                and self.telemetry.last_update_success
+                and current.controller == previous.controller
+                and current.profile is previous.profile
+                and current.changeset == previous.changeset
+                and current.controller is not None
+                and find_profile(self.telemetry.observed_inventory)[1] == current.controller
+            )
             self.defer_inventory_projection = bool(
                 verified_context
                 and isinstance(current.selector_plan, SelectorReadPlan)
@@ -4098,7 +4098,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # Do not leave an earlier read-only copy beside a live control.
                 and (
                     current is previous
-                    or current.native_observed_setting_names(current.selector_plan.catalog)
+                    or current.native_observed_setting_names(
+                        current.selector_plan.catalog
+                    )
                     == previous.native_observed_setting_names(
                         previous.selector_plan.catalog
                     )
