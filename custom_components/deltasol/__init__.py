@@ -879,11 +879,11 @@ def _listen_for_observation_saves(hass, entry, runtime):
 
 
 async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
-    """Restore known observations, never live maps or write authority."""
+    """Restore historical evidence; return whether a catalogue rebind is needed."""
     try:
         stored = await runtime.capture_store.async_load()
         if not isinstance(stored, dict):
-            return
+            return False
         telemetry = runtime.coordinator
         if telemetry_only:
             runtime.performance_test.restore(
@@ -900,6 +900,12 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             if telemetry.last_update_success and context:
                 telemetry.http_timing.restore(stored.get("http_timing"), context)
             return
+        native = stored.get("native_observations")
+        legacy = native is None and stored.get("native_inventory") is not None
+        if not isinstance(native, dict) and not legacy:
+            # A cold entry has no durable history to rebind when its first
+            # catalogue arrives. Do not restore its own later checkpoint.
+            return False
         relay = runtime.vbus_coordinator
         inventory = (
             telemetry.observed_inventory
@@ -908,9 +914,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
         )
         profile, controller = find_profile(inventory)
         if not relay or not controller:
-            return
-        native = stored.get("native_observations")
-        legacy = native is None and stored.get("native_inventory") is not None
+            return True
         if legacy:
             changeset = stored["capture"]["changeset"]
             payload = stored["native_inventory"]
@@ -923,9 +927,9 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             changeset = native["changeset"]
             payload = native["inventory"]
         else:
-            return
+            return True
         if type(changeset) is not int:
-            return
+            return False
         catalog = None
         if changeset == profile.configuration_changeset:
             try:
@@ -936,9 +940,12 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
                 # metadata even when the optional local archive is missing.
                 pass
         if legacy and catalog is None:
-            return
+            return True
         if runtime.closing:
-            return
+            return False
+        needs_rebind = (
+            catalog is None and changeset == profile.configuration_changeset
+        )
 
         def restore_inventory():
             # Legacy inventory requires its exact capture contract. Both
@@ -953,7 +960,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
 
         inventory = await hass.async_add_executor_job(restore_inventory)
         if runtime.closing:
-            return
+            return False
         current_inventory = (
             telemetry.observed_inventory
             if telemetry.last_update_success
@@ -962,8 +969,9 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
         if find_profile(current_inventory)[1] != controller:
             # HTTP may have identified another controller during validation.
             # Do not publish even historical inventory under a new identity.
-            return
-        if relay.data is None:
+            return True
+        changed = relay.data is None
+        if changed:
             relay.last_update_success = False
             relay.data = inventory
         else:
@@ -971,13 +979,13 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             # on startup. Keep the current live snapshot and all newer evidence.
             previous = relay.data
             merged = previous.merge_restored_inventory(inventory)
-            if merged is previous:
-                return
-            newly_bound = (
-                merged.known_relays.keys() - previous.known_relays.keys()
-            ) | (merged.known_settings.keys() - previous.known_settings.keys())
-            relay.data = merged
-            relay._prioritize_restored_overrides(only=newly_bound)
+            if merged is not previous:
+                changed = True
+                newly_bound = (
+                    merged.known_relays.keys() - previous.known_relays.keys()
+                ) | (merged.known_settings.keys() - previous.known_settings.keys())
+                relay.data = merged
+                relay._prioritize_restored_overrides(only=newly_bound)
         if (
             catalog is not None
             and telemetry.last_update_success
@@ -986,9 +994,12 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             # The pinned static catalogue has already been parsed and bound.
             # Retain it once; the next grant still verifies the live layout.
             _remember_catalogue(runtime, controller, source, catalog)
-        relay.async_update_listeners()
+        if changed:
+            relay.async_update_listeners()
+        return needs_rebind
     except (CatalogError, OSError, ValueError, TypeError, KeyError, HomeAssistantError):
         _LOGGER.warning("Could not restore RESOL observation checkpoint")
+        return not telemetry_only
 
 
 async def _async_save_capture(runtime):
@@ -1070,10 +1081,12 @@ def _remember_catalogue(runtime, controller, source, catalog):
         identity = (controller, source.changeset, catalog)
         if runtime.catalogue_identity != identity:
             runtime.catalogue_identity = identity
-            # Rebind the existing durable inventory in the serialized owner
-            # before its next grant; no new capture or storage is needed.
-            runtime.vbus_coordinator._observations_restored = False
-            runtime.vbus_coordinator.invalidate_inventory_refresh()
+            # Rebind only unresolved historical evidence, not the current
+            # owner's own saved observations. Live layout still needs review.
+            relay = runtime.vbus_coordinator
+            if relay._observations_rebind_pending:
+                relay._observations_restored = False
+            relay.invalidate_inventory_refresh()
             return True
     return False
 
@@ -3631,6 +3644,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._protocol_test_guard = None
         self._protocol_test_result = None
         self._observations_restored = False
+        self._observations_rebind_pending = True
         self._routine_priority = None
         self._capture_waiting = False
         self._capture_turn = asyncio.Event()
@@ -5105,10 +5119,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 raise UpdateFailed(str(error)) from error
 
     async def _async_restore_initial_observations(self):
-        """Restore history once per available catalogue in the serialized owner."""
+        """Restore history once; rebind only unresolved archived observations."""
         if not self._observations_restored:
-            await _async_restore_observations(self.hass, self.runtime)
-            self._observations_restored = True
+            catalogue = self.runtime.catalogue_identity
+            self._observations_rebind_pending = await _async_restore_observations(
+                self.hass, self.runtime
+            )
+            # Catalogue acquisition may finish while the executor is decoding
+            # the previous evidence. Preserve the requested next rebind.
+            self._observations_restored = not (
+                self._observations_rebind_pending
+                and self.runtime.catalogue_identity != catalogue
+            )
 
     async def _async_update_data(self):
         def disabled_settings(snapshot):

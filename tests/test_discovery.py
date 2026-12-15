@@ -9215,6 +9215,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             vbus_coordinator=SimpleNamespace(
                 data=None,
                 last_update_success=True,
+                _observations_rebind_pending=True,
                 async_update_listeners=MagicMock(),
                 invalidate_inventory_refresh=MagicMock(),
             ),
@@ -9237,7 +9238,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         real_catalog = ns["_async_catalog"]
         hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
         ns["_async_catalog"] = AsyncMock(side_effect=catalog.CatalogError("missing"))
-        await ns["_async_restore_observations"](hass, runtime)
+        self.assertTrue(await ns["_async_restore_observations"](hass, runtime))
         relay = runtime.vbus_coordinator
         self.assertFalse(relay.last_update_success)
         self.assertFalse(relay.data.capabilities)
@@ -9254,7 +9255,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         source = catalog.source_for(controller.address, profile.configuration_changeset)
         vendor = catalog.Catalog(source.digest, (), source)
         ns["_async_catalog"] = AsyncMock(return_value=vendor)
-        await ns["_async_restore_observations"](hass, runtime)
+        self.assertFalse(await ns["_async_restore_observations"](hass, runtime))
         self.assertEqual(
             runtime.catalogue_identity, (controller, source.changeset, vendor)
         )
@@ -9279,7 +9280,12 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         relay.data = None
         stored["native_observations"]["controller"][-1] = "different"
-        await ns["_async_restore_observations"](hass, runtime)
+        self.assertTrue(await ns["_async_restore_observations"](hass, runtime))
+        self.assertIsNone(relay.data)
+        runtime.capture_store.async_load.return_value = {}
+        ns["_async_catalog"].reset_mock()
+        self.assertFalse(await ns["_async_restore_observations"](hass, runtime))
+        ns["_async_catalog"].assert_not_awaited()
         self.assertIsNone(relay.data)
 
     async def test_rejected_checkpoint_keeps_verified_runtime_catalogue(self):
@@ -9316,6 +9322,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             ),
             vbus_coordinator=SimpleNamespace(
                 invalidate_inventory_refresh=MagicMock(),
+                _observations_rebind_pending=True,
                 data=SimpleNamespace(inventory_cursor=None),
             ),
             capture_store=SimpleNamespace(

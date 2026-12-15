@@ -14868,20 +14868,68 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             if isinstance(node, ast.AsyncFunctionDef)
             and node.name == "_async_restore_initial_observations"
         )
+        remember = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name == "_remember_catalogue"
+        )
         restore = AsyncMock()
         namespace = {"_async_restore_observations": restore}
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(
+                ast.Module(body=[method, remember], type_ignores=[]), str(path), "exec"
+            ),
             namespace,
         )
-        owner = SimpleNamespace(
-            _observations_restored=False, hass=object(), runtime=object()
-        )
         initialize = namespace[method.name]
+        remember_catalogue = namespace[remember.name]
+        controller = SimpleNamespace(address=1)
+        source = SimpleNamespace(changeset=2)
+        catalog = SimpleNamespace(matches=Mock(return_value=True))
+        for pending in (False, True):
+            with self.subTest(pending=pending):
+                runtime = SimpleNamespace(catalogue_identity=None)
+                owner = SimpleNamespace(
+                    _observations_restored=False,
+                    _observations_rebind_pending=True,
+                    hass=object(),
+                    runtime=runtime,
+                    invalidate_inventory_refresh=Mock(),
+                )
+                runtime.vbus_coordinator = owner
+                restore.reset_mock()
+                restore.return_value = pending
+                await initialize(owner)
+                self.assertTrue(owner._observations_restored)
+                await initialize(owner)
+                restore.assert_awaited_once_with(owner.hass, runtime)
+                self.assertTrue(remember_catalogue(runtime, controller, source, catalog))
+                self.assertEqual(owner._observations_restored, not pending)
+                owner.invalidate_inventory_refresh.assert_called_once_with()
+                restore.return_value = False
+                await initialize(owner)
+                self.assertTrue(owner._observations_restored)
+                self.assertFalse(owner._observations_rebind_pending)
+                self.assertEqual(restore.await_count, 2 if pending else 1)
+                self.assertFalse(remember_catalogue(runtime, controller, source, catalog))
+                owner.invalidate_inventory_refresh.assert_called_once_with()
+
+        # Acquisition during the initial restore must retain one rebind.
+        runtime.catalogue_identity = None
+        owner._observations_restored = False
+
+        async def acquire(*_):
+            remember_catalogue(runtime, controller, source, catalog)
+            return True
+
+        restore.side_effect = acquire
+        await initialize(owner)
+        self.assertFalse(owner._observations_restored)
+        restore.side_effect = None
+        restore.return_value = False
         await initialize(owner)
         self.assertTrue(owner._observations_restored)
-        await initialize(owner)
-        restore.assert_awaited_once_with(owner.hass, owner.runtime)
+        self.assertFalse(owner._observations_rebind_pending)
 
     async def test_runtime_options_preserve_existing_owner(self):
         path = (
