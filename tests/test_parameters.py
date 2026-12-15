@@ -4491,6 +4491,28 @@ class ParameterTests(unittest.TestCase):
             telemetry(), {}, catalogue, restored, scope=named
         ).reconcile(restored)
         self.assertEqual(recovered.configuration[cap.unique_id], cap)
+        self.assertEqual(
+            recovered.native_functions(catalogue)["Wsu1"]["status"], "configured"
+        )
+        self.assertFalse(flags.keys() & recovered.cached_selectors)
+        # A compatible live cohort can precede construction of the derived
+        # selector plan after restore. Its scoped weekly read is sufficient
+        # evidence; native ownership must not depend on a full rotation.
+        unplanned = replace(
+            prior,
+            selector_plan=None,
+            cached_selectors=prior.cached_selectors | frozenset(flags),
+        )
+        recovered_without_plan = self.api.discover(
+            telemetry(), {}, catalogue, unplanned, scope=scope
+        ).reconcile(unplanned)
+        self.assertEqual(recovered_without_plan.configuration[cap.unique_id], cap)
+        self.assertEqual(
+            recovered_without_plan.native_functions(catalogue)["Wsu1"]["status"],
+            "configured",
+        )
+        self.assertFalse(flags.keys() & recovered_without_plan.cached_selectors)
+        self.assertIsNotNone(recovered_without_plan.selector_plan)
         self.values[owner.name] = (owner.index, 0)
         detached = self.api.discover(
             telemetry(), {}, catalogue, restored, scope=named

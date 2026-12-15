@@ -1701,6 +1701,7 @@ def register_native_function_entities(entry, async_add_entities):
     registered = {}
     hardware_entities = {}
     last_snapshot = last_catalog = last_structure = last_current = None
+    last_inventory = last_functions = last_owners = None
     registry_dirty = True
 
     @callback
@@ -1711,7 +1712,7 @@ def register_native_function_entities(entry, async_add_entities):
     @callback
     def publish():
         nonlocal last_snapshot, last_catalog, last_structure, last_current
-        nonlocal registry_dirty
+        nonlocal last_inventory, last_functions, last_owners, registry_dirty
         snapshot = relay.data
         inventory = telemetry.observed_inventory
         profile, controller = find_profile(inventory)
@@ -1737,21 +1738,22 @@ def register_native_function_entities(entry, async_add_entities):
             return
         functions = snapshot.native_functions(catalog) if current else {}
         configuration = snapshot.configuration if current else {}
-        # The existing publisher always resolves current device admission.
-        # Only the property-to-device reconciliation can be narrowed when
-        # topology and registry context have not changed. Raw values and
-        # renewed observation timestamps never change a registry association.
-        if (
+        # Ownership is structural. Reuse only the last successful native
+        # publication, never command admission, when the exact identity,
+        # function and registry evidence is unchanged.
+        stable_ownership = (
             current
             and last_current
             and not registry_dirty
             and catalog is last_catalog
             and structure == last_structure
+            and inventory == last_inventory
             and snapshot.controller == last_snapshot.controller
             and snapshot.profile is last_snapshot.profile
             and snapshot.changeset == last_snapshot.changeset
-            and functions == last_snapshot.native_functions(catalog)
-        ):
+            and functions == last_functions
+        )
+        if stable_ownership:
             configuration = {
                 uid: cap
                 for uid, cap in configuration.items()
@@ -1760,13 +1762,15 @@ def register_native_function_entities(entry, async_add_entities):
                 or cap.controller != prior.controller
             }
         registry_dirty = False
-        # The incremental baseline describes completed publication, not
-        # intent. A failed registry edit or entity publication must leave
-        # the next callback eligible for full reconciliation, even when
-        # the parameter snapshot and topology have not changed.
+        # Only completed publication establishes an incremental baseline.
+        # A failed edit or entity handoff must force fresh admission.
         last_snapshot = last_current = None
-        owners = (
-            native_function_devices(
+        if not current:
+            owners = {}
+        elif stable_ownership and not configuration:
+            owners = last_owners
+        else:
+            owners = native_function_devices(
                 relay.hass,
                 entry.entry_id,
                 controller,
@@ -1775,9 +1779,6 @@ def register_native_function_entities(entry, async_add_entities):
                 functions,
                 configuration,
             )
-            if current
-            else {}
-        )
         readable = (
             snapshot.native_readable_function_settings(
                 catalog, {slot: functions[slot] for slot in owners}
@@ -1927,6 +1928,7 @@ def register_native_function_entities(entry, async_add_entities):
                 target[entity.unique_id] = entity
         last_snapshot, last_catalog = snapshot, catalog
         last_structure, last_current = structure, current
+        last_inventory, last_functions, last_owners = inventory, functions, owners
 
     entry.async_on_unload(relay.async_add_listener(publish))
     entry.async_on_unload(telemetry.async_add_listener(publish))
@@ -2147,6 +2149,7 @@ class DiscoveryStatusSensor(DiscoverySensor):
     def __init__(self, entry, controller):
         super().__init__(entry, controller, "status")
         self.controller = controller
+        self._hardware_context = None
         self._refresh_projection()
 
     async def async_added_to_hass(self):
@@ -2176,26 +2179,52 @@ class DiscoveryStatusSensor(DiscoverySensor):
             if self.runtime.stop_capture and capture.status in ("running", "recovering")
             else capture.status
         )
-        hardware = controller_discovery_summary(self.runtime, self.controller)
-        controller_settings = {
-            **hardware.get("read_only_controller_settings", {}),
-            **hardware.get("read_only_hardware_settings", {}).get("controller", {}),
-        }
-        if not capture:
-            return status, {
-                "checkpoint_error": self.runtime.checkpoint_error,
-                "hardware_discovery": hardware,
-                "rpt_settings": controller_settings,
+        telemetry = self.runtime.coordinator
+        relay = self.runtime.vbus_coordinator
+        snapshot = relay.data if relay else None
+        catalog = relay._configuration_catalog() if relay else None
+        # These are precisely the independent source inputs to the hardware
+        # report. The telemetry revision covers current and retained packet
+        # identities and metadata, not ordinary measurement values.
+        source = (
+            telemetry.structure_revision,
+            telemetry.last_update_success,
+            frozenset(telemetry.stale_http_keys),
+            frozenset(telemetry.unobserved_module_keys),
+            relay.last_update_success if relay else False,
+            getattr(relay, "_last_reconciled_at", None),
+        )
+        previous = self._hardware_context
+        if (
+            previous is not None
+            and previous[0] is snapshot
+            and previous[1] is catalog
+            and previous[2] == source
+        ):
+            # Reuse the entity's own completed presentation, not a mutable
+            # shared observation or a second diagnostic store.
+            hardware = self._attr_extra_state_attributes["hardware_discovery"]
+            controller_settings = self._attr_extra_state_attributes["rpt_settings"]
+        else:
+            hardware = controller_discovery_summary(self.runtime, self.controller)
+            controller_settings = {
+                **hardware.get("read_only_controller_settings", {}),
+                **hardware.get("read_only_hardware_settings", {}).get("controller", {}),
             }
-        return status, {
-            **capture.summary(),
+        attributes = {
+            **(capture.summary() if capture else {}),
             "checkpoint_error": self.runtime.checkpoint_error,
             "hardware_discovery": hardware,
             "rpt_settings": controller_settings,
-            "last_error": ERROR_CODES.get(capture.error, "parameter_error")
-            if capture.error
-            else None,
         }
+        if capture:
+            attributes["last_error"] = (
+                ERROR_CODES.get(capture.error, "parameter_error")
+                if capture.error
+                else None
+            )
+        self._hardware_context = (snapshot, catalog, source)
+        return status, attributes
 
 
 class DiscoveryProgressSensor(DiscoverySensor):

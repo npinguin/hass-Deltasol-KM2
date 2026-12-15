@@ -9276,8 +9276,27 @@ class RelayParameters:
                 )
             else:
                 plan = snapshot.selector_plan
-                if allocation and plan is not None and plan.catalog is not None:
-                    base = dict(plan.base)
+                if (
+                    allocation
+                    and isinstance(catalog, Catalog)
+                    and changeset == profile.configuration_changeset
+                    and catalog.matches(profile.address, changeset)
+                ):
+                    # A compatible restored snapshot can have no derived
+                    # plan yet. Do not lose live allocation evidence in
+                    # that case or require a full selector rotation.
+                    exact_plan = (
+                        plan is not None
+                        and plan.catalog is catalog
+                        and plan.profile is profile
+                    )
+                    base = dict(
+                        plan.base
+                        if exact_plan
+                        else selector_layout(
+                            profile, profile.settings_for(changeset, catalog), catalog
+                        )
+                    )
                     fresh = {
                         name: row for name, row in allocation.items() if name in base
                     }
@@ -9288,21 +9307,39 @@ class RelayParameters:
                         # an older allocation observation.
                         selector_hints = {**snapshot.selector_hints, **fresh}
                         cached_selectors = invalidate_native_function_context(
-                            plan.catalog,
+                            catalog,
                             snapshot.selector_hints,
                             fresh,
                             snapshot.cached_selectors,
                             profile=profile,
                         )
-                        if not plan.matches(selector_hints):
+                        if not exact_plan or not plan.matches(selector_hints):
                             plan = selector_read_plan(
-                                plan.base,
-                                plan.catalog,
+                                base.items(),
+                                catalog,
                                 selector_hints,
                                 profile=profile,
-                                observed_settings=plan.observed_settings,
-                                hardware_groups=plan.hardware_groups,
-                                include_preferences=plan.include_preferences,
+                                observed_settings=(
+                                    plan.observed_settings
+                                    if exact_plan
+                                    else snapshot.native_observed_setting_names(catalog)
+                                ),
+                                hardware_groups=(
+                                    plan.hardware_groups
+                                    if exact_plan
+                                    else {
+                                        group.key
+                                        for group in profile.groups
+                                        if (
+                                            device := physical_owners.get(group.address)
+                                        )
+                                        is not None
+                                        and device.channel == controller.channel
+                                    }
+                                ),
+                                include_preferences=(
+                                    plan.include_preferences if exact_plan else True
+                                ),
                             )
                         snapshot = replace(
                             snapshot,

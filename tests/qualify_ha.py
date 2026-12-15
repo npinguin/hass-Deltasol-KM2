@@ -5532,6 +5532,7 @@ async def qualify(directory, phase):
         async def timer_action(action):
             await native_action("switch", action, {"entity_id": timer}, blocking=True)
 
+        print("NATIVE_CONTRACT expired weekly enable begin", flush=True)
         Peer.extra_values[18427] = 0
         try:
             await timer_action("turn_on")
@@ -5539,9 +5540,24 @@ async def qualify(directory, phase):
             pass
         else:
             raise AssertionError("Expired weekly program enabled")
+        finally:
+            Peer.extra_values[18427] = 1
         assert Peer.saves == before_timer
-        Peer.extra_values[18427] = 1
-        await refresh_external_inventory(vbus_owner(entry.runtime_data))
+        print("NATIVE_CONTRACT expired weekly enable rejected", flush=True)
+        # Revalidate the actual timer and its linked program via existing
+        # scoped recovery. Full autonomous discovery and topology rotation
+        # have their own independent native journeys above.
+        relay = vbus_owner(entry.runtime_data)
+        before_recovery = (Peer.writes, Peer.saves, Peer.bulk_saves)
+        await refresh_external_inventory(relay, 8331, 8377)
+        assert entity("Anlage_Wf8_OSchaltuhr", "switch") == timer
+        assert hass.states.get(timer).state == "off"
+        assert hass.states.get(timer).attributes["weekly_program_reference"] == 2
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before_recovery
+        assert all(
+            Peer.weekly_words[idx] == words for idx, words in week_before.items()
+        )
+        print("NATIVE_CONTRACT scoped timer recovery PASS", flush=True)
         await native_weekly_dependencies(hass, registry, entry)
         assert Peer.saves == before_timer + 3
         assert all(

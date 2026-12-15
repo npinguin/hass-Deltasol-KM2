@@ -967,6 +967,35 @@ class TelemetryContinuityTests(unittest.TestCase):
         registry.async_get.return_value.config_entry_id = "entry"
         listener()
         add.assert_called_once_with([entity])
+        # Keep the original retained-first registration order, including a
+        # live override of an overlapping historical row.
+        retained = SimpleNamespace(
+            unique_id="retained", setting=SimpleNamespace(kind=kind)
+        )
+        live = SimpleNamespace(unique_id="live", setting=SimpleNamespace(kind=kind))
+        override = SimpleNamespace(
+            unique_id="override", setting=SimpleNamespace(kind=kind)
+        )
+        owner.data.configuration = {"live": live, "override": override}
+        owner.data.retained_settings = {
+            "retained": (retained, None),
+            "override": (retained, None),
+        }
+        registry.async_get_entity_id.side_effect = (
+            lambda _kind, _domain, uid: f"{kind}.{uid}" if uid == "retained" else None
+        )
+        registry.async_get.return_value = SimpleNamespace(
+            config_entry_id="entry", platform="deltasol", unique_id="retained"
+        )
+        ordered = []
+        add.reset_mock()
+
+        def create(_owner, cap, **_kwargs):
+            ordered.append(cap)
+            return SimpleNamespace(unique_id=cap.unique_id)
+
+        register(entry, add, kind, create)
+        self.assertEqual(ordered, [retained, override, live])
         # HTTP-only entries retain the same telemetry and no parameter owner.
         entry.runtime_data.vbus_coordinator = None
         add.reset_mock()
@@ -1235,7 +1264,11 @@ class TelemetryContinuityTests(unittest.TestCase):
             namespace,
         )
         relay = SimpleNamespace(
-            defer_inventory_projection=False, async_add_listener=Mock()
+            defer_inventory_projection=False,
+            async_add_listener=Mock(),
+            data=object(),
+            last_update_success=True,
+            _configuration_catalog=Mock(return_value=None),
         )
         runtime = SimpleNamespace(
             capture=None,
@@ -1243,7 +1276,14 @@ class TelemetryContinuityTests(unittest.TestCase):
             stop_capture=False,
             checkpoint_error=None,
             capture_listeners=set(),
-            coordinator=SimpleNamespace(hass=None, async_add_listener=Mock()),
+            coordinator=SimpleNamespace(
+                hass=None,
+                async_add_listener=Mock(),
+                structure_revision=1,
+                last_update_success=True,
+                stale_http_keys=set(),
+                unobserved_module_keys=set(),
+            ),
             vbus_coordinator=relay,
         )
         entry = SimpleNamespace(entry_id="entry", runtime_data=runtime)
@@ -1255,8 +1295,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(status._attr_native_value, "not_started")
         self.assertEqual(progress._attr_native_value, 0)
         self.assertEqual(len(runtime.capture_listeners), 2)
+        hardware.assert_called_once()
         for listener in runtime.capture_listeners:
             listener()
+        hardware.assert_called_once()
         status.async_write_ha_state.assert_not_called()
         progress.async_write_ha_state.assert_not_called()
 
@@ -1277,7 +1319,10 @@ class TelemetryContinuityTests(unittest.TestCase):
         status.async_write_ha_state.assert_called_once()
         progress.async_write_ha_state.assert_called_once()
 
+        hardware.assert_called_once()
+        # Source quality can change even on an identical VBus snapshot.
         hardware.return_value = {"status": "controller_unavailable"}
+        runtime.coordinator.last_update_success = False
         status._publish_relay_inventory()
         self.assertEqual(status.async_write_ha_state.call_count, 2)
         self.assertEqual(
@@ -1313,6 +1358,23 @@ class TelemetryContinuityTests(unittest.TestCase):
         progress._publish_capture()
         self.assertEqual(status._attr_native_value, "complete")
         self.assertEqual(progress._attr_native_value, 100)
+        self.assertEqual(hardware.call_count, 2)
+        # Each independent hardware input invalidates the presentation.
+        for change in (
+            lambda: setattr(relay, "data", object()),
+            lambda: setattr(runtime.coordinator, "structure_revision", 2),
+            lambda: runtime.coordinator.stale_http_keys.add("S1"),
+            lambda: runtime.coordinator.unobserved_module_keys.add("R1"),
+            lambda: setattr(relay, "last_update_success", False),
+            lambda: setattr(relay, "_last_reconciled_at", "renewed"),
+            lambda: setattr(relay._configuration_catalog, "return_value", object()),
+        ):
+            count = hardware.call_count
+            change()
+            status._publish_capture()
+            self.assertEqual(hardware.call_count, count + 1)
+            status._publish_capture()
+            self.assertEqual(hardware.call_count, count + 1)
         for remove in removers:
             remove()
         self.assertFalse(runtime.capture_listeners)
@@ -3935,8 +3997,9 @@ class ConfigurationPresentationTests(unittest.TestCase):
 
         renewed = capability("setting", 2)
         relay.data = snapshot({"existing": renewed})
+        mapper.reset_mock()
         callbacks["relay"]()
-        self.assertEqual(mapper.call_args.args[-1], {})
+        mapper.assert_not_called()
 
         changed = capability("different contract", 2)
         added = capability("new setting", 1)
@@ -4004,6 +4067,29 @@ class ConfigurationPresentationTests(unittest.TestCase):
         add.assert_called_once_with([native.return_value])
         callbacks["relay"]()
         add.assert_called_once()
+
+        # Scalar-only renewal retains the same admitted owner but still
+        # publishes the current read-only function values.
+        mapper.reset_mock()
+        native.return_value.update_function.reset_mock()
+        relay.data = snapshot(
+            {"existing": capability("different contract", 3), "new": added},
+            {"Wmz1": {"status": "configured"}},
+        )
+        callbacks["relay"]()
+        mapper.assert_not_called()
+        native.return_value.update_function.assert_called_once()
+        # A changed structure or registry claim must not reuse admission.
+        telemetry.structure_revision += 1
+        callbacks["telemetry"]()
+        mapper.assert_called_once()
+        registry_callbacks["device_registry_updated"](None)
+        mapper.return_value = {}
+        callbacks["relay"]()
+        self.assertEqual(mapper.call_count, 2)
+        self.assertEqual(
+            native.return_value.update_function.call_args.args, (None, {}, [])
+        )
 
     def test_native_function_device_registration_and_legacy_control_ownership(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")

@@ -102,17 +102,20 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
             return
         # The platform owns its registered IDs. Do not construct a merged
         # historical/live inventory on every progressive property update.
-        # Live entries take precedence over retained ones, as in known_settings.
-        candidates = [
-            (uid, capability)
-            for uid, capability in snapshot.configuration.items()
-            if uid not in registered and capability.setting.kind == kind
-        ]
+        # Preserve known_settings' retained-first order and live override.
+        # This also preserves default ID allocation when names collide.
+        candidates = []
+        for uid, (retained, _) in snapshot.retained_settings.items():
+            if uid in registered:
+                continue
+            capability = snapshot.configuration.get(uid, retained)
+            if capability.setting.kind == kind:
+                candidates.append((uid, capability))
         candidates.extend(
             (uid, capability)
-            for uid, (capability, _) in snapshot.retained_settings.items()
+            for uid, capability in snapshot.configuration.items()
             if uid not in registered
-            and uid not in snapshot.configuration
+            and uid not in snapshot.retained_settings
             and capability.setting.kind == kind
         )
         if not candidates:
