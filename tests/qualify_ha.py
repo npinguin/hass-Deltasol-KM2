@@ -13909,8 +13909,27 @@ def recorder_archive_observations(path, entity_ids, started, finished):
     }
 
 
+async def native_archive_recorder(hass, entry, registry, directory, started, finished):
+    """Observe the real HA Recorder after the archive, outside its timing."""
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.helpers import entity_registry as er
+
+    await get_instance(hass).async_block_till_done()
+    entity_ids = {
+        row.entity_id
+        for row in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+    return await hass.async_add_executor_job(
+        recorder_archive_observations,
+        directory / "home-assistant_v2.db",
+        entity_ids,
+        started,
+        finished,
+    )
+
+
 async def paired_performance(
-    hass, entry, directory, phase, started, before, normal_read_gap
+    hass, entry, directory, phase, started, before, normal_read_gap, *, registry
 ):
     """Same native workload on independent exact predecessor/candidate installs."""
     await await_parameter_start(entry)
@@ -13969,20 +13988,8 @@ async def paired_performance(
         "entry_id": entry.entry_id,
         "archive_process_peak_rss_kib": archive_peak_rss_kib,
     }
-    from homeassistant.components.recorder import get_instance
-    from homeassistant.helpers import entity_registry as er
-
-    await get_instance(hass).async_block_till_done()
-    entity_ids = {
-        row.entity_id
-        for row in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-    }
-    metrics["archive_recorder"] = await hass.async_add_executor_job(
-        recorder_archive_observations,
-        directory / "home-assistant_v2.db",
-        entity_ids,
-        scan_started_at,
-        scan_finished_at,
+    metrics["archive_recorder"] = await native_archive_recorder(
+        hass, entry, registry, directory, scan_started_at, scan_finished_at
     )
     cold_path = directory / "performance-cold.json"
     if phase == "restored":
@@ -14012,7 +14019,7 @@ async def paired_performance(
         # Compare actual retained/reconnect read costs, without repeating
         # the candidate's full safety and mutation lifecycle on both artifacts.
         metrics["connection_modes"] = await keep_connected_lifecycle(
-            hass, entry, er.async_get(hass), comparison_only=True
+            hass, entry, registry, comparison_only=True
         )
         assert Peer.writes == Peer.saves == Peer.bulk_saves == 0
     (directory / f"performance-{phase}.json").write_text(
@@ -14885,6 +14892,7 @@ async def developer_smoke(directory, phase):
                 started,
                 before,
                 normal_read_gap,
+                registry=registry,
             )
             return
 
