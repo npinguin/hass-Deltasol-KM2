@@ -9382,6 +9382,7 @@ class RelayParameters:
                             and row == snapshot.selector_hints.get(name)
                             and row.index == layout.get(name)
                             and name in catalog.exact_index_names
+                            and catalog.by_name[name].index == row.index
                             and row.index not in catalog.sensitive_indices
                         }
                     if fresh:
