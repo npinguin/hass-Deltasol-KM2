@@ -1895,7 +1895,20 @@ class ResolDashboard extends HTMLElement {
     // Never merge another slot's attributes or choose between competing values.
     const owners=asset.capabilities.filter(row=>this.valid(row)).map(row=>this.state(row)?.attributes).filter(attributes=>attributes?.rpt_settings&&(attributes.native_function_slot??null)===(asset.native_slot??null));
     if(owners.length>1)return [["", {label:"mapping_ambiguous",quality:"not_confirmed",applicability:"not_confirmed"}]];
-    return owners.length?Object.entries(owners[0].rpt_settings):[];
+    if(!owners.length)return [];
+    // Native HA state can arrive before the inventory attributes are
+    // renewed. Only hide a cached copy of the exact available property
+    // on this same visible object; keep conflict and technical evidence.
+    const slots=new Set([asset.native_slot??null,asset.native_function?.native_alias??asset.native_slot??null]);
+    const current=new Set();
+    for(const row of this.visibleRows(asset,"devices")){
+      if(!["number","select","switch","text"].includes(row.kind)||!this.valid(row))continue;
+      const attrs=this.state(row)?.attributes;
+      if(attrs?.command_identity_current===true&&attrs.observation_quality==="available"
+        &&slots.has(attrs.native_function_slot??null)&&typeof attrs.parameter==="string")current.add(attrs.parameter);
+    }
+    return Object.entries(owners[0].rpt_settings).filter(([name,item])=>
+      item.quality!=="cached"||item.technical_only||["status","history"].includes(item.value_kind)||!current.has(name));
   }
   readOnlySettings(asset,rows=this.readOnlyRows(asset),wrapped=true){
     if(!rows.length)return "";

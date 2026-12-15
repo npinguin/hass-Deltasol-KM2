@@ -77,6 +77,48 @@ test("native RPT read-only settings share function groups and never merge foreig
   assert.ok(!p.objectDetail(asset).includes("Verified threshold"));
 });
 
+test("cached RPT preference does not duplicate its current permitted native property",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  asset.native_slot="Anlage_Wf1";p.object=asset.id;p.tab="devices";
+  const name="Anlage_Wf1_Feststoffkessel_dTEin";
+  const control={entity_id:"number.differential",kind:"number",depth:"settings",control:true};
+  const inventory={entity_id:"sensor.function_inventory",kind:"sensor",depth:"status",role:"function_inventory"};
+  asset.capabilities.push(control,inventory);
+  const preference={value:5,quality:"cached",applicability:"applicable"};
+  p._hass.states[inventory.entity_id]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{
+    [name]:preference,unrelated:{...preference},history:{...preference,value_kind:"history"}
+  }}};
+  const state={state:"7",attributes:{parameter:name,native_function_slot:asset.native_slot,
+    command_identity_current:true,observation_quality:"available"}};
+  p._hass.states[control.entity_id]=state;
+  const names=()=>Array.from(p.readOnlyRows(asset),([key])=>key);
+  assert.deepEqual(names(),["unrelated","history"]);
+  // A read-only resident sees the same admitted native value.
+  control.control=false;
+  assert.deepEqual(names(),["unrelated","history"]);
+  for(const [key,value] of [
+    ["command_identity_current",false],["observation_quality","parameter_unavailable"],
+    ["native_function_slot","Anlage_Wf2"],["parameter","Different"]
+  ]){
+    const original=state.attributes[key];state.attributes[key]=value;
+    assert.ok(names().includes(name));
+    state.attributes[key]=original;
+  }
+  state.state="unavailable";
+  assert.ok(names().includes(name));
+  state.state="7";
+  for(const quality of ["read","value_conflict","not_confirmed"]){
+    preference.quality=quality;assert.ok(names().includes(name));
+  }
+  preference.quality="cached";preference.technical_only=true;
+  assert.ok(names().includes(name));
+  delete preference.technical_only;preference.value_kind="history";
+  assert.ok(names().includes(name));
+  delete preference.value_kind;
+  asset.capabilities=asset.capabilities.filter(row=>row!==control);
+  assert.ok(names().includes(name));
+});
+
 test("confirmed native activity inventory is evidence, not a duplicate operating row",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   p._hass.language="en";p.tab="devices";p.object=asset.id;
