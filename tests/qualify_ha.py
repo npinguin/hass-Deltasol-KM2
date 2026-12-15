@@ -13977,7 +13977,7 @@ def archive_wire_summary(trace, finished):
 
 
 def recorder_archive_observations(
-    path, entity_ids, started, finished, diagnostic_keys=None
+    path, entity_ids, started, finished, diagnostic_keys=None, diagnostic_started=None
 ):
     """Measure actual recorded rows; linked JSON bytes are not disk allocation."""
     import sqlite3
@@ -14013,7 +14013,12 @@ def recorder_archive_observations(
                     WHERE m.entity_id = ?
                       AND s.last_updated_ts >= ? AND s.last_updated_ts <= ?
                     """,
-                    ("$." + key, entity_id, started, finished),
+                    (
+                        "$." + key,
+                        entity_id,
+                        started if diagnostic_started is None else diagnostic_started,
+                        finished,
+                    ),
                 ).fetchone()
                 diagnostics[key] = {
                     "state_rows": count,
@@ -14058,7 +14063,9 @@ def recorder_archive_observations(
     }
 
 
-async def native_archive_recorder(hass, entry, registry, directory, started, finished):
+async def native_archive_recorder(
+    hass, entry, registry, directory, started, finished, *, diagnostic_started=None
+):
     """Observe the real HA Recorder after the archive, outside its timing."""
     from homeassistant.components.recorder import get_instance
     from homeassistant.helpers import entity_registry as er
@@ -14090,6 +14097,7 @@ async def native_archive_recorder(hass, entry, registry, directory, started, fin
         started,
         finished,
         diagnostic_keys,
+        diagnostic_started,
     )
     report["live_diagnostic_keys"] = live
     return report
@@ -14156,7 +14164,15 @@ async def paired_performance(
         "archive_process_peak_rss_kib": archive_peak_rss_kib,
     }
     metrics["archive_recorder"] = await native_archive_recorder(
-        hass, entry, registry, directory, scan_started_at, scan_finished_at
+        hass,
+        entry,
+        registry,
+        directory,
+        scan_started_at,
+        scan_finished_at,
+        # Include initialization/capture transitions in the exclusion proof.
+        # Keep the existing archive byte/row comparison window unchanged.
+        diagnostic_started=scan_started_at - (scan_started - started),
     )
     cold_path = directory / "performance-cold.json"
     if phase == "restored":
