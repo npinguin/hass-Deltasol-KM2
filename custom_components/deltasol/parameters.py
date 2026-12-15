@@ -3316,6 +3316,7 @@ class RelayDiscovery:
             for setting in self.profile.settings_for(self.changeset, catalog)
             if setting.name in names
             and (setting.owner_address or self.controller.address) in physical_owners
+            and setting.object_key(self.controller.address) not in self.failed_objects
         }
         # A retained name can have a different current contract/owner. Do not
         # occupy a priority turn if none of its current candidates can receive
@@ -3326,8 +3327,6 @@ class RelayDiscovery:
             for uid, (cap, _) in self.retained_settings.items()
             if uid not in self.configuration
             and cap.setting.name in eligible_names
-            and cap.setting.object_key(self.controller.address)
-            not in self.failed_objects
             and find_device(inventory, cap.device.address) == cap.device
         }
 

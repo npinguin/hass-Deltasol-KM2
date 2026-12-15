@@ -1359,6 +1359,29 @@ class ParameterTests(unittest.TestCase):
                 ),
                 {old.name},
             )
+            # The current grant's owner, not the historical binding, decides
+            # whether this is first-attempt P1 or bounded failed-object work.
+            present_inventory = parameters.device_inventory(present)
+            failed = replace(
+                snapshot,
+                failed_objects=(current.object_key(controller.address),),
+            )
+            self.assertEqual(failed.restoration_read_names(), {old.name})
+            self.assertFalse(
+                failed.restoration_read_names(
+                    first_attempt=True, inventory=present_inventory
+                )
+            )
+            prior_failed = replace(
+                snapshot,
+                failed_objects=(old.object_key(controller.address),),
+            )
+            self.assertEqual(
+                prior_failed.restoration_read_names(
+                    first_attempt=True, inventory=present_inventory
+                ),
+                {old.name},
+            )
 
     def test_control_priority_keeps_unverified_demand_and_restores_known_settings(self):
         now = datetime.now(UTC)
