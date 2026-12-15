@@ -97,13 +97,24 @@ def register_configuration_entities(entry, async_add_entities, kind, entity_type
 
     @callback
     def add_discovered():
-        if not coordinator.data:
+        snapshot = coordinator.data
+        if not snapshot:
             return
+        # The platform owns its registered IDs. Do not construct a merged
+        # historical/live inventory on every progressive property update.
+        # Live entries take precedence over retained ones, as in known_settings.
         candidates = [
             (uid, capability)
-            for uid, capability in coordinator.data.known_settings.items()
+            for uid, capability in snapshot.configuration.items()
             if uid not in registered and capability.setting.kind == kind
         ]
+        candidates.extend(
+            (uid, capability)
+            for uid, (capability, _) in snapshot.retained_settings.items()
+            if uid not in registered
+            and uid not in snapshot.configuration
+            and capability.setting.kind == kind
+        )
         if not candidates:
             return
         obsolete, _ = obsolete_native_registrations(coordinator)
@@ -452,14 +463,6 @@ def current_function_device(coordinator, capability, *, registration=None):
     ):
         return None, None
     inventory = telemetry.observed_inventory
-    profile, controller = find_profile(inventory)
-    if (
-        profile is None
-        or controller is None
-        or controller != capability.controller
-        or snapshot.controller != controller
-    ):
-        return None, None
     catalog = coordinator._configuration_catalog()
     # The caller owns this temporary derivation only until async_add_entities.
     # No registry writes or awaits occur during the entity constructors.
@@ -471,19 +474,32 @@ def current_function_device(coordinator, capability, *, registration=None):
         or registration.get("catalog") is not catalog
     ):
         registration.clear()
+        profile, controller = find_profile(inventory)
+        if profile is None or controller is None or snapshot.controller != controller:
+            return None, None
+        functions = snapshot.native_functions(catalog)
+        roots = {}
+        for slot, function in functions.items():
+            if native_function_publishable(profile, function):
+                for key in {slot, function.get("native_alias") or slot}:
+                    roots.setdefault(key, []).append((slot, function))
         registration.update(
             snapshot=snapshot,
             inventory=inventory,
             catalog=catalog,
-            functions=snapshot.native_functions(catalog),
+            profile=profile,
+            controller=controller,
+            functions=functions,
+            roots=roots,
         )
+    profile, controller = registration["profile"], registration["controller"]
+    if controller != capability.controller:
+        return None, None
     functions = registration["functions"]
     matches = [
         (slot, function)
-        for slot, function in functions.items()
-        if root in (slot, function.get("native_alias"))
-        and native_function_publishable(profile, function)
-        and current_function_matches(setting, slot, function)
+        for slot, function in registration["roots"].get(root, ())
+        if current_function_matches(setting, slot, function)
     ]
     if len(matches) != 1:
         return None, None

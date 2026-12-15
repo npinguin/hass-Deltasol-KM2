@@ -912,8 +912,8 @@ class TelemetryContinuityTests(unittest.TestCase):
                 capability = SimpleNamespace(setting=SimpleNamespace(kind=kind))
                 owner = SimpleNamespace(
                     data=SimpleNamespace(
-                        known_settings={"uid": capability},
                         configuration={"uid": capability},
+                        retained_settings={"uid": (capability, None)},
                     ),
                     hass=None,
                     async_add_listener=Mock(),
@@ -4684,14 +4684,24 @@ class ConfigurationPresentationTests(unittest.TestCase):
             native_function_device_plan=Mock(
                 wraps=namespace["native_function_device_plan"]
             ),
+            native_function_publishable=Mock(
+                wraps=namespace["native_function_publishable"]
+            ),
+            find_profile=Mock(wraps=namespace["find_profile"]),
         ):
             self.assertIs(
                 resolve(owner, capability, registration=registration)[1], target
             )
+            checked = namespace["native_function_publishable"].call_count
+            self.assertGreater(checked, 0)
             self.assertIs(
                 resolve(owner, capability, registration=registration)[1], target
             )
             namespace["native_function_device_plan"].assert_called_once()
+            namespace["find_profile"].assert_called_once()
+            self.assertEqual(
+                namespace["native_function_publishable"].call_count, checked
+            )
             row.device_id = "foreign-device"
             self.assertEqual(
                 resolve(owner, capability, registration=registration), (None, None)
