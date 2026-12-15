@@ -1740,7 +1740,8 @@ def register_native_function_entities(entry, async_add_entities):
         configuration = snapshot.configuration if current else {}
         # Ownership is structural. Reuse only the last successful native
         # publication, never command admission, when the exact identity,
-        # function and registry evidence is unchanged.
+        # function and registry evidence is unchanged. Configured activity
+        # is presentation evidence; it does not select a registry owner.
         stable_ownership = (
             current
             and last_current
@@ -1751,7 +1752,18 @@ def register_native_function_entities(entry, async_add_entities):
             and snapshot.controller == last_snapshot.controller
             and snapshot.profile is last_snapshot.profile
             and snapshot.changeset == last_snapshot.changeset
-            and functions == last_functions
+            and (
+                functions == last_functions
+                or (
+                    functions.keys() == last_functions.keys()
+                    and all(
+                        function == last_functions[slot]
+                        or (function | {"activity_mode": None})
+                        == (last_functions[slot] | {"activity_mode": None})
+                        for slot, function in functions.items()
+                    )
+                )
+            )
         )
         if stable_ownership:
             configuration = {

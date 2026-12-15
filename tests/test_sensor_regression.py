@@ -4079,6 +4079,37 @@ class ConfigurationPresentationTests(unittest.TestCase):
         callbacks["relay"]()
         mapper.assert_not_called()
         native.return_value.update_function.assert_called_once()
+        # Activity is current presentation, not a registry identity. Every
+        # mode transition must reach the native sensor without remapping.
+        configuration = relay.data.configuration
+        for mode in ("enabled", "disabled", "switch_controlled", None):
+            with self.subTest(activity=mode):
+                function = {"status": "configured", "activity_mode": mode}
+                relay.data = snapshot(configuration, {"Wmz1": function})
+                native.return_value.update_function.reset_mock()
+                callbacks["relay"]()
+                mapper.assert_not_called()
+                native.return_value.update_function.assert_called_once_with(
+                    function, {}, []
+                )
+        # Every other function evidence change retains fresh admission.
+        for key, value in (
+            ("type_value", 1),
+            ("type_index", 100),
+            ("number", 2),
+            ("native_alias", "Other"),
+            ("identity_conflict", True),
+            ("initialized", False),
+            ("status", "unknown"),
+        ):
+            with self.subTest(identity=key):
+                function = {**function, key: value}
+                relay.data = snapshot(configuration, {"Wmz1": function})
+                mapper.reset_mock()
+                callbacks["relay"]()
+                mapper.assert_called_once()
+                self.assertEqual(mapper.call_args.args[-1], configuration)
+        mapper.reset_mock()
         # A changed structure or registry claim must not reuse admission.
         telemetry.structure_revision += 1
         callbacks["telemetry"]()
