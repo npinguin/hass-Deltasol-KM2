@@ -9275,20 +9275,23 @@ class RelayParameters:
                 and reasons.get(cap.setting.name) != "inactive"
             }
             failures = remaining_failures()
-            if deferred:
-                pending_failures = {
-                    setting.object_key(profile.address)
-                    for setting in settings
-                    if setting.name in pending_names
-                }
-                failures = tuple(
-                    dict.fromkeys(
-                        [
-                            *failures,
-                            *(key for key in prior_failures if key in pending_failures),
-                        ]
-                    )
+            # A selected failed object is still a retry until its pending
+            # grant completes. Publish that evidence on every checkpoint,
+            # not only after explicit deferral: otherwise the coordinator
+            # can mistake its own unfinished retry for new P1 demand.
+            pending_failures = {
+                setting.object_key(profile.address)
+                for setting in settings
+                if setting.name in pending_names
+            }
+            failures = tuple(
+                dict.fromkeys(
+                    [
+                        *failures,
+                        *(key for key in prior_failures if key in pending_failures),
+                    ]
                 )
+            )
             return replace(
                 snapshot,
                 configuration={**waiting, **configuration},

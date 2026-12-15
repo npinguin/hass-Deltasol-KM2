@@ -10981,6 +10981,57 @@ class ParameterTests(unittest.TestCase):
                     },
                 )
                 self.assertFalse(packed.configuration)
+                # The initial progressive retry snapshot must not turn
+                # pending failed objects into first-attempt control demand.
+                self.session.read_parameter_observations.side_effect = (
+                    self.observe_parameters
+                )
+                retry_scope = parameters.RefreshScope(
+                    objects=frozenset(packed.failed_objects)
+                )
+                batches = self.api.discovery_batches(
+                    telemetry(),
+                    hints,
+                    previous=packed,
+                    scope=retry_scope,
+                    progressive=True,
+                )
+                try:
+                    planning = next(batches)
+                    preview = batches.send(planning())
+                    self.assertEqual(preview.failed_objects, packed.failed_objects)
+                    self.assertFalse(
+                        preview.reconcile(packed).restoration_read_names(
+                            first_attempt=True,
+                            inventory=parameters.device_inventory(telemetry()),
+                        )
+                    )
+                    grant = batches.send(None)
+                    halfway = batches.send(grant())
+                    self.assertEqual(len(halfway.failed_objects), 1)
+                    self.assertIn(halfway.failed_objects[0], packed.failed_objects)
+                    self.assertEqual(len(halfway.configuration), 1)
+                    batches.send(None)
+                    with self.assertRaises(StopIteration) as stopped:
+                        batches.throw(parameters.ReadDeferred())
+                    paused = stopped.exception.value.reconcile(
+                        halfway.reconcile(packed)
+                    )
+                    self.assertEqual(paused.failed_objects, halfway.failed_objects)
+                    self.assertEqual(paused.configuration, halfway.configuration)
+                finally:
+                    batches.close()
+                resumed = self.api.discover(
+                    telemetry(),
+                    hints,
+                    previous=paused,
+                    scope=parameters.RefreshScope(
+                        objects=frozenset(paused.failed_objects)
+                    ),
+                ).reconcile(paused)
+                self.assertFalse(resumed.failed_objects)
+                self.assertEqual(len(resumed.configuration), 2)
+                self.session.read_parameter_observations.side_effect = observe
                 isolated = self.api.discover(
                     telemetry(),
                     hints,
