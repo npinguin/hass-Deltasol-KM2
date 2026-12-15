@@ -2405,12 +2405,13 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         self.http_timing.request()
         if runtime.vbus_coordinator and not getattr(runtime, "command_only", False):
             runtime.performance_test.request_recalibration()
-            await asyncio.gather(
-                self.async_request_refresh(),
-                runtime.vbus_coordinator.async_request_refresh(),
+            # The existing VBus coordinator owns restoration and its read
+            # workload. Queue its refresh without making the independent HTTP
+            # action wait for inventory or cancel that work on service timeout.
+            self.hass.async_create_task(
+                runtime.vbus_coordinator.async_request_refresh()
             )
-        else:
-            await self.async_request_refresh()
+        await self.async_request_refresh()
 
     def _observe_http_timing(self, data):
         """Retune on existing HTTP polls; no additional periodic task."""

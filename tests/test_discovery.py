@@ -2134,7 +2134,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         remove()
         unsubscribe.assert_called_once()
 
-    async def test_manual_recalibration_does_not_wait_for_http_refresh(self):
+    async def test_manual_recalibration_keeps_protocol_refreshes_independent(self):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
@@ -2153,14 +2153,27 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         request = namespace["async_request_communication_recalibration"]
         http_release = asyncio.Event()
         vbus_requested = asyncio.Event()
+        vbus_release = asyncio.Event()
+        scheduled = []
+
+        async def vbus_refresh():
+            vbus_requested.set()
+            await vbus_release.wait()
+
+        def create_task(coro):
+            task = asyncio.create_task(coro)
+            scheduled.append(task)
+            return task
+
         owner = SimpleNamespace(
+            hass=SimpleNamespace(async_create_task=create_task),
             http_timing=SimpleNamespace(request=MagicMock()),
             async_request_refresh=AsyncMock(side_effect=http_release.wait),
             _http_runtime=SimpleNamespace(
                 closing=False,
                 performance_test=SimpleNamespace(request_recalibration=MagicMock()),
                 vbus_coordinator=SimpleNamespace(
-                    async_request_refresh=AsyncMock(side_effect=vbus_requested.set)
+                    async_request_refresh=AsyncMock(side_effect=vbus_refresh)
                 ),
             ),
         )
@@ -2171,15 +2184,23 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             owner.http_timing.request.assert_called_once_with()
             performance_test = owner._http_runtime.performance_test
             performance_test.request_recalibration.assert_called_once_with()
+            http_release.set()
+            await asyncio.wait_for(task, timeout=1)
+            self.assertEqual(len(scheduled), 1)
+            self.assertFalse(scheduled[0].done())
         finally:
             http_release.set()
-            await task
+            vbus_release.set()
+            await asyncio.gather(task, *scheduled, return_exceptions=True)
+        self.assertIsNone(scheduled[0].exception())
         owner._http_runtime.vbus_coordinator = None
         await request(owner)
         self.assertEqual(owner.async_request_refresh.await_count, 2)
+        self.assertEqual(len(scheduled), 1)
         owner._http_runtime.closing = True
         with self.assertRaises(RuntimeError):
             await request(owner)
+        self.assertEqual(len(scheduled), 1)
 
     def test_vbus_inventory_deadline_is_independent_of_http_cadence(self):
         path = (
