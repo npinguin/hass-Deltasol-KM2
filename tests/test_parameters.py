@@ -17186,6 +17186,47 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ("Funktionsblock", 3),
             ("Funktionsblock", 4),
         )
+        # A bounded warm grant must not split an otherwise pending exact
+        # type/instance pair merely because its second word is outside the
+        # initially selected batch. No extra word or stale authority.
+        layout = parameters.selector_layout(profile, (), vendor)
+        type_name, number_name = "Anlage_Wf1_Type", "Anlage_Wf1_Nr"
+        identity = {name: dict(layout)[name] for name in (type_name, number_name)}
+        unrelated = dict(
+            [(name, index) for name, index in layout if name not in identity][:14]
+        )
+        # Use only already current unrelated fields to isolate the pair's
+        # pending status and exercise its physical word limit.
+        cached = frozenset(identity)
+        proposed = {**unrelated, type_name: identity[type_name]}
+        selected, packed, stable = parameters.prepare_selector_read_batch(
+            proposed, vendor, structural=layout, hints=hints, cached=cached
+        )
+        self.assertEqual(selected, {**unrelated, **identity})
+        self.assertEqual(len(selected), parameters.INITIAL_SELECTORS_PER_REFRESH)
+        self.assertEqual((packed, stable), ({}, {}))
+        extra_name = next(
+            name for name, _ in layout if name not in proposed and name not in identity
+        )
+        proposed = {
+            **unrelated,
+            extra_name: dict(layout)[extra_name],
+            type_name: identity[type_name],
+        }
+        selected, _, _ = parameters.prepare_selector_read_batch(
+            proposed, vendor, structural=layout, hints=hints, cached=cached
+        )
+        self.assertEqual(len(selected), parameters.INITIAL_SELECTORS_PER_REFRESH - 1)
+        self.assertFalse(selected.keys() & identity.keys())
+        # A mixed missing/retained turn keeps its existing selected cohort
+        # rather than displacing an unattempted word with extra history.
+        partial_hints = {name: row for name, row in hints.items() if name != extra_name}
+        proposed = {extra_name: dict(layout)[extra_name], type_name: identity[type_name]}
+        selected, _, _ = parameters.prepare_selector_read_batch(
+            proposed, vendor, structural=layout, hints=partial_hints, cached=cached
+        )
+        self.assertEqual(selected, proposed)
+
         retained = snapshot.native_functions(vendor)
         for slot, (kind, number) in enumerate(expected, 1):
             function = retained[f"Anlage_Wf{slot}"]

@@ -4092,6 +4092,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             and current.input_catalog_status == previous.input_catalog_status
             and current.input_layout == previous.input_layout
             and current.cached_hardware == previous.cached_hardware
+            # A typed property may acquire or lose its exact native owner
+            # without changing the function identity or structural layout.
+            # Do not leave an earlier read-only copy beside a live control.
+            and current.native_observed_setting_names(current.selector_plan.catalog)
+            == previous.native_observed_setting_names(previous.selector_plan.catalog)
         )
         self._progress_control_context = (
             (previous, current) if verified_context else None

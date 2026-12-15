@@ -1124,6 +1124,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "cached_selectors": frozenset(),
             "input_roles": {},
             "output_roles": {},
+            "native_observed_setting_names": lambda _: {"existing"},
         }
         previous = SimpleNamespace(**evidence)
         relay = SimpleNamespace(
@@ -1167,6 +1168,8 @@ class TelemetryContinuityTests(unittest.TestCase):
             {"cached_selectors": frozenset({"role"})},
             {"input_roles": {"S1": 1}},
             {"output_roles": {"R1": 1}},
+            {"native_observed_setting_names": lambda _: {"existing", "new"}},
+            {"native_observed_setting_names": lambda _: set()},
         ):
             with self.subTest(change=change):
                 diagnostic._publish_capture.reset_mock()

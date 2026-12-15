@@ -5465,17 +5465,45 @@ def selector_read_turn(
     return batch, cursor
 
 
-def prepare_selector_read_batch(batch, catalog):
-    """Fit packed day reads and their guard rechecks in the same word budget."""
+def prepare_selector_read_batch(
+    batch, catalog, *, structural=(), hints=None, cached=frozenset()
+):
+    """Fit exact identity pairs and packed days in the same word budget."""
     if not isinstance(catalog, Catalog):
         return batch, {}, {}
+    identity_pairs = {}
+    if hints is not None:
+        layout = dict(structural)
+        missing = layout.keys() - hints.keys()
+        retained = layout.keys() & cached
+        for fields in catalog.function_inventory_fields.values():
+            pair = {
+                definition.name: definition.index
+                for role in ("type", "number")
+                if (definition := fields.get(role)) is not None
+            }
+            if len(pair) != 2 or any(
+                layout.get(name) != index for name, index in pair.items()
+            ):
+                continue
+            # Preserve the selected mixed warm/cold cohort. Otherwise an
+            # entirely pending pair can consume two words in this grant,
+            # even if the second word was just outside the original batch.
+            if pair.keys() <= batch.keys() or (
+                not (missing and retained)
+                and pair.keys() <= (missing | retained)
+            ):
+                identity_pairs.update((name, pair) for name in pair)
     selected, packed, stable = {}, {}, {}
     cost = 0
     for name, index in batch.items():
         if name in selected:
             continue
         flags = catalog.packed_weekly_fields.get(name)
-        if flags is None:
+        identity = identity_pairs.get(name)
+        if identity is not None:
+            extra = len(identity.keys() - selected.keys())
+        elif flags is None:
             extra = 1
         else:
             slot = int(name.split("_", 1)[0].removeprefix("Wsu"))
@@ -5490,6 +5518,8 @@ def prepare_selector_read_batch(batch, catalog):
             )
         if cost + extra > INITIAL_SELECTORS_PER_REFRESH:
             break
+        if identity is not None:
+            selected.update(identity)
         if flags is not None:
             selected.update(flags)
             packed[name] = flags
@@ -8172,7 +8202,11 @@ class RelayParameters:
                     # Schema in this same grant. Retain the live changeset
                     # and exact selector index checks in the read primitive.
                     batch, packed, stable = prepare_selector_read_batch(
-                        batch, exact_catalog
+                        batch,
+                        exact_catalog,
+                        structural=plan.structural,
+                        hints=selector_hints,
+                        cached=cached_selectors,
                     )
                     fresh_selectors = _read_operational_observations(
                         session,
