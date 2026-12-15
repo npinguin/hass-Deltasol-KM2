@@ -943,9 +943,7 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             return True
         if runtime.closing:
             return False
-        needs_rebind = (
-            catalog is None and changeset == profile.configuration_changeset
-        )
+        needs_rebind = catalog is None and changeset == profile.configuration_changeset
 
         def restore_inventory():
             # Legacy inventory requires its exact capture contract. Both
