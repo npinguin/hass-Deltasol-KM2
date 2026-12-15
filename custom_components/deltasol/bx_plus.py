@@ -7,6 +7,7 @@ The existing generic configuration contracts and parameter owner validate action
 import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from functools import lru_cache
 
 from .catalog import (
     BX_PLUS_CHANGESET,
@@ -214,6 +215,12 @@ def bx_plus_hardware_layout(address, relay_slots):
 
 
 def bx_plus_output_registry():
+    """Exact static role slots; return an independent registry mapping."""
+    return dict(_bx_plus_output_layout())
+
+
+@lru_cache(maxsize=1)
+def _bx_plus_output_layout():
     """Exact native role slots; physical mapping is separately verified."""
     slots = {}
     outputs = (
@@ -240,7 +247,7 @@ def bx_plus_output_registry():
             if module < 2:
                 group, port = f"M{module + 1}", f"output/R{relay + 1}"
         slots[slot] = (name, index, group, port)
-    return slots
+    return tuple(slots.items())
 
 
 # Exact Datenlogger_CSV_BX_Plus (not the adjacent generic MX menu).

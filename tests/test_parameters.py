@@ -21454,6 +21454,19 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalog.source_for(0x7112, 0x2734DABC)
         profile = parameters.PROFILES[0]
+        registry = profile.native_output_registry()
+        self.assertEqual(len(registry), 49)
+        self.assertEqual(len({row[1] for row in registry.values()}), 49)
+        self.assertEqual(sum(row[2] is not None for row in registry.values()), 17)
+        with patch.object(
+            parameters_configuration.ActorReferences,
+            "output_layout",
+            side_effect=AssertionError("static output layout rebuilt"),
+        ):
+            returned = profile.native_output_registry()
+            self.assertEqual(list(returned.items()), list(registry.items()))
+            returned.clear()
+            self.assertEqual(profile.native_output_registry(), registry)
         definitions = []
         expected = {}
         for role, index, group, port in profile.native_output_registry().values():
