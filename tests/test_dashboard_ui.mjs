@@ -698,6 +698,25 @@ test("attention is grouped by observed condition and gateway failure is not repe
   p._hass.states[relay.entity_id].state="On";
   assert.ok(p.attentionItems().some(item=>item.reason==="override"));
 });
+test("attention reports the same native entity and condition only once across objects",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p.current().health={telemetry:true,parameter_access:true,parameter_current:true};
+  const row=p.row("sensor.temperature");
+  row.availability="requirements_not_confirmed";
+  p._hass.states[row.entity_id].state="unavailable";
+  const alias={...asset,id:"alias",name:"Alias",capabilities:[{...row}]};
+  p.current().objects.push(alias);
+  assert.equal(p.attentionItems().filter(item=>item.reason==="requirements_not_confirmed").length,1);
+  p.object="alias";
+  assert.equal(p.attentionItems()[0].asset.id,"alias");
+  p.object="";
+  row.availability="parameter_unavailable";
+  alias.capabilities[0].availability="parameter_unavailable";
+  row.last_observed_at="2026-12-07T10:00:00Z";
+  alias.capabilities[0].last_observed_at=row.last_observed_at;
+  const delayed=p.attentionItems().find(item=>item.reason==="refresh_incomplete");
+  assert.equal(delayed.rows.length,1);
+});
 test("pending verification and disabled monitoring are not faults but genuine failures remain",()=>{
   const p=model(true,true),row=p.row("select.heating");
   p.current().health={telemetry:true,parameter_access:true,parameter_current:false,parameter_starting:true};

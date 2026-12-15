@@ -9855,14 +9855,15 @@ class ParameterTests(unittest.TestCase):
             self.assertNotIn(sibling.name, names)
             self.assertIn(first.name, names)
 
-    def test_completed_property_grants_renew_only_exact_cached_type_guards(self):
+    def test_completed_property_grants_reconcile_exact_type_guards(self):
         c = parameters_configuration
         catalog_module = importlib.import_module(f"{PACKAGE}.catalog")
         guard = c.Dependency("Native_Type", 41000, (1,))
         other = c.Dependency("Other_Type", 41002, (1,))
         first = c.Setting("Test_A", 41001, "A", "switch", True, installed_by=guard)
         sibling = c.Setting("Test_B", 41003, "B", "switch", True, installed_by=other)
-        settings = (first, sibling)
+        dependent = replace(first, name="Test_C", index=41004)
+        settings = (first, sibling, dependent)
         profile = replace(parameters.PROFILES[0], settings=settings, weekly_owners=())
         source = catalog_module.source_for(
             profile.address, profile.configuration_changeset
@@ -9897,7 +9898,10 @@ class ParameterTests(unittest.TestCase):
             ),
         ):
             initial = self.api.discover(telemetry(), hints)
-            self.assertEqual(len(initial.configuration), 2)
+            self.assertEqual(len(initial.configuration), 3)
+            by_name = {
+                cap.setting.name: uid for uid, cap in initial.configuration.items()
+            }
             plan = parameters.selector_read_plan(
                 parameters.selector_layout(profile, settings, catalog),
                 catalog,
@@ -9925,19 +9929,35 @@ class ParameterTests(unittest.TestCase):
                         result = self.api.discover(
                             telemetry(), catalog=catalog, previous=previous, scope=scope
                         ).reconcile(previous)
-                        if reading == (guard.index, 1):
+                        if reading in ((guard.index, 1), (guard.index, 0)):
                             self.assertNotIn(guard.name, result.cached_selectors)
                             self.assertGreater(
                                 result.selector_observation_times[guard.name], stamp
+                            )
+                            self.assertEqual(
+                                result.selector_hints[guard.name],
+                                parameters.ParameterObservation(*reading, "read"),
                             )
                         else:
                             self.assertIn(guard.name, result.cached_selectors)
                             self.assertEqual(
                                 result.selector_observation_times[guard.name], stamp
                             )
-                        self.assertEqual(
-                            result.selector_hints[guard.name], hints[guard.name]
-                        )
+                            self.assertEqual(
+                                result.selector_hints[guard.name], hints[guard.name]
+                            )
+                        uid = by_name[dependent.name]
+                        if reading == (guard.index, 0):
+                            self.assertNotIn(uid, result.configuration)
+                            self.assertIn(uid, result.unverified_bindings)
+                            self.assertEqual(
+                                result.last_observation(uid),
+                                previous.last_observation(uid),
+                            )
+                            self.assertIsNone(result.command_binding(uid))
+                        else:
+                            self.assertIn(uid, result.configuration)
+                        self.assertIn(by_name[sibling.name], result.configuration)
                         self.assertIn(other.name, result.cached_selectors)
                         self.assertEqual(
                             result.selector_observation_times[other.name], stamp

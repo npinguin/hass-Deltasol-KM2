@@ -1546,7 +1546,7 @@ class ResolDashboard extends HTMLElement {
     if(h?.telemetry===false)items.push({reason:"telemetry_unavailable",action:"connection_action",asset:null,rows:[]});
     else if(h?.parameter_access&&h.parameter_current===false&&!h.parameter_starting)items.push({reason:"parameter_unavailable",action:"parameter_action",asset:null,rows:[]});
     else if(h?.refresh_failed)items.push({reason:"refresh_incomplete",action:"parameter_action",asset:null,rows:[]});
-    const delayed=[];
+    const delayed=[],seen=new Set();
     for(const asset of current.objects){
       if(asset.native_function?.status==="unused"||this.object&&asset.id!==this.object)continue;
       const groups=new Map();
@@ -1561,6 +1561,11 @@ class ResolDashboard extends HTMLElement {
         else continue;
         if(reason==="inactive"||reason==="monitoring_disabled"||reason==="module_not_observed"||reason==="input_unconfirmed"&&!row.renamed)continue;
         if(row.verification_pending&&["unknown","unavailable","requirements_not_confirmed","parameter_unavailable"].includes(reason))continue;
+        // Linked or retained projections can repeat the same HA entity in
+        // different objects. Keep distinct entities and conditions visible.
+        const identity=JSON.stringify([row.entity_id,reason]);
+        if(seen.has(identity))continue;
+        seen.add(identity);
         if(["parameter_unavailable","telemetry_unavailable","packet_stale","field_missing","previously_observed_unavailable"].includes(reason)||(reason==="unknown"&&row.last_observed_at)){
           delayed.push(row);continue;
         }

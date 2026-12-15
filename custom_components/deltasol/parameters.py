@@ -9367,19 +9367,23 @@ class RelayParameters:
                     )
                     if weekly_read:
                         fresh = {
-                            name: row for name, row in allocation.items() if name in base
+                            name: row
+                            for name, row in allocation.items()
+                            if name in base
                         }
                     else:
-                        # Ordinary property reads may renew only identical
-                        # cached selectors in the current exact read plan.
-                        # Changed identity/dependencies still use structural
-                        # rotation and its existing invalidation rules.
+                        # Exact property guards already read in this grant
+                        # may also disprove an earlier structural observation.
+                        # Never promote an unconfirmed companion or a new ID.
                         layout = dict(plan.selectors) if exact_plan else base
                         fresh = {
                             name: row
                             for name, row in allocation.items()
-                            if name in snapshot.cached_selectors
-                            and row == snapshot.selector_hints.get(name)
+                            if name in snapshot.selector_hints
+                            and (
+                                name in snapshot.cached_selectors
+                                or row != snapshot.selector_hints[name]
+                            )
                             and row.index == layout.get(name)
                             and name in catalog.exact_index_names
                             and catalog.by_name[name].index == row.index
@@ -9388,9 +9392,32 @@ class RelayParameters:
                     if fresh:
                         # Commit only after the existing grant has completed.
                         # Use the same selector owner and invalidation rule as
-                        # structural discovery; a fresh day never contradicts
-                        # an older allocation observation. Ordinary identical
-                        # selector renewal grants no additional write authority.
+                        # structural discovery. A changed guard also invalidates
+                        # typed bindings outside this grant, without dropping
+                        # their last observed values or entity identities.
+                        if not weekly_read and dependency_previous is not None:
+                            changed = {
+                                name
+                                for name, row in fresh.items()
+                                if row != snapshot.selector_hints[name]
+                            }
+                            if changed:
+                                affected = invalidate(changed) | changed
+                                for uid, cap in {
+                                    **dependency_previous.known_settings,
+                                    **configuration,
+                                }.items():
+                                    name = cap.setting.name
+                                    if name not in affected or uid in observed:
+                                        continue
+                                    configuration.pop(uid, None)
+                                    times.pop(uid, None)
+                                    invalidated_bindings.add(uid)
+                                    if reasons.get(name) not in (
+                                        "monitoring_disabled",
+                                        "layout_mismatch",
+                                    ):
+                                        reasons[name] = "requirements_not_confirmed"
                         selector_hints = {**snapshot.selector_hints, **fresh}
                         cached_selectors = invalidate_native_function_context(
                             catalog,
