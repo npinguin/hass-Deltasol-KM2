@@ -2113,10 +2113,28 @@ class DiscoverySensor(SensorEntity):
             }
         )
 
+    def _refresh_projection(self):
+        """One coherent capture presentation, including its current evidence."""
+        value, attributes = self._projection()
+        if (
+            value == self._attr_native_value
+            and attributes == self._attr_extra_state_attributes
+        ):
+            return False
+        self._attr_native_value = value
+        self._attr_extra_state_attributes = attributes
+        return True
+
+    @callback
+    def _publish_capture(self):
+        if self._refresh_projection():
+            self.async_write_ha_state()
+
     async def async_added_to_hass(self):
-        self.runtime.capture_listeners.add(self.async_write_ha_state)
+        self._refresh_projection()
+        self.runtime.capture_listeners.add(self._publish_capture)
         self.async_on_remove(
-            lambda: self.runtime.capture_listeners.discard(self.async_write_ha_state)
+            lambda: self.runtime.capture_listeners.discard(self._publish_capture)
         )
 
 
@@ -2129,11 +2147,12 @@ class DiscoveryStatusSensor(DiscoverySensor):
     def __init__(self, entry, controller):
         super().__init__(entry, controller, "status")
         self.controller = controller
+        self._refresh_projection()
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         self.async_on_remove(
-            self.runtime.coordinator.async_add_listener(self.async_write_ha_state)
+            self.runtime.coordinator.async_add_listener(self._publish_capture)
         )
         relay = self.runtime.vbus_coordinator
         if relay:
@@ -2144,34 +2163,31 @@ class DiscoveryStatusSensor(DiscoverySensor):
     @callback
     def _publish_relay_inventory(self):
         if not self.runtime.vbus_coordinator.defer_inventory_projection:
-            self.async_write_ha_state()
+            self._publish_capture()
 
-    @property
-    def native_value(self):
+    def _projection(self):
         capture = self.runtime.capture
-        if not capture:
-            return "not_started"
-        if self.runtime.capture_needs_confirmation:
-            return "awaiting_controller"
-        if self.runtime.stop_capture and capture.status in ("running", "recovering"):
-            return "pausing"
-        return capture.status
-
-    @property
-    def extra_state_attributes(self):
-        capture = self.runtime.capture
+        status = (
+            "not_started"
+            if not capture
+            else "awaiting_controller"
+            if self.runtime.capture_needs_confirmation
+            else "pausing"
+            if self.runtime.stop_capture and capture.status in ("running", "recovering")
+            else capture.status
+        )
         hardware = controller_discovery_summary(self.runtime, self.controller)
         controller_settings = {
             **hardware.get("read_only_controller_settings", {}),
             **hardware.get("read_only_hardware_settings", {}).get("controller", {}),
         }
         if not capture:
-            return {
+            return status, {
                 "checkpoint_error": self.runtime.checkpoint_error,
                 "hardware_discovery": hardware,
                 "rpt_settings": controller_settings,
             }
-        return {
+        return status, {
             **capture.summary(),
             "checkpoint_error": self.runtime.checkpoint_error,
             "hardware_discovery": hardware,
@@ -2192,13 +2208,13 @@ class DiscoveryProgressSensor(DiscoverySensor):
 
     def __init__(self, entry, controller):
         super().__init__(entry, controller, "progress")
+        self._refresh_projection()
 
-    @property
-    def native_value(self):
+    def _projection(self):
         capture = self.runtime.capture
         if self.runtime.capture_needs_confirmation:
-            return None
-        return capture.progress_percent if capture else 0
+            return None, None
+        return (capture.progress_percent if capture else 0), None
 
 
 def telemetry_name_translation(name, unit):

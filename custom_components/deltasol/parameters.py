@@ -197,6 +197,18 @@ class ControllerProfile:
         return {name: tuple(variants) for name, variants in result.items()}
 
     @cached_property
+    def function_selections_by_root(self):
+        """Index the existing static selection contracts by native owner."""
+        roots = {}
+        for name, variants in self.function_selection_contracts.items():
+            for root, _, selection in variants:
+                roots.setdefault(root, {}).setdefault(name, []).append(selection)
+        return {
+            root: {name: tuple(rows) for name, rows in fields.items()}
+            for root, fields in roots.items()
+        }
+
+    @cached_property
     def _weekly_dependency_index(self):
         index = {}
         for owner in self.weekly_owners:
@@ -2344,29 +2356,27 @@ class RelayDiscovery:
             **catalog.applicable_function_references(alias, None),
         }
         if self.profile:
-            for name, variants in self.profile.function_selection_contracts.items():
-                matching = [
-                    selection
-                    for root, _, selection in variants
-                    if root in (slot, alias)
-                    and (
-                        not isinstance(selection, SolarSelection)
-                        or self.native_role_conditions(catalog, slot, function, name)
-                        is not None
-                    )
-                ]
-                if not matching:
-                    continue
-                definition = catalog.by_name.get(name)
-                if (
-                    definition is not None
-                    and name in catalog.exact_index_names
-                    and definition.index not in catalog.sensitive_indices
-                    and any(
-                        selection.index == definition.index for selection in matching
-                    )
-                ):
-                    fields[name] = ("function_reference", definition)
+            selections = self.profile.function_selections_by_root
+            for root in dict.fromkeys((slot, alias)):
+                for name, variants in selections.get(root, {}).items():
+                    definition = catalog.by_name.get(name)
+                    if (
+                        definition is not None
+                        and name in catalog.exact_index_names
+                        and definition.index not in catalog.sensitive_indices
+                        and any(
+                            selection.index == definition.index
+                            and (
+                                not isinstance(selection, SolarSelection)
+                                or self.native_role_conditions(
+                                    catalog, slot, function, name
+                                )
+                                is not None
+                            )
+                            for selection in variants
+                        )
+                    ):
+                        fields[name] = ("function_reference", definition)
         return fields
 
     def native_reference_observations(self, catalog, functions):
@@ -3382,6 +3392,8 @@ class RelayDiscovery:
     def affected_configuration(self, *names, timer_owner=None):
         """Find affected properties once for a set of changed native names."""
         changed = set(names)
+        if not changed and not timer_owner:
+            return set(), set(), set()
         contracts = ()
         owners = set()
         if self.profile:
@@ -4281,12 +4293,25 @@ class RelayDiscovery:
         live = self.capabilities.keys() | self.configuration.keys()
         # A later inconclusive read cannot reinstate a positively withdrawn
         # binding. Only the exact property's next live verification can.
-        withdrawn = {
-            uid
-            for uid, cap in (previous.known_relays | previous.known_settings).items()
-            if uid not in live
-            and (self._binding_disproved(cap) or previous._binding_disproved(cap))
-        }
+        missing = (
+            previous.capabilities.keys()
+            | previous.configuration.keys()
+            | previous.retained_relays.keys()
+            | previous.retained_settings.keys()
+        ) - live
+        withdrawn = set()
+        # A progressive grant usually keeps most capabilities live. Resolve
+        # only missing IDs, instead of merging every live and retained
+        # capability into temporary dictionaries on every publication.
+        for uid in missing:
+            cap = (
+                previous.configuration.get(uid)
+                or previous.retained_settings.get(uid, (None, None))[0]
+                or previous.capabilities.get(uid)
+                or previous.retained_relays[uid][0]
+            )
+            if self._binding_disproved(cap) or previous._binding_disproved(cap):
+                withdrawn.add(uid)
         if verified_uid is None:
             times = {
                 uid: self.observation_times.get(uid, self.observed_at) for uid in live

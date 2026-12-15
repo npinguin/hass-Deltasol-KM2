@@ -5581,13 +5581,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             ):
                 raise RefreshSuperseded("Parameter refresh superseded by action")
 
-        def publish_progress(snapshot):
+        def publish_progress(snapshot, *, reconciled=False):
             nonlocal expected_snapshot
             guard()
             if snapshot.controller is None and self.data and self.data.controller:
                 raise VBusError("Controller parameter access is unavailable")
             previous_snapshot = expected_snapshot
-            self.data = snapshot.reconcile(previous_snapshot)
+            # The final read result may already have been reconciled under
+            # this same guarded owner lock for timing and recovery decisions.
+            self.data = (
+                snapshot if reconciled else snapshot.reconcile(previous_snapshot)
+            )
             expected_snapshot = self.data
             self._notify_progress(previous_snapshot)
 
@@ -5860,7 +5864,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and result is not self.data
                 ):
                     # P1 is visible before P2 even without a split P3 scope.
-                    publish_progress(result)
+                    publish_progress(result, reconciled=True)
                     result = self.data
                 if (
                     local_priority
@@ -5871,7 +5875,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and not health.get("post_write_recovery", False)
                 ):
                     if result is not self.data:
-                        publish_progress(result)
+                        publish_progress(result, reconciled=True)
                         result = self.data
                     local_measurement_scope = RefreshScope(
                         recovery_relays=scope.recovery_relays,

@@ -755,6 +755,32 @@ class ParameterTests(unittest.TestCase):
                     updated.command_binding(unrelated.unique_id), unrelated
                 )
                 self.assertEqual(updated.property_reasons, snapshot.property_reasons)
+                # Reconciliation must keep an earlier positive withdrawal
+                # even if a subsequent scoped read is inconclusive.
+                pending = replace(updated, property_reasons={}).reconcile(updated)
+                self.assertEqual(
+                    pending.last_observation(dependent.unique_id), (dependent, stamp)
+                )
+                self.assertEqual(
+                    pending.command_binding(dependent.unique_id),
+                    None if reason == "inactive" else dependent,
+                )
+                renewed = replace(
+                    pending,
+                    configuration={
+                        **pending.configuration,
+                        dependent.unique_id: dependent,
+                    },
+                    observation_times={
+                        **pending.observation_times,
+                        dependent.unique_id: stamp + timedelta(seconds=1),
+                    },
+                ).reconcile(pending)
+                self.assertEqual(
+                    renewed.command_binding(dependent.unique_id), dependent
+                )
+                self.assertNotIn(dependent.unique_id, renewed.retained_settings)
+                self.assertNotIn(dependent.unique_id, renewed.unverified_bindings)
 
     def test_equivalent_http_packet_pairs_are_checked_once(self):
         short = "00_0010_7112_0100__000_2_0"
@@ -833,6 +859,28 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(
             replace(setting, label="Renamed").observation_contract, contract
         )
+        profile = parameters.PROFILES[0]
+        for current in (profile, replace(profile, settings=())):
+            by_name = current.function_selection_contracts
+            by_root = current.function_selections_by_root
+            self.assertIs(by_root, current.function_selections_by_root)
+            self.assertEqual(
+                set(by_root),
+                {root for variants in by_name.values() for root, _, _ in variants},
+            )
+            for root, fields in by_root.items():
+                self.assertEqual(
+                    fields,
+                    {
+                        name: tuple(
+                            selection
+                            for owner, _, selection in variants
+                            if owner == root
+                        )
+                        for name, variants in by_name.items()
+                        if any(owner == root for owner, _, _ in variants)
+                    },
+                )
 
     def test_scheduling_reuses_selector_evidence_but_not_across_refreshes(self):
         c = parameters_configuration
@@ -11100,6 +11148,7 @@ class ParameterTests(unittest.TestCase):
             configuration={caps[0].unique_id: caps[0], caps[2].unique_id: caps[2]},
             retained_settings={observed.unique_id: (observed, None)},
         )
+        self.assertEqual(snapshot.affected_configuration(), (set(), set(), set()))
         first_names, first_objects, first_owners = snapshot.affected_configuration(
             "Changed_A"
         )

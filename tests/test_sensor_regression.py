@@ -1093,7 +1093,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         diagnostic = SimpleNamespace(
             runtime=SimpleNamespace(vbus_coordinator=relay),
-            async_write_ha_state=Mock(),
+            _publish_capture=Mock(),
         )
         controls = Mock()
 
@@ -1104,11 +1104,11 @@ class TelemetryContinuityTests(unittest.TestCase):
         relay.async_update_listeners = listeners
         ns["_notify_progress"](relay, previous)
         controls.assert_called_once()
-        diagnostic.async_write_ha_state.assert_not_called()
+        diagnostic._publish_capture.assert_not_called()
         self.assertFalse(relay.defer_inventory_projection)
         self.assertIsNone(relay._progress_control_context)
         listeners()
-        diagnostic.async_write_ha_state.assert_called_once()
+        diagnostic._publish_capture.assert_called_once()
 
         # Different verified structure, physical registration, or identity
         # must publish even at an intermediate boundary.
@@ -1125,18 +1125,18 @@ class TelemetryContinuityTests(unittest.TestCase):
             {"output_roles": {"R1": 1}},
         ):
             with self.subTest(change=change):
-                diagnostic.async_write_ha_state.reset_mock()
+                diagnostic._publish_capture.reset_mock()
                 relay.data = SimpleNamespace(**{**evidence, **change})
                 ns["_notify_progress"](relay, previous)
-                diagnostic.async_write_ha_state.assert_called_once()
+                diagnostic._publish_capture.assert_called_once()
                 self.assertFalse(relay.defer_inventory_projection)
 
-        diagnostic.async_write_ha_state.reset_mock()
+        diagnostic._publish_capture.reset_mock()
         relay.data = SimpleNamespace(
             **{**evidence, "selector_hints": {"role": 1, "preference": 2}}
         )
         ns["_notify_progress"](relay, previous)
-        diagnostic.async_write_ha_state.assert_not_called()
+        diagnostic._publish_capture.assert_not_called()
 
         # Dated renewal of the same role is presentation-only at an
         # intermediate boundary. A changed role, first dated evidence, or
@@ -1169,35 +1169,153 @@ class TelemetryContinuityTests(unittest.TestCase):
             ({"cached_hardware": frozenset({("input", "S1")})}, False),
         ):
             with self.subTest(role_renewal=changes):
-                diagnostic.async_write_ha_state.reset_mock()
+                diagnostic._publish_capture.reset_mock()
                 controls.reset_mock()
                 relay.data = SimpleNamespace(**{**dated, **changes})
                 ns["_notify_progress"](relay, prior)
                 controls.assert_called_once()
                 self.assertEqual(
-                    diagnostic.async_write_ha_state.call_count, int(not deferred)
+                    diagnostic._publish_capture.call_count, int(not deferred)
                 )
                 listeners()
                 self.assertEqual(
-                    diagnostic.async_write_ha_state.call_count, 1 + int(not deferred)
+                    diagnostic._publish_capture.call_count, 1 + int(not deferred)
                 )
 
-        diagnostic.async_write_ha_state.reset_mock()
+        diagnostic._publish_capture.reset_mock()
         relay.data = SimpleNamespace(**evidence)
         relay.telemetry.observed_inventory = object()
         ns["_notify_progress"](relay, previous)
-        diagnostic.async_write_ha_state.assert_called_once()
+        diagnostic._publish_capture.assert_called_once()
         relay.telemetry.observed_inventory = controller
         relay.telemetry.last_update_success = False
-        diagnostic.async_write_ha_state.reset_mock()
+        diagnostic._publish_capture.reset_mock()
         ns["_notify_progress"](relay, previous)
-        diagnostic.async_write_ha_state.assert_called_once()
+        diagnostic._publish_capture.assert_called_once()
 
         relay.telemetry.last_update_success = True
         relay.async_update_listeners = Mock(side_effect=RuntimeError("listener"))
         with self.assertRaises(RuntimeError):
             ns["_notify_progress"](relay, previous)
         self.assertFalse(relay.defer_inventory_projection)
+
+    def test_discovery_publication_preserves_evidence_without_duplicate_writes(self):
+        tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
+        classes = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+            and node.name
+            in ("DiscoverySensor", "DiscoveryStatusSensor", "DiscoveryProgressSensor")
+        ]
+
+        class Sensor:
+            _attr_native_value = None
+            _attr_extra_state_attributes = None
+
+            def async_on_remove(self, remove):
+                removers.append(remove)
+
+        removers = []
+        hardware = Mock(return_value={"status": "observed"})
+        namespace = {
+            "SensorEntity": Sensor,
+            "EntityCategory": SimpleNamespace(DIAGNOSTIC="diagnostic"),
+            "DeviceInfo": dict,
+            "PERCENTAGE": "%",
+            "callback": lambda fn: fn,
+            "physical_identifier": lambda *_: ("deltasol", "controller"),
+            "controller_discovery_summary": hardware,
+            "ERROR_CODES": {"authentication": "authentication"},
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.Module(body=classes, type_ignores=[]), str(SENSOR_SOURCE), "exec"
+            ),
+            namespace,
+        )
+        relay = SimpleNamespace(
+            defer_inventory_projection=False, async_add_listener=Mock()
+        )
+        runtime = SimpleNamespace(
+            capture=None,
+            capture_needs_confirmation=False,
+            stop_capture=False,
+            checkpoint_error=None,
+            capture_listeners=set(),
+            coordinator=SimpleNamespace(hass=None, async_add_listener=Mock()),
+            vbus_coordinator=relay,
+        )
+        entry = SimpleNamespace(entry_id="entry", runtime_data=runtime)
+        status = namespace["DiscoveryStatusSensor"](entry, "controller")
+        progress = namespace["DiscoveryProgressSensor"](entry, "controller")
+        for entity in (status, progress):
+            entity.async_write_ha_state = Mock()
+            asyncio.run(entity.async_added_to_hass())
+        self.assertEqual(status._attr_native_value, "not_started")
+        self.assertEqual(progress._attr_native_value, 0)
+        self.assertEqual(len(runtime.capture_listeners), 2)
+        for listener in runtime.capture_listeners:
+            listener()
+        status.async_write_ha_state.assert_not_called()
+        progress.async_write_ha_state.assert_not_called()
+
+        runtime.capture = SimpleNamespace(
+            status="running",
+            error=None,
+            progress_percent=25,
+            summary=lambda: {"scanned_count": 1},
+        )
+        for listener in runtime.capture_listeners:
+            listener()
+        self.assertEqual(status._attr_native_value, "running")
+        self.assertEqual(progress._attr_native_value, 25)
+        self.assertEqual(status._attr_extra_state_attributes["scanned_count"], 1)
+        for _ in range(3):
+            for listener in runtime.capture_listeners:
+                listener()
+        status.async_write_ha_state.assert_called_once()
+        progress.async_write_ha_state.assert_called_once()
+
+        hardware.return_value = {"status": "controller_unavailable"}
+        status._publish_relay_inventory()
+        self.assertEqual(status.async_write_ha_state.call_count, 2)
+        self.assertEqual(
+            status._attr_extra_state_attributes["hardware_discovery"],
+            {"status": "controller_unavailable"},
+        )
+        runtime.stop_capture = True
+        status._publish_capture()
+        self.assertEqual(status._attr_native_value, "pausing")
+        runtime.capture_needs_confirmation = True
+        status._publish_capture()
+        progress._publish_capture()
+        self.assertEqual(status._attr_native_value, "awaiting_controller")
+        self.assertIsNone(progress._attr_native_value)
+
+        runtime.capture_needs_confirmation = False
+        runtime.stop_capture = False
+        runtime.capture.status = "incomplete"
+        runtime.capture.error = "authentication"
+        runtime.checkpoint_error = "checkpoint"
+        status._publish_capture()
+        self.assertEqual(status._attr_native_value, "incomplete")
+        self.assertEqual(
+            status._attr_extra_state_attributes["last_error"], "authentication"
+        )
+        self.assertEqual(
+            status._attr_extra_state_attributes["checkpoint_error"], "checkpoint"
+        )
+        runtime.capture.status = "complete"
+        runtime.capture.progress_percent = 100
+        runtime.capture.error = None
+        status._publish_capture()
+        progress._publish_capture()
+        self.assertEqual(status._attr_native_value, "complete")
+        self.assertEqual(progress._attr_native_value, 100)
+        for remove in removers:
+            remove()
+        self.assertFalse(runtime.capture_listeners)
 
     def test_progress_filters_only_unchanged_live_controller_callbacks(self):
         tree = ast.parse(SENSOR_SOURCE.with_name("__init__.py").read_text())
