@@ -13877,27 +13877,38 @@ def recorder_archive_observations(path, entity_ids, started, finished):
         ) as db:
             rows = db.execute(
                 """
-                SELECT m.entity_id, COUNT(*), COUNT(DISTINCT s.attributes_id),
-                       COALESCE(SUM(LENGTH(CAST(a.shared_attrs AS BLOB))), 0)
+                SELECT m.entity_id, s.attributes_id, COUNT(*),
+                       COALESCE(LENGTH(CAST(a.shared_attrs AS BLOB)), 0)
                 FROM states AS s
                 JOIN states_meta AS m ON m.metadata_id = s.metadata_id
                 LEFT JOIN state_attributes AS a ON a.attributes_id = s.attributes_id
                 WHERE s.last_updated_ts >= ? AND s.last_updated_ts <= ?
-                GROUP BY m.entity_id
+                GROUP BY m.entity_id, s.attributes_id
                 """,
                 (started, finished),
             ).fetchall()
     except sqlite3.Error as error:
         return {"status": "unavailable", "reason": type(error).__name__}
-    entities = {
-        entity_id: {
-            "state_rows": count,
-            "distinct_attribute_ids": distinct,
-            "linked_attribute_bytes": size,
-        }
-        for entity_id, count, distinct, size in rows
-        if entity_id in entity_ids
-    }
+    entities = {}
+    attributes = {}
+    for entity_id, attribute_id, count, size in rows:
+        if entity_id not in entity_ids:
+            continue
+        row = entities.setdefault(
+            entity_id,
+            {
+                "state_rows": 0,
+                "distinct_attribute_ids": 0,
+                "linked_attribute_bytes": 0,
+                "unique_attribute_payload_bytes": 0,
+            },
+        )
+        row["state_rows"] += count
+        row["linked_attribute_bytes"] += count * size
+        if attribute_id is not None:
+            row["distinct_attribute_ids"] += 1
+            row["unique_attribute_payload_bytes"] += size
+            attributes[attribute_id] = size
     return {
         "status": "measured",
         "registered_entities": len(entity_ids),
@@ -13905,6 +13916,11 @@ def recorder_archive_observations(path, entity_ids, started, finished):
         "linked_attribute_bytes": sum(
             row["linked_attribute_bytes"] for row in entities.values()
         ),
+        # One shared attribute ID may be linked from several entity histories.
+        # Neither unique nor linked payload bytes measure allocated disk pages
+        # or prove when the shared record was originally created.
+        "distinct_attribute_ids": len(attributes),
+        "unique_attribute_payload_bytes": sum(attributes.values()),
         "entities": entities,
     }
 

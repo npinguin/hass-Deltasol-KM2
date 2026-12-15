@@ -277,29 +277,41 @@ class RecorderArchiveTests(unittest.TestCase):
                     CREATE TABLE states (metadata_id INTEGER, attributes_id INTEGER,
                                          last_updated_ts REAL);
                     INSERT INTO states_meta VALUES (1, 'sensor.resol'),
-                                                   (2, 'sensor.other');
+                                                   (2, 'sensor.other'),
+                                                   (3, 'sensor.resol_second');
                     INSERT INTO states VALUES (1, 10, 1), (1, 10, 2), (1, NULL, 3),
-                                              (1, 10, 4), (2, 10, 2);
+                                              (1, 10, 4), (2, 10, 2),
+                                              (3, 10, 2), (3, 11, 2);
                     """
                 )
                 db.execute("INSERT INTO state_attributes VALUES (10, ?)", (payload,))
+                db.execute("INSERT INTO state_attributes VALUES (11, ?)", ("{}",))
                 db.commit()
             observed = recorder_archive_observations(
-                path, {"sensor.resol", "sensor.unrecorded"}, 1, 3
+                path, {"sensor.resol", "sensor.resol_second", "sensor.unrecorded"}, 1, 3
             )
             self.assertEqual(
                 observed,
                 {
                     "status": "measured",
-                    "registered_entities": 2,
-                    "state_rows": 3,
-                    "linked_attribute_bytes": 2 * len(payload.encode()),
+                    "registered_entities": 3,
+                    "state_rows": 5,
+                    "linked_attribute_bytes": 3 * len(payload.encode()) + 2,
+                    "distinct_attribute_ids": 2,
+                    "unique_attribute_payload_bytes": len(payload.encode()) + 2,
                     "entities": {
                         "sensor.resol": {
                             "state_rows": 3,
                             "distinct_attribute_ids": 1,
                             "linked_attribute_bytes": 2 * len(payload.encode()),
-                        }
+                            "unique_attribute_payload_bytes": len(payload.encode()),
+                        },
+                        "sensor.resol_second": {
+                            "state_rows": 2,
+                            "distinct_attribute_ids": 2,
+                            "linked_attribute_bytes": len(payload.encode()) + 2,
+                            "unique_attribute_payload_bytes": len(payload.encode()) + 2,
+                        },
                     },
                 },
             )
