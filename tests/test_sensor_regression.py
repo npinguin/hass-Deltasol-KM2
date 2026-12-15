@@ -1503,6 +1503,9 @@ class TelemetryContinuityTests(unittest.TestCase):
                 output_roles={},
                 configuration=live,
                 capabilities={},
+                native_observed_setting_names=lambda _: {
+                    cap.setting.name for cap in live.values()
+                },
                 command_binding=lambda uid: None if uid in withdrawn else live.get(uid),
                 last_observation=lambda uid: (
                     live.get(uid),
