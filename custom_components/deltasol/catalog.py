@@ -458,6 +458,9 @@ class Catalog:
     _function_menu_layouts: dict = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    _preference_variants: dict = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def bound_profile(self, profile, build):
         """Reuse static contracts, never live observations or write authority."""
@@ -924,6 +927,29 @@ class Catalog:
         }
 
     def preference_variant(self, definition, selected=None):
+        """Reuse only the exact static proxy binding, never its live selection."""
+        if not (
+            definition.metadata.get("compound_parent_read_candidate")
+            or definition.metadata.get("compound_child_read_candidate")
+        ):
+            return None, None
+        if (
+            self.source is None
+            or not self.matches(self.source.address, self.source.changeset)
+            or self.by_name.get(definition.name) is not definition
+        ):
+            return self._resolve_preference_variant(definition, selected)
+        # Invalid/unknown selections all return selector evidence without a
+        # child. Do not retain arbitrary caller values or foreign definitions.
+        ordinal = selected if type(selected) is int and selected in (0, 1) else None
+        key = (definition.name, ordinal)
+        if key not in self._preference_variants:
+            self._preference_variants.setdefault(
+                key, self._resolve_preference_variant(definition, ordinal)
+            )
+        return self._preference_variants[key]
+
+    def _resolve_preference_variant(self, definition, selected=None):
         """Resolve the exact unit selector and selected native proxy child.
 
         The verified RPT parent/child contract is read-only here. A missing

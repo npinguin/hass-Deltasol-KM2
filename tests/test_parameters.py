@@ -22069,6 +22069,34 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         bar = child("Bar", 4502, "0.01", "0.1")
         psi = child("Psi", 4503, "0.1", "1")
         vendor = catalog.Catalog(source.digest, (parent, unit, bar, psi), source)
+        # The static binding is exact-catalogue-local; the live ordinal is
+        # supplied independently on every call. Unknown values do not grow
+        # the cache and an alternate definition must not inherit a binding.
+        with patch.object(
+            catalog.Catalog,
+            "_resolve_preference_variant",
+            autospec=True,
+            side_effect=catalog.Catalog._resolve_preference_variant,
+        ) as resolve:
+            for _ in range(3):
+                self.assertEqual(vendor.preference_variant(parent, 0), (unit, bar))
+                self.assertEqual(vendor.preference_variant(parent, 1), (unit, psi))
+                for unknown in (None, True, 2, "0", []):
+                    self.assertEqual(
+                        vendor.preference_variant(parent, unknown), (unit, None)
+                    )
+            self.assertEqual(resolve.call_count, 3)
+            alternate = replace(parent, index=parent.index + 1)
+            self.assertEqual(vendor.preference_variant(alternate, 0), (unit, None))
+            self.assertEqual(resolve.call_count, 4)
+            self.assertEqual(vendor.preference_variant(parent, 0), (unit, bar))
+            replacement = catalog.Catalog(source.digest, (parent, unit, psi), source)
+            self.assertEqual(replacement.preference_variant(parent, 0), (unit, None))
+            self.assertEqual(resolve.call_count, 5)
+            unverified = catalog.Catalog("unverified", (parent, unit, bar, psi))
+            self.assertEqual(unverified.preference_variant(parent, 0), (unit, bar))
+            self.assertFalse(unverified._preference_variants)
+            self.assertEqual(resolve.call_count, 6)
         profile = replace(
             parameters.PROFILES[0],
             additional_function_inventory=lambda catalog, observed: {
