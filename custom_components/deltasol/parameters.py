@@ -1033,6 +1033,7 @@ class RefreshScope:
     # Subset of due names selected by static age, not operational urgency.
     static_names: frozenset[str] = frozenset()
     hardware_refresh_after: datetime | None = None
+    selector_renew_after: datetime | None = None
 
 
 def hardware_roles_due(names, observations, cached, kind, refresh_after=None):
@@ -5445,6 +5446,7 @@ def selector_read_turn(
     cursor,
     *,
     references=None,
+    renew_after=None,
 ):
     """One bounded turn: current structure first, then static read-only values."""
     batch = pending_selector_batch(
@@ -5453,16 +5455,6 @@ def selector_read_turn(
     structural_pending = bool(batch)
     if len(batch) >= INITIAL_SELECTORS_PER_REFRESH:
         return batch, cursor
-    if not structural_pending:
-        if structural:
-            cursor %= len(structural)
-            count = min(SELECTORS_PER_REFRESH, len(structural))
-            batch = dict(
-                structural[(cursor + index) % len(structural)] for index in range(count)
-            )
-            cursor = (cursor + count) % len(structural)
-        else:
-            cursor = 0
     structural_names = {name for name, _ in structural}
     preferences = [
         (name, index) for name, index in selectors if name not in structural_names
@@ -5472,6 +5464,42 @@ def selector_read_turn(
     # Preserve missing-before-retained order without expanding it again.
     pending = {name: index for name, index in preferences if name not in hints}
     pending.update((name, index) for name, index in preferences if name in cached)
+    if not structural_pending:
+        if structural:
+            cursor %= len(structural)
+            count = min(SELECTORS_PER_REFRESH, len(structural))
+            if pending and renew_after is not None:
+                # A fresh positive structural observation need not displace
+                # first-pass preferences in every turn of the same cycle.
+                # Missing/retained evidence was handled above; unknown,
+                # mismatched and overdue observations retain their normal turn.
+                batch = {}
+                start = cursor
+                for offset in range(len(structural)):
+                    position = (start + offset) % len(structural)
+                    name, index = structural[position]
+                    row = hints[name]
+                    stamp = times.get(name)
+                    if (
+                        row.status == "read"
+                        and row.index == index
+                        and type(row.value) is int
+                        and stamp is not None
+                        and stamp >= renew_after
+                    ):
+                        continue
+                    batch[name] = index
+                    cursor = (position + 1) % len(structural)
+                    if len(batch) == count:
+                        break
+            else:
+                batch = dict(
+                    structural[(cursor + index) % len(structural)]
+                    for index in range(count)
+                )
+                cursor = (cursor + count) % len(structural)
+        else:
+            cursor = 0
     if pending:
         # Use spare capacity after structural first-pass or ordinary renewal.
         # Packed words and guard rechecks still fit the same physical budget.
@@ -8281,6 +8309,7 @@ class RelayParameters:
                         profile,
                         cursor,
                         references=plan.references,
+                        renew_after=scope.selector_renew_after if scope else None,
                     )
                     # Both planning paths have already positively checked
                     # Schema in this same grant. Retain the live changeset

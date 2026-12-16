@@ -4134,6 +4134,17 @@ async def qualify(directory, phase):
             for user in (resident, admin)
         ]
         metrics = {}
+        from custom_components.deltasol import dashboard as dashboard_module
+
+        projection_times = []
+        original_projection = dashboard_module.dashboard_objects
+
+        def measured_projection(*args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return original_projection(*args, **kwargs)
+            finally:
+                projection_times.append(time.perf_counter() - started)
 
         async def receive_event(ws, label):
             message = await ws.receive_json()
@@ -4189,6 +4200,10 @@ async def qualify(directory, phase):
         temperature = Peer.temperature
         counters = (Peer.writes, Peer.saves, Peer.bulk_saves)
         coordinator = entry.runtime_data.coordinator
+        projection_measurement = patch.object(
+            dashboard_module, "dashboard_objects", measured_projection
+        )
+        projection_measurement.start()
         try:
             async with (
                 ClientSession() as session,
@@ -4234,11 +4249,19 @@ async def qualify(directory, phase):
                                 assert response["success"]
                                 break
         finally:
+            projection_measurement.stop()
             Peer.temperature = temperature
             await coordinator.async_refresh()
             for token in tokens:
                 hass.auth.async_remove_refresh_token(token)
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == counters
+        assert projection_times
+        metrics["backend_projection"] = {
+            "calls": len(projection_times),
+            "total_seconds": sum(projection_times),
+            "max_seconds": max(projection_times),
+            "samples_seconds": projection_times,
+        }
         print(
             "NATIVE_CONTRACT concurrent dashboard reconnect " + json.dumps(metrics),
             flush=True,

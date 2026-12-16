@@ -21746,6 +21746,93 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(list(first.items()), full[:16])
         self.assertEqual(cursor, 0)
 
+    def test_pending_preferences_reuse_only_fresh_exact_structural_observations(self):
+        profile = parameters.PROFILES[0]
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(seconds=60)
+        structural = [(f"structure{n}", n + 1) for n in range(6)]
+        preferences = [(f"preference{n}", n + 100) for n in range(20)]
+        hints = {
+            name: parameters.ParameterObservation(index, 1, "read")
+            for name, index in structural
+        }
+        times = dict.fromkeys(hints, now)
+        hints["structure2"] = parameters.ParameterObservation(3, None, "read_refused")
+        hints["structure3"] = parameters.ParameterObservation(99, 1, "read")
+        times["structure1"] = cutoff - timedelta(seconds=1)
+        del times["structure4"]
+        batch, cursor = parameters.selector_read_turn(
+            structural,
+            [*structural, *preferences],
+            None,
+            hints,
+            frozenset(),
+            times,
+            profile,
+            0,
+            renew_after=cutoff,
+        )
+        self.assertEqual(list(batch.items()), [*structural[1:5], *preferences[:12]])
+        self.assertEqual(cursor, 5)
+        # Once those exact observations have actually renewed, the next
+        # first-pass turn has the full preference capacity.
+        hints = {
+            name: parameters.ParameterObservation(index, 1, "read")
+            for name, index in structural
+        }
+        times = dict.fromkeys(hints, now)
+        hints.update(
+            {
+                name: parameters.ParameterObservation(index, 1, "read")
+                for name, index in preferences[:12]
+            }
+        )
+        batch, cursor = parameters.selector_read_turn(
+            structural,
+            [*structural, *preferences],
+            None,
+            hints,
+            frozenset(),
+            times,
+            profile,
+            cursor,
+            renew_after=cutoff,
+        )
+        self.assertEqual(list(batch.items()), preferences[12:])
+        self.assertEqual(cursor, 5)
+        # New missing/retained structural evidence always wins.
+        batch, _ = parameters.selector_read_turn(
+            structural,
+            [*structural, *preferences],
+            None,
+            hints,
+            frozenset({"structure0"}),
+            times,
+            profile,
+            cursor,
+            renew_after=cutoff,
+        )
+        self.assertEqual(list(batch.items()), [structural[0], *preferences[12:]])
+        # Ordinary structural rotation is preserved once first pass ends.
+        hints.update(
+            {
+                name: parameters.ParameterObservation(index, 1, "read")
+                for name, index in preferences[12:]
+            }
+        )
+        batch, _ = parameters.selector_read_turn(
+            structural,
+            [*structural, *preferences],
+            None,
+            hints,
+            frozenset(),
+            times,
+            profile,
+            cursor,
+            renew_after=cutoff,
+        )
+        self.assertEqual(list(batch.items())[:4], [structural[5], *structural[:3]])
+
     def test_native_global_solar_preferences_independent_of_active_equipment(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

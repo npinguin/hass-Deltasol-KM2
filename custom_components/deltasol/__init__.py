@@ -5545,6 +5545,19 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             if rotate or hardware_only
                             else None
                         ),
+                        selector_renew_after=(
+                            max(
+                                self._hardware_refresh_after,
+                                now
+                                - getattr(
+                                    self,
+                                    "structural_refresh_interval",
+                                    INVENTORY_REFRESH_INTERVAL,
+                                ),
+                            )
+                            if rotate
+                            else None
+                        ),
                         monitoring_disabled=disabled,
                         routine=True,
                     )
@@ -5589,6 +5602,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         rotate_inventory=scope.rotate_inventory,
                         hardware_only=scope.hardware_only,
                         hardware_refresh_after=scope.hardware_refresh_after,
+                        selector_renew_after=scope.selector_renew_after,
                         monitoring_disabled=scope.monitoring_disabled,
                         routine=True,
                     )
