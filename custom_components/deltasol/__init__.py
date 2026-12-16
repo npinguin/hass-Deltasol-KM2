@@ -2438,7 +2438,9 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
         duration = stats["last_duration_seconds"]
         if timing.active:
             if not self._http_timing_allowed() or self.http_recovery_reason:
-                timing.finish(now, "source_recovery")
+                timing.finish(
+                    now, "source_recovery", startup=self.http_startup_trial
+                )
                 if self.http_startup_trial:
                     # Required startup verification is not a periodic preference.
                     timing.request()
@@ -2480,7 +2482,9 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
 
     def _stop_http_timing_on_failure(self):
         timing = self.http_timing
-        changed = timing.observe_failure(datetime.now(UTC))
+        changed = timing.observe_failure(
+            datetime.now(UTC), startup=self.http_startup_trial
+        )
         if self.http_startup_trial:
             self.http_startup_trial = False
             if changed and timing.recovery_at is None:

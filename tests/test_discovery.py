@@ -542,6 +542,26 @@ class HttpTimingTests(unittest.TestCase):
         untimed._observe_http_timing({})
         self.assertTrue(untimed.http_timing.active)
 
+        # A non-startup interruption queues a bounded retry without another
+        # poller or the startup-only immediate deferral.
+        routine = owner()
+        routine._http_runtime = runtime
+        routine.http_timing.request()
+        routine._observe_http_timing({})
+        self.assertFalse(routine.http_startup_trial)
+        self.assertTrue(routine.http_timing.active)
+        routine._stop_http_timing_on_failure()
+        due = routine.http_timing.next_due()
+        self.assertEqual(due, clock.now.return_value + timedelta(minutes=5))
+        self.assertFalse(routine.http_timing.requested)
+        routine._observe_http_timing({})
+        self.assertFalse(routine.http_timing.active)
+        clock.now.return_value = due
+        routine._observe_http_timing({})
+        self.assertTrue(routine.http_timing.active)
+        self.assertFalse(routine.http_startup_trial)
+        routine.async_refresh.assert_not_awaited()
+
         failed = owner()
         failed.prepare_http_timing(runtime)
         failed._stop_http_timing_on_failure()
@@ -789,7 +809,7 @@ class HttpTimingTests(unittest.TestCase):
         timing.finish(self.now, "http_failure")
         self.assertEqual(timing.last_result["status"], "http_failure")
         self.assertEqual(timing.latest["finished_at"], verified_at)
-        self.assertEqual(timing.next_due(), self.now + timedelta(days=7))
+        self.assertEqual(timing.next_due(), self.now + timedelta(minutes=5))
         restored = discovery.HttpTiming(minimum_interval=0)
         restored.restore(timing.checkpoint(), "gateway")
         self.assertEqual(restored.last_result, timing.last_result)
@@ -799,8 +819,40 @@ class HttpTimingTests(unittest.TestCase):
             minimum_interval=0, recurrence=timedelta(days=14)
         )
         changed.restore(timing.checkpoint(), "gateway")
-        self.assertEqual(changed.next_due(), self.now + timedelta(days=14))
+        self.assertEqual(changed.next_due(), self.now + timedelta(minutes=5))
         self.assertEqual(changed.latest["finished_at"], verified_at)
+
+    def test_interrupted_calibration_retries_without_periodic_preference(self):
+        for verified in (False, True):
+            for reason in ("http_failure", "source_recovery", "probe_budget_exhausted"):
+                with self.subTest(verified=verified, reason=reason):
+                    timing = (
+                        self.measured()
+                        if verified
+                        else discovery.HttpTiming(minimum_interval=0)
+                    )
+                    timing.periodic = False
+                    profile = timing.latest
+                    timing.request()
+                    timing.start("gateway", 2, self.now, duration=0.1)
+                    if reason == "http_failure":
+                        self.assertTrue(timing.observe_failure(self.now))
+                    else:
+                        timing.finish(self.now, reason)
+                    due = self.now + timedelta(minutes=5)
+                    self.assertEqual(timing.next_due(), due)
+                    self.assertFalse(timing.due(self.now))
+                    self.assertEqual(timing.latest, profile)
+                    restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                    restored.restore(timing.checkpoint(), "gateway")
+                    self.assertEqual(restored.status, reason)
+                    self.assertEqual(restored.latest, profile)
+                    self.assertEqual(restored.next_due(), due)
+                    self.assertTrue(restored.due(due))
+                    self.assertTrue(restored.start("gateway", 2, due, duration=0.1))
+                    self.assertFalse(restored.samples)
+                    self.assertIsNone(restored.recovery_at)
+                    self.timing = discovery.HttpTiming(minimum_interval=0)
 
     def test_cache_widens_without_fabricating_success(self):
         timing = self.timing
@@ -858,6 +910,32 @@ class HttpTimingTests(unittest.TestCase):
             fresh.start("gateway", count, self.now, duration=0.1)
             self.assertEqual(fresh.candidate, max(1, minimum))
             self.assertIsNone(fresh.latest)
+
+    def test_warm_exhausted_search_retains_profile_and_resumes_candidate(self):
+        timing = self.measured()
+        verified = timing.latest
+        timing.periodic = False
+        timing.request()
+        timing.start("gateway", 2, self.now, duration=0.1)
+        for interval in (1, 2, 4):
+            self.sample(timing, interval, renewed=0)
+        self.assertEqual(timing.candidate, 8)
+        timing.finish(self.now, "probe_budget_exhausted")
+        self.assertEqual(timing.latest, verified)
+        self.assertEqual(timing.interval("gateway"), 6)
+        due = timing.next_due()
+        restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        restored.restore(timing.checkpoint(), "gateway")
+        self.assertEqual(restored.latest, verified)
+        self.assertTrue(restored.start("gateway", 2, due, duration=0.1))
+        self.assertEqual(restored.candidate, 8)
+        self.assertFalse(restored.samples)
+        self.assertFalse(restored.confirming)
+        self.now = due
+        for interval in (8, 8, 10, 10):
+            self.sample(restored, interval)
+        self.assertEqual(restored.interval("gateway"), 10)
+        self.assertEqual(restored.previous, verified)
 
     def test_legacy_exhausted_search_without_deadline_retries(self):
         timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
@@ -1314,6 +1392,54 @@ class VBusPerformanceTests(unittest.TestCase):
                 test.recurrence = timedelta(days=14)
                 self.assertEqual(test.next_due(), self.now + timedelta(days=14))
 
+    def test_manual_transient_stop_queues_only_one_eligible_retry(self):
+        for reason in ("transport_fault", "release_unconfirmed", "http_not_current"):
+            with self.subTest(reason=reason):
+                test = discovery.VBusPerformanceTest(periodic=False)
+                test.request_recalibration()
+                self.assertTrue(test.plan(self.snapshot, self.inventory, self.now))
+                test.finish(reason, self.now)
+                self.assertTrue(test.requested)
+                self.assertTrue(test.plan(self.snapshot, self.inventory, self.now))
+                self.assertTrue(test.commissioning_retry_used)
+                test.finish(reason, self.now)
+                self.assertFalse(test.requested)
+                self.assertIsNone(test.next_due())
+                self.assertFalse(test.due(self.now))
+
+    def test_recovered_release_is_not_verified_calibration_evidence(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.request_recalibration()
+        names = test.plan(self.snapshot, self.inventory, self.now)
+        observations = {
+            name: vbus.ParameterObservation(index, 2, "read")
+            for name, index in names.items()
+        }
+        test.record(
+            names,
+            observations,
+            {},
+            {
+                "sessions": 1,
+                "release_failures": 1,
+                "release_deadline_misses": 1,
+                "release_unconfirmed_sessions": 0,
+            },
+            2.5,
+            (20, 0),
+            (20, 0),
+        )
+        self.assertEqual(test.latest["reason"], "release_deadline_missed")
+        self.assertEqual(test.latest["maximum_verified_batch"], 0)
+        self.assertFalse(
+            discovery.verified_performance_sample(test.latest["samples"][0])
+        )
+        self.assertTrue(test.requested)
+        self.assertEqual(discovery.restore_performance_report(test.latest), test.latest)
+        # Exhausting the explicit spacing ladder must cancel its generic retry.
+        test.retry_after_timing_fault(self.snapshot, 3)
+        self.assertFalse(test.requested)
+
     def test_active_workload_survives_growth_beyond_batch_limit(self):
         test = discovery.VBusPerformanceTest(periodic=False)
         test.request()
@@ -1769,7 +1895,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 )
                 self.assertFalse(test.active)
                 self.assertNotIn("timing", test.latest["samples"][0])
-                self.assertEqual(test.requested, widen)
+                self.assertTrue(test.requested)
                 self.assertEqual(test.retry_probe_gap, 0.05 if widen else None)
                 owner._prioritize_control_recovery.assert_called_once()
                 read.assert_awaited_once()

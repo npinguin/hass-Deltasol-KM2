@@ -48,13 +48,17 @@ PERFORMANCE_PHASES = (
     "connect_and_auth",
     "cooldown_wait",
     "acquire",
+    "grant_confirmation",
+    "acquisition_recovery",
     "operation",
     "release",
+    "release_recovery",
 )
 PERFORMANCE_STOP_REASONS = frozenset(
     {
         "transport_fault",
         "release_unconfirmed",
+        "release_deadline_missed",
         "resync_required",
         "read_refused",
         "http_not_current",
@@ -206,7 +210,6 @@ class HttpTiming:
         # needs fresh passing windows and the ordinary confirmation margin.
         if (
             not manual_request
-            and not self.latest
             and confirmation.get("search_pending")
             and confirmation.get("route_count") == count
         ):
@@ -284,7 +287,7 @@ class HttpTiming:
         self.status = "measuring"
         return True
 
-    def finish(self, now, reason):
+    def finish(self, now, reason, *, startup=False):
         self.last_attempt = now
         # A trial may reach its measured margin just as the bounded window
         # budget expires. Keep that candidate, not an accepted timing profile.
@@ -305,7 +308,7 @@ class HttpTiming:
             **(
                 {"search_pending": True, "route_count": self.route_count}
                 if reason == "probe_budget_exhausted"
-                and not self.latest
+                and not self.lower_trial
                 and not self.confirming
                 and self.samples
                 else {}
@@ -320,11 +323,12 @@ class HttpTiming:
                 else {}
             ),
         }
-        if reason == "probe_budget_exhausted" and (
-            not self.latest or self.discarded_windows or pending_margin
+        if reason == "probe_budget_exhausted" or (
+            not startup and reason in ("http_failure", "source_recovery")
         ):
-            # An unfinished initial search is not a verified operating point.
+            # An exhausted or interrupted calibration has not completed.
             # Retry on the existing poller, even with periodic opt-out.
+            # Startup interruption keeps its existing immediate deferral.
             self.recovery_at = now + timedelta(minutes=5)
         self.candidate = None
         self.started = None
@@ -584,12 +588,12 @@ class HttpTiming:
         self.healthy_windows = 0
         return self._degraded(context, now, sample=sample)
 
-    def observe_failure(self, now):
+    def observe_failure(self, now, *, startup=False):
         """Keep isolated request failures distinct from sustained degradation."""
         stopped = self.active
         self.healthy_windows = 0
         if stopped:
-            self.finish(now, "http_failure")
+            self.finish(now, "http_failure", startup=startup)
         # A failed request does not prove a specific cadence caused it.
         # Sustained failures nevertheless require conservative communication.
         if self.latest and self.latest["context"] == self.context:
@@ -635,6 +639,7 @@ class HttpTiming:
             "previous": self.previous,
             "last_result": self.last_result,
             "recovery_at": self.recovery_at.isoformat() if self.recovery_at else None,
+            "recovery_status": self.status if self.recovery_at else None,
             "last_attempt": (
                 self.last_attempt.isoformat() if self.last_attempt else None
             ),
@@ -724,11 +729,20 @@ class HttpTiming:
                         recovery_at = datetime.fromisoformat(row["recovery_at"])
                         if recovery_at.tzinfo is not None and recovery_at >= finished:
                             self.recovery_at = recovery_at
-                            self.status = "rolled_back"
+                            self.status = (
+                                last_result["status"]
+                                if row.get("recovery_status") == last_result["status"]
+                                and last_result["status"]
+                                in (
+                                    "probe_budget_exhausted",
+                                    "http_failure",
+                                    "source_recovery",
+                                )
+                                else "rolled_back"
+                            )
                     if (
                         self.last_result is last_result
                         and last_result["status"] == "probe_budget_exhausted"
-                        and not self.latest
                         and self.recovery_at is None
                     ):
                         # Older checkpoints may have scheduled this incomplete
@@ -1109,6 +1123,9 @@ class VBusPerformanceTest:
         if following is not None:
             self.request()
         else:
+            # A generic interruption retry must not restart an exhausted
+            # timing ladder at zero.
+            self.requested = False
             self.commissioning_status = "insufficient_timing_evidence"
 
     def clear_probe_retry(self):
@@ -1447,7 +1464,17 @@ class VBusPerformanceTest:
             key: after.get(key, 0) - before.get(key, 0) for key in PERFORMANCE_COUNTERS
         }
         if counters["release_failures"]:
-            reason = "release_unconfirmed"
+            # The existing strict gate rejects both missed deadlines and
+            # unconfirmed releases; report their distinct observed outcomes.
+            reason = (
+                "release_deadline_missed"
+                if "release_unconfirmed_sessions" in after
+                and after["release_unconfirmed_sessions"]
+                == before.get("release_unconfirmed_sessions", 0)
+                and after.get("release_deadline_misses", 0)
+                > before.get("release_deadline_misses", 0)
+                else "release_unconfirmed"
+            )
         elif counters["failed_sessions"] or counters["sessions"] != 1:
             reason = reason or "transport_fault"
         elif counters["read_resync_attempts"]:
@@ -1520,11 +1547,12 @@ class VBusPerformanceTest:
         if reason and self.commissioning_status == "running":
             self.commissioning_status = "deferred"
         if (
-            self.periodic
+            (self.periodic or self.commissioning_status == "deferred")
             and reason
             in (
                 "transport_fault",
                 "release_unconfirmed",
+                "release_deadline_missed",
                 "resync_required",
                 "http_not_current",
                 "http_renewal_timeout",
@@ -1532,8 +1560,8 @@ class VBusPerformanceTest:
             and not self.commissioning_retry_used
         ):
             # One retry through ordinary eligibility and load admission.
-            # Do not postpone a transiently interrupted periodic attempt
-            # for a week, or loop indefinitely on an unhealthy controller.
+            # Do not abandon an interrupted explicit or periodic attempt,
+            # or loop indefinitely on an unhealthy controller.
             self.commissioning_retry_used = True
             self.request()
         self._prune_rejections()

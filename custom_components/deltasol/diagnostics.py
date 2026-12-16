@@ -1050,7 +1050,15 @@ def vbus_communication_summary(runtime):
             if total
             else None
         ),
+        "release_deadline_misses": health.get("release_deadline_misses"),
+        "release_unconfirmed_sessions": health.get("release_unconfirmed_sessions"),
+        "release_recoveries": health.get("release_recoveries"),
         "last_failure": health.get("last_failure"),
+        "last_session_outcome": (
+            "failed" if health["recent_outcomes"][-1][1] else "successful"
+        )
+        if health.get("recent_outcomes")
+        else None,
         "last_session_finished_at": health.get("last_session_finished_at"),
         "capture_batch_limit": (
             runtime.performance_test.capture_batch_limit(

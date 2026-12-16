@@ -7364,6 +7364,8 @@ class RelayParameters:
             "failed_sessions": 0,
             "release_attempts": 0,
             "release_failures": 0,
+            "release_deadline_misses": 0,
+            "release_unconfirmed_sessions": 0,
             "release_recoveries": 0,
             "recent_sessions": (),
             "occupied_grant_seconds": 0.0,
@@ -7736,6 +7738,14 @@ class RelayParameters:
                     "release_confirmation": (
                         session.release_confirmation if real_session else None
                     ),
+                    "release_deadline_misses": (
+                        session.release_deadline_misses if real_session else None
+                    ),
+                    "release_unconfirmed": (
+                        session.release_failed
+                        if real_session and "release" in phases
+                        else None
+                    ),
                     "release_recovered": bool(
                         real_session and session.release_recoveries
                     ),
@@ -7764,6 +7774,10 @@ class RelayParameters:
                 if real_session
                 else 0
             ),
+            "release_deadline_misses": previous["release_deadline_misses"]
+            + (session.release_deadline_misses if real_session else 0),
+            "release_unconfirmed_sessions": previous["release_unconfirmed_sessions"]
+            + int(real_session and session.release_failed is True),
             "release_recoveries": previous["release_recoveries"]
             + (session.release_recoveries if real_session else 0),
             "read_resync_attempts": previous["read_resync_attempts"]

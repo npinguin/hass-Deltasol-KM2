@@ -1261,6 +1261,8 @@ class VBusSession:
         try:
             changeset = self.request(master, 0x0300, acquisition=True).value
         except (OSError, VBusError) as error:
+            self.phase_seconds["grant_confirmation"] = monotonic() - started
+            recovery_started = monotonic()
             # The first request might have arrived but the response may be
             # lost. Do not transmit a release or any other request on assumed
             # ownership. The controller returns after inactivity; observe
@@ -1274,6 +1276,9 @@ class VBusSession:
                     self.release_confirmation
                 )
             finally:
+                self.phase_seconds["acquisition_recovery"] = (
+                    monotonic() - recovery_started
+                )
                 self.release_confirmation = None
             raise VBusTransientError(
                 "VBus bus acquisition failed", "acquire", command=0x0300, index=0
@@ -1283,18 +1288,18 @@ class VBusSession:
         self._initial_changeset = (master, changeset)
         self._master_address = master
         self._target_address = address
-        self._master_contacted_at = monotonic()
+        self._master_contacted_at = operation_started = monotonic()
         try:
             yield self
         except BaseException as error:
-            self.phase_seconds["operation"] = monotonic() - started
+            self.phase_seconds["operation"] = monotonic() - operation_started
             try:
                 self._release(master, **({"single": True} if single_release else {}))
             except (OSError, VBusError):
                 error.add_note("VBus bus release also failed")
             raise
         else:
-            self.phase_seconds["operation"] = monotonic() - started
+            self.phase_seconds["operation"] = monotonic() - operation_started
             self._release(master, **({"single": True} if single_release else {}))
         finally:
             self._initial_changeset = None

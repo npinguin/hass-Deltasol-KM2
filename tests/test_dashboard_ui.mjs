@@ -436,6 +436,23 @@ test("Diagnostics separates passive evidence and fresh active TCP from legacy re
   assert.ok(!rendered.includes("VBus Protocol Test"));
 });
 
+test("Diagnostics separates release deadlines, recovery and current session outcome",()=>{
+  const p=model(true,false),asset=p.current().objects[0];
+  asset.capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"});
+  p._hass.states["sensor.bus"]={state:"connected",attributes:{release_failures:3,release_deadline_misses:2,release_unconfirmed_sessions:1,release_recoveries:2,last_session_outcome:"successful"}};
+  p.tab="diagnostics";
+  for(const language of ["nl","fr","en","de","it"]){
+    p._hass.language=language;
+    const rendered=p.diagnosticsView();
+    for(const label of ["Release deadline or confirmation issues","Release deadline misses","Unconfirmed releases","Release recoveries","Last session outcome"])assert.ok(rendered.includes(p.t(label)),label);
+    assert.ok(rendered.includes(">3<"));
+    assert.ok(rendered.includes(">2<"));
+    assert.ok(rendered.includes(">1<"));
+  }
+  delete p._hass.states["sensor.bus"].attributes.release_unconfirmed_sessions;
+  assert.ok(p.diagnosticsView().includes(p.t("not_confirmed")));
+});
+
 test("Diagnostics distinguishes completed VBus attempts from applied timing",()=>{
   const p=model(true,false),asset=p.current().objects[0];
   asset.capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"},{entity_id:"sensor.calibration",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_performance"});

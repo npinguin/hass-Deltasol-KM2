@@ -12382,6 +12382,48 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(phases["session"]["count"], 2)
         self.assertEqual(previous["phase_timings"]["session"]["total_seconds"], 1.25)
 
+    def test_release_health_distinguishes_deadline_recovery_and_unconfirmed(self):
+        transport = importlib.import_module(f"{PACKAGE}.vbus")
+        session = transport.VBusSession(Mock())
+        session.phase_seconds["release"] = 2.0
+        session.release_attempts = 2
+        session.release_deadline_misses = 1
+        session.release_recoveries = 1
+        session.release_confirmation = "controller_live_packet"
+        self.api._record_session(session, None, 2.5, 0.25, 0)
+        recovered = self.api.transport_health()
+        self.assertEqual(recovered["successful_sessions"], 1)
+        self.assertEqual(recovered["release_failures"], 1)
+        self.assertEqual(recovered["release_deadline_misses"], 1)
+        self.assertEqual(recovered["release_unconfirmed_sessions"], 0)
+        self.assertEqual(recovered["release_recoveries"], 1)
+        self.assertFalse(recovered["recent_sessions"][-1]["release_unconfirmed"])
+
+        session.reset_operation_metrics()
+        session.phase_seconds["release"] = 2.0
+        session.release_attempts = 1
+        session.release_deadline_misses = 1
+        session.release_failed = True
+        failure = parameters.VBusTransientError("VBus release not confirmed", "release")
+        self.api._record_session(session, failure, 2.5, 0.25, 0)
+        current = self.api.transport_health()
+        self.assertEqual(current["failed_sessions"], 1)
+        self.assertEqual(current["release_failures"], 2)
+        self.assertEqual(current["release_deadline_misses"], 2)
+        self.assertEqual(current["release_unconfirmed_sessions"], 1)
+        self.assertEqual(current["release_recoveries"], 1)
+        self.assertTrue(current["recent_sessions"][-1]["release_unconfirmed"])
+        self.assertEqual(recovered["release_unconfirmed_sessions"], 0)
+
+        session.reset_operation_metrics()
+        acquisition_error = parameters.VBusTransientError(
+            "VBus bus acquisition failed", "acquire"
+        )
+        self.api._record_session(session, acquisition_error, 2.5, 0.25, 0)
+        current = self.api.transport_health()
+        self.assertIsNone(current["recent_sessions"][-1]["release_unconfirmed"])
+        self.assertEqual(current["release_unconfirmed_sessions"], 1)
+
     def test_adaptive_transport_cooldown_and_health(self):
         failure = parameters.VBusTransientError(
             "VBus bus acquisition failed", "acquire"

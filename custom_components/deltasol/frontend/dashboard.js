@@ -643,6 +643,12 @@ const PUBLIC_COPY={
 const CALIBRATION_COPY={
   "en": {"http_coverage_degraded":"HTTP source coverage deteriorated","http_calibration":"HTTP calibration in progress"},
   "nl": {
+    "Release deadline or confirmation issues": "Busvrijgave: deadline- of bevestigingsproblemen",
+    "Release deadline misses": "Gemiste vrijgavedeadlines",
+    "Unconfirmed releases": "Onbevestigde vrijgaven",
+    "Release recoveries": "Herstelde vrijgaven",
+    "Last session outcome": "Laatste sessieresultaat",
+    "release_deadline_missed": "Vrijgavedeadline gemist",
     "Error rate": "Foutpercentage",
     "Recent error rate": "Recent foutpercentage",
     "Recent attempts": "Recente pogingen",
@@ -684,6 +690,12 @@ const CALIBRATION_COPY={
     "default": "Standaard"
   },
   "fr": {
+    "Release deadline or confirmation issues": "Problèmes de délai ou de confirmation de libération",
+    "Release deadline misses": "Délais de libération dépassés",
+    "Unconfirmed releases": "Libérations non confirmées",
+    "Release recoveries": "Libérations récupérées",
+    "Last session outcome": "Résultat de la dernière session",
+    "release_deadline_missed": "Délai de libération dépassé",
     "Error rate": "Taux d’erreur",
     "Recent error rate": "Taux d’erreur récent",
     "Recent attempts": "Tentatives récentes",
@@ -725,6 +737,12 @@ const CALIBRATION_COPY={
     "default": "Par défaut"
   },
   "de": {
+    "Release deadline or confirmation issues": "Freigabe: Frist- oder Bestätigungsprobleme",
+    "Release deadline misses": "Verpasste Freigabefristen",
+    "Unconfirmed releases": "Unbestätigte Freigaben",
+    "Release recoveries": "Wiederhergestellte Freigaben",
+    "Last session outcome": "Ergebnis der letzten Sitzung",
+    "release_deadline_missed": "Freigabefrist überschritten",
     "Error rate": "Fehlerrate",
     "Recent error rate": "Aktuelle Fehlerrate",
     "Recent attempts": "Letzte Versuche",
@@ -766,6 +784,12 @@ const CALIBRATION_COPY={
     "default": "Standard"
   },
   "it": {
+    "Release deadline or confirmation issues": "Problemi di scadenza o conferma del rilascio",
+    "Release deadline misses": "Scadenze di rilascio superate",
+    "Unconfirmed releases": "Rilasci non confermati",
+    "Release recoveries": "Rilasci recuperati",
+    "Last session outcome": "Esito ultima sessione",
+    "release_deadline_missed": "Scadenza di rilascio superata",
     "Error rate": "Tasso di errore",
     "Recent error rate": "Tasso di errore recente",
     "Recent attempts": "Tentativi recenti",
@@ -2218,7 +2242,7 @@ class ResolDashboard extends HTMLElement {
       }else if(row.role==="vbus_communication"){
         body+=rates(a);
         if(a.post_write_recovery||a.last_failure)recovery.push("<h3>"+escape(this.t("VBus Communication"))+"</h3>"+(a.last_failure?line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at):"")+(a.post_write_recovery?line("Post-write recovery",a.post_write_recovery.status)+dateLine("Last write release",a.post_write_recovery.released_at)+dateLine("Renewal completed",a.post_write_recovery.finished_at):""));
-        let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
+        let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release deadline or confirmation issues","release_failures"],["Release deadline misses","release_deadline_misses"],["Unconfirmed releases","release_unconfirmed_sessions"],["Release recoveries","release_recoveries"],["Resync attempts","read_resync_attempts"],["Last session outcome","last_session_outcome"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         technical+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
         const timing=a.effective_timing||{},load=timing.communication_load||{};
         body+=metric(load,"Communication load","observed_percent"," %");
