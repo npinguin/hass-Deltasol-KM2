@@ -977,6 +977,7 @@ a { color:var(--primary-color); }
 .network-select { display:block; border:0; flex:1; background:transparent; padding:12px; text-align:left; min-width:0; }
 .network-open { margin:6px 6px 6px 0; padding:6px 10px; border:0; background:transparent; align-self:end; }
 .identity { display:flex; gap:10px; align-items:flex-start; min-width:0; }
+.identity-icon { --mdc-icon-size:20px; flex:none; color:var(--owner-accent,var(--secondary-text-color)); margin-top:1px; }
 .identity-copy { flex:1; min-width:0; display:grid; gap:3px; overflow-wrap:anywhere; }
 .identity-name { font-size:1.03rem; font-weight:600; }
 .identity-type,.identity-owner,.identity-serial { color:var(--secondary-text-color); font-size:.82rem; }
@@ -1547,6 +1548,17 @@ class ResolDashboard extends HTMLElement {
     const label=escape(text||this.t(status==="configured"?"configured_status":status==="unavailable"?status:"network_"+status));
     return '<span class="status-dot" data-status="'+escape(status)+'" role="img" aria-label="'+label+'" title="'+label+'"></span>';
   }
+  identityIcon(asset){
+    const category=this.category(asset),native=asset.native_function;
+    if(category==="gateway")return "mdi:lan-connect";
+    if(category==="physical")return "mdi:chip";
+    if(category==="source")return "mdi:database-outline";
+    if(native?.status!=="configured"||native.identity_conflict)return "mdi:shape-outline";
+    if(native.type==="Feststoffkessel")return "mdi:fire";
+    if(native.type==="Parallelrelais")return "mdi:source-branch";
+    if(native.type==="Funktionsblock")return "mdi:shape";
+    return {heat_meter:"mdi:gauge",solar_collector:"mdi:solar-power",solar_store:"mdi:water-boiler",heating_circuit:"mdi:radiator",weekly:"mdi:calendar-clock"}[native.family]||"mdi:shape-outline";
+  }
   identity(asset){
     const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
     const type=this.nativeTitle(asset),name=this.objectTitle(asset);
@@ -1555,7 +1567,7 @@ class ResolDashboard extends HTMLElement {
     const logical=this.category(asset)==="logical";
     const dot=logical&&status==="active"?"configured":status;
     const operation=logical&&asset.native_function?.status==="configured"&&asset.native_function.family!=="weekly"?" · "+this.t("operation_not_confirmed"):"";
-    return '<span class="identity"><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+(name!==type?'<span class="identity-name">'+escape(name)+'</span>':"")+ownerLabel+'<span class="identity-status">'+escape(label+operation)+'</span></span>'+this.statusDot(dot,label)+'</span>';
+    return '<span class="identity"><ha-icon class="identity-icon" icon="'+escape(this.identityIcon(asset))+'" aria-hidden="true"></ha-icon><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+(name!==type?'<span class="identity-name">'+escape(name)+'</span>':"")+ownerLabel+'<span class="identity-status">'+escape(label+operation)+'</span></span>'+this.statusDot(dot,label)+'</span>';
   }
   visibleObject(asset){
     if(asset.native_function?.status==="unused")return false;
@@ -1883,8 +1895,14 @@ class ResolDashboard extends HTMLElement {
       return raw==null?this.t("not_confirmed"):typeof raw==="boolean"?this.optionLabel(raw?"On":"Off"):typeof raw==="number"?(raw===0&&["http_minimum","vbus_maximum","http_packet_freshness","vbus_operational_minimum"].includes(key)?this.t("automatic_option"):this.formatNumber(raw)+unit):String(raw);
     };
     const line=(key,label=key,unit="")=>key in options?'<div class="line"><span>'+escape(this.t(label))+'</span><strong>'+escape(value(key,unit))+'</strong></div>':"";
+    const effective=(role,label,path,unit)=>{
+      const row=this.rows().find(item=>item.role===role);
+      if(!row)return "";
+      const raw=this.valid(row)?path.reduce((obj,key)=>obj?.[key],this.state(row)?.attributes):null;
+      return '<div class="line"><span>'+escape(this.t(label))+'</span><strong>'+escape(typeof raw==="number"&&Number.isFinite(raw)?this.formatNumber(raw)+unit:this.t("not_confirmed"))+'</strong></div>';
+    };
     const configure='<a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a>';
-    return '<h1>'+escape(this.t("settings"))+'</h1><p class="muted">'+escape(installation?.name||"RESOL")+'</p><div class="grid"><section class="card"><h2>'+this.pageHeading("gateway_connection","mdi:lan-connect")+'</h2>'+line("gateway_type")+line("gateway_host")+line("gateway_port")+line("http_credentials")+line("vbus_credentials")+'<p>'+configure+'</p></section><section class="card"><h2>'+this.pageHeading("communication_preferences","mdi:tune")+'</h2>'+line("http_minimum","Minimum polling (0 = automatic)"," s")+line("http_packet_freshness","HTTP packet freshness limit"," s")+line("vbus_operational_minimum","Configured operating minimum"," s")+line("static_refresh","Static parameter refresh"," s")+line("structural_refresh","Structural discovery interval"," s")+line("performance_recalibration_days","Performance recalibration"," d")+line("vbus_maximum","Maximum communication load"," %")+line("performance_option")+line("keep_connected_option")+line("command_only_option")+'</section><section class="card"><h2>'+this.pageHeading("application_preferences","mdi:view-dashboard-outline")+'</h2>'+line("dashboard_option")+line("engineering_option")+'</section></div><p class="muted">'+escape(this.t("configure_help"))+'</p>';
+    return '<h1>'+escape(this.t("settings"))+'</h1><p class="muted">'+escape(installation?.name||"RESOL")+'</p><div class="grid"><section class="card"><h2>'+this.pageHeading("gateway_connection","mdi:lan-connect")+'</h2>'+line("gateway_type")+line("gateway_host")+line("gateway_port")+line("http_credentials")+line("vbus_credentials")+'<p>'+configure+'</p></section><section class="card"><h2>'+this.pageHeading("communication_preferences","mdi:tune")+'</h2>'+line("http_minimum","Minimum polling (0 = automatic)"," s")+effective("http_communication","Effective polling",["effective_poll_interval_seconds"]," s")+line("http_packet_freshness","HTTP packet freshness limit"," s")+effective("http_communication","Effective packet freshness limit",["effective_packet_age_seconds"]," s")+line("vbus_operational_minimum","Configured operating minimum"," s")+effective("vbus_communication","Operating refresh target",["effective_timing","operational_target_seconds"]," s")+line("static_refresh","Static parameter refresh"," s")+line("structural_refresh","Structural discovery interval"," s")+line("performance_recalibration_days","Performance recalibration"," d")+line("vbus_maximum","Maximum communication load"," %")+effective("vbus_communication","Effective communication load",["effective_timing","communication_load","target_percent"]," %")+line("performance_option")+line("keep_connected_option")+line("command_only_option")+'</section><section class="card"><h2>'+this.pageHeading("application_preferences","mdi:view-dashboard-outline")+'</h2>'+line("dashboard_option")+line("engineering_option")+'</section></div><p class="muted">'+escape(this.t("configure_help"))+'</p>';
   }
   pageHeading(key,icon){
     return '<ha-icon icon="'+escape(icon)+'" aria-hidden="true"></ha-icon> '+escape(this.t(key));
@@ -1906,6 +1924,13 @@ class ResolDashboard extends HTMLElement {
     const hardware=row&&this.state(row)?.attributes?.hardware_discovery;
     const objects=this.current()?.objects||[];
     const functions=Object.entries(hardware?.native_function_inventory?.functions||{});
+    const evidence=hardware?.native_function_inventory?.evidence_summary;
+    const slotEvidence=slot=>{
+      const record=evidence?.by_slot?.[slot];
+      if(!record)return escape(this.t("not_confirmed"));
+      const counts=Object.entries(record.references||{}).map(([key,value])=>'<div>'+escape(this.t("reference_"+key))+': '+escape(this.formatNumber(value))+'</div>').join("");
+      return counts||escape(this.t("not_confirmed"));
+    };
     const shown=new Set(),groups=new Map();
     const add=(family,html)=>{
       if(!groups.has(family))groups.set(family,[]);
@@ -1921,15 +1946,14 @@ class ResolDashboard extends HTMLElement {
       const matched=matches.length===1?matches[0]:null;
       if(matched)shown.add(matched.id);
       const asset=fn.status==="unused"?null:matched;
-      add(family(fn),'<tr><td>'+escape(slot)+'</td><td>'+escape(NATIVE_FUNCTION_TYPES[this.language()]?.[fn.type]||(fn.type?this.t(fn.type):this.t("not_confirmed")))+'</td><td>'+escape(fn.number??this.t("not_confirmed"))+'</td><td>'+objectLink(asset)+(owner(asset)?'<div class="muted">'+escape(this.objectTitle(owner(asset)))+'</div>':"")+'</td><td>'+escape(this.t(activity(fn)))+'</td></tr>');
+      add(family(fn),'<tr><td>'+escape(slot)+'</td><td>'+escape(NATIVE_FUNCTION_TYPES[this.language()]?.[fn.type]||(fn.type?this.t(fn.type):this.t("not_confirmed")))+'</td><td>'+escape(fn.number??this.t("not_confirmed"))+'</td><td>'+objectLink(asset)+(owner(asset)?'<div class="muted">'+escape(this.objectTitle(owner(asset)))+'</div>':"")+'</td><td>'+escape(this.t(activity(fn)))+'</td><td>'+slotEvidence(slot)+'</td></tr>');
     }
     for(const asset of objects.filter(item=>this.category(item)==="logical"&&!shown.has(item.id)&&item.native_function==null)){
       const group=asset.object_kind==="weekly_program"?"weekly":["collector","store","solar_function"].includes(asset.object_kind)?"solar":"other";
-      add(group,'<tr><td>'+escape(asset.native_slot||this.t("not_confirmed"))+'</td><td>'+escape(this.nativeTitle(asset))+'</td><td>'+escape(asset.object_number??this.t("not_confirmed"))+'</td><td>'+objectLink(asset)+(owner(asset)?'<div class="muted">'+escape(this.objectTitle(owner(asset)))+'</div>':"")+'</td><td>'+escape(this.t("not_confirmed"))+'</td></tr>');
+      add(group,'<tr><td>'+escape(asset.native_slot||this.t("not_confirmed"))+'</td><td>'+escape(this.nativeTitle(asset))+'</td><td>'+escape(asset.object_number??this.t("not_confirmed"))+'</td><td>'+objectLink(asset)+(owner(asset)?'<div class="muted">'+escape(this.objectTitle(owner(asset)))+'</div>':"")+'</td><td>'+escape(this.t("not_confirmed"))+'</td><td>'+escape(this.t("not_confirmed"))+'</td></tr>');
     }
-    const header=["native_slot","native_type","native_instance","function_name","native_activity"].map(key=>'<th>'+escape(this.t(key))+'</th>').join("");
+    const header=["native_slot","native_type","native_instance","function_name","native_activity","mapping_inventory"].map(key=>'<th>'+escape(this.t(key))+'</th>').join("");
     const count=[...groups.values()].reduce((sum,rows)=>sum+rows.length,0);
-    const evidence=hardware?.native_function_inventory?.evidence_summary;
     const metric=(key,value)=>'<div class="line"><span>'+escape(this.t(key))+'</span><strong>'+escape(value==null?this.t("not_confirmed"):this.formatNumber(value))+'</strong></div>';
     const metrics=evidence?'<div>'+metric("configured_slots",evidence.configured_slots)+metric("activity_confirmed",evidence.activity_confirmed)+metric("fully_understood",evidence.fully_understood)+Object.entries(evidence.reference_evidence||{}).map(([key,value])=>metric("reference_"+key,value)).join("")+'</div>':"";
     return shell+'<div data-inventory-content>'+metrics+(count?[...groups].map(([group,rows])=>'<details data-disclosure="'+escape(JSON.stringify(["function-family",group]))+'"><summary>'+escape(this.t("family_"+group))+' · '+rows.length+'</summary><div style="overflow:auto"><table><thead><tr>'+header+'</tr></thead><tbody>'+rows.join("")+'</tbody></table></div></details>').join(""):'<p class="muted">'+escape(this.t("not_confirmed"))+'</p>')+'</div></details></section>';
@@ -1963,7 +1987,7 @@ class ResolDashboard extends HTMLElement {
     // Only an exact cached copy of a current ordinary property is redundant.
     // Current independent reads or conflicts remain in diagnostics.
     return Object.entries(owners[0].rpt_settings).filter(([name,item])=>
-      item.quality!=="cached"||item.technical_only||["status","history"].includes(item.value_kind)||!current.has(name));
+      item.quality!=="cached"||item.applicability!=="applicable"||item.technical_only||["status","history"].includes(item.value_kind)||!current.has(name));
   }
   readOnlySettings(asset,rows=this.readOnlyRows(asset),wrapped=true){
     if(!rows.length)return "";

@@ -229,6 +229,12 @@ def native_source_inventory(telemetry):
 
 def function_evidence_summary(functions, relationships, readable):
     """Count current semantic evidence separately from functional acceptance."""
+    if not functions:
+        return {
+            "configured_slots": None,
+            "activity_confirmed": None,
+            "fully_understood": None,
+        }
     slots = Counter()
     references = Counter()
     preferences = Counter()

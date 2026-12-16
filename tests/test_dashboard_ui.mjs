@@ -44,6 +44,7 @@ test("logical configuration, unavailable evidence and actual operation stay dist
     asset.network_status="active";
     const html=p.identity(asset);
     assert.ok(html.includes('data-status="configured"'));
+    assert.ok(html.includes('icon="mdi:shape"'));
     assert.ok(html.includes(p.t("configured_enabled")));
     assert.ok(html.includes(p.t("operation_not_confirmed")));
     assert.notEqual(p.t("operation_not_confirmed"),"operation_not_confirmed");
@@ -143,7 +144,9 @@ test("cached RPT preference does not duplicate its current permitted native prop
   const detail=p.objectDetail(asset);
   assert.ok(detail.indexOf("Independent duplicate")>detail.indexOf(p.t("technical_information")));
   assert.equal(detail.split("Independent duplicate").length-1,1);
-  preference.quality="cached";preference.technical_only=true;
+  preference.quality="cached";preference.applicability="inactive";
+  assert.ok(names().includes(name));
+  preference.applicability="applicable";preference.technical_only=true;
   assert.ok(names().includes(name));
   delete preference.technical_only;preference.value_kind="history";
   assert.ok(names().includes(name));
@@ -1821,6 +1824,17 @@ test("installation settings show configured preferences, not device controls",()
   assert.ok(html.includes("/config/integrations/integration/deltasol"));
   assert.ok(!html.includes("data-input"));
   assert.ok(!html.includes("Keep connection open"));
+  const asset=p.current().objects[0];
+  const http={entity_id:"sensor.http",role:"http_communication",kind:"sensor",depth:"diagnostics"};
+  const vbus={entity_id:"sensor.vbus",role:"vbus_communication",kind:"sensor",depth:"diagnostics"};
+  asset.capabilities.push(http,vbus);
+  p._hass.states[http.entity_id]={state:"available",attributes:{effective_poll_interval_seconds:7,effective_packet_age_seconds:19}};
+  p._hass.states[vbus.entity_id]={state:"available",attributes:{effective_timing:{operational_target_seconds:11,communication_load:{target_percent:15}}}};
+  const observed=p.settingsView();
+  for(const value of ["7 s","19 s","11 s","15 %"])assert.ok(observed.includes(value));
+  p._hass.states[http.entity_id].state="unavailable";
+  assert.ok(!p.settingsView().includes("19 s"));
+  assert.ok(p.settingsView().includes(p.t("not_confirmed")));
 });
 test("native discovery hardware inventory is owned by Engineering and rendered on demand",()=>{
   const p=model(true,true),asset=p.current().objects[0];
@@ -1833,6 +1847,15 @@ test("native discovery hardware inventory is owned by Engineering and rendered o
   assert.ok(!p.engineeringDiscovery(false).includes("Anlage_Wf1"));
   assert.ok(!p.engineeringDiscovery(true).includes("Anlage_Wf1"));
   assert.ok(p.functionalInventory(true).includes("Anlage_Wf1"));
+  p._hass.states[row.entity_id].attributes.hardware_discovery.native_function_inventory.evidence_summary={
+    configured_slots:1,activity_confirmed:1,fully_understood:null,
+    reference_evidence:{admitted_reference:1,unresolved:2},
+    by_slot:{Anlage_Wf1:{references:{admitted_reference:1,unresolved:2}}}
+  };
+  const metrics=p.functionalInventory(true);
+  assert.ok(metrics.includes(p.t("configured_slots")));
+  assert.ok(metrics.includes(p.t("reference_unresolved")+": 2"));
+  assert.ok(metrics.includes(p.t("fully_understood")));
   assert.ok(!p.functionalInventory(true).includes("data-input"));
   asset.native_slot="Anlage_Wf1";asset.name="Foreign slot";asset.physical_owner="foreign";
   assert.ok(!p.functionalInventory(true).includes("Foreign slot"));

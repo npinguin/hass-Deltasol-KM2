@@ -1178,12 +1178,13 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(
             result["read_only_applicability"],
-            dict.fromkeys(
-                ("applicable", "inactive", "not_confirmed", "technical"), 1
-            ),
+            dict.fromkeys(("applicable", "inactive", "not_confirmed", "technical"), 1),
         )
         self.assertEqual(result["by_slot"]["two"]["references"], {})
         self.assertIsNone(result["fully_understood"])
+        unknown = diagnostics.function_evidence_summary({}, {}, {})
+        self.assertIsNone(unknown["configured_slots"])
+        self.assertIsNone(unknown["activity_confirmed"])
 
     def test_native_hardware_discovery_does_not_promote_historical_registration(self):
         project = diagnostics.controller_discovery_summary
