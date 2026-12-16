@@ -656,12 +656,12 @@ class ParameterTests(unittest.TestCase):
         )
         undated = replace(snapshot, observation_times={})
         missing = undated.invalidate_configuration({ordinary.setting.name})
-        self.assertEqual(
-            missing.last_observation(ordinary.unique_id), (ordinary, None)
-        )
+        self.assertEqual(missing.last_observation(ordinary.unique_id), (ordinary, None))
         self.assertEqual(missing.last_observation(other.unique_id), (other, None))
         self.assertIsNone(
-            missing.source_attributes(ordinary.unique_id, available=False)["observed_at"]
+            missing.source_attributes(ordinary.unique_id, available=False)[
+                "observed_at"
+            ]
         )
         for target, inactive, withdrawn in (
             (ordinary, False, ()),
@@ -9063,7 +9063,13 @@ class ParameterTests(unittest.TestCase):
             "requested_mode": "Auto",
             "completed_at": stamp.isoformat(),
         }
-        for scenario in ("stale", "undated", "changed_identity", "matching", "different"):
+        for scenario in (
+            "stale",
+            "undated",
+            "changed_identity",
+            "matching",
+            "different",
+        ):
             with self.subTest(scenario=scenario):
                 owner = SimpleNamespace(
                     _pending_relay_actions={UID: (prior, action)},
