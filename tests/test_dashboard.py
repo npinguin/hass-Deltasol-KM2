@@ -1127,6 +1127,64 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(snapshot.status, "running")
         self.assertIs(snapshot.catalog, capture.catalog)
 
+    def test_function_evidence_is_not_functional_completion(self):
+        configured = {
+            "family": "arrangement",
+            "status": "configured",
+            "activity_mode": "enabled",
+        }
+        functions = {
+            "one": configured,
+            "two": {**configured, "activity_mode": None},
+            "free": {**configured, "status": "unused"},
+            "conflict": {**configured, "identity_conflict": True},
+            "program": {**configured, "family": "weekly"},
+        }
+        relationships = {
+            "one": [
+                {"resolution": "native_reference_only"},
+                {"resolution": "unassigned"},
+                {"resolution": "ambiguous"},
+                {"resolution": "linked", "function_applicable": False},
+                {"resolution": "stored_reference", "function_technical_only": True},
+            ]
+        }
+        readable = {
+            "one": {
+                "a": {"applicability": "applicable"},
+                "b": {"applicability": "inactive"},
+                "c": {"applicability": "not_confirmed"},
+                "d": {"applicability": "applicable", "technical_only": True},
+            }
+        }
+        result = diagnostics.function_evidence_summary(
+            functions, relationships, readable
+        )
+        self.assertEqual(result["configured_slots"], 2)
+        self.assertEqual(result["activity_confirmed"], 1)
+        self.assertEqual(result["slot_status"]["identity_conflict"], 1)
+        self.assertEqual(
+            result["reference_evidence"],
+            dict.fromkeys(
+                (
+                    "admitted_reference",
+                    "unassigned",
+                    "unresolved",
+                    "inapplicable",
+                    "technical",
+                ),
+                1,
+            ),
+        )
+        self.assertEqual(
+            result["read_only_applicability"],
+            dict.fromkeys(
+                ("applicable", "inactive", "not_confirmed", "technical"), 1
+            ),
+        )
+        self.assertEqual(result["by_slot"]["two"]["references"], {})
+        self.assertIsNone(result["fully_understood"])
+
     def test_native_hardware_discovery_does_not_promote_historical_registration(self):
         project = diagnostics.controller_discovery_summary
         details = {"serial": "gateway"}

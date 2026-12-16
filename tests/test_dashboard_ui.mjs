@@ -90,6 +90,10 @@ test("native RPT read-only settings share function groups and never merge foreig
   assert.ok(html.includes(p.t("cached")));
   assert.equal(html.split("Verified threshold").length-1,1);
   assert.ok(html.includes(p.t("function_thermostat_a")));
+  const inactiveSection=html.indexOf(p.t("not_configured")),diagnosticSection=html.indexOf(p.t("technical_information"));
+  assert.ok(inactiveSection>configured&&diagnosticSection>inactiveSection);
+  assert.ok(html.indexOf("Inactive option")>inactiveSection&&html.indexOf("Inactive option")<diagnosticSection);
+  assert.ok(html.indexOf("Stored engineering flag")>diagnosticSection);
   assert.ok(html.includes(p.t("rpt_other_settings")));
   assert.ok(!html.includes("Foreign preference"));
   p._hass.states["sensor.function_inventory"].state="unavailable";
@@ -134,6 +138,11 @@ test("cached RPT preference does not duplicate its current permitted native prop
   for(const quality of ["read","value_conflict","not_confirmed"]){
     preference.quality=quality;assert.ok(names().includes(name));
   }
+  preference.quality="read";
+  preference.label="Independent duplicate";
+  const detail=p.objectDetail(asset);
+  assert.ok(detail.indexOf("Independent duplicate")>detail.indexOf(p.t("technical_information")));
+  assert.equal(detail.split("Independent duplicate").length-1,1);
   preference.quality="cached";preference.technical_only=true;
   assert.ok(names().includes(name));
   delete preference.technical_only;preference.value_kind="history";
@@ -2043,6 +2052,10 @@ test("optional reference positions stay in native assignments when a reference i
   assert.ok(asset.relations.includes(empty));
   asset.relations=[empty,unresolved];
   assert.deepEqual(p.operationalRelations(asset),[empty,unresolved]);
+  const unknown={...empty,function_applicable:undefined};
+  asset.relations=[unknown,unresolved];
+  assert.deepEqual(p.operationalRelations(asset),[unresolved]);
+  assert.ok(asset.relations.includes(unknown));
 });
 
 test("operational RPT view keeps inactive and raw candidates in technical assignments",()=>{

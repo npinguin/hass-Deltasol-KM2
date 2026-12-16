@@ -227,6 +227,64 @@ def native_source_inventory(telemetry):
     return result
 
 
+def function_evidence_summary(functions, relationships, readable):
+    """Count current semantic evidence separately from functional acceptance."""
+    slots = Counter()
+    references = Counter()
+    preferences = Counter()
+    by_slot = {}
+    for slot, function in functions.items():
+        status = function["status"]
+        if function.get("identity_conflict"):
+            status = "identity_conflict"
+        if function["family"] == "weekly":
+            continue
+        slots[status] += 1
+        if status != "configured":
+            continue
+        io = Counter()
+        for relation in relationships.get(slot, ()):
+            if relation.get("function_applicable") is False:
+                outcome = "inapplicable"
+            elif relation.get("function_technical_only"):
+                outcome = "technical"
+            elif relation["resolution"] in ("linked", "native_reference_only"):
+                outcome = "admitted_reference"
+            elif relation["resolution"] == "unassigned":
+                outcome = "unassigned"
+            else:
+                outcome = "unresolved"
+            io[outcome] += 1
+        settings = Counter(
+            "technical"
+            if row.get("technical_only")
+            else row.get("applicability", "not_confirmed")
+            for row in readable.get(slot, {}).values()
+        )
+        references.update(io)
+        preferences.update(settings)
+        by_slot[slot] = {
+            "activity_confirmed": function.get("activity_mode")
+            in ("enabled", "disabled", "switch_controlled"),
+            "references": dict(io),
+            "read_only_applicability": dict(settings),
+        }
+    return {
+        "slot_status": dict(slots),
+        "configured_slots": slots["configured"],
+        "activity_confirmed": sum(
+            row["activity_confirmed"] for row in by_slot.values()
+        ),
+        "reference_evidence": dict(references),
+        "read_only_applicability": dict(preferences),
+        "by_slot": by_slot,
+        # Native selector coverage and admitted relationships alone do not
+        # establish complete applicable properties, actual operation or field
+        # acceptance. Do not report a fabricated completion count.
+        "fully_understood": None,
+    }
+
+
 def controller_discovery_summary(runtime, target):
     """Project hardware evidence; the native status sensor owns report reuse."""
     telemetry = runtime.coordinator
@@ -825,6 +883,9 @@ def controller_discovery_summary(runtime, target):
             "functions": functions,
             "relationships": relationships,
             "read_only_settings": readable,
+            "evidence_summary": function_evidence_summary(
+                functions, relationships, readable
+            ),
         },
         "hardware_coverage": {
             "status": registry_status,

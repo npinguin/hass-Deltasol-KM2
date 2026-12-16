@@ -7874,7 +7874,12 @@ class ParameterTests(unittest.TestCase):
             1,
         )
         uid = setting.unique_id
-        first = replace(first, configuration={uid: setting})
+        stamp = first.observed_at - timedelta(seconds=1)
+        first = replace(
+            first,
+            configuration={uid: setting},
+            observation_times={**first.observation_times, uid: stamp},
+        )
         del self.values[M1_SPEED]
         partial = self.api.discover(data).reconcile(first)
         self.assertEqual(set(partial.capabilities), {UID})
@@ -7882,7 +7887,7 @@ class ParameterTests(unittest.TestCase):
             partial.retained_relays[M1_UID],
             (first.capabilities[M1_UID], first.observed_at),
         )
-        self.assertEqual(partial.retained_settings[uid], (setting, first.observed_at))
+        self.assertEqual(partial.retained_settings[uid], (setting, stamp))
         self.assertNotIn(uid, partial.configuration)
         self.assertFalse(first.retained_relays)
         self.values[M1_SPEED] = (2169, 1)
@@ -11674,9 +11679,14 @@ class ParameterTests(unittest.TestCase):
             1,
         )
         uid = dependent.unique_id
-        first = replace(first, configuration={uid: dependent})
+        stamp = first.observed_at - timedelta(seconds=1)
+        first = replace(
+            first,
+            configuration={uid: dependent},
+            observation_times={**first.observation_times, uid: stamp},
+        )
         updated = replace(first, configuration={}).reconcile(first, verified_uid=UID)
-        self.assertEqual(updated.retained_settings[uid][1], first.observed_at)
+        self.assertEqual(updated.retained_settings[uid][1], stamp)
         self.assertGreaterEqual(updated.observation_times[UID], first.observed_at)
         self.assertLessEqual(updated.observation_times[UID], datetime.now(UTC))
         self.assertNotIn(uid, updated.configuration)
