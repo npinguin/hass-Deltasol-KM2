@@ -2601,6 +2601,7 @@ async def qualify_native_browser(
                         "measurements",
                         "outputs_operation",
                         "configuration",
+                        "not_configured",
                         "relations",
                         "technical_information",
                     ]

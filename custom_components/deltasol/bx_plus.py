@@ -1852,6 +1852,8 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
         number = int(collector[1])
         offset = 14 * (number - 1)
         installed = (topology(number, stores=False),)
+        if suffix == "Sensor1_Nr":
+            return reference(3536 + offset, installed, native_type="SensorNr")
         properties = {
             "Omin": (3533, installed),
             "Onot": (3534, installed),
@@ -1875,6 +1877,8 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
         number = int(store[1])
         offset = 36 * (number - 1)
         installed = (topology(number, stores=True),)
+        if suffix == "Sensor1_Nr":
+            return reference(3576 + offset, installed, native_type="SensorNr")
         properties = {
             "dTein": 3579,
             "dTaus": 3582,

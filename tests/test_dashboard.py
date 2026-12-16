@@ -61,6 +61,7 @@ class DashboardTests(unittest.TestCase):
             "telemetry_evidence",
             "device_belongs_to_entry",
             "dashboard_device_matches",
+            "physical_input_port",
             "dashboard_route_category",
             "visible_native_device",
             "weekly_reference_sources",
@@ -141,6 +142,21 @@ class DashboardTests(unittest.TestCase):
             )
         ]
         exec(compile(mapper_tree, str(mapper), "exec"), cls.ns)  # noqa: S102
+
+    def test_physical_terminal_preserves_distinct_semantic_measurements(self):
+        port = self.ns["physical_input_port"]
+        for measurement in ("temperature", "resistance", "switch_state"):
+            self.assertEqual(
+                port(f"gateway/00/6651/input/S1/{measurement}"), "input/S1"
+            )
+        self.assertEqual(port("gateway/00/7112/input/S12/pressure"), "input/S12")
+        for identity in (
+            "gateway/00/6651/output/R1/actual_speed",
+            "gateway/00/6651/input/S0/temperature",
+            "gateway/00/6651/input/S1",
+            "gateway/00/6651/input/S1/",
+        ):
+            self.assertIsNone(port(identity))
 
     def test_conflicting_dedicated_slots_also_withdraw_shared_alias(self):
         conflicts = self.ns["conflicting_function_slots"]

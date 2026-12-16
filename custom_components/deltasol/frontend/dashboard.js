@@ -1343,6 +1343,13 @@ class ResolDashboard extends HTMLElement {
       if(row.name)return row.name;
     }
     const label=row.native_label||this.state(row)?.attributes?.friendly_name||row.name||"RESOL";
+    // A native slot number in a default property label is not the current
+    // per-type instance number. Within its proven function owner the
+    // property can be named without repeating that allocation slot.
+    if(row.function_group&&row.native_label){
+      const match=label.match(/^(?:Arrangement function|Function block|Heating function|Heating circuit|Solar function|Solar store|Solar collector|HQM) \d+ (.+)$/i);
+      if(match)return this.nativeLabelTranslation(match[1])||match[1];
+    }
     return this.nativeLabelTranslation(label)||label;
   }
   nativeLabelTranslation(label){
@@ -1782,7 +1789,7 @@ class ResolDashboard extends HTMLElement {
     const visible=this.visibleRows(asset,"devices").filter(row=>!technicalIds.has(row.entity_id)&&!this.isDiscoveryRow(row));
     // Only positive native inactivity belongs in Not configured. An
     // unavailable, unverified or conflicting applicable control stays visible.
-    const inactiveRows=visible.filter(row=>this.status(row)==="inactive"&&!this.valid(row));
+    const inactiveRows=visible.filter(row=>!row.control&&!this.valid(row)&&(this.status(row)==="inactive"||row.function_applicable===false));
     const rows=visible.filter(row=>!inactiveRows.includes(row));
     const outputs=rows.filter(row=>row.section==="outputs"&&row.output_number!=null);
     const ordinary=rows.filter(row=>!outputs.includes(row)&&!row.transport_only);
@@ -1832,7 +1839,7 @@ class ResolDashboard extends HTMLElement {
       return body?'<section class="function-condition"><h4>'+escape(this.t(key))+'</h4>'+body+'</section>':"";
     }).join("");
     const linkedMeasurementAvailable=relations.some(rel=>{const row=this.linkedMeasurement(rel);return row&&this.valid(row);})||ordinary.some(row=>row.function_group&&row.depth==="status"&&this.valid(row));
-    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':linkedMeasurementAvailable||!(asset.object_kind==="circuit"||relations.some(rel=>rel.kind==="sensor_reference"))?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
+    const measured=measurements.length?'<div class="function-measurements">'+this.measurementRows(asset,measurements)+'</div>':linkedMeasurementAvailable||!(asset.object_kind==="circuit"||relations.some(rel=>rel.kind==="sensor_reference"))?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
     // A linked output can be shown in its physical card and in several
     // logical cards, but the selected visible object owns its inline editor.
     const reservedOutputs=(selected&&selected.id!==asset.id?this.operationalRelations(selected):[])
@@ -2072,6 +2079,18 @@ class ResolDashboard extends HTMLElement {
       case "diagnostics":return '<h1>'+escape(this.t("diagnostics"))+'</h1>'+this.summary()+this.diagnosticsView();
       default:return this.overviewView();
     }
+  }
+  measurementRows(asset,rows){
+    // Group different native measurements of a proven physical terminal,
+    // without merging entities, values, names or permission boundaries.
+    if(this.category(asset)!=="physical")return rows.map(row=>this.detail(row,false)).join("");
+    const ports=new Map(),ordinary=[];
+    for(const row of rows){
+      if(!row.input_port){ordinary.push(row);continue;}
+      if(!ports.has(row.input_port))ports.set(row.input_port,[]);
+      ports.get(row.input_port).push(row);
+    }
+    return [...ports].sort(([a],[b])=>a.localeCompare(b,undefined,{numeric:true})).map(([port,items])=>'<section class="relay-group" data-input-port="'+escape(port)+'"><h3>'+escape(port.split("/").at(-1))+'</h3>'+items.map(row=>this.detail(row,false)).join("")+'</section>').join("")+ordinary.map(row=>this.detail(row,false)).join("");
   }
   outputRows(rows,editable=true,reservedOutputs=[]){
     const groups=new Map();

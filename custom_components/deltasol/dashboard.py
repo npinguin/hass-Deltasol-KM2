@@ -585,6 +585,16 @@ def visible_native_device(native, visible_targets):
     return next(iter(targets.values())) if len(targets) == 1 else None
 
 
+def physical_input_port(identity):
+    """Extract a physical terminal only from an exact semantic identity."""
+    parts = identity.split("/")
+    if len(parts) != 6 or parts[3] != "input":
+        return None
+    if not re.fullmatch(r"S[1-9][0-9]*", parts[4]) or not parts[5]:
+        return None
+    return "/".join(parts[3:5])
+
+
 def dashboard_device_matches(device, native):
     """Match existing registry identifiers, never a user/display name."""
     return native is not None and any(
@@ -1318,10 +1328,10 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             for domain, identifier in device.identifiers:
                 if domain == DOMAIN:
                     visible_devices.setdefault(identifier, set()).add(device.id)
+            input_port = None
             if (
                 not source_only
                 and row.entity_id.startswith("sensor.")
-                and availability == "available"
                 and route_category != "source"
                 and routes
                 and all(key in capability_identities for key, _, _ in routes)
@@ -1334,24 +1344,30 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         and dashboard_device_matches(device, native)
                         for native in telemetry.observed_inventory
                     ):
-                        semantic_sources.setdefault(identity, set()).add(
-                            (device.id, row.entity_id)
-                        )
+                        input_port = physical_input_port(identity)
+                        if availability == "available":
+                            semantic_sources.setdefault(identity, set()).add(
+                                (device.id, row.entity_id)
+                            )
             if (
                 row.entity_id.startswith("binary_sensor.")
                 and (native_switch := native_switches.get(row.unique_id)) is not None
                 and native_switch[0].id == device.id
-                and (evidence := native_switch[2])["value"] is not None
-                and state is not None
-                and state.state == ("on" if evidence["value"] else "off")
             ):
+                evidence = native_switch[2]
                 identity = (
                     f"{controller.key_for_address(evidence['address'])}/"
                     f"{evidence['port']}/switch_state"
                 )
-                semantic_sources.setdefault(identity, set()).add(
-                    (device.id, row.entity_id)
-                )
+                input_port = physical_input_port(identity)
+                if (
+                    evidence["value"] is not None
+                    and state is not None
+                    and state.state == ("on" if evidence["value"] else "off")
+                ):
+                    semantic_sources.setdefault(identity, set()).add(
+                        (device.id, row.entity_id)
+                    )
                 section, role = "inputs", "measurement"
             confirmed = bool(cap and availability == "available")
             if route_category and asset["category"] == "physical":
@@ -1435,6 +1451,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     "depth": depth,
                     "role": role,
                     "output_number": output_number,
+                    **({"input_port": input_port} if input_port else {}),
                     "transport_only": source_only or route_category == "source",
                     "priority": priority,
                     "linked_program": program_reference,

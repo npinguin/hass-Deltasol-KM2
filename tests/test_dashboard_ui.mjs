@@ -25,6 +25,30 @@ function model(admin=false,engineering=false){
   panel._hass={language:"nl",states:{"sensor.temperature":{state:"42",attributes:{unit_of_measurement:"°C"}},"select.heating":{state:"Auto",attributes:{}},"text.week":{state:"08:00-10:00",attributes:{}},"button.discovery":{state:"unknown",attributes:{}}}};
   return panel;
 }
+test("physical terminal grouping preserves native values, names and unproven rows",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";p.tab="devices";p.object=asset.id;
+  const rows=[
+    {entity_id:"sensor.resistance",kind:"sensor",depth:"status",input_port:"input/S1",name:"Resistance"},
+    {entity_id:"binary_sensor.switch",kind:"binary_sensor",depth:"status",input_port:"input/S1",renamed:true,name:"My contact"},
+    {entity_id:"sensor.other",kind:"sensor",depth:"status",name:"Unmapped input"}
+  ];
+  asset.capabilities.push(...rows);
+  p._hass.states["sensor.resistance"]={state:"1000",attributes:{unit_of_measurement:"Ω"}};
+  p._hass.states["binary_sensor.switch"]={state:"on",attributes:{}};
+  p._hass.states["sensor.other"]={state:"20",attributes:{}};
+  const html=p.objectDetail(asset);
+  assert.equal(html.split('data-input-port="input/S1"').length-1,1);
+  const group=html.split('data-input-port="input/S1"')[1].split("</section>")[0];
+  assert.ok(group.includes("1000 Ω")&&group.includes("My contact"));
+  assert.ok(!group.includes("Unmapped input"));
+  assert.ok(html.includes("Unmapped input"));
+  p._hass.states["binary_sensor.switch"].state="unavailable";
+  assert.ok(p.objectDetail(asset).includes("My contact"));
+  const row={kind:"number",native_label:"Arrangement function 6 solid fuel mixer interval",function_group:"function_mixer"};
+  assert.equal(p.capabilityLabel(row),"solid fuel mixer interval");
+  assert.equal(p.capabilityLabel({...row,renamed:true,name:"My mixer"}),"My mixer");
+});
 test("single navigation, object context, role and unavailable state",()=>{
   const p=model();
   assert.ok(p.tabs().includes("devices"));
