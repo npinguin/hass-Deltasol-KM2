@@ -4206,16 +4206,16 @@ async def qualify(directory, phase):
                 return update
             metrics[label]["patch_events"] += 1
             projection = projections[label]
-            for patch in update["patch"]:
-                installation = next(row for row in projection if row["id"] == patch["id"])
-                installation.update(patch["fields"])
-                for asset in patch["objects"]:
+            for change in update["patch"]:
+                installation = next(row for row in projection if row["id"] == change["id"])
+                installation.update(change["fields"])
+                for asset in change["objects"]:
                     objects = installation["objects"]
                     index = next(
                         i for i, row in enumerate(objects) if row["id"] == asset["id"]
                     )
                     objects[index] = asset
-                for replacement in patch["rows"]:
+                for replacement in change["rows"]:
                     asset = next(
                         row
                         for row in installation["objects"]
