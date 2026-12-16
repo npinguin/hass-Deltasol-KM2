@@ -124,6 +124,8 @@ Published [1.3.34 FULLY QUALIFIED TEST](https://github.com/npinguin/hass-Deltaso
 
 #### Approved functional requirements
 
+For FUN-08/09/10/13, UX-10/11/12 and ARC-01/03/04, a consumed reference relay is not an owned output: show the exact admitted readback and native source navigation, without transferring its inline editor or reserving the physical owner's editor. A genuinely assigned output retains its existing authorized inline editor. HQM measured and fixed flow preferences and reference conditions belong with the meter's existing input/condition groups; unknown or inapplicable evidence remains distinct. Preserve all registry IDs, custom names, native services, permissions and command verification. For PER-06/07/08/10/12, on the Devices view a pure numeric native measurement change with unchanged structural attributes must update existing observation bindings without regenerating the page; a changed source, quality, availability, configuration or authorization must still take the existing structural reconciliation path. Verify positive and negative paths in existing source/browser tests; no new cache or command path.
+
 All 102 IDs remain acceptance requirements, including preservation of existing behavior. P2 is mandatory. A requirement already satisfied or not reproduced requires exact evidence and acceptance rationale. Only an explicit owner decision can change scope.
 
 ##### Communication & stability (12)
