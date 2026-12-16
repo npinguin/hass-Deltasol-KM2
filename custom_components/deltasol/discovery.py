@@ -710,6 +710,7 @@ class HttpTiming:
                         not in (
                             "startup_budget_exhausted",
                             "probe_budget_exhausted",
+                            "no_supported_interval",
                             "renewal_degraded",
                         )
                         and not last_result.get("confirmation_pending")
@@ -723,7 +724,8 @@ class HttpTiming:
                             self.last_attempt = scheduled_from
                     if isinstance(row.get("recovery_at"), str) and (
                         (
-                            last_result["status"] != "probe_budget_exhausted"
+                            last_result["status"]
+                            not in ("probe_budget_exhausted", "no_supported_interval")
                             and not last_result.get("confirmation_pending")
                         )
                         or self.last_result is last_result
@@ -1023,6 +1025,7 @@ class VBusPerformanceTest:
     retry_probe_gap: float | None = None
     retry_probe_context: str | None = None
     confirming_probe_gap: float | None = None
+    recovery_at: datetime | None = None
     recurrence: timedelta = PERFORMANCE_PERIOD
 
     def reconcile_live_context(self, snapshot, rejected, now):
@@ -1041,6 +1044,11 @@ class VBusPerformanceTest:
         if changed or new_rejection:
             if self.active:
                 self.finish("context_changed" if changed else "transport_fault", now)
+            if changed:
+                self.recovery_at = None
+            elif self.recovery_at is not None:
+                # A rejection from the failed attempt must not bypass backoff.
+                return
             if changed or self.retry_probe_context != context:
                 self.clear_probe_retry()
             self.commissioning_retry_used = False
@@ -1058,7 +1066,7 @@ class VBusPerformanceTest:
         self.retry_probe_gap = self.confirming_probe_gap = gap
         return True
 
-    def resolve_commissioning(self, timing):
+    def resolve_commissioning(self, timing, now=None):
         """Separate a completed workload from a verified applied VBus profile."""
         if self.commissioning_status not in ("running", "deferred"):
             return
@@ -1082,6 +1090,12 @@ class VBusPerformanceTest:
                 if timing.get("report")
                 else "insufficient_timing_evidence"
             )
+            self.defer_recovery(now or datetime.now(UTC))
+
+    def defer_recovery(self, now):
+        """Retry an unfinished calibration after the existing recovery backoff."""
+        self.requested = False
+        self.recovery_at = now + timedelta(minutes=5)
 
     def _timing_sample(self, sample):
         timing = sample.get("timing")
@@ -1113,7 +1127,7 @@ class VBusPerformanceTest:
         candidate = max(minimum, self.retry_probe_gap or 0)
         return candidate if candidate < min(5, idle_limit) else None
 
-    def retry_after_timing_fault(self, snapshot, candidate):
+    def retry_after_timing_fault(self, snapshot, candidate, now=None):
         """Queue one larger trial after ordinary fault recovery, never a write retry."""
         following = next(
             (gap for gap in (0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3) if gap > candidate),
@@ -1127,10 +1141,12 @@ class VBusPerformanceTest:
         if following is not None:
             self.request()
         else:
-            # A generic interruption retry must not restart an exhausted
-            # timing ladder at zero.
-            self.requested = False
+            # No immediate generic retry or restart at zero. Recheck the
+            # last tested spacing only after the recovery deadline and
+            # ordinary transport/control admission.
+            self.retry_probe_gap = candidate
             self.commissioning_status = "insufficient_timing_evidence"
+            self.defer_recovery(now or datetime.now(UTC))
 
     def clear_probe_retry(self):
         self.retry_probe_gap = self.retry_probe_context = None
@@ -1360,6 +1376,8 @@ class VBusPerformanceTest:
     def next_due(self):
         if self.active or self.requested:
             return None
+        if self.recovery_at is not None:
+            return self.recovery_at
         if self.periodic and self.latest:
             return datetime.fromisoformat(self.latest["finished_at"]) + self.recurrence
         return None
@@ -1369,11 +1387,15 @@ class VBusPerformanceTest:
         return (
             self.active
             or self.requested
-            or (self.periodic and (deadline is None or now >= deadline))
+            or (
+                (self.periodic or self.recovery_at is not None)
+                and (deadline is None or now >= deadline)
+            )
         )
 
     def request(self):
         if not self.active:
+            self.recovery_at = None
             self.requested = True
 
     def request_recalibration(self):
@@ -1425,11 +1447,13 @@ class VBusPerformanceTest:
                 self.wait_reason = "no_verified_parameters"
                 return {}
             if not self.requested:
-                # A due periodic calibration has its own bounded attempt,
-                # independent of the previous attempt's status.
+                # A new attempt has its own bounded retry budget. Retain
+                # spacing evidence only for delayed recovery on this owner.
                 self.commissioning_retry_used = False
-                self.clear_probe_retry()
+                if self.recovery_at is None or self.retry_probe_context != context:
+                    self.clear_probe_retry()
                 self.commissioning_status = "running"
+            self.recovery_at = None
             self.started_at = now
             self.identity = identity
             self.active_profile_context = context
@@ -1561,22 +1585,37 @@ class VBusPerformanceTest:
                 "http_not_current",
                 "http_renewal_timeout",
             )
-            and not self.commissioning_retry_used
         ):
-            # One retry through ordinary eligibility and load admission.
-            # Do not abandon an interrupted explicit or periodic attempt,
-            # or loop indefinitely on an unhealthy controller.
-            self.commissioning_retry_used = True
-            self.request()
+            # One immediate generic retry; further generic attempts use
+            # delayed recovery, even when recurring calibration is disabled.
+            # The separately bounded spacing ladder may still widen.
+            if not self.commissioning_retry_used:
+                self.commissioning_retry_used = True
+                self.request()
+            else:
+                self.defer_recovery(now)
         self._prune_rejections()
 
     def checkpoint(self, serial):
+        context = (
+            self.latest.get("profile_context")
+            if self.recovery_at and self.latest
+            else None
+        )
         return {
             "serial": serial,
             "latest": self.latest,
             "previous": self.previous,
             "rejected_reports": sorted(self.rejected_reports),
             "verified_reports": list(self.verified_reports),
+            "recovery_at": self.recovery_at.isoformat() if self.recovery_at else None,
+            "recovery_gap": (
+                self.retry_probe_gap
+                if context and self.retry_probe_context == context
+                else None
+            ),
+            "recovery_context": context,
+            "recovery_status": self.commissioning_status if self.recovery_at else None,
         }
 
     def restore(self, stored, serial):
@@ -1600,6 +1639,38 @@ class VBusPerformanceTest:
             if isinstance(legacy_rejection, str):
                 self.rejected_reports.add(legacy_rejection)
             self._prune_rejections()
+            # This is pending read-only work, never verified timing authority.
+            # Restore only a deadline tied to the exact measured owner.
+            context = stored.get("recovery_context")
+            gap = stored.get("recovery_gap")
+            if (
+                self.latest
+                and context
+                and context == self.latest.get("profile_context")
+                and (
+                    gap is None
+                    or (type(gap) in (int, float) and isfinite(gap) and 0 <= gap < 5)
+                )
+            ):
+                try:
+                    deadline = datetime.fromisoformat(stored["recovery_at"])
+                    finished = datetime.fromisoformat(self.latest["finished_at"])
+                    if deadline.tzinfo is not None and deadline >= finished:
+                        self.recovery_at = deadline
+                        self.live_timing_context = self.retry_probe_context = context
+                        self.retry_probe_gap = gap
+                        status = stored.get("recovery_status")
+                        self.commissioning_status = (
+                            status
+                            if status in (
+                                "deferred",
+                                "retained_profile",
+                                "insufficient_timing_evidence",
+                            )
+                            else "deferred"
+                        )
+                except (KeyError, TypeError, ValueError):
+                    pass
 
     def report(self):
         due = self.next_due()

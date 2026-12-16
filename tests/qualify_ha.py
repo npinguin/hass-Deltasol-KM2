@@ -13294,7 +13294,7 @@ async def native_vbus_performance_test(hass, entry, registry):
                     flush=True,
                 )
             # Exercise the actual options flow without replacing either owner.
-            # Only the isolated test's recurrence clock is accelerated.
+            # Only the isolated test's recurrence/recovery clock is accelerated.
             async with asyncio.timeout(120):
                 engineering = entry.options.get("show_engineering", False)
                 relay, test = await configure_periodic(True, not engineering)
@@ -13302,6 +13302,13 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert test.next_due() > datetime.now(UTC)
                 await relay.async_refresh()
                 assert test.latest == report and not test.active
+                if test.recovery_at is not None:
+                    # An unverified completed workload has a required retry
+                    # independent of the periodic preference. Accelerate that
+                    # existing deadline in this isolated lifecycle test.
+                    assert test.next_due() == test.recovery_at
+                    assert not test.due(datetime.now(UTC))
+                    test.recovery_at = datetime.now(UTC)
                 with patch.object(test, "recurrence", timedelta(0)):
                     assert test.due(datetime.now(UTC))
                     while test.latest == report:
@@ -13318,9 +13325,13 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert repeated["maximum_verified_batch"] == 16
                 assert previous_attempt and test.report()["comparable"]
                 assert test.next_due() > datetime.now(UTC)
+                pending_recovery = test.recovery_at
                 relay, test = await configure_periodic(False, engineering)
                 assert test.latest == repeated and test.previous == previous_attempt
                 assert not test.due(datetime.now(UTC))
+                assert test.recovery_at == pending_recovery
+                if pending_recovery is not None:
+                    assert test.due(pending_recovery)
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
                 print(
                     "NATIVE_CONTRACT periodic VBus live options PASS",
@@ -14264,11 +14275,35 @@ async def paired_performance(
     initial_grant_active = Peer.owner.locked()
     assert Peer.cadence_trace is None
     Peer.cadence_trace = trace
+    # Measure the same real archive workload for both exact artifacts.
+    # A lightweight loop callback records delay, not extra HA/VBus work.
+    loop = asyncio.get_running_loop()
+    sample_interval = 0.1
+    loop_delays = []
+    missed_slots = 0
+    expected = loop.time() + sample_interval
+    cpu_started = time.process_time()
+    loop_cpu_started = time.thread_time()
+
+    def sample_loop():
+        nonlocal expected, missed_slots, handle
+        now = loop.time()
+        delay = max(0.0, now - expected)
+        loop_delays.append(delay)
+        missed = int(delay / sample_interval)
+        missed_slots += missed
+        expected += (missed + 1) * sample_interval
+        handle = loop.call_at(expected, sample_loop)
+
+    handle = loop.call_at(expected, sample_loop)
     try:
         await refresh_external_inventory(relay)
         await hass.async_block_till_done()
     finally:
+        handle.cancel()
         Peer.cadence_trace = None
+    loop_cpu_seconds = time.thread_time() - loop_cpu_started
+    process_cpu_seconds = time.process_time() - cpu_started
     finished = time.monotonic()
     scan_finished_at = time.time()
     archive = performance_delta(scan_before, scan_started)
@@ -14299,6 +14334,20 @@ async def paired_performance(
         "operational": sorted(operational_ids(relay.data)),
         "entry_id": entry.entry_id,
         "archive_process_peak_rss_kib": archive_peak_rss_kib,
+        "archive_resource_usage": {
+            "process_cpu_seconds": process_cpu_seconds,
+            "event_loop_thread_cpu_seconds": loop_cpu_seconds,
+            "event_loop_sample_interval_seconds": sample_interval,
+            "event_loop_sample_count": len(loop_delays),
+            "event_loop_missed_slots": missed_slots,
+            "event_loop_max_delay_seconds": max(loop_delays, default=None),
+            "event_loop_p95_delay_seconds": (
+                sorted(loop_delays)[(95 * len(loop_delays) - 1) // 100]
+                if loop_delays
+                else None
+            ),
+            "basis": "isolated HA process including peer and test workload",
+        },
     }
     metrics["archive_recorder"] = await native_archive_recorder(
         hass,

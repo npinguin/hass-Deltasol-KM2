@@ -1327,9 +1327,12 @@ class HttpTimingTests(unittest.TestCase):
             self.now = due - timedelta(minutes=5)
 
     def test_failed_maximum_probe_retries_after_recovery(self):
-        timing = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        timing = discovery.HttpTiming(
+            minimum_interval=discovery.DEFAULT_SCAN_INTERVAL, periodic=False
+        )
         timing.request()
         timing.start("gateway", 2, self.now, duration=0.1)
+        self.assertEqual(timing.candidate, timing.search_limit)
         self.sample(timing, timing.search_limit, renewed=0)
         self.assertEqual(timing.status, "no_supported_interval")
         self.assertIsNone(timing.latest)
@@ -1337,6 +1340,10 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(timing.next_due(), due)
         self.assertFalse(timing.due(self.now))
         self.assertTrue(timing.due(due))
+        changed = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        changed.restore(timing.checkpoint(), "gateway")
+        self.assertIsNone(changed.recovery_at)
+        self.assertTrue(changed.requested)
         self.assertTrue(timing.start("gateway", 2, due))
         self.now = due
         self.sample(timing, timing.search_limit)
@@ -1434,9 +1441,12 @@ class VBusPerformanceTests(unittest.TestCase):
                 self.assertTrue(test.commissioning_retry_used)
                 test.finish(reason, self.now)
                 self.assertFalse(test.requested)
-                self.assertEqual(test.next_due(), self.now + timedelta(days=7))
+                due = self.now + timedelta(minutes=5)
+                self.assertEqual(test.next_due(), due)
+                self.assertFalse(test.due(self.now))
                 test.recurrence = timedelta(days=14)
-                self.assertEqual(test.next_due(), self.now + timedelta(days=14))
+                self.assertEqual(test.next_due(), due)
+                self.assertTrue(test.due(due))
 
     def test_manual_transient_stop_queues_only_one_eligible_retry(self):
         for reason in ("transport_fault", "release_unconfirmed", "http_not_current"):
@@ -1450,8 +1460,17 @@ class VBusPerformanceTests(unittest.TestCase):
                 self.assertTrue(test.commissioning_retry_used)
                 test.finish(reason, self.now)
                 self.assertFalse(test.requested)
-                self.assertIsNone(test.next_due())
+                due = self.now + timedelta(minutes=5)
+                self.assertEqual(test.next_due(), due)
                 self.assertFalse(test.due(self.now))
+                restored = discovery.VBusPerformanceTest(periodic=False)
+                restored.restore(test.checkpoint("gateway"), "gateway")
+                restored.reconcile_live_context(self.snapshot, None, self.now)
+                self.assertEqual(restored.next_due(), due)
+                self.assertTrue(restored.due(due))
+                self.assertTrue(restored.plan(self.snapshot, self.inventory, due))
+                self.assertIsNone(restored.recovery_at)
+                self.assertFalse(restored.commissioning_retry_used)
 
     def test_recovered_release_is_not_verified_calibration_evidence(self):
         test = discovery.VBusPerformanceTest(periodic=False)
@@ -1775,9 +1794,11 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertTrue(test.requested)
         self.assertEqual(test.commissioning_status, "deferred")
         test.requested = False
-        test.resolve_commissioning(timing)
+        test.resolve_commissioning(timing, self.now)
         self.assertFalse(test.requested)
         self.assertEqual(test.commissioning_status, "retained_profile")
+        self.assertEqual(test.next_due(), self.now + timedelta(minutes=5))
+        self.assertFalse(test.due(self.now))
 
     def test_nonzero_gap_requires_measured_margin(self):
         test = discovery.VBusPerformanceTest(periodic=False)
@@ -2158,10 +2179,47 @@ class VBusPerformanceTests(unittest.TestCase):
             strict=True,
         ):
             test.requested = False
-            test.retry_after_timing_fault(self.snapshot, gap)
-            self.assertEqual(test.retry_probe_gap, expected)
+            test.retry_after_timing_fault(self.snapshot, gap, self.now)
+            self.assertEqual(
+                test.retry_probe_gap, expected if expected is not None else gap
+            )
             self.assertEqual(test.requested, expected is not None)
         self.assertEqual(test.commissioning_status, "insufficient_timing_evidence")
+        self.assertFalse(test.due(self.now))
+        self.assertEqual(test.next_due(), self.now + timedelta(minutes=5))
+
+    def test_exhausted_spacing_recovery_preserves_owner_and_gap_after_restart(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.reconcile_live_context(self.snapshot, None, self.now)
+        test.request_recalibration()
+        self.assertTrue(test.plan(self.snapshot, self.inventory, self.now))
+        test.finish("transport_fault", self.now)
+        test.retry_after_timing_fault(self.snapshot, 3, self.now)
+        due = self.now + timedelta(minutes=5)
+        checkpoint = test.checkpoint("gateway")
+        for changed in (False, True):
+            restored = discovery.VBusPerformanceTest(periodic=False)
+            restored.restore(checkpoint, "gateway")
+            self.assertEqual(
+                restored.commissioning_status, "insufficient_timing_evidence"
+            )
+            snapshot = SimpleNamespace(**vars(self.snapshot))
+            if changed:
+                snapshot.changeset += 1
+            restored.reconcile_live_context(snapshot, None, self.now)
+            if changed:
+                self.assertTrue(restored.requested)
+                self.assertIsNone(restored.recovery_at)
+                self.assertEqual(restored.probe_candidate(snapshot, 0, 10), 0)
+                continue
+            restored.reconcile_live_context(snapshot, "rejected", self.now)
+            self.assertEqual(restored.next_due(), due)
+            self.assertFalse(restored.plan(snapshot, self.inventory, self.now))
+            self.assertEqual(restored.probe_candidate(snapshot, 0, 10), 3)
+            self.assertTrue(restored.plan(snapshot, self.inventory, due))
+            self.assertEqual(restored.probe_candidate(snapshot, 0, 10), 3)
+            self.assertIsNone(restored.recovery_at)
+            self.assertFalse(restored.commissioning_retry_used)
 
     def test_live_context_change_recommissions_without_periodic_schedule(self):
         test = discovery.VBusPerformanceTest(periodic=False)
@@ -2545,6 +2603,16 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(interval(owner, result), timedelta(seconds=1))
         result.inventory_pending = (frozenset({"pending"}), None)
         self.assertEqual(interval(owner, result), timedelta(seconds=1))
+        result.inventory_pending = None
+        result.operational_deadline.return_value = 120
+        result.static_deadline.return_value = 120
+        owner.structural_refresh_interval = timedelta(seconds=900)
+        test = owner.runtime.performance_test
+        test.live_timing_context = "verified"
+        test.commissioning_status = "deferred"
+        test.recovery_at = datetime.now(UTC) + timedelta(seconds=10)
+        self.assertLessEqual(interval(owner, result), timedelta(seconds=10))
+        self.assertGreater(interval(owner, result), timedelta(seconds=5))
 
     def test_provisional_operating_cadence_uses_legal_transport_gap(self):
         path = (

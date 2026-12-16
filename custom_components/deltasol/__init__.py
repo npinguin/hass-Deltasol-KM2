@@ -3978,14 +3978,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             ).total_seconds() - (monotonic() - self._last_full_attempt)
             interval = min(interval, remaining)
         test = self.runtime.performance_test
-        if test.live_timing_context and (
-            self._last_full_attempt is None
-            or test.commissioning_status == "not_started"
-            or test.due(datetime.now(UTC))
-        ):
-            # Queued commissioning and unfinished timed inventory both
-            # advance on the existing coordinator, not another poller.
-            interval = min(interval, MIN_SCAN_INTERVAL)
+        if test.live_timing_context:
+            if (
+                self._last_full_attempt is None
+                or test.commissioning_status == "not_started"
+                or test.due(now)
+            ):
+                # Queued commissioning and unfinished timed inventory both
+                # advance on the existing coordinator, not another poller.
+                interval = min(interval, MIN_SCAN_INTERVAL)
+            elif (deadline := test.next_due()) is not None:
+                interval = min(interval, (deadline - now).total_seconds())
         return timedelta(seconds=max(1, interval))
 
     @callback
@@ -4957,7 +4960,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         self._sync_transport_timing(snapshot)
         test.resolve_commissioning(self.api.parameter_timing())
-        if not test.requested:
+        if not test.requested and test.recovery_at is None:
             test.clear_probe_retry()
         # Publish the applied profile before another grant or HTTP poll.
         self.runtime.notify_capture()
@@ -5136,7 +5139,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         > before.get("read_resync_attempts", 0)
                     )
                 ):
-                    test.retry_after_timing_fault(snapshot, candidate)
+                    test.retry_after_timing_fault(
+                        snapshot, candidate, datetime.now(UTC)
+                    )
                 elif test.latest and test.latest["reason"] == "context_changed":
                     test.clear_probe_retry()
                     test.request()
