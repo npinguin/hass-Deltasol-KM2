@@ -323,7 +323,7 @@ class HttpTiming:
                 else {}
             ),
         }
-        if reason == "probe_budget_exhausted" or (
+        if reason in ("probe_budget_exhausted", "no_supported_interval") or (
             not startup and reason in ("http_failure", "source_recovery")
         ):
             # An exhausted or interrupted calibration has not completed.
@@ -624,6 +624,8 @@ class HttpTiming:
                 "samples": [{**sample, "interval": interval, "passed": False}],
             }
             self.status = reason
+            if reason == "no_supported_interval":
+                self.recovery_at = now + timedelta(minutes=5)
             return True
         # Actual request failure retains the existing conservative backoff.
         # Keep the actual last-attempt timestamp rather than inventing one.
@@ -735,6 +737,7 @@ class HttpTiming:
                                 and last_result["status"]
                                 in (
                                     "probe_budget_exhausted",
+                                    "no_supported_interval",
                                     "http_failure",
                                     "source_recovery",
                                 )
@@ -742,13 +745,14 @@ class HttpTiming:
                             )
                     if (
                         self.last_result is last_result
-                        and last_result["status"] == "probe_budget_exhausted"
+                        and last_result["status"]
+                        in ("probe_budget_exhausted", "no_supported_interval")
                         and self.recovery_at is None
                     ):
                         # Older checkpoints may have scheduled this incomplete
                         # search a week later (or never with periodic opt-out).
                         self.recovery_at = finished + timedelta(minutes=5)
-                        self.status = "probe_budget_exhausted"
+                        self.status = last_result["status"]
             except (KeyError, TypeError, ValueError):
                 pass
         elif self.latest:

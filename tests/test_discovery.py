@@ -824,7 +824,12 @@ class HttpTimingTests(unittest.TestCase):
 
     def test_interrupted_calibration_retries_without_periodic_preference(self):
         for verified in (False, True):
-            for reason in ("http_failure", "source_recovery", "probe_budget_exhausted"):
+            for reason in (
+                "http_failure",
+                "source_recovery",
+                "probe_budget_exhausted",
+                "no_supported_interval",
+            ):
                 with self.subTest(verified=verified, reason=reason):
                     timing = (
                         self.measured()
@@ -1298,6 +1303,47 @@ class HttpTimingTests(unittest.TestCase):
         self.assertIsNone(timing.latest)
         self.assertEqual(timing.status, "no_supported_interval")
         self.assertFalse(timing.due(self.now))
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(timing.next_due(), due)
+        for legacy in (False, True):
+            checkpoint = timing.checkpoint()
+            if legacy:
+                checkpoint["recovery_at"] = None
+            restored = discovery.HttpTiming(
+                minimum_interval=timing.minimum_interval, periodic=False
+            )
+            restored.restore(checkpoint, "gateway")
+            self.assertEqual(restored.status, "no_supported_interval")
+            self.assertIsNone(restored.latest)
+            self.assertEqual(restored.next_due(), due)
+            self.assertFalse(restored.due(self.now))
+            self.assertTrue(restored.due(due))
+            self.assertTrue(restored.start("gateway", 2, due))
+            self.now = due
+            self.sample(restored, restored.search_limit)
+            self.sample(restored, restored.search_limit)
+            self.assertEqual(restored.status, "measured")
+            self.assertIsNone(restored.next_due())
+            self.now = due - timedelta(minutes=5)
+
+    def test_failed_maximum_probe_retries_after_recovery(self):
+        timing = discovery.HttpTiming(minimum_interval=60, periodic=False)
+        timing.request()
+        timing.start("gateway", 2, self.now, duration=0.1)
+        self.sample(timing, timing.search_limit, renewed=0)
+        self.assertEqual(timing.status, "no_supported_interval")
+        self.assertIsNone(timing.latest)
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(timing.next_due(), due)
+        self.assertFalse(timing.due(self.now))
+        self.assertTrue(timing.due(due))
+        self.assertTrue(timing.start("gateway", 2, due))
+        self.now = due
+        self.sample(timing, timing.search_limit)
+        self.assertIsNone(timing.latest)
+        self.sample(timing, timing.search_limit)
+        self.assertEqual(timing.status, "measured")
+        self.assertIsNone(timing.next_due())
 
 
 class VBusPerformanceTests(unittest.TestCase):
