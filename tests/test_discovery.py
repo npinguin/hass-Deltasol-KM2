@@ -3242,6 +3242,70 @@ class DiscoveryTests(unittest.TestCase):
         runtime.checkpoint_error = "checkpoint_waiting_for_controller"
         self.assertFalse(diagnostics.checkpoint_attention(runtime))
 
+    def test_refresh_evidence_separates_pending_failure_and_observation_age(self):
+        now = datetime(2026, 12, 16, tzinfo=UTC)
+        snapshot = diagnostics.RelayDiscovery(
+            None,
+            {"relay": object()},
+            {},
+            controller=object(),
+            configuration={"setting": object()},
+            selector_total=5,
+            selector_hints={
+                "live": vbus.ParameterObservation(1, 7, "read"),
+                "undated": vbus.ParameterObservation(2, 8, "read"),
+                "cached": vbus.ParameterObservation(3, 9, "read"),
+                "refused": vbus.ParameterObservation(4, None, "read_refused"),
+            },
+            cached_selectors=frozenset({"cached"}),
+            selector_observation_times={
+                "live": now - timedelta(seconds=42),
+                "cached": now - timedelta(hours=8),
+                "refused": now - timedelta(seconds=1),
+            },
+            observation_times={"relay": now - timedelta(seconds=4)},
+            observed_at=now,
+            incomplete=True,
+            inventory_pending=(frozenset({"pending"}), None),
+        )
+        report = diagnostics.discovery_refresh_evidence(snapshot, current=True, now=now)
+        self.assertTrue(report["incomplete_flag"])
+        self.assertEqual(report["failed_object_count"], 0)
+        self.assertEqual(report["pending_rotation_setting_names"], ["pending"])
+        self.assertEqual(report["selector_pending"], 1)
+        self.assertEqual(report["selector_cached"], 1)
+        self.assertEqual(report["nonpositive_selectors"], {"refused": "read_refused"})
+        self.assertEqual(
+            report["observation_age"]["live_positive_selectors"],
+            {
+                "count": 2,
+                "dated": 1,
+                "undated_or_invalid": 1,
+                "newest_seconds": 42,
+                "median_seconds": 42,
+                "oldest_seconds": 42,
+            },
+        )
+        self.assertEqual(report["observation_age"]["live_settings"]["dated"], 0)
+        self.assertEqual(report["observation_age"]["live_relays"]["oldest_seconds"], 4)
+        stale = diagnostics.discovery_refresh_evidence(
+            replace(snapshot, failed_objects=(("device", 1),)),
+            current=False,
+            now=now,
+        )
+        self.assertFalse(stale["snapshot_current"])
+        self.assertEqual(stale["failed_object_count"], 1)
+        deferred = diagnostics.discovery_refresh_evidence(
+            replace(snapshot, incomplete=False),
+            current=True,
+            now=now,
+        )
+        self.assertFalse(deferred["incomplete_flag"])
+        self.assertEqual(deferred["pending_rotation_setting_names"], ["pending"])
+        self.assertIsNone(
+            diagnostics.discovery_refresh_evidence(None, current=False, now=now)
+        )
+
     def test_selector_wait_reason_uses_actual_pending_work(self):
         relay = SimpleNamespace(
             data=SimpleNamespace(selector_coverage={"pending": 153}),

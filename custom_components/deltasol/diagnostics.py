@@ -3,8 +3,10 @@
 import re
 from collections import Counter
 from copy import copy
+from datetime import UTC, datetime
 from hashlib import sha256
 from math import isfinite
+from statistics import median
 from types import SimpleNamespace
 
 from .catalog import BX_PLUS_CHANGESET, bx_plus_other_hardware_menu
@@ -955,6 +957,68 @@ def checkpoint_attention(runtime):
         and runtime.checkpoint_rejection_reason
         in ("changeset", "catalogue_digest", "controller_identity")
     )
+
+
+def discovery_refresh_evidence(snapshot, *, current, now):
+    """Explain refresh progress and actual observation ages without new reads."""
+    if snapshot is None or snapshot.controller is None:
+        return None
+
+    def ages(names, stamps):
+        observed = sorted(
+            (now - stamp).total_seconds()
+            for name in names
+            if (stamp := stamps.get(name)) is not None
+            and stamp.tzinfo is not None
+            and stamp <= now
+        )
+        return {
+            "count": len(names),
+            "dated": len(observed),
+            "undated_or_invalid": len(names) - len(observed),
+            "newest_seconds": observed[0] if observed else None,
+            "median_seconds": median(observed) if observed else None,
+            "oldest_seconds": observed[-1] if observed else None,
+        }
+
+    coverage = snapshot.selector_coverage
+    pending_names = (
+        sorted(snapshot.inventory_pending[0]) if snapshot.inventory_pending else []
+    )
+    recovery_names = sorted(snapshot.restoration_read_names())
+    recovery_relays = snapshot.known_relays.keys() - snapshot.capabilities.keys()
+    live_selectors = {
+        name
+        for name, row in snapshot.selector_hints.items()
+        if name not in snapshot.cached_selectors and row.status == "read"
+    }
+    return {
+        "snapshot_current": current,
+        "as_of": now.isoformat(),
+        "incomplete_flag": snapshot.incomplete,
+        "failed_object_count": len(snapshot.failed_objects),
+        "recovery_setting_names": recovery_names,
+        "missing_known_relay_count": len(recovery_relays),
+        "pending_rotation_setting_names": pending_names,
+        "inventory_cursor_pending": snapshot.inventory_cursor is not None,
+        "hardware_pending": snapshot.hardware_pending,
+        "selector_pending": coverage["pending"],
+        "selector_cached": coverage["cached"],
+        "nonpositive_selectors": {
+            name: row.status
+            for name, row in sorted(snapshot.selector_hints.items())
+            if name not in snapshot.cached_selectors and row.status != "read"
+        },
+        # Only exact per-property stamps, not a global scan timestamp.
+        # Cohort ages describe provenance, not a freshness or authority SLA.
+        "observation_age": {
+            "live_positive_selectors": ages(
+                live_selectors, snapshot.selector_observation_times
+            ),
+            "live_settings": ages(snapshot.configuration, snapshot.observation_times),
+            "live_relays": ages(snapshot.capabilities, snapshot.observation_times),
+        },
+    }
 
 
 def selector_wait_reason(runtime):
@@ -2003,6 +2067,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
             if relay
             else 0,
             "refresh_incomplete": bool(discovery and discovery.incomplete),
+            "refresh_evidence": discovery_refresh_evidence(
+                discovery, current=bool(current), now=datetime.now(UTC)
+            ),
             "failed_objects": [
                 {"kind": kind, "native_id": native_id}
                 for kind, native_id in sorted(
