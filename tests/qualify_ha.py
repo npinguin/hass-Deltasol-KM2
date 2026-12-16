@@ -2411,11 +2411,29 @@ async def qualify_native_browser(
                 ),
             )
             try:
+                navigation_started = time.perf_counter()
                 navigation = await cdp("Page.navigate", url=origin + "/resol")
                 assert not navigation.get("errorText"), (
                     "Native browser navigation failed"
                 )
                 await ready("return !!p?.loaded && !!p.shadowRoot && !!p.current();")
+                initial_ready_seconds = time.perf_counter() - navigation_started
+                # Instrument the actual installed panel for this existing
+                # browser journey, not the production component or a mock.
+                assert await panel(
+                    "const stats={calls:0,total_ms:0,max_ms:0,body_replacements:0};"
+                    "const original=p.render;"
+                    "p.render=function(...args){"
+                    "const body=this.shadowRoot?.querySelector('[data-dashboard-body]');"
+                    "const child=body?.firstElementChild;const start=performance.now();"
+                    "try{return original.apply(this,args);}finally{"
+                    "const elapsed=performance.now()-start;stats.calls++;"
+                    "stats.total_ms+=elapsed;stats.max_ms=Math.max(stats.max_ms,elapsed);"
+                    "const next=this.shadowRoot?.querySelector('[data-dashboard-body]');"
+                    "if(body&&(body!==next||child!==next?.firstElementChild))"
+                    "stats.body_replacements++;}};"
+                    "globalThis.resolRenderMetrics=stats;return true;"
+                )
                 assert await panel(
                     "const input=p.shadowRoot.querySelector('#installation');"
                     f"const id={json.dumps(entry_id)};"
@@ -3152,6 +3170,31 @@ async def qualify_native_browser(
                         assert hass.states.get(entity_id).state == expected
                         assert Peer.bulk_saves == before_save + 1
             finally:
+                # A failed browser journey remains failed. Profiling is
+                # supplementary and must not mask its original assertion.
+                try:
+                    render_metrics = await evaluate(
+                        "globalThis.resolRenderMetrics??null"
+                    )
+                    if render_metrics is not None:
+                        print(
+                            "NATIVE_BROWSER_RENDER_COST "
+                            + json.dumps(
+                                {
+                                    "admin": user.is_admin,
+                                    "generic": generic,
+                                    "navigation_ready_seconds": initial_ready_seconds,
+                                    **render_metrics,
+                                }
+                            ),
+                            flush=True,
+                        )
+                except Exception as error:
+                    print(
+                        "NATIVE_BROWSER_RENDER_COST unavailable: "
+                        + type(error).__name__,
+                        flush=True,
+                    )
                 hass.auth.async_remove_refresh_token(refresh)
                 await cdp(
                     "Page.removeScriptToEvaluateOnNewDocument",

@@ -36,6 +36,30 @@ test("single navigation, object context, role and unavailable state",()=>{
   assert.equal(p.allowed(p.row("select.heating")),false);
   assert.equal(p.value(p.row("select.heating")),"Niet beschikbaar");
 });
+test("logical configuration, unavailable evidence and actual operation stay distinct",()=>{
+  const p=model(),asset=p.current().objects[0];
+  asset.category="logical";asset.native_function={status:"configured",activity_mode:"enabled",type:"Funktionsblock",number:1,family:"arrangement"};
+  for(const language of ["en","nl","fr","de","it"]){
+    p._hass.language=language;
+    asset.network_status="active";
+    const html=p.identity(asset);
+    assert.ok(html.includes('data-status="configured"'));
+    assert.ok(html.includes(p.t("configured_enabled")));
+    assert.ok(html.includes(p.t("operation_not_confirmed")));
+    assert.notEqual(p.t("operation_not_confirmed"),"operation_not_confirmed");
+    asset.network_status="unavailable";
+    const lost=p.identity(asset);
+    assert.ok(lost.includes('data-status="unavailable"'));
+    assert.ok(lost.includes(p.t("configured_enabled")));
+    assert.ok(lost.includes(p.t("unavailable")));
+    asset.network_status="unresolved";asset.native_function.activity_mode=null;
+    assert.ok(p.identity(asset).includes(p.t("activation_not_confirmed")));
+    asset.native_function.activity_mode="enabled";
+  }
+  asset.network_status="inactive";asset.native_function.activity_mode="disabled";
+  assert.ok(p.identity(asset).includes('data-status="inactive"'));
+  assert.ok(p.identity(asset).includes(p.t("configured_disabled")));
+});
 test("native RPT read-only settings share function groups and never merge foreign slots",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   p._hass.language="en";p.tab="devices";p.object=asset.id;

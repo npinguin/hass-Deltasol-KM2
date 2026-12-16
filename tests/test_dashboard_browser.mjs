@@ -155,7 +155,7 @@ function journey(){
     check(brandRequest?.startsWith("/api/brands/integration/deltasol/"),"HA brand source not used");
     check(query("header .brand")?.getAttribute("src"),"Native brand not available");
     const logo=root.querySelector("header .brand");
-    check(logo.getBoundingClientRect().width>=100&&logo.getBoundingClientRect().height>=80,"Brand still too small");
+    check(logo.getBoundingClientRect().width>=150&&logo.getBoundingClientRect().height>=120,"Brand still too small");
     check(!query("header h1")&&logo.getAttribute("alt")==="RESOL","Duplicate or inaccessible branding");
     const menu=root.querySelector("header [data-ha-menu]");
     check(menu?.getBoundingClientRect().width>=44&&menu.getAttribute("aria-label"),"Accessible menu target missing");
@@ -165,6 +165,10 @@ function journey(){
     check(menuEvents===1&&active("overview"),"Menu did not delegate to HA");
     check(visible("Solid fuel boiler 1"),"No native function object");
     check(query('[data-network-object="gateway"] [data-status="active"]'),"Missing native gateway status");
+    const configured=query('[data-network-object="native"]');
+    check(configured.querySelector('[data-status="configured"]'),"Configured function presented as actual operation");
+    check(configured.querySelector(".identity-status").textContent.includes(panel.t("configured_enabled"))&&configured.textContent.includes(panel.t("operation_not_confirmed")),"Logical status is not explicit");
+    check(getComputedStyle(configured.querySelector(".status-dot")).backgroundColor!==getComputedStyle(query('[data-network-object="unavailable"] .status-dot')).backgroundColor,"Configured and unavailable colours collide");
     check(!root.textContent.includes("Gateway connected"),"Redundant gateway banner in Overview");
     check(!root.textContent.includes("Historical discovery needs attention; live capabilities are checked separately."),"Technical checkpoint leaked into overview");
     check(!root.textContent.includes("16 / 16"),"Technical discovery counts leaked into overview");

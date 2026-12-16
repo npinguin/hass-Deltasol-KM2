@@ -881,11 +881,11 @@ const BACKUP_COPY = {
 };
 const RECOVERY_COPY={en:{requested_mode_observed_after_recovery:"Requested mode observed after recovery",different_mode_observed_after_recovery:"Different mode observed after recovery"},nl:{requested_mode_observed_after_recovery:"Gevraagde modus waargenomen na herstel",different_mode_observed_after_recovery:"Andere modus waargenomen na herstel"},fr:{requested_mode_observed_after_recovery:"Mode demandé observé après récupération",different_mode_observed_after_recovery:"Autre mode observé après récupération"},de:{requested_mode_observed_after_recovery:"Angeforderter Modus nach Wiederherstellung beobachtet",different_mode_observed_after_recovery:"Anderer Modus nach Wiederherstellung beobachtet"},it:{requested_mode_observed_after_recovery:"Modalità richiesta osservata dopo il ripristino",different_mode_observed_after_recovery:"Modalità diversa osservata dopo il ripristino"}};
 const NETWORK_COPY = {
-  en:{devices:"Devices & Functions",network:"Network overview",physical_devices:"Physical devices",logical_functions:"Logical functions",gateway:"Communication gateway",physical_owner:"Physical owner",show_inactive:"Show inactive",show_unresolved:"Show unresolved",network_active:"Active",network_inactive:"Inactive",network_unresolved:"Unresolved",technical_information:"Technical information",rename:"Rename",user_name:"User-defined name",serial_number:"Serial number",search_objects:"Search devices & functions",rename_confirmed:"Name saved",rename_failed:"Name could not be saved",owner_unknown:"Owner not confirmed"},
-  nl:{devices:"Apparaten & functies",network:"Netwerkoverzicht",physical_devices:"Fysieke apparaten",logical_functions:"Logische functies",gateway:"Communicatiegateway",physical_owner:"Fysieke eigenaar",show_inactive:"Toon inactieve",show_unresolved:"Toon onbevestigde",network_active:"Actief",network_inactive:"Inactief",network_unresolved:"Onbevestigd",technical_information:"Technische informatie",rename:"Hernoemen",user_name:"Gebruikersnaam",serial_number:"Serienummer",search_objects:"Zoek apparaten & functies",rename_confirmed:"Naam opgeslagen",rename_failed:"Naam kon niet worden opgeslagen",owner_unknown:"Eigenaar niet bevestigd"},
-  fr:{devices:"Appareils et fonctions",network:"Vue du réseau",physical_devices:"Appareils physiques",logical_functions:"Fonctions logiques",gateway:"Passerelle de communication",physical_owner:"Contrôleur propriétaire",show_inactive:"Afficher les inactifs",show_unresolved:"Afficher les non confirmés",network_active:"Actif",network_inactive:"Inactif",network_unresolved:"Non confirmé",technical_information:"Informations techniques",rename:"Renommer",user_name:"Nom personnalisé",serial_number:"Numéro de série",search_objects:"Rechercher appareils et fonctions",rename_confirmed:"Nom enregistré",rename_failed:"Impossible d’enregistrer le nom",owner_unknown:"Propriétaire non confirmé"},
-  de:{devices:"Geräte & Funktionen",network:"Netzwerkübersicht",physical_devices:"Physische Geräte",logical_functions:"Logische Funktionen",gateway:"Kommunikationsgateway",physical_owner:"Zugehöriger Regler",show_inactive:"Inaktive anzeigen",show_unresolved:"Unbestätigte anzeigen",network_active:"Aktiv",network_inactive:"Inaktiv",network_unresolved:"Unbestätigt",technical_information:"Technische Informationen",rename:"Umbenennen",user_name:"Benutzerdefinierter Name",serial_number:"Seriennummer",search_objects:"Geräte und Funktionen suchen",rename_confirmed:"Name gespeichert",rename_failed:"Name konnte nicht gespeichert werden",owner_unknown:"Zugehörigkeit nicht bestätigt"},
-  it:{devices:"Dispositivi e funzioni",network:"Panoramica di rete",physical_devices:"Dispositivi fisici",logical_functions:"Funzioni logiche",gateway:"Gateway di comunicazione",physical_owner:"Regolatore proprietario",show_inactive:"Mostra inattivi",show_unresolved:"Mostra non confermati",network_active:"Attivo",network_inactive:"Inattivo",network_unresolved:"Non confermato",technical_information:"Informazioni tecniche",rename:"Rinomina",user_name:"Nome personalizzato",serial_number:"Numero di serie",search_objects:"Cerca dispositivi e funzioni",rename_confirmed:"Nome salvato",rename_failed:"Impossibile salvare il nome",owner_unknown:"Proprietario non confermato"}
+  en:{devices:"Devices & Functions",network:"Network overview",physical_devices:"Physical devices",logical_functions:"Logical functions",gateway:"Communication gateway",physical_owner:"Physical owner",show_inactive:"Show inactive",show_unresolved:"Show unresolved",network_active:"Active",network_inactive:"Inactive",network_unresolved:"Unresolved",technical_information:"Technical information",rename:"Rename",user_name:"User-defined name",serial_number:"Serial number",search_objects:"Search devices & functions",rename_confirmed:"Name saved",rename_failed:"Name could not be saved",owner_unknown:"Owner not confirmed",activation_not_confirmed:"Configured: activation not confirmed",operation_not_confirmed:"Operation not confirmed"},
+  nl:{devices:"Apparaten & functies",network:"Netwerkoverzicht",physical_devices:"Fysieke apparaten",logical_functions:"Logische functies",gateway:"Communicatiegateway",physical_owner:"Fysieke eigenaar",show_inactive:"Toon inactieve",show_unresolved:"Toon onbevestigde",network_active:"Actief",network_inactive:"Inactief",network_unresolved:"Onbevestigd",technical_information:"Technische informatie",rename:"Hernoemen",user_name:"Gebruikersnaam",serial_number:"Serienummer",search_objects:"Zoek apparaten & functies",rename_confirmed:"Naam opgeslagen",rename_failed:"Naam kon niet worden opgeslagen",owner_unknown:"Eigenaar niet bevestigd",activation_not_confirmed:"Geconfigureerd: activering niet bevestigd",operation_not_confirmed:"Werking niet bevestigd"},
+  fr:{devices:"Appareils et fonctions",network:"Vue du réseau",physical_devices:"Appareils physiques",logical_functions:"Fonctions logiques",gateway:"Passerelle de communication",physical_owner:"Contrôleur propriétaire",show_inactive:"Afficher les inactifs",show_unresolved:"Afficher les non confirmés",network_active:"Actif",network_inactive:"Inactif",network_unresolved:"Non confirmé",technical_information:"Informations techniques",rename:"Renommer",user_name:"Nom personnalisé",serial_number:"Numéro de série",search_objects:"Rechercher appareils et fonctions",rename_confirmed:"Nom enregistré",rename_failed:"Impossible d’enregistrer le nom",owner_unknown:"Propriétaire non confirmé",activation_not_confirmed:"Configuré : activation non confirmée",operation_not_confirmed:"Fonctionnement non confirmé"},
+  de:{devices:"Geräte & Funktionen",network:"Netzwerkübersicht",physical_devices:"Physische Geräte",logical_functions:"Logische Funktionen",gateway:"Kommunikationsgateway",physical_owner:"Zugehöriger Regler",show_inactive:"Inaktive anzeigen",show_unresolved:"Unbestätigte anzeigen",network_active:"Aktiv",network_inactive:"Inaktiv",network_unresolved:"Unbestätigt",technical_information:"Technische Informationen",rename:"Umbenennen",user_name:"Benutzerdefinierter Name",serial_number:"Seriennummer",search_objects:"Geräte und Funktionen suchen",rename_confirmed:"Name gespeichert",rename_failed:"Name konnte nicht gespeichert werden",owner_unknown:"Zugehörigkeit nicht bestätigt",activation_not_confirmed:"Konfiguriert: Aktivierung nicht bestätigt",operation_not_confirmed:"Betrieb nicht bestätigt"},
+  it:{devices:"Dispositivi e funzioni",network:"Panoramica di rete",physical_devices:"Dispositivi fisici",logical_functions:"Funzioni logiche",gateway:"Gateway di comunicazione",physical_owner:"Regolatore proprietario",show_inactive:"Mostra inattivi",show_unresolved:"Mostra non confermati",network_active:"Attivo",network_inactive:"Inattivo",network_unresolved:"Non confermato",technical_information:"Informazioni tecniche",rename:"Rinomina",user_name:"Nome personalizzato",serial_number:"Numero di serie",search_objects:"Cerca dispositivi e funzioni",rename_confirmed:"Nome salvato",rename_failed:"Impossibile salvare il nome",owner_unknown:"Proprietario non confermato",activation_not_confirmed:"Configurato: attivazione non confermata",operation_not_confirmed:"Funzionamento non confermato"}
 };
 const NATIVE_SLOT_COPY={en:{function_reference:"Function selection",native_slot:"slot",weekly_reference:"Weekly program",unassigned_reference:"Unassigned"},nl:{function_reference:"Functieselectie",native_slot:"slot",weekly_reference:"Weekprogramma",unassigned_reference:"Niet toegewezen"},fr:{function_reference:"Sélection de fonctions",native_slot:"emplacement",weekly_reference:"Programme hebdomadaire",unassigned_reference:"Non attribué"},de:{function_reference:"Funktionsauswahl",native_slot:"Platz",weekly_reference:"Wochenprogramm",unassigned_reference:"Nicht zugeordnet"},it:{function_reference:"Selezione funzioni",native_slot:"slot",weekly_reference:"Programma settimanale",unassigned_reference:"Non assegnato"}};
 const NATIVE_FUNCTION_TYPES={
@@ -930,7 +930,7 @@ h2 { font-size:1.1rem; margin:0 0 12px; }
 h3 { font-size:1rem; margin:0 0 6px; }
 p { line-height:1.45; }
 nav { display:flex; gap:6px; flex-wrap:wrap; border-bottom:1px solid var(--divider-color); padding:12px 0; margin:10px 0 18px; }
-.brand { width:128px; height:100px; object-fit:contain; flex:none; }
+.brand { width:192px; height:150px; object-fit:contain; flex:none; }
 .brand-fallback { font-weight:700; font-size:1.55rem; }
 .ha-menu { width:44px; height:44px; min-height:44px; flex:none; border-radius:50%; display:grid; place-items:center; padding:0; background:transparent; }
 .ha-menu svg { width:24px; height:24px; pointer-events:none; }
@@ -983,6 +983,8 @@ a { color:var(--primary-color); }
 .identity-owner { color:var(--owner-accent,var(--secondary-text-color)); }
 .status-dot { flex:none; width:10px; height:10px; border-radius:50%; margin-top:4px; background:var(--disabled-text-color,#9ca3af); }
 .status-dot[data-status="active"] { background:var(--success-color,#16a34a); }
+.status-dot[data-status="configured"] { background:var(--info-color,#2563eb); }
+.identity-status { font-size:.82rem; color:var(--primary-text-color); }
 .status-dot[data-status="inactive"] { background:var(--disabled-text-color,#9ca3af); }
 .status-dot[data-status="unresolved"] { background:var(--warning-color,#d97706); }
 .status-dot[data-status="unavailable"] { background:var(--error-color,#dc2626); }
@@ -1038,7 +1040,7 @@ table { width:100%; border-collapse:collapse; text-align:left; font-size:.85rem;
 th,td { padding:8px; border-bottom:1px solid var(--divider-color); overflow-wrap:anywhere; }
 @media(max-width:600px) {
   main { padding:12px; }
-  .brand { width:100px; height:80px; }
+  .brand { width:150px; height:120px; }
   nav button { font-size:.9rem; padding:8px; }
   .card { padding:12px; }
   .network-columns { grid-template-columns:minmax(0,1fr); }
@@ -1530,9 +1532,11 @@ class ResolDashboard extends HTMLElement {
   }
   assetStatusLabel(asset){
     const status=this.networkStatus(asset),native=asset.native_function;
-    if(native?.status==="configured"&&status!=="unavailable"){
-      return this.t(["enabled","switch_controlled","disabled"].includes(native.activity_mode)?"configured_"+native.activity_mode:"configured_status");
+    if(native?.status==="configured"){
+      const configured=this.t(["enabled","switch_controlled","disabled"].includes(native.activity_mode)?"configured_"+native.activity_mode:"activation_not_confirmed");
+      return configured+(status==="unavailable"?" · "+this.t("unavailable"):"");
     }
+    if(this.category(asset)==="logical"&&status==="active")return this.t("configured_status");
     return this.t(status==="unavailable"?status:"network_"+status);
   }
   statusDot(status,text=null){
@@ -1543,7 +1547,11 @@ class ResolDashboard extends HTMLElement {
     const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
     const type=this.nativeTitle(asset),name=this.objectTitle(asset);
     const ownerLabel=this.category(asset)==="logical"?'<span class="identity-owner">'+escape(this.t("physical_owner")+": "+(owner?this.nativeTitle(owner)+" · "+this.objectTitle(owner):this.t("owner_unknown")))+'</span>':"";
-    return '<span class="identity"><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+(name!==type?'<span class="identity-name">'+escape(name)+'</span>':"")+ownerLabel+'</span>'+this.statusDot(asset.native_function?.status==="configured"&&this.networkStatus(asset)==="active"?"configured":this.networkStatus(asset),this.assetStatusLabel(asset))+'</span>';
+    const status=this.networkStatus(asset),label=this.assetStatusLabel(asset);
+    const logical=this.category(asset)==="logical";
+    const dot=logical&&status==="active"?"configured":status;
+    const operation=logical&&asset.native_function?.status==="configured"&&asset.native_function.family!=="weekly"?" · "+this.t("operation_not_confirmed"):"";
+    return '<span class="identity"><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+(name!==type?'<span class="identity-name">'+escape(name)+'</span>':"")+ownerLabel+'<span class="identity-status">'+escape(label+operation)+'</span></span>'+this.statusDot(dot,label)+'</span>';
   }
   visibleObject(asset){
     if(asset.native_function?.status==="unused")return false;

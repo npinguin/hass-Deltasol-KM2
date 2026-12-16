@@ -366,6 +366,14 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(objects["existing"]["name"], "Custom name")
         self.assertEqual(objects["existing"]["object_number"], 3)
         self.assertEqual(objects["existing"]["network_status"], "active")
+        # A current configured mode does not disprove unavailable native
+        # observations. Preserve both facts on the same canonical object.
+        objects["existing"]["network_status"] = "unavailable"
+        project(objects, functions, controller, visible, {"Anlage_Wf1": "existing"})
+        self.assertEqual(objects["existing"]["network_status"], "unavailable")
+        self.assertEqual(
+            objects["existing"]["native_function"]["activity_mode"], "enabled"
+        )
         self.assertEqual(objects["existing"]["physical_owner"], "controller")
         objects["foreign"] = {
             "id": "foreign",

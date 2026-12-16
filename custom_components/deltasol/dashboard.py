@@ -748,10 +748,15 @@ def project_native_inventory(
             }.get(function["family"], "solar_function")
         # Allocation slot and per-type instance number are different identities.
         asset["object_number"] = function["number"]
-        if function["status"] == "unused" or function["activity_mode"] == "disabled":
+        if function["status"] == "unused":
             asset["network_status"] = "inactive"
-        elif function["activity_mode"] in ("enabled", "switch_controlled"):
-            asset["network_status"] = "active"
+        elif asset.get("network_status") != "unavailable":
+            if function["activity_mode"] == "disabled":
+                asset["network_status"] = "inactive"
+            elif function["activity_mode"] in ("enabled", "switch_controlled"):
+                asset["network_status"] = "active"
+        # Configuration evidence and unavailable native observations can
+        # coexist. Never turn an unavailable function green from its mode.
     # The caller withdraws relationship navigation for all competing slots.
     return conflicts
 
