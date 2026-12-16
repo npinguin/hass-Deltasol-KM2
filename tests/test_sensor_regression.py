@@ -470,6 +470,31 @@ class TelemetryContinuityTests(unittest.TestCase):
             owner.passive_observation["observed_wire_protocols"], ["0x10", "0x31"]
         )
         self.assertFalse(owner.passive_observation["live_authority"])
+        # Independent snapshots may contain repeated exact route samples.
+        # The newest receipt wins regardless of enumeration order, while
+        # contradictory observations at the same instant remain unselected.
+        owner.api.passive_broadcast_snapshot.return_value = (
+            6,
+            0,
+            ((packet, 109.0, 3), (packet, 108.0, 2), (packet, 109.0, 4)),
+            (),
+        )
+        owner.passive_packet_candidates.side_effect = [
+            {"a": endpoint(20, "W"), "b": endpoint(35, "W")},
+            {"a": endpoint(25, "W"), "b": endpoint(30, "W")},
+            {"a": endpoint(20, "W"), "b": endpoint(36, "W")},
+        ]
+        compare(owner, data)
+        self.assertEqual(owner.passive_observation["matched_field_count"], 2)
+        self.assertEqual(owner.passive_observation["ambiguous_field_count"], 1)
+        self.assertEqual(owner.passive_observation["selectable_field_count"], 1)
+        self.assertEqual(owner.passive_observation["equal_value_count"], 1)
+        self.assertEqual(owner.passive_observation["different_value_count"], 0)
+        self.assertEqual(
+            owner.select_passive_observations.call_args.args[1],
+            {"a": (endpoint(20, "W"), 109.0)},
+        )
+        owner.passive_packet_candidates.side_effect = None
         owner.api.dedicated_passive_stream = False
         compare(owner, data)
         self.assertEqual(owner.passive_observation["source"], "shared_active_socket")

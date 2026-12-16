@@ -1580,7 +1580,10 @@ class ParameterTests(unittest.TestCase):
                 )
                 for n in names
             },
-            observation_times={n: now - static_interval for n in names},
+            observation_times={
+                **{n: now - static_interval for n in names},
+                "relay": now,
+            },
         )
         first = snapshot.due_scope(now, interval, static_interval)
         self.assertFalse(first.relays)
@@ -1651,6 +1654,46 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(
             parameters.RelayDiscovery(None, {}, {}).operational_deadline(now, interval),
             5,
+        )
+
+    def test_missing_property_stamps_are_due_despite_recent_global_scan(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        static_interval = timedelta(minutes=1)
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {"relay": None},
+            {},
+            observed_at=now,
+            configuration={
+                name: SimpleNamespace(
+                    setting=SimpleNamespace(name=name, save=True, kind="select")
+                )
+                for name in ("HC1_Betriebsart", "Display")
+            },
+        )
+        self.assertEqual(snapshot.operational_deadline(now, interval), 0)
+        self.assertEqual(snapshot.static_deadline(now, static_interval), 0)
+        scope = snapshot.due_scope(now, interval, static_interval)
+        self.assertTrue(scope.relays)
+        self.assertEqual(scope.names, {"HC1_Betriebsart", "Display"})
+        # The global scan completion cannot manufacture a dated property.
+        reconciled = snapshot.reconcile(snapshot)
+        self.assertEqual(
+            reconciled.observation_times,
+            dict.fromkeys(("relay", "HC1_Betriebsart", "Display")),
+        )
+        disabled = replace(
+            snapshot,
+            capabilities={},
+            property_reasons={"HC1_Betriebsart": "monitoring_disabled"},
+        )
+        self.assertEqual(disabled.operational_deadline(now, interval), 5)
+        self.assertNotIn(
+            "HC1_Betriebsart",
+            disabled.due_scope(
+                now, interval, static_interval, excluded_names={"HC1_Betriebsart"}
+            ).names,
         )
 
     def test_due_scope_bounds_operating_backlog_and_rotates_oldest(self):
@@ -15037,6 +15080,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 )
             },
             observation_times=dict.fromkeys(("relay", "control"), now),
+            property_reasons={},
             incomplete=True,
             failed_objects=(("device", 0x7132),),
         )
@@ -15103,6 +15147,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._operating_timing_cycles,
                     [(6, 5)] if kind == "complete" else [],
                 )
+        disabled = SimpleNamespace(**vars(previous))
+        disabled.property_reasons = {"HC1_Betriebsart": "monitoring_disabled"}
+        self.assertEqual(owner._operating_ids(disabled), {"relay"})
 
     async def test_http_only_interruption_is_not_a_failed_bus_grant(self):
         path = (
@@ -17270,6 +17317,36 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "activity_mode": "switch_controlled",
         }
         self.assertEqual(snapshot.native_functions(vendor), {root: expected})
+        activity_name = root + "_Aktiviert_Modus"
+        activity = config.Setting(
+            activity_name,
+            8072,
+            "Activity",
+            "select",
+            True,
+            options=(("Deactivated", 0), ("Activated", 1), ("External switch", 2)),
+            installed_by=config.Dependency(root + "_Type", 8065, (9,)),
+        )
+        cap = config.ConfigurationCapability(
+            activity, controller, controller, snapshot.changeset, 1
+        )
+        stamp = datetime.now(UTC)
+        refreshed = replace(
+            snapshot,
+            configuration={cap.unique_id: cap},
+            observation_times={cap.unique_id: stamp},
+            selector_observation_times={activity_name: stamp - timedelta(seconds=1)},
+        )
+        self.assertEqual(
+            refreshed.native_functions(vendor)[root],
+            {**expected, "activity_mode": "enabled"},
+        )
+        conflict = replace(refreshed, selector_observation_times={activity_name: stamp})
+        self.assertIsNone(conflict.native_functions(vendor)[root]["activity_mode"])
+        retained = replace(refreshed, cached_selectors=frozenset({activity_name}))
+        self.assertIsNone(retained.native_functions(vendor)[root]["activity_mode"])
+        undated = replace(refreshed, observation_times={}, observed_at=stamp)
+        self.assertIsNone(undated.native_functions(vendor)[root]["activity_mode"])
         cached = replace(
             snapshot, cached_selectors=frozenset({root + "_Type"})
         ).native_functions(vendor)[root]

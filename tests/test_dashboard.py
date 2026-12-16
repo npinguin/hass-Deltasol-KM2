@@ -1236,6 +1236,19 @@ class DashboardTests(unittest.TestCase):
                 for row in inventory_summary(telemetry)
             )
         )
+        # A selected exact independent observation is current even while
+        # HTTP still reports a cached packet. The source counts stay separate.
+        telemetry.passive_keys = {next(iter(current))}
+        selected = next(
+            row
+            for row in inventory_summary(telemetry)
+            if row["selected_passive_fields"]
+        )
+        self.assertEqual(selected["status"], "source_observed")
+        self.assertEqual(selected["nonstale_http_fields"], 0)
+        self.assertEqual(selected["selected_passive_fields"], 1)
+        self.assertEqual(selected["eligible_current_fields"], 1)
+        telemetry.passive_keys.clear()
         telemetry.stale_http_keys.clear()
         observed = project(runtime, controller)
         self.assertEqual(observed["profile_status"], "verified_layout")
@@ -1272,6 +1285,16 @@ class DashboardTests(unittest.TestCase):
             report["groups"]["M1"]["reported_io_properties"],
             {"output/R1/state": "reported_cached"},
         )
+        telemetry.fallback_keys = {second_key}
+        selected = project(runtime, controller)["groups"]["M1"]
+        self.assertEqual(
+            selected["reported_io_properties"], {"output/R1/state": "reported_current"}
+        )
+        self.assertEqual(selected["port_evidence"]["current_io_properties"], 1)
+        self.assertEqual(selected["port_evidence"]["cached_io_properties"], 0)
+        self.assertGreater(selected["port_evidence"]["profile_declared"], 0)
+        self.assertEqual(selected["port_evidence"]["reported_outside_profile"], 0)
+        telemetry.fallback_keys.clear()
         telemetry.data = current
         telemetry.capability_identities = {}
         telemetry.stale_http_keys.clear()

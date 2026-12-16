@@ -2210,7 +2210,7 @@ async def qualify_native_browser(
     function_readings=None,
 ):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
-    from aiohttp import ClientSession
+    from aiohttp import ClientError, ClientSession
     from homeassistant.components.frontend import DATA_PANELS
 
     entry = hass.config_entries.async_get_entry(entry_id)
@@ -3189,7 +3189,7 @@ async def qualify_native_browser(
                             ),
                             flush=True,
                         )
-                except Exception as error:
+                except (AssertionError, ClientError, OSError, ValueError) as error:
                     print(
                         "NATIVE_BROWSER_RENDER_COST unavailable: "
                         + type(error).__name__,

@@ -142,7 +142,13 @@ def native_source_inventory(telemetry):
     for (channel, address), group in sorted(groups.items()):
         live = group["live"]
         keys = set().union(*live.values()) if live else set()
-        eligible = keys - telemetry.stale_http_keys - telemetry.unobserved_module_keys
+        available = keys - telemetry.unobserved_module_keys
+        http_current = available - telemetry.stale_http_keys
+        passive_current = available.intersection(getattr(telemetry, "passive_keys", ()))
+        parameter_current = available.intersection(
+            getattr(telemetry, "fallback_keys", ())
+        )
+        eligible = http_current | passive_current | parameter_current
         routes = {}
         for role, sources in (("historical", group["historical"]), ("live", live)):
             for device, source_keys in sources.items():
@@ -181,6 +187,13 @@ def native_source_inventory(telemetry):
                 "reported_fields": len(keys),
                 "wire_route_count": len(group["wire"]),
                 "eligible_current_fields": len(eligible) if len(live) == 1 else 0,
+                "nonstale_http_fields": len(http_current) if len(live) == 1 else 0,
+                "selected_passive_fields": (
+                    len(passive_current) if len(live) == 1 else 0
+                ),
+                "selected_parameter_fields": (
+                    len(parameter_current) if len(live) == 1 else 0
+                ),
                 "routes": [
                     {
                         "destination_address": f"0x{destination:04X}",
@@ -267,6 +280,9 @@ def controller_discovery_summary(runtime, target):
         for address, properties in observed_io.items()
     }
     current_data = telemetry.data or {}
+    alternative = set(getattr(telemetry, "passive_keys", ())) | set(
+        getattr(telemetry, "fallback_keys", ())
+    )
     for key, identity in telemetry.capability_identities.items():
         if key not in current_data or key in telemetry.unobserved_module_keys:
             continue
@@ -277,7 +293,7 @@ def controller_discovery_summary(runtime, target):
             if name.startswith(("input/", "output/")):
                 quality = (
                     "reported_cached"
-                    if key in telemetry.stale_http_keys
+                    if key in telemetry.stale_http_keys and key not in alternative
                     else "reported_current"
                 )
                 if properties.get(name) != "reported_current":
@@ -492,7 +508,7 @@ def controller_discovery_summary(runtime, target):
                 port = f"output/R{cap.number}"
                 if port not in ports:
                     continue
-                observed_at = snapshot.observation_times.get(uid, snapshot.observed_at)
+                observed_at = snapshot.observation_times.get(uid)
                 ports[port]["relay_configuration"] = {
                     "status": "observed" if observed_at else "timestamp_unconfirmed",
                     "observed_at": observed_at.isoformat() if observed_at else None,
@@ -528,6 +544,7 @@ def controller_discovery_summary(runtime, target):
                 if "relay_configuration" in port
                 else "not_confirmed"
             )
+        port_status = Counter(port["observation_status"] for port in ports.values())
         return {
             "address": f"0x{group.address:04X}",
             "source_status": source,
@@ -538,6 +555,17 @@ def controller_discovery_summary(runtime, target):
             ),
             "relay_slots": len(group.indices),
             "profile_port_limits": limits,
+            "port_evidence": {
+                "profile_declared": len(declared),
+                "reported_outside_profile": len(ports.keys() - declared.keys()),
+                "observation_status": dict(port_status),
+                "current_io_properties": sum(
+                    quality == "reported_current" for quality in properties.values()
+                ),
+                "cached_io_properties": sum(
+                    quality == "reported_cached" for quality in properties.values()
+                ),
+            },
             "reported_io_properties": properties,
             "ports": ports,
             "virtual_port_inventory": (

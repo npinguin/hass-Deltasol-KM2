@@ -3035,12 +3035,8 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             if latest_receipt > previous_receipt
             else "not_renewed"
         )
-        matched = set()
-        equal = set()
-        different = set()
-        ages = []
         topology = []
-        wire_candidates = {}
+        latest_fields = {}
         routes = (
             passive_route_index(data, serial, self.unobserved_module_keys)
             if self._passive_catalog is not None
@@ -3077,18 +3073,20 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             )
             if not candidates:
                 continue
-            ages.append(max(0, now - received_at))
             for key, candidate in candidates.items():
-                matched.add(key)
-                if packet.destination == 0x0010 and packet.command == 0x0100:
-                    wire_candidates[key] = (candidate, received_at)
-                current = measurement_value(data[key], candidate.unit)
-                if current is None:
-                    continue
-                if current == candidate.value:
-                    equal.add(key)
-                else:
-                    different.add(key)
+                prior = latest_fields.get(key)
+                selectable = packet.destination == 0x0010 and packet.command == 0x0100
+                if prior is None or received_at > prior[1]:
+                    latest_fields[key] = (candidate, received_at, selectable)
+                elif received_at == prior[1] and (
+                    prior[0] is None
+                    or prior[0].value != candidate.value
+                    or prior[0].unit != candidate.unit
+                    or prior[2] != selectable
+                ):
+                    # Equal-time contradictory evidence is not a newer
+                    # measurement. A later positive receipt may resolve it.
+                    latest_fields[key] = (None, received_at, False)
         for source, destination, protocol, command, received_at in other_routes:
             topology.append(
                 {
@@ -3109,6 +3107,19 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             if key not in self.unobserved_module_keys
             and http_field_identity(key, endpoint) is not None
         }
+        equal = set()
+        different = set()
+        ages = []
+        wire_candidates = {}
+        for key, (candidate, received_at, selectable) in latest_fields.items():
+            if candidate is None:
+                continue
+            ages.append(max(0, now - received_at))
+            if selectable:
+                wire_candidates[key] = (candidate, received_at)
+            current = measurement_value(data[key], candidate.unit)
+            if current is not None:
+                (equal if current == candidate.value else different).add(key)
         selected_count = self.select_passive_observations(data, wire_candidates, now)
         self.passive_observation = {
             "status": (
@@ -3134,7 +3145,11 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
             "topology": topology,
             "catalogue_status": self._passive_catalog_status,
             "catalogue_available": self._passive_catalog is not None,
-            "matched_field_count": len(matched),
+            "matched_field_count": len(latest_fields),
+            "ambiguous_field_count": sum(
+                candidate is None for candidate, _, _ in latest_fields.values()
+            ),
+            "selectable_field_count": len(wire_candidates),
             "relevant_http_field_count": len(relevant),
             "equal_value_count": len(equal),
             "different_value_count": len(different),
@@ -3797,6 +3812,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             uid
             for uid, cap in snapshot.configuration.items()
             if is_operating_control(cap.setting)
+            and snapshot.property_reasons.get(cap.setting.name) != "monitoring_disabled"
         }
 
     def _operating_timing_key(self, snapshot, timing):

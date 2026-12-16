@@ -1269,6 +1269,16 @@ class RelayDiscovery:
                 return row.value
             return None
 
+        def current_role(definition):
+            # A native control read can be newer than the selector rotation.
+            # Reuse the same exact scalar conflict resolver as predicates;
+            # an invalidated/restored role must still be renewed first.
+            if definition is None or definition.name in self.cached_selectors:
+                return None
+            return self.native_condition_values(
+                catalog, {definition.name: definition.index}
+            ).get(definition.name)
+
         functions = native_function_identities(catalog, self.profile, observed)
         for name, function in functions.items():
             fields = catalog.function_inventory_fields[name]
@@ -1285,9 +1295,9 @@ class RelayDiscovery:
                     is not None
                 )
                 if alias is not None:
-                    mode = observed(catalog.function_activity_field(alias))
+                    mode = current_role(catalog.function_activity_field(alias))
                 elif not dedicated:
-                    mode = observed(fields.get("activity"))
+                    mode = current_role(fields.get("activity"))
             function["activity_mode"] = {
                 0: "disabled",
                 1: "enabled",
@@ -1309,8 +1319,18 @@ class RelayDiscovery:
                         "number": retained_number,
                     }
         if self.profile and self.profile.additional_function_inventory:
+
+            def additional_observation(definition):
+                if definition is not None and definition.name.endswith(
+                    ("_Aktiviert_Modus", "_Sensor1_Nr")
+                ):
+                    return current_role(definition)
+                return observed(definition)
+
             functions.update(
-                self.profile.additional_function_inventory(catalog, observed)
+                self.profile.additional_function_inventory(
+                    catalog, additional_observation
+                )
             )
         if reusable:
             self._native_read_projection[key] = deepcopy(functions)
@@ -1346,7 +1366,7 @@ class RelayDiscovery:
                     cap.setting.name,
                     cap.setting.index,
                     cap.raw,
-                    self.last_observation(uid)[1],
+                    self.observation_times.get(uid),
                 )
         for uid, cap in self.capabilities.items():
             if (
@@ -1355,7 +1375,7 @@ class RelayDiscovery:
                 and cap.changeset == self.changeset
                 and not self._binding_disproved(cap)
             ):
-                stamp = self.last_observation(uid)[1]
+                stamp = self.observation_times.get(uid)
                 add(cap.name, cap.index, cap.value, stamp)
                 add(
                     cap.group.parameter(cap.number, "ODrehzahl"),
@@ -2406,15 +2426,12 @@ class RelayDiscovery:
         for slot, function in functions.items():
             if function["status"] != "configured":
                 continue
-            if "primary_reference" in function:
-                result.setdefault(slot, set()).add(
-                    (
-                        "sensor_reference",
-                        slot + "_Sensor1_Nr",
-                        function["primary_reference"],
-                    )
-                )
             fields = self.native_function_reference_fields(catalog, slot, function)
+            primary = slot + "_Sensor1_Nr"
+            if "primary_reference" in function and primary not in fields:
+                result.setdefault(slot, set()).add(
+                    ("sensor_reference", primary, function["primary_reference"])
+                )
             values = self.native_condition_values(
                 catalog,
                 {name: definition.index for name, (_, definition) in fields.items()},
@@ -4032,11 +4049,12 @@ class RelayDiscovery:
                 uid
                 for uid, cap in self.configuration.items()
                 if is_operating_control(cap.setting)
+                and self.property_reasons.get(cap.setting.name) != "monitoring_disabled"
             ),
         )
         remaining = interval.total_seconds()
         for uid in uids:
-            stamp = self.observation_times.get(uid, self.observed_at)
+            stamp = self.observation_times.get(uid)
             if stamp is None:
                 return 0
             remaining = min(remaining, (stamp + interval - lead - now).total_seconds())
@@ -4052,7 +4070,7 @@ class RelayDiscovery:
                 or self.property_reasons.get(setting.name) == "monitoring_disabled"
             ):
                 continue
-            stamp = self.observation_times.get(uid, self.observed_at)
+            stamp = self.observation_times.get(uid)
             if stamp is None:
                 return 0
             remaining = min(remaining, (stamp + interval - now).total_seconds())
@@ -4068,7 +4086,7 @@ class RelayDiscovery:
             setting = capability.setting
             if setting.name in excluded_names:
                 continue
-            stamp = self.observation_times.get(uid, self.observed_at)
+            stamp = self.observation_times.get(uid)
             urgent = is_operating_control(setting)
             deadline = interval - lead if urgent else static_interval
             if stamp is None or now - stamp >= deadline:
@@ -4093,7 +4111,7 @@ class RelayDiscovery:
             ]
         )
         relays = any(
-            (stamp := self.observation_times.get(uid, self.observed_at)) is None
+            (stamp := self.observation_times.get(uid)) is None
             or now - stamp >= interval - lead
             for uid in self.capabilities
         )
@@ -4349,14 +4367,9 @@ class RelayDiscovery:
             if self._binding_disproved(cap) or previous._binding_disproved(cap):
                 withdrawn.add(uid)
         if verified_uid is None:
-            times = {
-                uid: self.observation_times.get(uid, self.observed_at) for uid in live
-            }
+            times = {uid: self.observation_times.get(uid) for uid in live}
         else:
-            times = {
-                uid: previous.observation_times.get(uid, previous.observed_at)
-                for uid in live
-            }
+            times = {uid: previous.observation_times.get(uid) for uid in live}
             if verified_uid in times:
                 times[verified_uid] = datetime.now(UTC)
         return replace(
@@ -8493,7 +8506,7 @@ class RelayParameters:
                     for uid in capabilities.keys() | configuration.keys():
                         times.setdefault(
                             uid,
-                            previous.observation_times.get(uid, previous.observed_at),
+                            previous.observation_times.get(uid),
                         )
                     module_flags = {
                         **{
