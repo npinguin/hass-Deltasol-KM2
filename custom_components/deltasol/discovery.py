@@ -1574,17 +1574,13 @@ class VBusPerformanceTest:
         self.samples = []
         if reason and self.commissioning_status == "running":
             self.commissioning_status = "deferred"
-        if (
-            (self.periodic or self.commissioning_status == "deferred")
-            and reason
-            in (
-                "transport_fault",
-                "release_unconfirmed",
-                "release_deadline_missed",
-                "resync_required",
-                "http_not_current",
-                "http_renewal_timeout",
-            )
+        if (self.periodic or self.commissioning_status == "deferred") and reason in (
+            "transport_fault",
+            "release_unconfirmed",
+            "release_deadline_missed",
+            "resync_required",
+            "http_not_current",
+            "http_renewal_timeout",
         ):
             # One immediate generic retry; further generic attempts use
             # delayed recovery, even when recurring calibration is disabled.
@@ -1662,7 +1658,8 @@ class VBusPerformanceTest:
                         status = stored.get("recovery_status")
                         self.commissioning_status = (
                             status
-                            if status in (
+                            if status
+                            in (
                                 "deferred",
                                 "retained_profile",
                                 "insufficient_timing_evidence",
