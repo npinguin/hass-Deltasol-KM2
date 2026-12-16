@@ -3967,6 +3967,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or result.inventory_cursor is not None
             or result.inventory_pending is not None
             or result.hardware_pending
+            or (
+                getattr(self, "_hardware_refresh_after", None) is not None
+                and result.structural_renewal_pending(self._hardware_refresh_after)
+            )
         ):
             # Finish the admitted bounded inventory rotation, without
             # postponing an earlier operating observation deadline.
@@ -5305,6 +5309,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 or previous.selector_coverage.get("cached", 0) > 0
                 or previous.inventory_cursor is not None
                 or previous.inventory_pending is not None
+                or (
+                    getattr(self, "_hardware_refresh_after", None) is not None
+                    and previous.structural_renewal_pending(self._hardware_refresh_after)
+                )
             )
             # Commissioning may keep adjacent probe grants only while no
             # actual higher-priority or unfinished inventory demand exists.
@@ -5564,18 +5572,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             if rotate or hardware_only
                             else None
                         ),
+                        # Keep a fixed boundary until every structural
+                        # selector has received its bounded read attempt.
+                        # Actual freshness remains measured per observation.
                         selector_renew_after=(
-                            max(
-                                self._hardware_refresh_after,
-                                now
-                                - getattr(
-                                    self,
-                                    "structural_refresh_interval",
-                                    INVENTORY_REFRESH_INTERVAL,
-                                ),
-                            )
-                            if rotate
-                            else None
+                            self._hardware_refresh_after if rotate else None
                         ),
                         monitoring_disabled=disabled,
                         routine=True,
@@ -6057,6 +6058,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and not grant_metrics["deferred"]
                     and result.selector_coverage["pending"] == 0
                     and not result.cached_selectors
+                    and not result.structural_renewal_pending(scope.selector_renew_after)
                     and inventory_revision == self._inventory_revision
                 ):
                     self._last_full_attempt = monotonic()
@@ -6071,6 +6073,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and result.inventory_pending is None
                     and result.selector_coverage["pending"] == 0
                     and not result.cached_selectors
+                    and not result.structural_renewal_pending(
+                        self._hardware_refresh_after
+                    )
                     and not result.hardware_pending
                 ):
                     # End the attempted hardware cohort even when individual

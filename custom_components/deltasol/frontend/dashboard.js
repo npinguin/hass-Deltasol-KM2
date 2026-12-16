@@ -974,7 +974,7 @@ a { color:var(--primary-color); }
 .network-column h2 { margin:0; }
 .network-card { border:1px solid var(--divider-color); border-left:4px solid var(--owner-accent,var(--divider-color)); border-radius:10px; background:var(--card-background-color); display:flex; align-items:stretch; min-width:0; }
 .network-card.related { border-color:var(--owner-accent,var(--primary-color)); box-shadow:0 0 0 1px var(--owner-accent,var(--primary-color)); }
-.network-select { display:block; border:0; flex:1; background:transparent; padding:12px; text-align:left; min-width:0; }
+.network-select { display:block; border:0; flex:1; background:transparent; padding:8px 10px; text-align:left; min-width:0; }
 .network-open { margin:6px 6px 6px 0; padding:6px 10px; border:0; background:transparent; align-self:end; }
 .identity { display:flex; gap:10px; align-items:flex-start; min-width:0; }
 .identity-icon { --mdc-icon-size:20px; flex:none; color:var(--owner-accent,var(--secondary-text-color)); margin-top:1px; }
@@ -996,7 +996,8 @@ a { color:var(--primary-color); }
 /* One object card and one set of foldable sections */
 .device-list { display:grid; gap:12px; }
 .device-card { border:1px solid var(--divider-color); border-left:4px solid var(--owner-accent,var(--divider-color)); border-radius:12px; background:var(--card-background-color); min-width:0; }
-.device-card>summary,.object-group>summary { cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px; list-style:none; }
+.device-card>summary,.object-group>summary { cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; list-style:none; }
+[data-selected-object] { min-width:0; }
 .device-card>summary::-webkit-details-marker,.object-group>summary::-webkit-details-marker { display:none; }
 .device-card>summary::after,.object-group>summary::after { content:""; width:8px; height:8px; flex:none; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg); margin:0 3px 4px; }
 .device-card[open]>summary::after,.object-group[open]>summary::after { transform:rotate(225deg); margin:4px 3px 0; }
@@ -1085,6 +1086,7 @@ class ResolDashboard extends HTMLElement {
     this.shadowRoot.addEventListener("change", event => this.change(event));
     this.shadowRoot.addEventListener("toggle",event=>{
       if(event.target.matches?.("[data-engineering-discovery],[data-engineering-functions],[data-engineering-mapping]")&&event.target.open&&!event.target.querySelector("[data-inventory-content]"))this.render();
+      if(event.target.matches?.("[data-object-technical]")&&event.target.open&&!event.target.querySelector("[data-technical-content]"))this.render();
     },true);
     this.shadowRoot.addEventListener("input", event => {
       if(event.target.id==="rename-input")this.renameDraft=event.target.value;
@@ -1120,12 +1122,20 @@ class ResolDashboard extends HTMLElement {
     this.stopRegistrySubscription();
     const subscription={connection};
     this.projectionSubscription=subscription;
-    connection.subscribeMessage(installations=>{
+    connection.subscribeMessage(update=>{
       if(this.isConnected&&this._hass?.connected!==false&&this.projectionSubscription===subscription){
         this.projectionRevision=(this.projectionRevision||0)+1;
-        this.applyProjection(installations);
+        if(Array.isArray(update)){
+          subscription.ready=true;
+          this.applyProjection(update);
+        }else if(!subscription.ready||!this.applyProjectionPatch(update)){
+          // An explicit list or a reconnect can replace the patch baseline.
+          // Reuse the native subscription's full initial snapshot, never guess.
+          this.projectionSubscription=null;subscription.unsubscribe?.();
+          this.subscribeProjection();
+        }
       }
-    },{type:"deltasol/dashboard/subscribe"}).then(unsubscribe=>{
+    },{type:"deltasol/dashboard/subscribe",delta:true}).then(unsubscribe=>{
       if(this.isConnected&&this.projectionSubscription===subscription)subscription.unsubscribe=unsubscribe;else unsubscribe();
     }).catch(()=>{
       if(this.projectionSubscription===subscription){
@@ -1277,13 +1287,65 @@ class ResolDashboard extends HTMLElement {
     const active=()=>this.listRequest===request&&request.connection===this._hass?.connection&&request.user===this._hass?.user?.id&&request.revision===(this.projectionRevision||0);
     try{
       const installations=await this._hass.callWS({type:"deltasol/dashboard/list"});
-      if(active())this.applyProjection(installations);
+      if(active()){
+        if(this.projectionSubscription)this.projectionSubscription.ready=false;
+        this.applyProjection(installations);
+      }
     }catch(error){
       if(active()){
+        if(this.projectionSubscription)this.projectionSubscription.ready=false;
         if(["not_allowed","unauthorized","forbidden"].includes(error?.code))this.applyProjection([]);
         this.projectionUnavailable=true;this.editor=null;this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;this.render();
       }
     }finally{if(this.listRequest===request){this.loading=false;this.listRequest=null;}}
+  }
+  applyProjectionPatch(update){
+    if(!Array.isArray(update?.patch))return false;
+    let installations=this.installations.slice();
+    let valueOnly=true;
+    for(const patch of update.patch){
+      const index=installations.findIndex(item=>item.id===patch.id);
+      if(index<0||!patch.fields||!Array.isArray(patch.objects)||!Array.isArray(patch.rows))return false;
+      const before=installations[index],objects=before.objects.slice();
+      const current=patch.id===this.context;
+      if(current&&(Object.keys(patch.fields).length||patch.objects.length))valueOnly=false;
+      // The server sends full snapshots for installation/object identity changes.
+      for(const asset of patch.objects){
+        const offset=objects.findIndex(item=>item.id===asset.id);
+        if(offset<0)return false;
+        objects[offset]=asset;
+      }
+      for(const item of patch.rows){
+        const offset=objects.findIndex(asset=>asset.id===item.id);
+        if(offset<0||!Array.isArray(item.capabilities))return false;
+        const asset=objects[offset],rows=asset.capabilities.slice();
+        for(const row of item.capabilities){
+          const at=rows.findIndex(prior=>prior.entity_id===row.entity_id);
+          if(at<0||rows.findIndex((prior,i)=>i!==at&&prior.entity_id===row.entity_id)>=0)return false;
+          if(current&&!this.projectionObservationOnly(rows[at],row))valueOnly=false;
+          rows[at]=row;
+        }
+        objects[offset]={...asset,capabilities:rows};
+      }
+      if(patch.fields.name!==undefined&&patch.fields.name!==before.name)valueOnly=false;
+      installations[index]={...before,...patch.fields,objects};
+    }
+    if(valueOnly&&this.loaded&&!this.projectionUnavailable&&this.tab==="devices"
+      &&this.renderedView===JSON.stringify([this.context,"devices",""])){
+      this.installations=installations;this.updateObservationLabels();
+    }else this.applyProjection(installations);
+    return true;
+  }
+  projectionObservationOnly(before,after){
+    // Exact equality except numeric observation value/time. A source change,
+    // permission change, stale control or different metadata takes full path.
+    const {last_observed_value:oldValue,last_observed_at:oldStamp,...old}=before;
+    const {last_observed_value:newValue,last_observed_at:newStamp,...next}=after;
+    return after.kind==="sensor"&&after.depth==="status"&&!after.control&&!after.transport_only
+      &&!this.isDiscoveryRow(after)&&after.role!=="function_inventory"&&this.valid(after)
+      &&typeof oldValue==="number"&&Number.isFinite(oldValue)
+      &&typeof newValue==="number"&&Number.isFinite(newValue)
+      &&JSON.stringify(old)===JSON.stringify(next);
   }
   applyProjection(installations){
     const before=this.current(),oldContext=this.context,wasUnavailable=this.projectionUnavailable;
@@ -1547,7 +1609,7 @@ class ResolDashboard extends HTMLElement {
     return asset.native_name||asset.name||"RESOL";
   }
   category(asset){return asset.category||(asset.object_kind?"logical":"physical");}
-  networkStatus(asset){return ["active","inactive","unresolved","unavailable"].includes(asset.network_status)?asset.network_status:"unresolved";}
+  networkStatus(asset){return ["active","configured","inactive","unresolved","unavailable"].includes(asset.network_status)?asset.network_status:"unresolved";}
   ownerAccent(asset){
     const id=asset.physical_owner||(this.category(asset)==="logical"?"":asset.id);
     if(!id)return "var(--secondary-text-color)";
@@ -1561,7 +1623,7 @@ class ResolDashboard extends HTMLElement {
       const configured=this.t(["enabled","switch_controlled","disabled"].includes(native.activity_mode)?"configured_"+native.activity_mode:"activation_not_confirmed");
       return configured+(status==="unavailable"?" · "+this.t("unavailable"):"");
     }
-    if(this.category(asset)==="logical"&&status==="active")return this.t("configured_status");
+    if(status==="configured"||this.category(asset)==="logical"&&status==="active")return this.t("configured_status");
     return this.t(status==="unavailable"?status:"network_"+status);
   }
   statusDot(status,text=null){
@@ -1766,7 +1828,8 @@ class ResolDashboard extends HTMLElement {
   }
   objectSection(asset,key,body,open=false,kind=""){
     const disclosure=escape(JSON.stringify(["object-section",asset.id,key]));
-    return '<details class="object-group '+kind+'" data-disclosure="'+disclosure+'" '+(open?"open":"")+'><summary>'+escape(this.t(key))+'</summary><div class="object-group-body">'+(body||'<p class="subtle-note">'+escape(this.t("not_confirmed"))+'</p>')+'</div></details>';
+    const technical=key==="technical_information";
+    return '<details class="object-group '+kind+'" data-disclosure="'+disclosure+'" '+(technical?'data-object-technical="'+escape(asset.id)+'" ':"")+(open?"open":"")+'><summary>'+escape(this.t(key))+'</summary>'+(body===null?"":'<div class="object-group-body"'+(technical?' data-technical-content':"")+'>'+(body||'<p class="subtle-note">'+escape(this.t("not_confirmed"))+'</p>')+'</div>')+'</details>';
   }
   ownsOutput(rel){
     return rel.kind==="relay_assignment"||rel.kind==="analog_assignment";
@@ -1798,7 +1861,7 @@ class ResolDashboard extends HTMLElement {
       &&state?.state===native.activity_mode
       &&state.attributes?.native_function_slot===asset.native_slot;
   }
-  objectDetail(asset,selected=this.current()?.objects.find(item=>item.id===this.object)){
+  objectDetail(asset,selected=this.current()?.objects.find(item=>item.id===this.object),technicalOpen=true){
     const byPriority=(a,b)=>(b.priority||0)-(a.priority||0)||String(a.name).localeCompare(String(b.name));
     const technicalRows=asset.capabilities.filter(row=>row.depth!=="diagnostics"&&!this.isDiscoveryRow(row)&&(row.depth==="engineering"||row.transport_only||row.role==="module_command"||this.status(row)==="module_not_observed"||this.status(row)==="input_unconfirmed"&&!row.renamed||this.confirmedInventorySummary(asset,row)));
     const technicalIds=new Set(technicalRows.map(row=>row.entity_id));
@@ -1866,7 +1929,7 @@ class ResolDashboard extends HTMLElement {
     const configured=grouped+preferences.map(row=>this.detail(row,true)).join("")+this.readOnlySettings(asset,readOnly.filter(row=>!groupedReadOnly.includes(row)),false)+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
     const inactive=inactiveRows.map(row=>this.detail(row,false)).join("")+this.readOnlySettings(asset,inactiveReadOnly,false);
     const references=this.relationView(asset,allRelations.filter(rel=>!relations.includes(rel)),false,false);
-    const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.assetStatusLabel(asset))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+this.technicalDetails(technicalRows,asset)+this.readOnlySettings(asset,diagnosticReadOnly,true);
+    const technical=technicalOpen?'<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.assetStatusLabel(asset))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+this.technicalDetails(technicalRows,asset)+this.readOnlySettings(asset,diagnosticReadOnly,true):null;
     const measurementBody=measured+inputRelations+this.readOnlySettings(asset,sampled,false);
     const operationBody=operated+outputRelations;
     return (measurementBody?this.objectSection(asset,"measurements",measurementBody,true):"")
@@ -1874,7 +1937,7 @@ class ResolDashboard extends HTMLElement {
       +(configured?this.objectSection(asset,"configuration",configured,true,"function-configuration"):"")
       +(inactive?this.objectSection(asset,"not_configured",inactive):"")
       +(references?this.objectSection(asset,"relations",references):"")
-      +this.objectSection(asset,"technical_information",technical);
+      +this.objectSection(asset,"technical_information",technical,technicalOpen&&Boolean(this.shadowRoot));
   }
   renameView(asset){
     if(!asset.rename_allowed||!this.current()?.settings)return "";
@@ -1904,12 +1967,13 @@ class ResolDashboard extends HTMLElement {
     const query=(this.objectQuery||"").toLocaleLowerCase(this.language());
     const assets=(this.current()?.objects||[]).filter(asset=>this.visibleObject(asset)&&(!this.objectCategory||this.objectCategory==="all"||this.category(asset)===this.objectCategory||this.objectCategory==="physical"&&this.category(asset)==="gateway")&&(!query||[this.objectTitle(asset),this.nativeTitle(asset),asset.native_serial].some(value=>String(value||"").toLocaleLowerCase(this.language()).includes(query))));
     const selected=assets.find(asset=>asset.id===this.object)||null;
-    const renderCard=asset=>'<details class="device-card" data-device-card="'+escape(asset.id)+'" data-disclosure="'+escape(JSON.stringify(["object",asset.id]))+'" style="--owner-accent:'+this.ownerAccent(asset)+'" '+(open.has(asset.id)?"open":"")+'><summary data-object-summary="'+escape(asset.id)+'">'+this.identity(asset)+'</summary>'+(open.has(asset.id)?'<div class="object-body">'+this.renameView(asset)+this.objectDetail(asset,selected)+'</div>':"")+'</details>';
+    const technicalOpen=new Set(Array.from(this.shadowRoot?.querySelectorAll("[data-object-technical]")||[]).filter(section=>section.open).map(section=>section.dataset.objectTechnical));
+    const renderCard=asset=>'<details class="device-card" data-device-card="'+escape(asset.id)+'" data-disclosure="'+escape(JSON.stringify(["object",asset.id]))+'" style="--owner-accent:'+this.ownerAccent(asset)+'" '+(open.has(asset.id)?"open":"")+'><summary data-object-summary="'+escape(asset.id)+'">'+this.identity(asset)+'</summary>'+(open.has(asset.id)?'<div class="object-body">'+this.renameView(asset)+this.objectDetail(asset,selected,technicalOpen.has(asset.id))+'</div>':"")+'</details>';
     const grouped=groups.map(([category,label])=>{
-      const rows=assets.filter(asset=>this.category(asset)===category);
+      const rows=assets.filter(asset=>asset!==selected&&this.category(asset)===category);
       return rows.length?'<section data-object-group="'+category+'"><h2>'+escape(this.t(label))+'</h2><div class="device-list">'+rows.map(renderCard).join("")+'</div></section>':"";
     }).join("");
-    return '<h1>'+escape(this.t("devices"))+'</h1>'+this.visibilityFilters()+'<div class="toolbar"><input id="object-search" type="search" aria-label="'+escape(this.t("search_objects"))+'" placeholder="'+escape(this.t("search_objects"))+'" value="'+escape(this.objectQuery||"")+'">'+categories.map(([category,label])=>'<button data-category="'+category+'" class="'+((this.objectCategory||"all")===category?"active":"")+'">'+escape(this.t(label))+'</button>').join("")+'</div><div class="device-list">'+grouped+'</div>';
+    return '<h1>'+escape(this.t("devices"))+'</h1>'+this.visibilityFilters()+'<div class="toolbar"><input id="object-search" type="search" aria-label="'+escape(this.t("search_objects"))+'" placeholder="'+escape(this.t("search_objects"))+'" value="'+escape(this.objectQuery||"")+'">'+categories.map(([category,label])=>'<button data-category="'+category+'" class="'+((this.objectCategory||"all")===category?"active":"")+'">'+escape(this.t(label))+'</button>').join("")+'</div><div class="device-list">'+(selected?'<section data-selected-object="'+escape(selected.id)+'">'+renderCard(selected)+'</section>':"")+grouped+'</div>';
   }
   settingsView(){
     const installation=this.current(),options=installation?.installation_configuration||{};
@@ -2710,7 +2774,7 @@ class ResolDashboard extends HTMLElement {
     else if(d.renameObject){const asset=this.current()?.objects.find(item=>item.id===d.renameObject);if(asset?.rename_allowed){this.renameObject=asset.id;this.renameDraft=asset.name||"";this.render();}}
     else if(d.renameCancel!==undefined){this.renameObject="";this.render();}
     else if(d.renameSave){const input=this.shadowRoot.querySelector("#rename-input");if(input)this.renameDevice(d.renameSave,input.value);}
-    else if(d.parameterEntity){const asset=this.current()?.objects.find(item=>item.capabilities.some(row=>row.entity_id===d.parameterEntity));const row=this.row(d.parameterEntity);if(asset&&row){this.openObject(asset.id);const nodes=Array.from(this.shadowRoot.querySelectorAll("[data-inspect]"));const target=nodes.find(node=>node.dataset.inspect===row.entity_id);if(target){for(let parent=target.parentElement;parent;parent=parent.parentElement)if(parent.tagName==="DETAILS")parent.open=true;target.scrollIntoView?.({block:"nearest"});target.focus?.({preventScroll:true});}}}
+    else if(d.parameterEntity){const asset=this.current()?.objects.find(item=>item.capabilities.some(row=>row.entity_id===d.parameterEntity));const row=this.row(d.parameterEntity);if(asset&&row){this.openObject(asset.id);const find=()=>Array.from(this.shadowRoot.querySelectorAll("[data-inspect]")).find(node=>node.dataset.inspect===row.entity_id);let target=find();if(!target){const section=Array.from(this.shadowRoot.querySelectorAll("[data-object-technical]")).find(node=>node.dataset.objectTechnical===asset.id);if(section){section.open=true;this.render();target=find();}}if(target){for(let parent=target.parentElement;parent;parent=parent.parentElement)if(parent.tagName==="DETAILS")parent.open=true;target.scrollIntoView?.({block:"nearest"});target.focus?.({preventScroll:true});}}}
     else if(d.sourceObject)this.openObject(d.sourceObject);
     else if(d.object)this.openObject(d.object);
     else if(d.changeAction){this.changeSetting(this.row(d.changeEntity),d.changeAction);}

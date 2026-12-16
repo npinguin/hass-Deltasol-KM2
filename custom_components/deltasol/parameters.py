@@ -1238,6 +1238,20 @@ class RelayDiscovery:
             "pending": self.selector_total - attempted,
         }
 
+    def structural_renewal_pending(self, since):
+        """An attempted selector is not necessarily a positively verified value."""
+        return bool(
+            since is not None
+            and self.selector_plan is not None
+            and any(
+                name not in self.selector_hints
+                or name in self.cached_selectors
+                or self.selector_observation_times.get(name) is None
+                or self.selector_observation_times[name] < since
+                for name, _ in self.selector_plan.structural
+            )
+        )
+
     def native_functions(self, catalog):
         """Project the existing read rotation, never restored hints as live."""
         if (
@@ -5481,11 +5495,12 @@ def selector_read_turn(
         if structural:
             cursor %= len(structural)
             count = min(SELECTORS_PER_REFRESH, len(structural))
-            if pending and renew_after is not None:
-                # A fresh positive structural observation need not displace
-                # first-pass preferences in every turn of the same cycle.
-                # Missing/retained evidence was handled above; unknown,
-                # mismatched and overdue observations retain their normal turn.
+            if renew_after is not None:
+                # Do not repeat positively verified structure in this cycle.
+                # During first-pass preferences retain the existing retry
+                # preference for unknown/mismatched structure. Otherwise an
+                # attempted refusal is evidence of an attempt, not a value,
+                # and must not displace an as-yet-unrenewed selector.
                 batch = {}
                 start = cursor
                 for offset in range(len(structural)):
@@ -5494,11 +5509,16 @@ def selector_read_turn(
                     row = hints[name]
                     stamp = times.get(name)
                     if (
-                        row.status == "read"
-                        and row.index == index
-                        and type(row.value) is int
-                        and stamp is not None
+                        stamp is not None
                         and stamp >= renew_after
+                        and (
+                            not pending
+                            or (
+                                row.status == "read"
+                                and row.index == index
+                                and type(row.value) is int
+                            )
+                        )
                     ):
                         continue
                     batch[name] = index
@@ -8334,20 +8354,23 @@ class RelayParameters:
                         hints=selector_hints,
                         cached=cached_selectors,
                     )
-                    fresh_selectors = _read_operational_observations(
-                        session,
-                        profile,
-                        changeset,
-                        batch,
-                        catalog,
-                        runtime_names={
-                            name
-                            for name, index in batch.items()
-                            if exact_catalog is not None
-                            and bx_plus_demand_status_read(exact_catalog, name, index)
-                        },
-                        **({"packed": packed, "stable": stable} if packed else {}),
-                    )
+                    if batch:
+                        fresh_selectors = _read_operational_observations(
+                            session,
+                            profile,
+                            changeset,
+                            batch,
+                            catalog,
+                            runtime_names={
+                                name
+                                for name, index in batch.items()
+                                if exact_catalog is not None
+                                and bx_plus_demand_status_read(
+                                    exact_catalog, name, index
+                                )
+                            },
+                            **({"packed": packed, "stable": stable} if packed else {}),
+                        )
                     cached_selectors = invalidate_native_function_context(
                         catalog,
                         selector_hints,

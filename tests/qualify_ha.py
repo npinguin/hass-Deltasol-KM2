@@ -4198,8 +4198,46 @@ async def qualify(directory, phase):
                 stats["event_json_bytes"] += len(json.dumps(message).encode())
             return message
 
+        projections = {}
+
+        def receive_projection(label, update):
+            if isinstance(update, list):
+                projections[label] = update
+                return update
+            metrics[label]["patch_events"] += 1
+            projection = projections[label]
+            for patch in update["patch"]:
+                installation = next(row for row in projection if row["id"] == patch["id"])
+                installation.update(patch["fields"])
+                for asset in patch["objects"]:
+                    objects = installation["objects"]
+                    index = next(
+                        i for i, row in enumerate(objects) if row["id"] == asset["id"]
+                    )
+                    objects[index] = asset
+                for replacement in patch["rows"]:
+                    asset = next(
+                        row
+                        for row in installation["objects"]
+                        if row["id"] == replacement["id"]
+                    )
+                    for row in replacement["capabilities"]:
+                        rows = asset["capabilities"]
+                        index = next(
+                            i
+                            for i, old in enumerate(rows)
+                            if old["entity_id"] == row["entity_id"]
+                        )
+                        rows[index] = row
+            return projection
+
         async def subscribe(ws, token, label, *, is_admin):
-            metrics[label] = {"events": 0, "event_json_bytes": 0, "latencies": []}
+            metrics[label] = {
+                "events": 0,
+                "event_json_bytes": 0,
+                "latencies": [],
+                "patch_events": 0,
+            }
             async with asyncio.timeout(10):
                 assert (await ws.receive_json())["type"] == "auth_required"
                 await ws.send_json(
@@ -4209,9 +4247,13 @@ async def qualify(directory, phase):
                     }
                 )
                 assert (await ws.receive_json())["type"] == "auth_ok"
-                await ws.send_json({"id": 1, "type": "deltasol/dashboard/subscribe"})
+                await ws.send_json(
+                    {"id": 1, "type": "deltasol/dashboard/subscribe", "delta": True}
+                )
                 assert (await ws.receive_json())["success"]
-                initial = (await receive_event(ws, label))["event"][0]
+                initial = receive_projection(
+                    label, (await receive_event(ws, label))["event"]
+                )[0]
                 assert initial["engineering"] == is_admin
                 assert initial["settings"] == is_admin
                 assert initial["health"]["parameter_current"]
@@ -4228,7 +4270,7 @@ async def qualify(directory, phase):
                     message = await receive_event(ws, label)
                     if message.get("type") != "event":
                         continue
-                    for installation in message["event"]:
+                    for installation in receive_projection(label, message["event"]):
                         for asset in installation["objects"]:
                             for row in asset["capabilities"]:
                                 if (
@@ -4300,6 +4342,8 @@ async def qualify(directory, phase):
                 hass.auth.async_remove_refresh_token(token)
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == counters
         assert projection_times
+        assert metrics["admin"]["patch_events"] > 0
+        assert metrics["resident"]["patch_events"] > 0
         metrics["backend_projection"] = {
             "calls": len(projection_times),
             "total_seconds": sum(projection_times),

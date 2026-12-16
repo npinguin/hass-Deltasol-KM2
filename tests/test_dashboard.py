@@ -72,6 +72,7 @@ class DashboardTests(unittest.TestCase):
             "scoped_native_reference_evidence",
             "conflicting_function_slots",
             "installation_configuration",
+            "dashboard_projection_update",
         }
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
@@ -381,7 +382,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(objects), 2)
         self.assertEqual(objects["existing"]["name"], "Custom name")
         self.assertEqual(objects["existing"]["object_number"], 3)
-        self.assertEqual(objects["existing"]["network_status"], "active")
+        self.assertEqual(objects["existing"]["network_status"], "configured")
         # A current configured mode does not disprove unavailable native
         # observations. Preserve both facts on the same canonical object.
         objects["existing"]["network_status"] = "unavailable"
@@ -1123,7 +1124,9 @@ class DashboardTests(unittest.TestCase):
                 "native_present": present,
             }
 
-        self.assertEqual(status(asset("logical", ["active"]), True, True), "active")
+        self.assertEqual(
+            status(asset("logical", ["active"]), True, True), "configured"
+        )
         self.assertEqual(status(asset("logical", ["inactive"]), True, True), "inactive")
         self.assertEqual(
             status(asset("logical", ["active", "inactive"]), True, True),
@@ -2611,6 +2614,61 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(report["metadata_pool"]), 2)
         self.assertEqual(len(report["metadata_values"]), 2)
 
+    def test_dashboard_delta_replaces_exact_rows_and_full_objects_on_scope_change(self):
+        update = self.ns["dashboard_projection_update"]
+        first = {
+            "id": "one",
+            "health": {"parameter_current": True},
+            "objects": [
+                {
+                    "id": "physical",
+                    "capabilities": [
+                        {"entity_id": "sensor.temp", "last_observed_value": 42},
+                        {"entity_id": "select.mode", "control": True},
+                    ],
+                },
+                {"id": "logical", "capabilities": []},
+            ],
+        }
+        second = json.loads(json.dumps(first))
+        second["objects"][0]["capabilities"][0]["last_observed_value"] = 43
+        patch = update([first], [second])
+        self.assertEqual(
+            patch,
+            {
+                "patch": [
+                    {
+                        "id": "one",
+                        "fields": {},
+                        "objects": [],
+                        "rows": [
+                            {
+                                "id": "physical",
+                                "capabilities": [
+                                    {
+                                        "entity_id": "sensor.temp",
+                                        "last_observed_value": 43,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+        self.assertEqual(update(None, [first]), [first])
+        self.assertEqual(update([first], []), [])
+        second["objects"][0]["capabilities"].pop()
+        self.assertEqual(
+            update([first], [second])["patch"][0]["objects"],
+            [second["objects"][0]],
+        )
+        second["objects"].pop()
+        self.assertEqual(update([first], [second]), [second])
+        self.assertEqual(
+            first["objects"][0]["capabilities"][0]["last_observed_value"], 42
+        )
+
     def test_native_subscription_coalesces_updates_and_detaches_on_unload(self):
         tree = ast.parse(PATH.read_text(encoding="utf-8"))
         method = next(
@@ -2669,6 +2727,7 @@ class DashboardTests(unittest.TestCase):
             "SIGNAL_CONFIG_ENTRY_CHANGED": "changed",
             "async_dispatcher_connect": listen,
             "dashboard_objects": lambda *_: list(projection),
+            "dashboard_projection_update": self.ns["dashboard_projection_update"],
         }
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(PATH), "exec"),

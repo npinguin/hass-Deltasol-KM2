@@ -21931,7 +21931,8 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             renew_after=cutoff,
         )
         self.assertEqual(list(batch.items()), [structural[0], *preferences[12:]])
-        # Ordinary structural rotation is preserved once first pass ends.
+        # Ordinary structural rotation still visits every overdue selector.
+        # Fresh attempts within the same cycle need not consume a grant.
         hints.update(
             {
                 name: parameters.ParameterObservation(index, 1, "read")
@@ -21949,7 +21950,36 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             cursor,
             renew_after=cutoff,
         )
-        self.assertEqual(list(batch.items())[:4], [structural[5], *structural[:3]])
+        self.assertTrue(set(batch).isdisjoint(name for name, _ in structural))
+        times["structure1"] = cutoff - timedelta(seconds=1)
+        times["structure3"] = cutoff - timedelta(seconds=1)
+        hints["structure2"] = parameters.ParameterObservation(3, None, "read_refused")
+        batch, _ = parameters.selector_read_turn(
+            structural,
+            [*structural, *preferences],
+            None,
+            hints,
+            frozenset(),
+            times,
+            profile,
+            cursor,
+            renew_after=cutoff,
+        )
+        self.assertEqual(list(batch.items())[:2], [structural[1], structural[3]])
+        self.assertNotIn("structure2", batch)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            selector_hints=hints,
+            selector_observation_times=times,
+            selector_plan=SimpleNamespace(structural=structural),
+        )
+        self.assertTrue(snapshot.structural_renewal_pending(cutoff))
+        times.update(dict.fromkeys(("structure1", "structure3"), now))
+        self.assertFalse(snapshot.structural_renewal_pending(cutoff))
+        self.assertTrue(snapshot.structural_renewal_pending(now + timedelta(seconds=1)))
+        self.assertFalse(snapshot.structural_renewal_pending(None))
 
     def test_native_global_solar_preferences_independent_of_active_equipment(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")

@@ -208,9 +208,10 @@ def network_object_status(asset, telemetry_current, parameter_current):
                 if mode == "disabled":
                     return "inactive"
                 if mode in ("enabled", "switch_controlled"):
-                    return "active"
+                    return "configured"
         if parameter_current and len(activity) == 1:
-            return next(iter(activity))
+            # These are observed activation preferences, not operation.
+            return "configured" if "active" in activity else next(iter(activity))
         if activity:
             return "unresolved" if parameter_current else "unavailable"
         if not parameter_current and any(row["last_observed_at"] for row in rows):
@@ -764,7 +765,7 @@ def project_native_inventory(
             if function["activity_mode"] == "disabled":
                 asset["network_status"] = "inactive"
             elif function["activity_mode"] in ("enabled", "switch_controlled"):
-                asset["network_status"] = "active"
+                asset["network_status"] = "configured"
         # Configuration evidence and unavailable native observations can
         # coexist. Never turn an unavailable function green from its mode.
     # The caller withdraws relationship navigation for all competing slots.
@@ -1865,32 +1866,141 @@ async def ws_dashboard_list(hass, connection, msg):
     connection.send_result(msg["id"], dashboard_objects(hass, connection.user))
 
 
-@websocket_api.websocket_command({vol.Required("type"): "deltasol/dashboard/subscribe"})
+def dashboard_projection_update(previous, current):
+    """Reuse the previous sent projection; send replacements, not inferred values.
+
+    A changed installation or device identity/order requires a complete snapshot.
+    A changed capability list requires the complete owning object. Ordinary
+    readings replace only their exact existing row. No additional cache or I/O.
+    """
+    if previous is None or [row["id"] for row in previous] != [
+        row["id"] for row in current
+    ]:
+        return current
+    patches = []
+    for before, after in zip(previous, current, strict=True):
+        if before == after:
+            continue
+        if before.keys() != after.keys():
+            return current
+        old_objects = before["objects"]
+        new_objects = after["objects"]
+        if [row["id"] for row in old_objects] != [row["id"] for row in new_objects]:
+            return current
+        fields = {
+            key: value
+            for key, value in after.items()
+            if key != "objects" and value != before[key]
+        }
+        objects = []
+        rows = []
+        for old, new in zip(old_objects, new_objects, strict=True):
+            if old == new:
+                continue
+            old_rows = old["capabilities"]
+            new_rows = new["capabilities"]
+            if (
+                old.keys() != new.keys()
+                or any(
+                    value != old[key]
+                    for key, value in new.items()
+                    if key != "capabilities"
+                )
+                or [row["entity_id"] for row in old_rows]
+                != [row["entity_id"] for row in new_rows]
+            ):
+                objects.append(new)
+                continue
+            # Duplicate entity identities cannot safely address a row patch.
+            if len({row["entity_id"] for row in new_rows}) != len(new_rows):
+                objects.append(new)
+                continue
+            changed = [
+                row
+                for prior, row in zip(old_rows, new_rows, strict=True)
+                if prior != row
+            ]
+            if changed:
+                rows.append({"id": new["id"], "capabilities": changed})
+        patches.append(
+            {"id": after["id"], "fields": fields, "objects": objects, "rows": rows}
+        )
+    return {"patch": patches}
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "deltasol/dashboard/subscribe",
+        vol.Optional("delta", default=False): bool,
+    }
+)
 @callback
 def ws_dashboard_subscribe(hass, connection, msg):
-    """Publish the same scoped projection on native source updates, never poll."""
+    """Publish authorized native updates, without polling or parallel state."""
     watched = {}
     pending = None
     previous = None
+    previous_admin = None
+    dirty = None
     closed = False
 
     @callback
     def schedule(*_):
+        nonlocal dirty
+        # Registry, configuration and lifecycle events invalidate the complete
+        # authorized projection, including previously invisible entries.
+        dirty = None
+        queue()
+
+    @callback
+    def queue():
         nonlocal pending
         if not closed and pending is None:
             pending = hass.loop.call_later(0.1, publish)
 
+    def entry_listener(entry_id):
+        @callback
+        def changed(*_):
+            if dirty is not None:
+                dirty.add(entry_id)
+            queue()
+
+        return changed
+
     @callback
     def publish():
-        nonlocal pending, previous
+        nonlocal pending, previous, previous_admin, dirty
         pending = None
         if closed:
             return
-        projection = dashboard_objects(hass, connection.user)
-        visible = {item["id"] for item in projection}
         entries = {
             entry.entry_id: entry for entry in hass.config_entries.async_entries(DOMAIN)
         }
+        admin = getattr(connection.user, "is_admin", False)
+        # Residents always recheck all entity ACLs. Admin-only source events
+        # can reuse unchanged installations from this subscription's existing
+        # comparison snapshot. Registry/lifecycle events still rebuild all.
+        if (
+            admin
+            and previous_admin
+            and previous
+            and len(previous) > 1
+            and dirty
+            and [item["id"] for item in previous]
+            == [key for key, entry in entries.items() if enabled(entry)]
+        ):
+            projection = []
+            for item in previous:
+                key = item["id"]
+                if key in dirty:
+                    projection.extend(dashboard_objects(hass, connection.user, key))
+                else:
+                    projection.append(item)
+        else:
+            projection = dashboard_objects(hass, connection.user)
+        dirty = set()
+        previous_admin = admin
+        visible = {item["id"] for item in projection}
         # Rebind when the native entry is loaded, removed, or reloaded.
         for entry_id, (entry, runtime, removers) in list(watched.items()):
             current = entries.get(entry_id)
@@ -1906,19 +2016,27 @@ def ws_dashboard_subscribe(hass, connection, msg):
             removers = [entry.async_on_state_change(schedule)]
             if runtime:
                 # Visible native entities already own the coordinator cadence.
-                removers.append(runtime.coordinator.async_add_listener(schedule))
+                changed = entry_listener(entry_id)
+                removers.append(runtime.coordinator.async_add_listener(changed))
                 if runtime.vbus_coordinator:
                     removers.append(
-                        runtime.vbus_coordinator.async_add_listener(schedule)
+                        runtime.vbus_coordinator.async_add_listener(changed)
                     )
-                runtime.capture_listeners.add(schedule)
+                runtime.capture_listeners.add(changed)
                 removers.append(
-                    lambda runtime=runtime: runtime.capture_listeners.discard(schedule)
+                    lambda runtime=runtime, changed=changed: (
+                        runtime.capture_listeners.discard(changed)
+                    )
                 )
             watched[entry_id] = (entry, runtime, removers)
         if projection != previous:
+            update = (
+                dashboard_projection_update(previous, projection)
+                if msg.get("delta")
+                else projection
+            )
             previous = projection
-            connection.send_event(msg["id"], projection)
+            connection.send_event(msg["id"], update)
 
     subscriptions = [
         async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, schedule),

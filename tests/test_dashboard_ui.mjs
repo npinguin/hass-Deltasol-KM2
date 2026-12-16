@@ -65,7 +65,7 @@ test("logical configuration, unavailable evidence and actual operation stay dist
   asset.category="logical";asset.native_function={status:"configured",activity_mode:"enabled",type:"Funktionsblock",number:1,family:"arrangement"};
   for(const language of ["en","nl","fr","de","it"]){
     p._hass.language=language;
-    asset.network_status="active";
+    asset.network_status="configured";
     const html=p.identity(asset);
     assert.ok(html.includes('data-status="configured"'));
     assert.ok(html.includes('icon="mdi:shape"'));
@@ -1808,6 +1808,36 @@ test("native sensor and analog links show only exact readable source values",()=
   assert.ok(!p.relationView(asset).includes("47.2"));
 });
 
+
+test("native delta patches only observed rows and rechecks authorization changes",()=>{
+  const p=model(true,true);p.tab="devices";p.renderedView=JSON.stringify(["one","devices",""]);p.loaded=true;
+  const asset=p.current().objects[0],old=asset.capabilities[0];
+  Object.assign(old,{last_observed_value:42,last_observed_at:"old",availability:"available"});
+  let labels=0,renders=0;
+  p.updateObservationLabels=()=>labels++;p.render=()=>renders++;p.scheduleRender=()=>renders++;
+  const patch={patch:[{id:"one",fields:{},objects:[],rows:[{id:asset.id,capabilities:[{...old,last_observed_value:43,last_observed_at:"new"}]}]}]};
+  assert.equal(p.applyProjectionPatch(patch),true);
+  assert.equal(p.row("sensor.temperature").last_observed_value,43);
+  assert.equal(labels,1);assert.equal(renders,0);
+  assert.equal(asset.capabilities[0].last_observed_value,42);
+  p.editor={id:"select.heating"};
+  const current=p.current().objects[0];
+  assert.equal(p.applyProjectionPatch({patch:[{id:"one",fields:{},objects:[{...current,capabilities:current.capabilities.filter(row=>row.entity_id!=="select.heating")}],rows:[]}]}),true);
+  assert.equal(p.editor,null);assert.ok(renders>0);
+  assert.equal(p.applyProjectionPatch({patch:[{id:"missing",fields:{},objects:[],rows:[]}]}),false);
+});
+test("selected device detail is first and technical evidence is built only when opened",()=>{
+  const p=model(true,true);p.tab="devices";
+  const first=p.current().objects[0],second={...first,id:"second",name:"Second",category:"logical",capabilities:[]};
+  p.current().objects.push(second);p.object=second.id;
+  const compact=p.devicesView();
+  assert.ok(compact.indexOf('data-device-card="second"')<compact.indexOf('data-device-card="device"'));
+  assert.equal(compact.split('data-device-card="second"').length-1,1);
+  assert.ok(compact.includes('data-object-technical="second"'));
+  assert.ok(!compact.includes("data-technical-content"));
+  p.shadowRoot={querySelectorAll:selector=>selector==="[data-object-technical]"?[{open:true,dataset:{objectTechnical:"second"}}]:[]};
+  assert.ok(p.devicesView().includes("data-technical-content"));
+});
 
 test("native subscription is the initial projection owner; a failed explicit list retains scope without controls",async()=>{
   const p=model(true,true);p.render=()=>{};p.isConnected=true;
