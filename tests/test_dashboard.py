@@ -664,6 +664,27 @@ class DashboardTests(unittest.TestCase):
             "function_reference_relay",
         )
 
+    def test_hqm_fixed_flow_and_medium_use_native_input_and_condition_groups(self):
+        group = bx_plus.bx_plus_function_presentation
+        slot = "Wmz7"
+        function = {
+            "type": "Meter",
+            "family": "heat_meter",
+            "status": "configured",
+            "type_value": 1,
+        }
+        for suffix, expected_group, label in (
+            ("Durchfluss", "function_meter_inputs", "meter_fixed_flow"),
+            ("OVolumenstromSensor", "function_meter_inputs", "meter_measured_flow"),
+            ("FrostschutzGehalt", "function_conditions", "meter_concentration"),
+            ("AlternativAnzeigeEinheit", "function_conditions", "meter_display_unit"),
+            ("OBezugsrelais1", "function_reference_logic", "meter_reference_enabled"),
+        ):
+            result = group(slot, function, f"{slot}_{suffix}")
+            self.assertEqual(result["function_group"], expected_group)
+            self.assertEqual(result["label"], label)
+        self.assertEqual(group(slot, function, "Wmz6_Durchfluss"), {})
+
     def test_native_arrangement_role_and_threshold_groups(self):
         group = bx_plus.bx_plus_function_presentation
         slot = "Anlage_Wf16"

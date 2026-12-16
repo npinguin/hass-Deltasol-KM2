@@ -2088,6 +2088,36 @@ test("room thermostat instances group exact inputs and existing controls separat
   assert.ok(html.includes("Thermostat switch"));
 });
 
+test("consumed relay reference does not take the physical output editor",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const physical=p.current().objects[0];
+  const relay={entity_id:"select.relay",kind:"select",depth:"outputs",section:"outputs",role:"relay_mode",output_number:1,control:true};
+  physical.capabilities.push(relay);
+  p._hass.states[relay.entity_id]={state:"Auto",attributes:{options:["Auto","Off","On"]}};
+  const reference={kind:"output_reference",number:257,source_object:physical.id,source_output_number:1,resolution:"linked"};
+  const asset={id:"consumer",category:"logical",capabilities:[],relations:[reference]};
+  p.current().objects.push(asset);p.object=asset.id;
+  const html=p.objectDetail(asset);
+  assert.ok(html.includes('data-inspect="select.relay"'));
+  assert.ok(!html.includes('data-input="select.relay"'));
+  assert.ok(p.objectDetail(physical,asset).includes('data-input="select.relay"'));
+  asset.relations.push({...reference,kind:"relay_assignment",number:1});
+  assert.equal(p.objectDetail(asset).split('data-input="select.relay"').length-1,1);
+  assert.ok(!p.objectDetail(physical,asset).includes('data-input="select.relay"'));
+});
+
+test("numeric observation fast path requires identical structural metadata",()=>{
+  const p=model(true,true),row=p.rows()[0],before=p.state(row);
+  p._hass.states[row.entity_id]={state:"43",attributes:{...before.attributes}};
+  assert.ok(p.numericObservationOnly(row,before));
+  p._hass.states[row.entity_id]={state:"43",attributes:{...before.attributes,source:"vbus"}};
+  assert.ok(!p.numericObservationOnly(row,before));
+  p._hass.states[row.entity_id]={state:"unavailable",attributes:before.attributes};
+  assert.ok(!p.numericObservationOnly(row,before));
+  p._hass.states[row.entity_id]={state:"43",attributes:before.attributes};
+  assert.ok(!p.numericObservationOnly({...row,role:"function_inventory"},before));
+});
+
 test("optional reference positions stay in native assignments when a reference is linked",()=>{
   const p=model(true,true);p._hass.language="en";p.tab="devices";
   const role={kind:"output_reference",function_group:"function_reference_logic",function_role:"function_reference_relay",function_applicable:true};

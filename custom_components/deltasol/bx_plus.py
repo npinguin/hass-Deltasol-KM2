@@ -3851,8 +3851,16 @@ def bx_plus_function_presentation(slot, function, name):
             ):
                 group = "function_timing"
     elif function.get("family") == "heat_meter":
-        if suffix == "OVolumenstromSensor":
+        if suffix in ("OVolumenstromSensor", "Durchfluss"):
             group = "function_meter_inputs"
+        elif suffix in (
+            "FrostschutzArt",
+            "FrostschutzGehalt",
+            "OAlternativAnzeige",
+            "AlternativAnzeigeEinheit",
+            "AlternativAnzeigeFaktor",
+        ):
+            group = "function_conditions"
         elif sensor := re.fullmatch(r"Sensor([1-3])_Nr", suffix):
             group, role = "function_meter_inputs", f"function_sensor_{sensor[1]}"
         elif suffix == "Impulszaehler_Sensor1_Nr":
@@ -3877,6 +3885,23 @@ def bx_plus_function_presentation(slot, function, name):
             **({"function_group": group} if group else {}),
             **({"function_role": role} if role else {}),
             **bx_plus_function_property_name(name),
+            **(
+                {"label": label}
+                if function.get("family") == "heat_meter"
+                and (
+                    label := {
+                        "OVolumenstromSensor": "meter_measured_flow",
+                        "Durchfluss": "meter_fixed_flow",
+                        "FrostschutzArt": "meter_medium",
+                        "FrostschutzGehalt": "meter_concentration",
+                        "OAlternativAnzeige": "meter_alternative_display",
+                        "AlternativAnzeigeEinheit": "meter_display_unit",
+                        "AlternativAnzeigeFaktor": "meter_display_factor",
+                        "OBezugsrelais1": "meter_reference_enabled",
+                    }.get(suffix)
+                )
+                else {}
+            ),
         }
         if group or role
         else {}

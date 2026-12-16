@@ -198,8 +198,10 @@ function journey(){
     open("native");
     check(query('[data-input="select.mode"]'),"Inline daily mode missing");
     const measurementFold=card("native").querySelector(".object-group");
+    const measurementNode=query('[data-observation-value="sensor.temp"]');
     measurementFold.open=false;publish("sensor.temp",state("41",{unit_of_measurement:"°C"}));
     await until(()=>query('[data-observation-value="sensor.temp"]')?.textContent.includes("41 °C"),"Live measurement update failed");
+    check(query('[data-observation-value="sensor.temp"]')===measurementNode,"Pure measurement change replaced native observation node");
     check(!card("native").querySelector(".object-group").open,"Closed measurement fold reopened");
     card("native").querySelector(".object-group").open=true;
     publish("sensor.temp",state("42",{unit_of_measurement:"°C"}));
