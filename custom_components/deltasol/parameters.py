@@ -4265,7 +4265,7 @@ class RelayDiscovery:
             (self.configuration, self.retained_settings),
         ):
             if uid in live:
-                return live[uid], self.observation_times.get(uid, self.observed_at)
+                return live[uid], self.observation_times.get(uid)
             if uid in retained:
                 return retained[uid]
         return None, None
@@ -4337,7 +4337,7 @@ class RelayDiscovery:
                 **{
                     uid: (
                         cap,
-                        previous.observation_times.get(uid, previous.observed_at),
+                        previous.observation_times.get(uid),
                     )
                     for uid, cap in old.items()
                     if uid not in current

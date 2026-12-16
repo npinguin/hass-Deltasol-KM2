@@ -1897,7 +1897,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 cap.key,
                 (
                     cap,
-                    discovery.observation_times.get(uid, discovery.observed_at),
+                    discovery.observation_times.get(uid),
                     True,
                 ),
             )
@@ -1989,7 +1989,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             **{
                 uid: (
                     cap,
-                    discovery.observation_times.get(uid, discovery.observed_at),
+                    discovery.observation_times.get(uid),
                     True,
                 )
                 for uid, cap in discovery.configuration.items()

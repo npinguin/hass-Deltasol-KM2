@@ -6747,7 +6747,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if replace(current, value=prior.value) != prior:
                 self._pending_relay_actions.pop(uid)
                 continue
-            stamp = snapshot.observation_times.get(uid, snapshot.observed_at)
+            stamp = snapshot.observation_times.get(uid)
             if not stamp or stamp <= datetime.fromisoformat(action["completed_at"]):
                 continue
             recovered = {

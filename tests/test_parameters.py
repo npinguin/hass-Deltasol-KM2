@@ -601,6 +601,7 @@ class ParameterTests(unittest.TestCase):
             controller=controller,
             changeset=123,
             observed_at=stamp,
+            observation_times={cap.unique_id: stamp for cap in caps},
         )
         restored = parameters.RelayDiscovery.restore_inventory(
             old.inventory_checkpoint(), profile, controller, 123, None
@@ -610,7 +611,10 @@ class ParameterTests(unittest.TestCase):
         self.assertIsNone(restored.command_binding(second))
         self.assertEqual(restored.last_observation(second), (caps[1], stamp))
         live = replace(
-            restored, capabilities={first: caps[0]}, observed_at=stamp
+            restored,
+            capabilities={first: caps[0]},
+            observed_at=stamp,
+            observation_times={first: stamp},
         ).reconcile(restored)
         self.assertEqual(live.command_binding(first), caps[0])
         self.assertIsNone(live.command_binding(second))
@@ -648,6 +652,16 @@ class ParameterTests(unittest.TestCase):
             changeset=changeset,
             observed_at=stamp,
             configuration={cap.unique_id: cap for cap in caps},
+            observation_times={cap.unique_id: stamp for cap in caps},
+        )
+        undated = replace(snapshot, observation_times={})
+        missing = undated.invalidate_configuration({ordinary.setting.name})
+        self.assertEqual(
+            missing.last_observation(ordinary.unique_id), (ordinary, None)
+        )
+        self.assertEqual(missing.last_observation(other.unique_id), (other, None))
+        self.assertIsNone(
+            missing.source_attributes(ordinary.unique_id, available=False)["observed_at"]
         )
         for target, inactive, withdrawn in (
             (ordinary, False, ()),
@@ -729,6 +743,9 @@ class ParameterTests(unittest.TestCase):
             changeset=profile.configuration_changeset,
             observed_at=stamp,
             configuration={cap.unique_id: cap for cap in (dependent, unrelated)},
+            observation_times={
+                cap.unique_id: stamp for cap in (relay, sibling, dependent, unrelated)
+            },
         )
         for reason in (None, "inactive", "requirements_not_confirmed"):
             with self.subTest(reason=reason):
@@ -9046,7 +9063,7 @@ class ParameterTests(unittest.TestCase):
             "requested_mode": "Auto",
             "completed_at": stamp.isoformat(),
         }
-        for scenario in ("stale", "changed_identity", "matching", "different"):
+        for scenario in ("stale", "undated", "changed_identity", "matching", "different"):
             with self.subTest(scenario=scenario):
                 owner = SimpleNamespace(
                     _pending_relay_actions={UID: (prior, action)},
@@ -9059,7 +9076,10 @@ class ParameterTests(unittest.TestCase):
                 snapshot = replace(
                     initial,
                     capabilities={UID: current},
-                    observation_times={
+                    observed_at=stamp + timedelta(seconds=2),
+                    observation_times={}
+                    if scenario == "undated"
+                    else {
                         UID: stamp
                         if scenario == "stale"
                         else stamp + timedelta(seconds=1)
@@ -9109,7 +9129,7 @@ class ParameterTests(unittest.TestCase):
                     self.assertIs(owner.last_relay_action, action)
                     self.assertIsNone(projection(owner, UID))
                 self.assertEqual(
-                    bool(owner._pending_relay_actions), scenario == "stale"
+                    bool(owner._pending_relay_actions), scenario in ("stale", "undated")
                 )
 
     def test_local_relay_recovery_preserves_independent_observations(self):
@@ -12786,6 +12806,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             capability, setting=replace(setting, name="Sibling", index=101)
         )
         uid = capability.unique_id
+        stamp = datetime.now(UTC)
         snapshot = parameters.RelayDiscovery(
             None,
             {},
@@ -12793,7 +12814,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             controller=identity,
             changeset=123,
             configuration={uid: capability, sibling.unique_id: sibling},
-            observed_at=datetime.now(UTC),
+            observed_at=stamp,
+            observation_times={uid: stamp, sibling.unique_id: stamp},
         )
         for success, observed, current, streak, cancelled in (
             (True, confirmed, True, 0, False),
@@ -13163,13 +13185,15 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 sibling = controller_relay if fault == "module" else module_relay
                 verified = replace(capability, value=4)
                 uid = capability.unique_id
+                stamp = datetime.now(UTC)
                 snapshot = parameters.RelayDiscovery(
                     None,
                     {uid: capability, sibling.unique_id: sibling},
                     {},
                     controller=identity,
                     changeset=123,
-                    observed_at=datetime.now(UTC),
+                    observed_at=stamp,
+                    observation_times={uid: stamp, sibling.unique_id: stamp},
                 )
                 live = telemetry()
                 owner = SimpleNamespace(
@@ -13442,6 +13466,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             changeset=123,
             configuration={uid: target, sibling.unique_id: sibling},
             observed_at=stamp,
+            observation_times={uid: stamp, sibling.unique_id: stamp},
             selector_hints={"weekly": parameters.ParameterObservation(99, 1, "read")},
             selector_observation_times={"weekly": stamp},
         )
