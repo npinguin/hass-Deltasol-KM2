@@ -817,6 +817,62 @@ class HttpTimingTests(unittest.TestCase):
         self.assertIsNone(timing.latest)
         self.assertEqual(timing.interval("gateway"), discovery.MIN_SCAN_INTERVAL)
 
+    def test_exhausted_initial_search_resumes_on_same_cohort(self):
+        timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        timing.start("gateway", 2, self.now, duration=0.1)
+        for interval in (1, 2, 4):
+            self.sample(timing, interval, renewed=0)
+        self.assertEqual(timing.candidate, 8)
+        timing.finish(self.now, "probe_budget_exhausted")
+        self.assertIsNone(timing.latest)
+        self.assertEqual(timing.interval("gateway"), discovery.MIN_SCAN_INTERVAL)
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(timing.next_due(), due)
+        self.assertFalse(timing.due(self.now))
+
+        checkpoint = timing.checkpoint()
+        restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        restored.restore(checkpoint, "gateway")
+        self.assertEqual(restored.next_due(), due)
+        self.assertTrue(restored.due(due))
+        self.assertTrue(restored.start("gateway", 2, due, duration=0.1))
+        self.assertEqual(restored.candidate, 8)
+        self.assertFalse(restored.confirming)
+        self.now = due
+        self.sample(restored, 8)
+        self.sample(restored, 8)
+        self.assertEqual(restored.candidate, 10)
+        self.assertIsNone(restored.latest)
+        self.sample(restored, 10)
+        self.assertIsNone(restored.latest)
+        self.sample(restored, 10)
+        self.assertEqual(restored.interval("gateway"), 10)
+        self.assertEqual(restored.status, "measured")
+        self.assertIsNone(restored.next_due())
+
+        for count, minimum, manual in ((3, 0, False), (2, 3, False), (2, 0, True)):
+            fresh = discovery.HttpTiming(minimum_interval=minimum, periodic=False)
+            fresh.restore(checkpoint, "gateway")
+            if manual:
+                fresh.request()
+            fresh.start("gateway", count, self.now, duration=0.1)
+            self.assertEqual(fresh.candidate, max(1, minimum))
+            self.assertIsNone(fresh.latest)
+
+    def test_legacy_exhausted_search_without_deadline_retries(self):
+        timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        timing.start("gateway", 2, self.now, duration=0.1)
+        timing.finish(self.now, "probe_budget_exhausted")
+        checkpoint = timing.checkpoint()
+        checkpoint["recovery_at"] = None
+        restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        restored.restore(checkpoint, "gateway")
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(restored.next_due(), due)
+        self.assertFalse(restored.due(self.now))
+        self.assertTrue(restored.due(due))
+        self.assertIsNone(restored.latest)
+
     def test_changed_minimum_discards_only_unfinished_trial(self):
         slow = discovery.HttpTiming(minimum_interval=60, periodic=False)
         self.assertTrue(slow.start("gateway", 2, self.now, duration=0.1))

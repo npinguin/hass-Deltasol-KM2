@@ -201,6 +201,16 @@ class HttpTiming:
             if self.last_result and self.last_result["context"] == context
             else {}
         )
+        # Continue a bounded search at the last attempted interval only
+        # for the same cohort and preference. Every resumed interval still
+        # needs fresh passing windows and the ordinary confirmation margin.
+        if (
+            not manual_request
+            and not self.latest
+            and confirmation.get("search_pending")
+            and confirmation.get("route_count") == count
+        ):
+            pending = confirmation.get("candidate")
         pending_margin = False
         if confirmation.get("confirmation_pending"):
             base = confirmation.get("base")
@@ -293,6 +303,14 @@ class HttpTiming:
             "samples": list(self.samples),
             "discarded_windows": self.discarded_windows,
             **(
+                {"search_pending": True, "route_count": self.route_count}
+                if reason == "probe_budget_exhausted"
+                and not self.latest
+                and not self.confirming
+                and self.samples
+                else {}
+            ),
+            **(
                 {
                     "confirmation_pending": True,
                     "route_count": self.route_count,
@@ -303,9 +321,9 @@ class HttpTiming:
             ),
         }
         if reason == "probe_budget_exhausted" and (
-            self.discarded_windows or pending_margin
+            not self.latest or self.discarded_windows or pending_margin
         ):
-            # A disrupted trial is not evidence that the source is slow.
+            # An unfinished initial search is not a verified operating point.
             # Retry on the existing poller, even with periodic opt-out.
             self.recovery_at = now + timedelta(minutes=5)
         self.candidate = None
@@ -682,7 +700,11 @@ class HttpTiming:
                     # Legacy checkpoints lack the minimum that produced the candidate.
                     if (
                         last_result["status"]
-                        not in ("startup_budget_exhausted", "renewal_degraded")
+                        not in (
+                            "startup_budget_exhausted",
+                            "probe_budget_exhausted",
+                            "renewal_degraded",
+                        )
                         and not last_result.get("confirmation_pending")
                     ) or (same_preference and row.get("timing_policy") == 2):
                         self.last_result = last_result
@@ -693,13 +715,26 @@ class HttpTiming:
                         ):
                             self.last_attempt = scheduled_from
                     if isinstance(row.get("recovery_at"), str) and (
-                        not last_result.get("confirmation_pending")
+                        (
+                            last_result["status"] != "probe_budget_exhausted"
+                            and not last_result.get("confirmation_pending")
+                        )
                         or self.last_result is last_result
                     ):
                         recovery_at = datetime.fromisoformat(row["recovery_at"])
                         if recovery_at.tzinfo is not None and recovery_at >= finished:
                             self.recovery_at = recovery_at
                             self.status = "rolled_back"
+                    if (
+                        self.last_result is last_result
+                        and last_result["status"] == "probe_budget_exhausted"
+                        and not self.latest
+                        and self.recovery_at is None
+                    ):
+                        # Older checkpoints may have scheduled this incomplete
+                        # search a week later (or never with periodic opt-out).
+                        self.recovery_at = finished + timedelta(minutes=5)
+                        self.status = "probe_budget_exhausted"
             except (KeyError, TypeError, ValueError):
                 pass
         elif self.latest:
