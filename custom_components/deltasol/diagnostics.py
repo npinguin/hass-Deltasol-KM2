@@ -275,7 +275,8 @@ def function_evidence_summary(functions, relationships, readable):
         quality = Counter(
             row.get("quality", "not_confirmed")
             for row in readable.get(slot, {}).values()
-            if not row.get("technical_only") and row.get("applicability") == "applicable"
+            if not row.get("technical_only")
+            and row.get("applicability") == "applicable"
         )
         references.update(io)
         mappings.update(mapping)
