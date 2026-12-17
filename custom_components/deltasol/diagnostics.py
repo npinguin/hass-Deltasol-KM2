@@ -227,8 +227,8 @@ def native_source_inventory(telemetry):
     return result
 
 
-def function_evidence_summary(functions, relationships, readable):
-    """Count current semantic evidence separately from functional acceptance."""
+def function_evidence_summary(snapshot, catalog, functions, relationships, readable):
+    """Count exact configured-function evidence, not physical operation."""
     if not functions:
         return {
             "configured_slots": None,
@@ -243,6 +243,18 @@ def function_evidence_summary(functions, relationships, readable):
     control_contracts = Counter()
     control_reasons = Counter()
     by_slot = {}
+    # Reuse the read projection's exact current control identity. A retained,
+    # undecodable or undated binding must not disappear from the audit merely
+    # because the duplicate read-only row is suppressed.
+    writable = snapshot.native_observed_setting_names(catalog)
+    live_controls = Counter(
+        (cap.setting.name, cap.setting.index)
+        for uid, cap in snapshot.configuration.items()
+        if cap.setting.name in writable
+        and snapshot.current_read_binding(uid, cap)
+        and snapshot.observation_times.get(uid) is not None
+        and cap.value is not None
+    )
     for slot, function in functions.items():
         status = function["status"]
         if function.get("identity_conflict"):
@@ -295,9 +307,106 @@ def function_evidence_summary(functions, relationships, readable):
         preference_quality.update(quality)
         control_contracts.update(contracts)
         control_reasons.update(reasons)
+        fields = snapshot.native_function_preference_fields(catalog, slot, function)
+        unresolved_properties = {}
+        verified_controls = []
+        verified_read_only = []
+        for name, definition in fields.items():
+            if live_controls[(name, definition.index)] == 1:
+                verified_controls.append(name)
+                continue
+            row = readable.get(slot, {}).get(name)
+            if row is None:
+                unresolved_properties[name] = (
+                    "unverified_control" if name in writable else "missing_evidence"
+                )
+            elif row.get("technical_only") or row.get("applicability") == "inactive":
+                continue
+            elif row.get("applicability") != "applicable":
+                unresolved_properties[name] = "applicability_not_confirmed"
+            elif (
+                row.get("quality") != "read"
+                or row.get("value") is None
+                or not row.get("observed_at")
+            ):
+                unresolved_properties[name] = (
+                    row.get("quality", "not_confirmed")
+                    if row.get("quality") != "read"
+                    else "undated_or_undecoded"
+                )
+            elif row.get("control_review"):
+                unresolved_properties[name] = row["control_review"]["reason"]
+            else:
+                verified_read_only.append(name)
+        expected_references = set(
+            snapshot.native_function_reference_fields(catalog, slot, function)
+        )
+        if "primary_reference" in function:
+            expected_references.add(slot + "_Sensor1_Nr")
+        reference_rows = {}
+        for relation in relationships.get(slot, ()):
+            if name := relation.get("parameter"):
+                reference_rows.setdefault(name, []).append(relation)
+        unresolved_references = {}
+        for name in sorted(expected_references | reference_rows.keys()):
+            rows = reference_rows.get(name, ())
+            if not rows:
+                unresolved_references[name] = "missing_evidence"
+                continue
+            for row in rows:
+                if (
+                    row.get("function_applicable") is False
+                    or row.get("function_technical_only")
+                ):
+                    continue
+                if row.get("reference_quality") != "read":
+                    unresolved_references[name] = row.get(
+                        "reference_quality", "not_confirmed"
+                    )
+                    break
+                if row["resolution"] not in ("linked", "native_reference_only"):
+                    unresolved_references[name] = row["resolution"]
+                    break
+        identity_confirmed = (
+            bool(function.get("type"))
+            and type(function.get("number")) is int
+            and function["number"] > 0
+            and not function.get("ownership_unconfirmed")
+        )
+        activity_confirmed = function.get("activity_mode") in (
+            "enabled",
+            "disabled",
+            "switch_controlled",
+        )
+        activity_evidence = (
+            "confirmed"
+            if activity_confirmed
+            else "inapplicable"
+            if function.get("activity_applicable") is False
+            else "not_confirmed"
+        )
+        scope_confirmed = bool(fields or expected_references)
+        fully_understood = (
+            identity_confirmed
+            and activity_evidence != "not_confirmed"
+            and scope_confirmed
+            and not unresolved_properties
+            and not unresolved_references
+        )
         by_slot[slot] = {
-            "activity_confirmed": function.get("activity_mode")
-            in ("enabled", "disabled", "switch_controlled"),
+            "activity_confirmed": activity_confirmed,
+            "fully_understood": fully_understood,
+            "completion_evidence": {
+                "identity_confirmed": identity_confirmed,
+                "activity": activity_evidence,
+                "scope_confirmed": scope_confirmed,
+                "expected_property_count": len(fields),
+                "expected_reference_count": len(expected_references),
+                "verified_controls": sorted(verified_controls),
+                "verified_read_only": sorted(verified_read_only),
+                "unresolved_properties": unresolved_properties,
+                "unresolved_references": unresolved_references,
+            },
             "references": dict(io),
             "mapping_evidence": dict(mapping),
             "read_only_applicability": dict(settings),
@@ -318,10 +427,8 @@ def function_evidence_summary(functions, relationships, readable):
         "applicable_control_contracts": dict(control_contracts),
         "applicable_control_reasons": dict(control_reasons),
         "by_slot": by_slot,
-        # Native selector coverage and admitted relationships alone do not
-        # establish complete applicable properties, actual operation or field
-        # acceptance. Do not report a fabricated completion count.
-        "fully_understood": None,
+        "fully_understood": sum(row["fully_understood"] for row in by_slot.values()),
+        "completion_semantics": "verified_configuration_and_mapping",
     }
 
 
@@ -899,17 +1006,10 @@ def controller_discovery_summary(runtime, target):
                 else None
             ),
             "pending_rotation": (
-                bool(
-                    snapshot.inventory_cursor
-                    or snapshot.inventory_pending
-                    or selector_coverage["pending"]
-                    or snapshot.cached_selectors
-                    or snapshot.hardware_pending
-                    or (
-                        getattr(relay, "_hardware_refresh_after", None) is not None
-                        and snapshot.structural_renewal_pending(
-                            relay._hardware_refresh_after
-                        )
+                (
+                    snapshot.hardware_pending
+                    or snapshot.inventory_rotation_pending(
+                        getattr(relay, "_hardware_refresh_after", None)
                     )
                 )
                 if current
@@ -930,7 +1030,7 @@ def controller_discovery_summary(runtime, target):
             "relationships": relationships,
             "read_only_settings": readable,
             "evidence_summary": function_evidence_summary(
-                functions, relationships, readable
+                snapshot, catalog, functions, relationships, readable
             ),
         },
         "hardware_coverage": {

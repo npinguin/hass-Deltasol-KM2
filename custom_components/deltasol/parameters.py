@@ -2155,6 +2155,33 @@ class RelayDiscovery:
         """Shared snapshot-local presentation, never a second observation store."""
         return {}
 
+    def native_function_preference_fields(self, catalog, slot, function):
+        """One selected-type property scope for read projection and evidence."""
+        fields = {
+            **catalog.function_preference_candidates(slot, function["type"]),
+            **catalog.function_preference_candidates(function.get("native_alias"), None),
+        }
+        references = self.native_function_reference_fields(catalog, slot, function)
+        identity = {
+            definition.name
+            for definition in catalog.function_inventory_fields.get(slot, {}).values()
+        }
+        if (alias := function.get("native_alias")) and (
+            activity := catalog.function_activity_field(alias)
+        ):
+            identity.add(activity.name)
+        # Dedicated inventory owns its confirmed activity, not a duplicate
+        # read-only property. Unknown activity still needs evidence.
+        if function.get("activity_mode") is not None and (
+            activity := catalog.function_activity_field(slot)
+        ):
+            identity.add(activity.name)
+        return {
+            name: definition
+            for name, definition in fields.items()
+            if name not in references and name not in identity
+        }
+
     def native_readable_function_settings(self, catalog, functions):
         """Native read-only menu values; historical evidence is never current."""
         if (
@@ -2181,37 +2208,10 @@ class RelayDiscovery:
             if contracts is None:
                 contracts = self.native_preference_contracts(catalog)
                 writable = self.native_observed_setting_names(catalog)
-            fields = {
-                **catalog.function_preference_candidates(slot, function["type"]),
-                **catalog.function_preference_candidates(
-                    function.get("native_alias"), None
-                ),
-            }
-            references = self.native_function_reference_fields(catalog, slot, function)
-            identity = {
-                definition.name
-                for definition in catalog.function_inventory_fields.get(
-                    slot, {}
-                ).values()
-            }
-            if (alias := function.get("native_alias")) and (
-                activity := catalog.function_activity_field(alias)
-            ):
-                identity.add(activity.name)
-            # Additional native functions (for example solar stores) do not
-            # necessarily have an entry in function_inventory_fields.
-            # Their confirmed ActivityMode is already the inventory value.
-            if function.get("activity_mode") is not None and (
-                activity := catalog.function_activity_field(slot)
-            ):
-                identity.add(activity.name)
+            fields = self.native_function_preference_fields(catalog, slot, function)
             rows = self.native_readable_preferences(
                 catalog,
-                {
-                    name: definition
-                    for name, definition in fields.items()
-                    if name not in references and name not in identity
-                },
+                fields,
                 contracts,
                 writable=writable,
                 defer_applicability=True,

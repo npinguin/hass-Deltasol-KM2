@@ -3298,6 +3298,99 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_function_completion_requires_full_current_native_scope(self):
+        slot = "Anlage_Wf1"
+        now = datetime.now(UTC)
+        fields = {
+            name: SimpleNamespace(index=index)
+            for index, name in enumerate(("setpoint", "limit", "inactive"), 1)
+        }
+        capability = SimpleNamespace(
+            setting=SimpleNamespace(name="setpoint", index=1), value=42
+        )
+        snapshot = SimpleNamespace(
+            native_function_preference_fields=lambda *_: fields,
+            native_function_reference_fields=lambda *_: {"input": None},
+            native_observed_setting_names=lambda _: {"setpoint"},
+            current_read_binding=lambda *_: True,
+            configuration={"control": capability},
+            observation_times={"control": now},
+        )
+        function = {
+            "status": "configured",
+            "family": "arrangement",
+            "type": "Funktionsblock",
+            "number": 1,
+            "activity_mode": "enabled",
+        }
+        functions = {slot: function}
+        relation = {
+            "parameter": "input",
+            "resolution": "native_reference_only",
+            "reference_quality": "read",
+            "function_applicable": True,
+        }
+        limit = {
+            "quality": "read",
+            "value": 20,
+            "observed_at": now.isoformat(),
+            "applicability": "applicable",
+        }
+        readable = {
+            slot: {"limit": limit, "inactive": {"applicability": "inactive"}}
+        }
+
+        def summary():
+            return diagnostics.function_evidence_summary(
+                snapshot, None, functions, {slot: [relation]}, readable
+            )
+
+        report = summary()
+        self.assertEqual(report["fully_understood"], 1)
+        evidence = report["by_slot"][slot]["completion_evidence"]
+        self.assertEqual(evidence["verified_controls"], ["setpoint"])
+        self.assertEqual(evidence["verified_read_only"], ["limit"])
+        self.assertFalse(evidence["unresolved_properties"])
+        self.assertFalse(evidence["unresolved_references"])
+        relation["reference_quality"] = "cached"
+        self.assertEqual(summary()["fully_understood"], 0)
+        relation["reference_quality"] = "read"
+        relation["resolution"] = "unassigned"
+        self.assertEqual(summary()["fully_understood"], 0)
+        relation["function_applicable"] = False
+        self.assertEqual(summary()["fully_understood"], 1)
+        relation["resolution"] = "native_reference_only"
+        relation["function_applicable"] = True
+        limit["control_review"] = {
+            "contract": "bound",
+            "reason": "requirements_not_confirmed",
+        }
+        report = summary()
+        self.assertEqual(report["fully_understood"], 0)
+        self.assertEqual(
+            report["by_slot"][slot]["completion_evidence"]["unresolved_properties"],
+            {"limit": "requirements_not_confirmed"},
+        )
+        del limit["control_review"]
+        snapshot.observation_times.clear()
+        report = summary()
+        self.assertEqual(report["fully_understood"], 0)
+        self.assertEqual(
+            report["by_slot"][slot]["completion_evidence"]["unresolved_properties"],
+            {"setpoint": "unverified_control"},
+        )
+        snapshot.observation_times["control"] = now
+        function["activity_mode"] = None
+        self.assertEqual(summary()["fully_understood"], 0)
+        function["activity_mode"] = "enabled"
+        function["number"] = None
+        self.assertEqual(summary()["fully_understood"], 0)
+        function["number"] = 1
+        readable[slot].pop("limit")
+        self.assertEqual(summary()["fully_understood"], 0)
+        readable[slot]["limit"] = limit
+        self.assertEqual(summary()["fully_understood"], 1)
+
     def test_native_global_preferences_follow_exact_menu_and_solar_transfer_gate(self):
         source = catalog.CATALOG_SOURCES[0]
 
@@ -6641,6 +6734,9 @@ class DiscoveryTests(unittest.TestCase):
                     parsed.by_name[root + "_Aktiviert_Modus"].index, index + 3
                 )
         self.assertEqual(report["native_function_inventory"]["relationships"], {})
+        evidence = report["native_function_inventory"]["evidence_summary"]
+        self.assertEqual(evidence["fully_understood"], 0)
+        self.assertEqual(evidence["configured_slots"], 0)
         self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
         self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)
         # The native status sensor owns whole-report reuse. Standalone
@@ -6719,6 +6815,13 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(first["source_slot"], "controller/S13")
         self.assertEqual(first["source_port"], "input/S9")
         self.assertIsNone(first["source_object"])
+        evidence = report["native_function_inventory"]["evidence_summary"]
+        self.assertIn("Solar_Kol1", evidence["by_slot"])
+        self.assertEqual(
+            evidence["by_slot"]["Solar_Kol1"]["completion_evidence"]["activity"],
+            "inapplicable",
+        )
+        self.assertFalse(evidence["by_slot"]["Solar_Kol2"]["fully_understood"])
         second = next(
             row
             for row in relations["Solar_Kol2"]

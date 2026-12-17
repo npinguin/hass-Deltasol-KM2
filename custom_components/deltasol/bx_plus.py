@@ -3991,6 +3991,9 @@ def bx_plus_additional_function_inventory(catalog, observed):
                     else "unused"
                 ),
                 "number": slot if installed else None,
+                # Collectors are allocated by the observed solar topology.
+                # Unlike stores, they have no independent activation mode.
+                "activity_applicable": kind == "store",
                 "activity_mode": (
                     {0: "disabled", 1: "enabled", 2: "switch_controlled"}.get(mode)
                     if installed
