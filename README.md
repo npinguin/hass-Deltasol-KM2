@@ -215,7 +215,7 @@ All 102 IDs remain acceptance requirements, including preservation of existing b
 - **PER-09** (P1) Build technical details on demand.
 - **PER-10** (P1) Eliminate unnecessary frontend render calculations.
 - **PER-11** (P1) Fast tab navigation and card expansion.
-- **PER-12** (P1) Preserve focus, scroll and unfinished edits.
+- **PER-12** (P1) Preserve focus, scroll and unfinished edits. On a necessary same-view structural replacement, retain an unapplied native inline input only when the exact entity, editor owner, observed default and legal input domain remain unchanged and the replacement remains authorized and enabled. Discard drafts on changed native defaults/options/limits, ambiguous ownership, permission withdrawal or context change; never dispatch an action when restoring a draft. Preserve existing reviewed schedule and native command admission.
 - **PER-13** (P1) Zero additional active VBus transactions from ordinary navigation.
 
 ##### Engineering & diagnostics quality (15)
