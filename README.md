@@ -157,10 +157,10 @@ All 102 IDs remain acceptance requirements, including preservation of existing b
 - **DIS-03** (P1) Investigate the 16 unresolved selectors; explain genuinely unsupported/unresolved evidence without invented bindings.
 - **DIS-04** (P1) Accelerate initial discovery.
 - **DIS-05** (P1) Accelerate restored discovery while preserving identity.
-- **DIS-06** (P1) Ensure structural refresh converges.
+- **DIS-06** (P1) Ensure structural refresh converges. Every published progressive rotation boundary must retain the exact outstanding property names and proposed cursor until the last grant completes, including when a foreground action supersedes the scan. Resume only outstanding work with live layout checks; preserve prior verified observations and their timestamps.
 - **DIS-07** (P1) Improve static parameter refresh.
 - **DIS-08** (P1) Improve operational freshness.
-- **DIS-09** (P1) Establish cause of persistent refresh_incomplete.
+- **DIS-09** (P1) Establish cause of persistent refresh_incomplete. A superseded intermediate snapshot with incomplete=true and no failed-object owner must remain eligible for the existing bounded rotation even when the previous full-attempt deadline is recent; never clear the flag or report a reconciled cohort without a completed read boundary. Known failed objects keep their existing bounded retry owner; nonpositive selector attempts remain distinct from live values.
 - **DIS-10** (P1) Renew stale identity and assignment observations.
 - **DIS-11** (P1) Validate automatic detection of changed controller configuration.
 - **DIS-12** (P1) Normal operation without manual reinitialization.
