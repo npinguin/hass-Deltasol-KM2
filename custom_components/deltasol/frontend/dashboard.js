@@ -1132,7 +1132,8 @@ class ResolDashboard extends HTMLElement {
           // An explicit list or a reconnect can replace the patch baseline.
           // Reuse the native subscription's full initial snapshot, never guess.
           this.projectionSubscription=null;subscription.unsubscribe?.();
-          this.subscribeProjection();
+          this.projectionUnavailable=true;this.editor=null;this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;
+          this.render();this.subscribeProjection();
         }
       }
     },{type:"deltasol/dashboard/subscribe",delta:true}).then(unsubscribe=>{
@@ -2015,8 +2016,12 @@ class ResolDashboard extends HTMLElement {
     const slotEvidence=slot=>{
       const record=evidence?.by_slot?.[slot];
       if(!record)return escape(this.t("not_confirmed"));
-      const counts=Object.entries(record.references||{}).map(([key,value])=>'<div>'+escape(this.t("reference_"+key))+': '+escape(this.formatNumber(value))+'</div>').join("");
-      return counts||escape(this.t("not_confirmed"));
+      const counts=(rows,prefix)=>Object.entries(rows||{}).map(([key,value])=>'<div>'+escape(this.t(prefix+key))+': '+escape(this.formatNumber(value))+'</div>').join("");
+      const references=counts(record.references,"reference_");
+      const mapping=counts(record.mapping_evidence,"");
+      const applicability=counts(record.read_only_applicability,"rpt_applicability_");
+      const quality=counts(record.applicable_read_only_quality,"");
+      return (references||mapping||applicability||quality)?references+(mapping?'<div class="muted">'+escape(this.t("mapping_inventory"))+'</div>'+mapping:"")+(applicability?'<div class="muted">'+escape(this.t("rpt_read_only"))+'</div>'+applicability:"")+(quality?'<div class="muted">'+escape(this.t("status"))+'</div>'+quality:""):escape(this.t("not_confirmed"));
     };
     const shown=new Set(),groups=new Map();
     const add=(family,html)=>{

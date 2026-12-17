@@ -5311,7 +5311,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 or previous.inventory_pending is not None
                 or (
                     getattr(self, "_hardware_refresh_after", None) is not None
-                    and previous.structural_renewal_pending(self._hardware_refresh_after)
+                    and previous.structural_renewal_pending(
+                        self._hardware_refresh_after
+                    )
                 )
             )
             # Commissioning may keep adjacent probe grants only while no
@@ -6058,7 +6060,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and not grant_metrics["deferred"]
                     and result.selector_coverage["pending"] == 0
                     and not result.cached_selectors
-                    and not result.structural_renewal_pending(scope.selector_renew_after)
+                    and not result.structural_renewal_pending(
+                        scope.selector_renew_after
+                    )
                     and inventory_revision == self._inventory_revision
                 ):
                     self._last_full_attempt = monotonic()

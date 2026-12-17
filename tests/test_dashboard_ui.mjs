@@ -1904,12 +1904,15 @@ test("native discovery hardware inventory is owned by Engineering and rendered o
   p._hass.states[row.entity_id].attributes.hardware_discovery.native_function_inventory.evidence_summary={
     configured_slots:1,activity_confirmed:1,fully_understood:null,
     reference_evidence:{admitted_reference:1,unresolved:2},
-    by_slot:{Anlage_Wf1:{references:{admitted_reference:1,unresolved:2}}}
+    by_slot:{Anlage_Wf1:{references:{admitted_reference:1,unresolved:2},mapping_evidence:{native_reference_only:1},read_only_applicability:{applicable:3,not_confirmed:2},applicable_read_only_quality:{read:2,read_refused:1}}}
   };
   const metrics=p.functionalInventory(true);
   assert.ok(metrics.includes(p.t("configured_slots")));
   assert.ok(metrics.includes(p.t("reference_unresolved")+": 2"));
   assert.ok(metrics.includes(p.t("fully_understood")));
+  assert.ok(metrics.includes(p.t("rpt_applicability_applicable")+": 3"));
+  assert.ok(metrics.includes(p.t("read_refused")+": 1"));
+  assert.ok(metrics.includes(p.t("native_reference_only")+": 1"));
   assert.ok(!p.functionalInventory(true).includes("data-input"));
   asset.native_slot="Anlage_Wf1";asset.name="Foreign slot";asset.physical_owner="foreign";
   assert.ok(!p.functionalInventory(true).includes("Foreign slot"));

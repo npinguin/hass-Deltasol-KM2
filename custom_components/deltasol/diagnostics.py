@@ -237,7 +237,9 @@ def function_evidence_summary(functions, relationships, readable):
         }
     slots = Counter()
     references = Counter()
+    mappings = Counter()
     preferences = Counter()
+    preference_quality = Counter()
     by_slot = {}
     for slot, function in functions.items():
         status = function["status"]
@@ -249,6 +251,7 @@ def function_evidence_summary(functions, relationships, readable):
         if status != "configured":
             continue
         io = Counter()
+        mapping = Counter()
         for relation in relationships.get(slot, ()):
             if relation.get("function_applicable") is False:
                 outcome = "inapplicable"
@@ -261,19 +264,30 @@ def function_evidence_summary(functions, relationships, readable):
             else:
                 outcome = "unresolved"
             io[outcome] += 1
+            if outcome == "admitted_reference":
+                mapping[relation["resolution"]] += 1
         settings = Counter(
             "technical"
             if row.get("technical_only")
             else row.get("applicability", "not_confirmed")
             for row in readable.get(slot, {}).values()
         )
+        quality = Counter(
+            row.get("quality", "not_confirmed")
+            for row in readable.get(slot, {}).values()
+            if not row.get("technical_only") and row.get("applicability") == "applicable"
+        )
         references.update(io)
+        mappings.update(mapping)
         preferences.update(settings)
+        preference_quality.update(quality)
         by_slot[slot] = {
             "activity_confirmed": function.get("activity_mode")
             in ("enabled", "disabled", "switch_controlled"),
             "references": dict(io),
+            "mapping_evidence": dict(mapping),
             "read_only_applicability": dict(settings),
+            "applicable_read_only_quality": dict(quality),
         }
     return {
         "slot_status": dict(slots),
@@ -282,7 +296,9 @@ def function_evidence_summary(functions, relationships, readable):
             row["activity_confirmed"] for row in by_slot.values()
         ),
         "reference_evidence": dict(references),
+        "mapping_evidence": dict(mappings),
         "read_only_applicability": dict(preferences),
+        "applicable_read_only_quality": dict(preference_quality),
         "by_slot": by_slot,
         # Native selector coverage and admitted relationships alone do not
         # establish complete applicable properties, actual operation or field
@@ -871,6 +887,12 @@ def controller_discovery_summary(runtime, target):
                     or selector_coverage["pending"]
                     or snapshot.cached_selectors
                     or snapshot.hardware_pending
+                    or (
+                        getattr(relay, "_hardware_refresh_after", None) is not None
+                        and snapshot.structural_renewal_pending(
+                            relay._hardware_refresh_after
+                        )
+                    )
                 )
                 if current
                 else None

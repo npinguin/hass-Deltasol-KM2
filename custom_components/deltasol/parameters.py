@@ -1486,6 +1486,21 @@ class RelayDiscovery:
                 result[name] = value
         return result
 
+    @staticmethod
+    def native_predicate_value(catalog, name, value):
+        """An out-of-domain enum/Boolean is unknown, not a disabled option."""
+        if type(value) is not int:
+            return None
+        definition = catalog.by_name.get(name)
+        options = ordinal_options(definition) if definition else {}
+        if (options and value not in options) or (
+            definition is not None
+            and "Boolean" in definition.metadata.get("type_chain", ())
+            and value not in (0, 1)
+        ):
+            return None
+        return value
+
     def native_setting_condition_values(self, catalog, setting, *, requested=False):
         """Reuse the existing scalar and actor owners for read-only predicates."""
         raw = None
@@ -1512,7 +1527,13 @@ class RelayDiscovery:
             )
             for output in outputs:
                 values.update(self.native_output_role_values(output))
-        return values
+        # Preserve raw reference observations separately; only the existing
+        # predicate evaluator receives validated values.
+        return {
+            name: value
+            for name, value in values.items()
+            if self.native_predicate_value(catalog, name, value) is not None
+        }
 
     def native_preference_applicability(self, catalog, definition, contracts):
         """Reuse profile read conditions; RPT menu masks are not predicates.
@@ -2159,13 +2180,11 @@ class RelayDiscovery:
                     row["value_kind"] = conditional_kind
                     row["applicability"] = "not_confirmed"
                 if conditions is not None:
-                    if self.profile.native_function_presentation:
-                        applicable = self.native_conditions_applicable(
-                            catalog, conditions
-                        )
-                        if applicable is not None:
-                            row["function_applicable"] = applicable
-                    applicable = row.get("function_applicable")
+                    applicable = self.native_conditions_applicable(catalog, conditions)
+                    if applicable is not None:
+                        row["function_applicable"] = applicable
+                    else:
+                        row.pop("function_applicable", None)
                     row["applicability"] = (
                         "applicable"
                         if applicable is True
@@ -2702,20 +2721,9 @@ class RelayDiscovery:
                     if missing:
                         values = self.native_condition_values(catalog, missing)
                         for name, index in missing.items():
-                            value = values.get(name)
-                            if type(value) is not int:
-                                observed[name, index] = None
-                                continue
-                            definition = catalog.by_name.get(name)
-                            options = ordinal_options(definition) if definition else {}
-                            if (options and value not in options) or (
-                                definition is not None
-                                and "Boolean"
-                                in definition.metadata.get("type_chain", ())
-                                and value not in (0, 1)
-                            ):
-                                value = None
-                            observed[name, index] = value
+                            observed[name, index] = self.native_predicate_value(
+                                catalog, name, values.get(name)
+                            )
                     values = {
                         name: observed[name, index] for name, index in expected.items()
                     }

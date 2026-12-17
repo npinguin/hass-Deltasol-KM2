@@ -3618,6 +3618,9 @@ class ParameterTests(unittest.TestCase):
             self.assertTrue(flag.accepts(values, 1))
             self.assertFalse(mode.accepts(values))
             values[flag.name] = 1
+            self.assertEqual(
+                mode.options, (("OR", 0), ("AND", 1), ("NOR", 2), ("NAND", 3))
+            )
             for raw in range(4):
                 self.assertTrue(mode.accepts(values, raw))
             self.assertFalse(mode.accepts(values, 4))
@@ -23004,6 +23007,28 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ).native_preference_applicability(vendor, definition, ()),
             "not_confirmed",
         )
+        invalid = replace(
+            snapshot,
+            selector_hints={
+                **snapshot.selector_hints,
+                option.name: parameters.ParameterObservation(option.index, 2, "read"),
+            },
+        )
+        # The exact read remains diagnostic evidence. It is not a positive
+        # inactive Boolean or permission to expose the writer.
+        self.assertEqual(
+            invalid.native_condition_values(vendor, {option.name: option.index}),
+            {option.name: 2},
+        )
+        self.assertEqual(
+            invalid.native_preference_applicability(vendor, definition, ()),
+            "not_confirmed",
+        )
+        self.assertIsNone(invalid.native_conditions_applicable(vendor, (option,)))
+        known = replace(option, known_values=(0, 1))
+        reviewed = replace(setting, dependencies=(known,))
+        self.assertFalse(reviewed.inactive({option.name: 2}))
+        self.assertTrue(reviewed.inactive({option.name: 0}))
 
     def test_read_only_function_selection_does_not_require_editor_mirrors(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")

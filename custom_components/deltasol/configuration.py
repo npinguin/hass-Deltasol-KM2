@@ -1035,9 +1035,16 @@ class Setting:
 
         def disproved(dependency):
             if isinstance(dependency, (Dependency, RangeDependency)):
-                return type(values.get(dependency.name)) is int and not (
-                    dependency.matches(values)
-                )
+                raw = values.get(dependency.name)
+                if type(raw) is not int:
+                    return False
+                if (
+                    isinstance(dependency, Dependency)
+                    and dependency.known_values is not None
+                    and raw not in dependency.known_values
+                ):
+                    return False
+                return not dependency.matches(values)
             if isinstance(dependency, PeerComparison):
                 return (
                     type(values.get(dependency.name)) is int

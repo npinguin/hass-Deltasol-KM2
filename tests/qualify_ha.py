@@ -4207,7 +4207,9 @@ async def qualify(directory, phase):
             metrics[label]["patch_events"] += 1
             projection = projections[label]
             for change in update["patch"]:
-                installation = next(row for row in projection if row["id"] == change["id"])
+                installation = next(
+                    row for row in projection if row["id"] == change["id"]
+                )
                 installation.update(change["fields"])
                 for asset in change["objects"]:
                     objects = installation["objects"]

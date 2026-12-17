@@ -1124,9 +1124,7 @@ class DashboardTests(unittest.TestCase):
                 "native_present": present,
             }
 
-        self.assertEqual(
-            status(asset("logical", ["active"]), True, True), "configured"
-        )
+        self.assertEqual(status(asset("logical", ["active"]), True, True), "configured")
         self.assertEqual(status(asset("logical", ["inactive"]), True, True), "inactive")
         self.assertEqual(
             status(asset("logical", ["active", "inactive"]), True, True),
@@ -1191,7 +1189,7 @@ class DashboardTests(unittest.TestCase):
         }
         readable = {
             "one": {
-                "a": {"applicability": "applicable"},
+                "a": {"applicability": "applicable", "quality": "read"},
                 "b": {"applicability": "inactive"},
                 "c": {"applicability": "not_confirmed"},
                 "d": {"applicability": "applicable", "technical_only": True},
@@ -1221,6 +1219,11 @@ class DashboardTests(unittest.TestCase):
             dict.fromkeys(("applicable", "inactive", "not_confirmed", "technical"), 1),
         )
         self.assertEqual(result["by_slot"]["two"]["references"], {})
+        self.assertEqual(result["mapping_evidence"], {"native_reference_only": 1})
+        self.assertEqual(result["applicable_read_only_quality"], {"read": 1})
+        self.assertEqual(
+            result["by_slot"]["one"]["applicable_read_only_quality"], {"read": 1}
+        )
         self.assertIsNone(result["fully_understood"])
         unknown = diagnostics.function_evidence_summary({}, {}, {})
         self.assertIsNone(unknown["configured_slots"])
