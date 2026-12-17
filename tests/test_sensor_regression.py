@@ -3182,6 +3182,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         namespace = {
             "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
             "dr": SimpleNamespace(async_get=lambda _hass: devices),
             "er": SimpleNamespace(async_get=lambda _hass: entities),
         }
@@ -4297,6 +4298,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         namespace = {
             "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
             "DeviceInfo": dict,
             "find_profile": lambda inventory: (parameters.PROFILES[0], controller),
             "physical_identifier": lambda hass, device, *_: (
@@ -4678,7 +4680,10 @@ class ConfigurationPresentationTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "native_physical_matches"
         )
-        namespace = {"DOMAIN": "deltasol"}
+        namespace = {
+            "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
+        }
         exec(  # noqa: S102
             compile(
                 ast.Module(body=[physical_matches, method], type_ignores=[]),
@@ -4919,6 +4924,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         namespace = {
             "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
             "callback": lambda fn: fn,
             "DeviceInfo": dict,
             "find_profile": lambda inventory: (profile, controller),

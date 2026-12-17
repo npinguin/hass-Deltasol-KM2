@@ -1423,8 +1423,54 @@ class VBusPerformanceTests(unittest.TestCase):
                 for index in range(16)
             },
             configuration={},
+            current_read_binding=lambda uid, cap: True,
         )
         self.inventory = {"verified": True}
+
+    def test_benchmark_excludes_unverified_or_withdrawn_live_bindings(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        config = importlib.import_module(f"{PACKAGE}.configuration")
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        relay = parameters.RelayCapability(
+            parameters.RelayGroup("controller", 0x7112, "Relais_Regler", (1982,)),
+            1,
+            1982,
+            123,
+            controller,
+            controller,
+            False,
+            2,
+        )
+        setting = config.Setting("NativeOption", 41000, "Option", "switch", True)
+        cap = config.ConfigurationCapability(setting, controller, controller, 123, 1)
+        state = parameters.RelayDiscovery(
+            None,
+            {relay.unique_id: relay},
+            {},
+            controller=controller,
+            changeset=123,
+            configuration={cap.unique_id: cap},
+        )
+        inventory = (controller,)
+        expected = ((relay.name, relay.index), (setting.name, setting.index))
+        self.assertEqual(discovery.performance_parameters(state, inventory), expected)
+        for blocked in (
+            replace(state, unverified_bindings=frozenset({relay.unique_id})),
+            replace(state, group_status={"controller": "not_registered_or_present"}),
+        ):
+            self.assertEqual(
+                discovery.performance_parameters(blocked, inventory), expected[1:]
+            )
+        self.assertEqual(
+            discovery.performance_parameters(
+                replace(state, property_reasons={setting.name: "read_refused"}),
+                inventory,
+            ),
+            expected[:1],
+        )
+        self.assertFalse(
+            discovery.performance_parameters(replace(state, changeset=124), inventory)
+        )
 
     def observe(self, test, names, *, refuse=False):
         rows = {

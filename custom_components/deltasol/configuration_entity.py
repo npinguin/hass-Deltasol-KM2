@@ -11,7 +11,11 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import physical_identifier
 from .bx_plus import bx_plus_function_property_name
-from .configuration import configured_activity, is_operating_control
+from .configuration import (
+    configured_activity,
+    is_operating_control,
+    physical_registry_identifiers,
+)
 from .const import DOMAIN
 from .parameters import find_device, find_profile
 
@@ -165,10 +169,7 @@ def exclusive_entry_devices(registry, entry_id):
 
 def native_physical_matches(registry, physical):
     """Exact native and legacy registry claims, including nonlocal conflicts."""
-    identifiers = (
-        (DOMAIN, f"vbus:{physical.native_key}"),
-        (DOMAIN, f"{physical.serial}_{physical.source}"),
-    )
+    identifiers = physical_registry_identifiers(physical, DOMAIN)
     matches = {
         device.id: device
         for identifier in identifiers

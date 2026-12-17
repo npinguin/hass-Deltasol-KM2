@@ -70,6 +70,7 @@ from .configuration import (
     configuration_change_view,
     encode_action,
     is_operating_control,
+    physical_registry_identifiers,
 )
 from .const import (
     CONF_DASHBOARD,
@@ -1544,8 +1545,7 @@ def reconcile_registered_routes(hass, entry_id, coordinator):
 
 def physical_identifier(hass, device, platform=None, unique_id=None):
     """Use the native physical alias without moving an existing legacy entity."""
-    native = (DOMAIN, f"vbus:{device.native_key}")
-    legacy = (DOMAIN, f"{device.serial}_{device.source}")
+    native, legacy = physical_registry_identifiers(device, DOMAIN)
     devices = dr.async_get(hass)
     if platform and unique_id:
         entities = er.async_get(hass)

@@ -110,6 +110,7 @@ class DashboardTests(unittest.TestCase):
             "isclose": isclose,
             "is_operating_control": configuration.is_operating_control,
             "capability_device_key": configuration.capability_device_key,
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
             "http_field_identity": configuration.http_field_identity,
             "Dependency": configuration.Dependency,
             "AnyDependencies": configuration.AnyDependencies,
@@ -144,6 +145,40 @@ class DashboardTests(unittest.TestCase):
             )
         ]
         exec(compile(mapper_tree, str(mapper), "exec"), cls.ns)  # noqa: S102
+
+    def test_shared_physical_aliases_preserve_ambiguity_and_legacy_owner(self):
+        native = configuration.DeviceIdentity(0, 0x6651, "EM #1", "gateway")
+        pair = configuration.physical_registry_identifiers(native, "deltasol")
+        self.assertEqual(
+            pair,
+            (("deltasol", "vbus:gateway/00/6651"), ("deltasol", "gateway_EM #1")),
+        )
+        other = replace(native, address=0x6652)
+        self.assertNotEqual(
+            configuration.physical_registry_identifiers(other, "deltasol")[0],
+            pair[0],
+        )
+        self.assertEqual(
+            configuration.physical_registry_identifiers(other, "deltasol")[1],
+            pair[1],
+        )
+        legacy_owner = SimpleNamespace(id="legacy", identifiers={pair[1]})
+        native_owner = SimpleNamespace(id="native", identifiers={pair[0]})
+        visible = self.ns["visible_native_device"]
+        self.assertIs(
+            visible(native, {pair[1]: {"legacy": legacy_owner}}), legacy_owner
+        )
+        self.assertIsNone(
+            visible(
+                native,
+                {
+                    pair[0]: {"native": native_owner},
+                    pair[1]: {"legacy": legacy_owner},
+                },
+            )
+        )
+        self.assertTrue(self.ns["dashboard_device_matches"](legacy_owner, native))
+        self.assertFalse(self.ns["dashboard_device_matches"](native_owner, other))
 
     def test_relay_projection_indexes_exact_roles_once_and_rejects_ambiguity(self):
         project = self.ns["relay_output_sources"]

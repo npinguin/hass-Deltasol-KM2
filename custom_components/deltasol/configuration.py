@@ -46,6 +46,14 @@ class DeviceIdentity:
         return f"{self.serial}/{self.channel:02X}/{address:04X}"
 
 
+def physical_registry_identifiers(device, domain):
+    """The existing native and historical alias, in preference order."""
+    return (
+        (domain, f"vbus:{device.native_key}"),
+        (domain, f"{device.serial}_{device.source}"),
+    )
+
+
 def http_field_identity(key, endpoint):
     """Exact native packet/field route; never infer property equivalence by label.
 

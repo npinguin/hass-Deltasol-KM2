@@ -54,6 +54,7 @@ from .configuration import (
     format_weekly_day,
     is_operating_control,
     parse_weekly_day,
+    physical_registry_identifiers,
     project_assignments,
 )
 from .configuration_entity import (
@@ -440,8 +441,10 @@ def relay_output_sources(relays, inventory, visible_devices):
         if len(matches) != 1:
             continue
         device = matches[0].device
-        ids = visible_devices.get(f"vbus:{device.native_key}", set())
-        ids = ids | visible_devices.get(f"{device.serial}_{device.source}", set())
+        native, legacy = physical_registry_identifiers(device, DOMAIN)
+        ids = visible_devices.get(native[1], set()) | visible_devices.get(
+            legacy[1], set()
+        )
         if len(ids) == 1:
             result[number] = (next(iter(ids)), matches[0].number)
     return result
@@ -580,11 +583,8 @@ def device_belongs_to_entry(device, entry_id):
 def visible_native_device(native, visible_targets):
     """Find one already readable registry device by exact native/legacy identity."""
     targets = {}
-    for identifier in (
-        f"vbus:{native.native_key}",
-        f"{native.serial}_{native.source}",
-    ):
-        targets.update(visible_targets.get((DOMAIN, identifier), {}))
+    for identifier in physical_registry_identifiers(native, DOMAIN):
+        targets.update(visible_targets.get(identifier, {}))
     return next(iter(targets.values())) if len(targets) == 1 else None
 
 
@@ -601,11 +601,8 @@ def physical_input_port(identity):
 def dashboard_device_matches(device, native):
     """Match existing registry identifiers, never a user/display name."""
     return native is not None and any(
-        (DOMAIN, identifier) in device.identifiers
-        for identifier in (
-            f"vbus:{native.native_key}",
-            f"{native.serial}_{native.source}",
-        )
+        identifier in device.identifiers
+        for identifier in physical_registry_identifiers(native, DOMAIN)
     )
 
 

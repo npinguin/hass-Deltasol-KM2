@@ -804,14 +804,15 @@ def performance_parameters(snapshot, inventory):
     """Return all positively observed, conflict-free scalar parameter contracts."""
     candidates = sorted(
         (cap.name, cap.index)
-        for cap in snapshot.capabilities.values()
-        if cap.matches(inventory)
+        for uid, cap in snapshot.capabilities.items()
+        if snapshot.current_read_binding(uid, cap) and cap.matches(inventory)
     )
     candidates.extend(
         sorted(
             (cap.setting.name, cap.setting.index)
-            for cap in snapshot.configuration.values()
-            if cap.setting.weekly_slot is None
+            for uid, cap in snapshot.configuration.items()
+            if snapshot.current_read_binding(uid, cap)
+            and cap.setting.weekly_slot is None
             and cap.setting.kind in ("number", "select", "switch")
             and find_device(inventory, cap.device.address) == cap.device
         )
