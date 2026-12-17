@@ -1056,10 +1056,12 @@ class DashboardTests(unittest.TestCase):
             }
 
         self.assertEqual(status(asset({"status": "unused"}), True, True), "inactive")
+        # A retained activation preference is not independent operation evidence.
+        self.assertEqual(status(asset({}), True, True), "configured")
         for mode, expected in (
             ("disabled", "inactive"),
-            ("enabled", "active"),
-            ("switch_controlled", "active"),
+            ("enabled", "configured"),
+            ("switch_controlled", "configured"),
         ):
             self.assertEqual(
                 status(

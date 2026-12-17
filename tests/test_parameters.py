@@ -13764,7 +13764,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             and node.name in names
         ]
         identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
-        snapshot = SimpleNamespace(
+        class RefreshSnapshot(SimpleNamespace):
+            selector_plan = None
+            structural_renewal_pending = (
+                parameters.RelayDiscovery.structural_renewal_pending
+            )
+
+        snapshot = RefreshSnapshot(
             controller=identity,
             changeset=123,
             cached_selectors=frozenset(),
@@ -13972,7 +13978,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 ):
                     # Each new boundary case starts with its own clean cohort;
                     # prior timing scenarios mutate their shared fixture.
-                    baseline = SimpleNamespace(
+                    baseline = RefreshSnapshot(
                         controller=identity,
                         changeset=123,
                         cached_selectors=frozenset(),
@@ -19744,7 +19750,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         dep = config.Dependency("A", 10, (1,), known_values=(0, 1))
         peer = config.PeerComparison("A", 10, "B", 20, "eq")
         alternate = config.Dependency("C", 30, (1,))
-        owner = SimpleNamespace()
+        owner = SimpleNamespace(
+            native_predicate_value=parameters.RelayDiscovery.native_predicate_value
+        )
         catalogue = SimpleNamespace(by_name={})
         evaluate = parameters.RelayDiscovery.native_conditions_applicable
         for a in (None, 0, 1, 2):
