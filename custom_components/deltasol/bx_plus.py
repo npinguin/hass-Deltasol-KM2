@@ -5046,8 +5046,7 @@ def _function_block_predicates(root, offset):
             root + "_Relais1_Nr",
             6592 + offset,
             tuple(
-                (f"{prefix}_Bezugsrelais{n}_Nr", 6736 + offset + n)
-                for n in range(1, 6)
+                (f"{prefix}_Bezugsrelais{n}_Nr", 6736 + offset + n) for n in range(1, 6)
             ),
         ),
     )
@@ -5882,9 +5881,7 @@ def _thermal_option_settings():
             (1, "_F", "_R", 2),
         ):
             selected = Dependency("TemperatureHysteresisSelector", 60, (selector,))
-            thermal_groups = _function_block_thermal_groups(
-                arrangement, ao, selector
-            )
+            thermal_groups = _function_block_thermal_groups(arrangement, ao, selector)
             for suffix, index, label, inputs, companions, relations in thermal_groups:
                 remaining = _remaining_function_block_predicates(
                     arrangement, ao, root + "_" + suffix
