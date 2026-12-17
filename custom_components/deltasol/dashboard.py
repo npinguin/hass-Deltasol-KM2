@@ -272,7 +272,13 @@ def capability_role(setting, state, depth):
 
 
 def capability_availability(
-    state, setting, cap, telemetry_current, parameter_current, *, historical_command=False
+    state,
+    setting,
+    cap,
+    telemetry_current,
+    parameter_current,
+    *,
+    historical_command=False,
 ):
     """Project native state without granting live authority to retained history."""
     if state is None:
@@ -286,7 +292,8 @@ def capability_availability(
         # not a physical measurement. Its native source reason remains intact.
         if (
             historical_command
-            and measurement in ("module_not_observed", "previously_observed_unavailable")
+            and measurement
+            in ("module_not_observed", "previously_observed_unavailable")
             and attributes.get("freshness") == "stale_last_known"
             and attributes.get("observed_at")
         ):

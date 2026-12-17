@@ -2468,16 +2468,12 @@ class DashboardTests(unittest.TestCase):
             state.attributes["Measurement status"] = reason
             self.assertEqual(availability(state, None, None, True, True), reason)
             self.assertEqual(
-                availability(
-                    state, None, None, True, True, historical_command=True
-                ),
+                availability(state, None, None, True, True, historical_command=True),
                 "available",
             )
             stamp = state.attributes.pop("observed_at")
             self.assertEqual(
-                availability(
-                    state, None, None, True, True, historical_command=True
-                ),
+                availability(state, None, None, True, True, historical_command=True),
                 reason,
             )
             state.attributes["observed_at"] = stamp
