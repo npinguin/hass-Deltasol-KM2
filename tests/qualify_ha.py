@@ -2497,6 +2497,26 @@ async def qualify_native_browser(
                             "r.querySelector('[data-inspect]')?.dataset.inspect===id).length"
                             "===expected.filter(e=>e[0]===id).length);"
                         )
+                    # Exercise the actual selected function at every panel
+                    # width, not just the initial overview shell.
+                    for width in (390, 768, 1280):
+                        await cdp(
+                            "Emulation.setDeviceMetricsOverride",
+                            width=width,
+                            height=900,
+                            deviceScaleFactor=1,
+                            mobile=width == 390,
+                        )
+                        assert await panel("p.render();return true;")
+                        await ready(
+                            "const main=p.shadowRoot.querySelector('main');"
+                            "const card=[...p.shadowRoot.querySelectorAll('[data-device-card]')]"
+                            ".find(c=>c.dataset.deviceCard===p.object);"
+                            "return !!card?.open&&"
+                            "main.scrollWidth<=p.getBoundingClientRect().width+2&&"
+                            "card.scrollWidth<=card.clientWidth+2&&"
+                            "!!card.querySelector('.function-role-reading');"
+                        )
                     return
                 for width in (390, 768, 1280):
                     await cdp(

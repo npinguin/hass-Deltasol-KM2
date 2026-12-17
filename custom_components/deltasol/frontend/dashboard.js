@@ -920,10 +920,11 @@ const SECTIONS = ["overview","devices","settings","engineering","diagnostics"];
 const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const style = `
 /* Shared application shell and native HA theme */
-:host { display:block; color:var(--primary-text-color); background:var(--primary-background-color); min-height:100%; font:inherit; }
+:host { display:block; container-type:inline-size; color:var(--primary-text-color); background:var(--primary-background-color); min-height:100%; font:inherit; }
 * { box-sizing:border-box; }
 main { max-width:1440px; margin:auto; padding:clamp(12px,3vw,32px); }
 header { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+header select { min-width:0; max-width:100%; }
 h1,h2,h3,p { overflow-wrap:anywhere; }
 h1 { font-size:1.55rem; margin:0; }
 h2 { font-size:1.1rem; margin:0 0 12px; }
@@ -1040,7 +1041,7 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; }
 .interval input { max-width:135px; }
 table { width:100%; border-collapse:collapse; text-align:left; font-size:.85rem; }
 th,td { padding:8px; border-bottom:1px solid var(--divider-color); overflow-wrap:anywhere; }
-@media(max-width:600px) {
+@container (max-width:600px) {
   main { padding:12px; }
   .brand { width:150px; height:120px; }
   nav button { font-size:.9rem; padding:8px; }
@@ -1052,7 +1053,9 @@ th,td { padding:8px; border-bottom:1px solid var(--divider-color); overflow-wrap
   .entity-row { grid-template-columns:minmax(0,1fr); }
   .entity-row .actions { justify-content:flex-start; }
   .entity-row .actions select { max-width:100%; }
-  header select { max-width:100%; }
+  .entity-row .actions input[type=number] { max-width:100%; }
+  .function-role-reading .entity-row { flex-basis:min(100%,220px); }
+  .network-open { min-width:0; overflow-wrap:anywhere; }
 }
 `;
 class ResolDashboard extends HTMLElement {
@@ -1219,7 +1222,18 @@ class ResolDashboard extends HTMLElement {
       &&this.valid(row)&&before&&after
       &&typeof before.state==="string"&&before.state.trim()!==""&&Number.isFinite(Number(before.state))
       &&typeof after.state==="string"&&after.state.trim()!==""&&Number.isFinite(Number(after.state))
-      &&(before.attributes===after.attributes||JSON.stringify(before.attributes)===JSON.stringify(after.attributes));
+      &&this.sameObservationMetadata(before.attributes,after.attributes);
+  }
+  sameObservationMetadata(before,after){
+    if(before===after)return true;
+    if(!before||!after)return false;
+    const keys=Object.keys(before);
+    if(keys.length!==Object.keys(after).length)return false;
+    return keys.every(key=>{
+      if(!Object.prototype.hasOwnProperty.call(after,key))return false;
+      if(["observed_at","packet_at","Last Updated"].includes(key)&&typeof before[key]==="string"&&typeof after[key]==="string")return true;
+      return before[key]===after[key]||JSON.stringify(before[key])===JSON.stringify(after[key]);
+    });
   }
   async loadBrand(){
     const hass=this._hass;
@@ -1279,7 +1293,12 @@ class ResolDashboard extends HTMLElement {
   }
   current(){return this.installations.find(item=>item.id===this.context);}
   rows(){return this.current()?.objects.flatMap(asset=>asset.capabilities)||[];}
-  row(id){return this.rows().find(row=>row.entity_id===id);}
+  row(id){
+    for(const asset of this.current()?.objects||[]){
+      const row=asset.capabilities.find(item=>item.entity_id===id);
+      if(row)return row;
+    }
+  }
   async load(){
     if(!this._hass||this.loading||this._hass.connected===false)return;
     this.loading=true;
@@ -2021,7 +2040,8 @@ class ResolDashboard extends HTMLElement {
       const mapping=counts(record.mapping_evidence,"");
       const applicability=counts(record.read_only_applicability,"rpt_applicability_");
       const quality=counts(record.applicable_read_only_quality,"");
-      return (references||mapping||applicability||quality)?references+(mapping?'<div class="muted">'+escape(this.t("mapping_inventory"))+'</div>'+mapping:"")+(applicability?'<div class="muted">'+escape(this.t("rpt_read_only"))+'</div>'+applicability:"")+(quality?'<div class="muted">'+escape(this.t("status"))+'</div>'+quality:""):escape(this.t("not_confirmed"));
+      const controlReasons=counts(record.applicable_control_reasons,"");
+      return (references||mapping||applicability||quality||controlReasons)?references+(mapping?'<div class="muted">'+escape(this.t("mapping_inventory"))+'</div>'+mapping:"")+(applicability?'<div class="muted">'+escape(this.t("rpt_read_only"))+'</div>'+applicability:"")+(quality?'<div class="muted">'+escape(this.t("status"))+'</div>'+quality:"")+(controlReasons?'<div class="muted">'+escape(this.t("rpt_read_only"))+' · '+escape(this.t("not_confirmed"))+'</div>'+controlReasons:""):escape(this.t("not_confirmed"));
     };
     const shown=new Set(),groups=new Map();
     const add=(family,html)=>{
@@ -2084,7 +2104,13 @@ class ResolDashboard extends HTMLElement {
   readOnlySettings(asset,rows=this.readOnlyRows(asset),wrapped=true){
     if(!rows.length)return "";
     const value=item=>item.value==null?(item.raw!=null?this.formatNumber(item.raw)+" · "+this.t(item.quality):this.t(item.quality)):typeof item.value==="boolean"?this.optionLabel(item.value?"On":"Off"):typeof item.value==="number"?this.formatNumber(item.value):String(item.value);
-    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(item.translation_key?this.capabilityLabel(item):this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small style="display:block">'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small>'+ (item.technical_only||["status","history"].includes(item.value_kind)?'<small>'+escape(this.t("last_observed")+": "+(item.observed_at||this.t("not_confirmed")))+'</small>':"")+'</div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
+    const review=item=>{
+      const evidence=item.control_review;
+      if(!evidence||(!wrapped&&evidence.contract==="not_bound"))return "";
+      const reason=this.t(evidence.reason);
+      return '<small style="display:block">'+escape(reason===evidence.reason?reason.replaceAll("_"," "):reason)+'</small>'+(wrapped?(evidence.binding_reasons||[]).map(reason=>'<small style="display:block">'+escape(reason)+'</small>').join(""):"");
+    };
+    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(item.translation_key?this.capabilityLabel(item):this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small style="display:block">'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small>'+review(item)+ (item.technical_only||["status","history"].includes(item.value_kind)?'<small>'+escape(this.t("last_observed")+": "+(item.observed_at||this.t("not_confirmed")))+'</small>':"")+'</div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
     if(!wrapped)return rows.map(row=>line(row,row[1].applicability!=="applicable")).join("");
     return '<h4>'+escape(this.t("rpt_other_settings"))+' ('+rows.length+')</h4>'+rows.map(row=>line(row,true)).join("");
   }
@@ -2449,8 +2475,10 @@ class ResolDashboard extends HTMLElement {
   }
   updateObservationLabels(){
     if(!this.shadowRoot)return;
+    const nodes=this.shadowRoot.querySelectorAll("[data-observation-value],[data-observed]");
+    if(!nodes.length)return;
     const rows=new Map(this.rows().map(row=>[row.entity_id,row]));
-    for(const node of this.shadowRoot.querySelectorAll("[data-observation-value],[data-observed]")){
+    for(const node of nodes){
       if(node.dataset.observationValue){
         const row=rows.get(node.dataset.observationValue);
         const text=row?this.value(row,node.dataset.technicalValue==="true"):"";

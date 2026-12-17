@@ -2139,6 +2139,55 @@ test("consumed relay reference does not take the physical output editor",()=>{
   assert.ok(!p.objectDetail(physical,asset).includes('data-input="select.relay"'));
 });
 
+test("read-only native controls explain the exact reason without an editor",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";
+  const item={value:7,quality:"read",applicability:"applicable",control_review:{contract:"bound",reason:"read_refused"}};
+  const html=p.readOnlySettings(asset,[["NativeOption",item]],false);
+  assert.ok(html.includes(p.t("read_refused")));
+  assert.ok(!html.includes("data-input"));
+  item.control_review={contract:"rejected",reason:"layout_mismatch",binding_reasons:["bad <index>"]};
+  const technical=p.readOnlySettings(asset,[["NativeOption",item]],true);
+  assert.ok(technical.includes("bad &lt;index&gt;"));
+  assert.ok(!technical.includes("data-input"));
+  item.control_review={contract:"not_bound",reason:"commissioning_or_control_scheme"};
+  assert.ok(!p.readOnlySettings(asset,[["NativeOption",item]],false).includes("commissioning or control scheme"));
+  assert.ok(p.readOnlySettings(asset,[["NativeOption",item]],true).includes("commissioning or control scheme"));
+});
+
+test("observation timestamp changes do not rebuild structural numeric metadata",()=>{
+  const p=model(true,true),row=p.rows()[0],before=p.state(row);
+  before.attributes={...before.attributes,observed_at:"2026-12-17T08:00:00Z",packet_at:"2026-12-17T07:59:59Z",source:"http",freshness:"current"};
+  const after={state:"43",attributes:{...before.attributes,observed_at:"2026-12-17T08:01:00Z",packet_at:"2026-12-17T08:00:59Z"}};
+  p._hass.states[row.entity_id]=after;
+  assert.ok(p.numericObservationOnly(row,before));
+  for(const attrs of [
+    {...after.attributes,observed_at:null},
+    {...after.attributes,source:"vbus"},
+    {...after.attributes,freshness:"cached"},
+    {...after.attributes,extra:true},
+    Object.fromEntries(Object.entries(after.attributes).filter(([key])=>key!=="packet_at"))
+  ]){
+    p._hass.states[row.entity_id]={...after,attributes:attrs};
+    assert.ok(!p.numericObservationOnly(row,before));
+  }
+});
+
+test("ordinary navigation only uses the current authorized projection",()=>{
+  const p=model(true,true);p.isConnected=true;p.loaded=true;p.render=()=>{};
+  p.shadowRoot={querySelectorAll:()=>[]};
+  const calls=[];p._hass.callWS=request=>{calls.push(request.type);throw Error("unexpected request");};
+  for(const tab of ["devices","settings","engineering","overview"]){
+    p.selectTab(tab);
+    assert.equal(p.tab,tab);
+  }
+  p.openObject("device");
+  assert.equal(p.object,"device");
+  assert.equal(p.tab,"devices");
+  p.selectTab("overview");
+  assert.deepEqual(calls,[]);
+});
+
 test("numeric observation fast path requires identical structural metadata",()=>{
   const p=model(true,true),row=p.rows()[0],before=p.state(row);
   p._hass.states[row.entity_id]={state:"43",attributes:{...before.attributes}};
