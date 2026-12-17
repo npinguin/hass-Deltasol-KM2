@@ -3668,7 +3668,9 @@ class DiscoveryTests(unittest.TestCase):
         report = diagnostics.discovery_refresh_evidence(snapshot, current=True, now=now)
         self.assertEqual(report["refresh_state"], "incomplete_without_identified_work")
         self.assertTrue(report["incomplete_flag"])
-        self.assertEqual(report["observation_age"]["live_positive_selectors"]["count"], 0)
+        self.assertEqual(
+            report["observation_age"]["live_positive_selectors"]["count"], 0
+        )
         self.assertEqual(len(report["nonpositive_selectors"]), 16)
         for name, index in selectors:
             self.assertEqual(

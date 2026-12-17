@@ -7572,6 +7572,12 @@ async def native_arrangement_activity_dependencies(hass, entry, registry):
         await action(logic, option, 7740, raw, 0)
         assert Peer.extra_values[7596] == 4 and Peer.extra_values[7741] == 257
 
+    def configured(inventory, root, expected):
+        state = hass.states.get(inventory)
+        assert state.attributes["native_function_slot"] == root
+        assert state.attributes["native_function_status"] == "configured"
+        assert state.attributes["configured_activity"] == expected
+
     for slot, index, companion_index, companion_name, sensor in (
         (2, 6817, 6914, "Feststoffkessel_dTEin", 6831),
         (5, 7570, 7711, "Funktionsblock_dTEin", 7580),
@@ -7586,21 +7592,15 @@ async def native_arrangement_activity_dependencies(hass, entry, registry):
         )
         assert inventory, root
 
-        def configured(expected):
-            state = hass.states.get(inventory)
-            assert state.attributes["native_function_slot"] == root
-            assert state.attributes["native_function_status"] == "configured"
-            assert state.attributes["configured_activity"] == expected
-
         original = Peer.settings[companion_index]
         native_value = hass.states.get(companion).state
         assert native_value not in ("unknown", "unavailable")
         assert Peer.settings[index] == 1
         assert hass.states.get(mode).state == "Activated"
-        configured("enabled")
+        configured(inventory, root, "enabled")
         await action(mode, "Deactivated", index, 0, 1)
         await action(mode, "Deactivated", index, 0, 0)
-        configured("disabled")
+        configured(inventory, root, "disabled")
         assert hass.states.get(companion).state == "unavailable"
 
         assigned = Peer.extra_values[sensor]
@@ -7619,10 +7619,10 @@ async def native_arrangement_activity_dependencies(hass, entry, registry):
             Peer.extra_values[switch] = 4
             await action(mode, "External switch", index, 2, 1)
             await action(mode, "External switch", index, 2, 0)
-            configured("switch_controlled")
+            configured(inventory, root, "switch_controlled")
             await action(mode, "Activated", index, 1, 1)
             await action(mode, "Activated", index, 1, 0)
-            configured("enabled")
+            configured(inventory, root, "enabled")
         finally:
             await external(switch, assigned)
         assert Peer.settings[companion_index] == original
