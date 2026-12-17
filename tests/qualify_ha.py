@@ -15675,14 +15675,14 @@ async def developer_smoke(directory, phase):
                             "mismatches": mismatches(),
                             "function_inventory": {
                                 name: {
-                                    "status": function.get("status"),
-                                    "activity_mode": function.get("activity_mode"),
-                                    "identity_conflict": function.get("identity_conflict"),
+                                    "status": fn.get("status"),
+                                    "activity_mode": fn.get("activity_mode"),
+                                    "identity_conflict": fn.get("identity_conflict"),
                                 }
-                                for name, function in relay.data.native_functions(
+                                for name, fn in relay.data.native_functions(
                                     relay._configuration_catalog()
                                 ).items()
-                                if function.get("status") != "unused"
+                                if fn.get("status") != "unused"
                             },
                             "selector_coverage": relay.data.selector_coverage,
                             "pending_names": sorted(relay._pending_names),

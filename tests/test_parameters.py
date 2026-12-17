@@ -19567,7 +19567,13 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         remaining = parameters.pending_selector_batch(
             [*extra, *layout],
             vendor,
-            {**partial_hints, **dict.fromkeys(cold, None)},
+            {
+                **partial_hints,
+                **{
+                    name: parameters.ParameterObservation(index, 1, "read")
+                    for name, index in cold.items()
+                },
+            },
             frozenset(),
             profile,
         )

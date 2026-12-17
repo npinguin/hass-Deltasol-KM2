@@ -1339,7 +1339,10 @@ class DashboardTests(unittest.TestCase):
             native_observed_setting_names=lambda _: set(),
             configuration={},
             native_function_preference_fields=lambda _, slot, __: (
-                {name: SimpleNamespace(index=i) for i, name in enumerate(readable[slot])}
+                {
+                    name: SimpleNamespace(index=i)
+                    for i, name in enumerate(readable[slot])
+                }
                 if slot in readable
                 else {}
             ),
