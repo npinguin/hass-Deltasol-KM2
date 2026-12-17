@@ -167,11 +167,11 @@ All 102 IDs remain acceptance requirements, including preservation of existing b
 
 ##### Functional correctness & logical devices (15)
 - **FUN-01** (P1) Correct logical function status model.
-- **FUN-02** (P1) Distinguish availability, configured activity and actual operation.
+- **FUN-02** (P1) Distinguish availability, configured activity and actual operation. Respect the native measurement status on an unknown sensor, and distinguish a retained numeric observation with an explicit lost/faulted source from a normal renewal gap. Preserve last-known values, units and timestamps; do not convert a retained value into current evidence or infer function activity from it.
 - **FUN-03** (P1) Correct function type, instance and arrangement identity.
 - **FUN-04** (P1) Identify all applicable functional parameters. Expose the exact reviewed typed control contract and current failure reason for applicable read-only preferences; distinguish an unavailable existing control, a rejected catalogue binding and a menu property without a typed operating contract.
 - **FUN-05** (P1) Correct conditional applicability.
-- **FUN-06** (P1) Investigate and fix wrongly unavailable controls. One exact live read-identity check must govern observation projection and recovery completion; a withdrawn or unverified control cannot settle fresh read demand.
+- **FUN-06** (P1) Investigate and fix wrongly unavailable controls. One exact live read-identity check must govern observation projection, native function relationship admission and recovery completion; a withdrawn or unverified control cannot settle fresh read demand.
 - **FUN-07** (P1) Eliminate duplicate editable/read-only semantic properties.
 - **FUN-08** (P1) Fully validate sensor, switch and relay assignments.
 - **FUN-09** (P1) Validate OR, NOR and inverse reference relay logic.
