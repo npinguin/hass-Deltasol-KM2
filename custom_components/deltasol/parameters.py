@@ -25,7 +25,7 @@ from .bx_plus import (
     WEEKLY_OWNERS,
     bx_plus_additional_function_inventory,
     bx_plus_consumed_output_reference,
-    bx_plus_demand_status_read,
+    bx_plus_selector_runtime_read,
     bx_plus_function_alias,
     bx_plus_function_presentation,
     bx_plus_hardware_layout,
@@ -1411,6 +1411,28 @@ class RelayDiscovery:
                     int(cap.speed_control),
                     stamp,
                 )
+        # The analog role registry already owns these read-only words.
+        # Reuse its exact current evidence rather than a second selector read.
+        if self.profile and self.profile.native_output_registry:
+            for slot, (name, index, _, _) in (
+                self.profile.native_output_registry().items()
+            ):
+                if (
+                    not slot.startswith("analog/")
+                    or ("output", slot) in self.cached_hardware
+                    or slot not in self.output_roles
+                ):
+                    continue
+                row, stamp = self.output_roles[slot]
+                if stamp is not None:
+                    add(
+                        name,
+                        row.index,
+                        row.value
+                        if row.status == "read" and row.index == index
+                        else None,
+                        stamp,
+                    )
         return rows
 
     def native_condition_values(self, catalog, expected, *, after=None):
@@ -2159,7 +2181,9 @@ class RelayDiscovery:
         """One selected-type property scope for read projection and evidence."""
         fields = {
             **catalog.function_preference_candidates(slot, function["type"]),
-            **catalog.function_preference_candidates(function.get("native_alias"), None),
+            **catalog.function_preference_candidates(
+                function.get("native_alias"), None
+            ),
         }
         references = self.native_function_reference_fields(catalog, slot, function)
         identity = {
@@ -2334,12 +2358,19 @@ class RelayDiscovery:
         if not self.profile or not self.profile.native_function_presentation:
             return {}
         result = self.profile.native_function_presentation(slot, function, name)
-        if catalog is not None and name:
-            applicable = self.native_sensor_role_applicability(
-                catalog, slot, function, name
-            )
-            if applicable is not None:
-                result["function_applicable"] = applicable
+        if (
+            isinstance(catalog, Catalog)
+            and name
+            and self.controller is not None
+            and catalog.matches(self.controller.address, self.changeset)
+        ):
+            conditions = self.native_role_conditions(catalog, slot, function, name)
+            if conditions is not None:
+                # A reviewed predicate with missing evidence is distinct from
+                # a reference without an applicability predicate.
+                result["function_applicable"] = self.native_conditions_applicable(
+                    catalog, conditions
+                )
         return result
 
     def native_controller_relationships(self, catalog, *, functions=None):
@@ -2536,7 +2567,7 @@ class RelayDiscovery:
         return result
 
     def native_reference_quality(self, catalog, observations):
-        """Independent read provenance, not admission or source authority."""
+        """Independent dated read provenance, not admission or source authority."""
         observations = tuple(observations)
         definitions = {
             name: definition
@@ -2547,6 +2578,7 @@ class RelayDiscovery:
             self.native_condition_values(
                 catalog,
                 {name: definition.index for name, definition in definitions.items()},
+                after=datetime.min.replace(tzinfo=UTC),
             )
             if definitions
             else {}
@@ -5194,6 +5226,21 @@ def selector_read_plan(
         return SelectorReadPlan(layout, layout, (), (), *context)
     result = {}
     inputs = {}
+    # The exact analog actor role words are already renewed by the bounded
+    # native hardware registry, including unmapped native analog slots.
+    registry = (
+        profile.native_output_registry()
+        if profile and profile.native_output_registry
+        else {}
+    )
+    owned_analog = {
+        name
+        for slot, (name, index, _, _) in registry.items()
+        if slot.startswith("analog/")
+        and name in catalog.zero_hash_names
+        and name in catalog.exact_index_names
+        and catalog.by_name[name].index == index
+    }
 
     def observed(definition):
         if definition is not None:
@@ -5201,9 +5248,10 @@ def selector_read_plan(
         return selector_observed_value(hints, definition)
 
     def with_base():
-        layout = dict(base)
+        layout = {name: index for name, index in base.items() if name not in owned_analog}
         for name, index in result.items():
-            layout.setdefault(name, index)
+            if name not in owned_analog:
+                layout.setdefault(name, index)
         return tuple(layout.items())
 
     roots = {}
@@ -5348,7 +5396,9 @@ def selector_read_plan(
                         include_exact({field: index})
             elif kind == "weekly_reference" and name in owners and number:
                 include_exact(owners[name].expected)
-    references = tuple(result.items())
+    references = tuple(
+        (name, index) for name, index in result.items() if name not in owned_analog
+    )
     structural = with_base()
     structural_inputs = tuple(inputs.items())
     if include_preferences:
@@ -8433,7 +8483,7 @@ class RelayParameters:
                                 name
                                 for name, index in batch.items()
                                 if exact_catalog is not None
-                                and bx_plus_demand_status_read(
+                                and bx_plus_selector_runtime_read(
                                     exact_catalog, name, index
                                 )
                             },
@@ -9826,6 +9876,11 @@ class RelayParameters:
                             for name, index, _, _ in outputs.values()
                             if expected.get(name) == index
                         )
+                runtime_names.update(
+                    name
+                    for name in zero_hash
+                    if bx_plus_selector_runtime_read(catalog, name, expected[name])
+                )
                 direct = catalog.verified_index_names(
                     profile.address, changeset, expected, runtime_names=runtime_names
                 )

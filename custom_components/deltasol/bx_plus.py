@@ -2200,6 +2200,37 @@ def bx_plus_demand_status_read(catalog, name, index):
     )
 
 
+# Exact historical zero-hash selector cohort, excluding the four analog
+# actor roles already owned by the native output registry. Read only.
+BX_PLUS_ZERO_HASH_SELECTOR_INDICES = {
+    "Solar_Kol1_Sensor1_Nr": 3536,
+    "Solar_Kol2_Sensor1_Nr": 3550,
+    "Solar_Kol3_Sensor1_Nr": 3564,
+    "Solar_Sp1_Sensor1_Nr": 3576,
+    "Solar_Sp2_Sensor1_Nr": 3612,
+    "Solar_Sp3_Sensor1_Nr": 3648,
+    "Solar_Sp4_Sensor1_Nr": 3684,
+    "Solar_Sp5_Sensor1_Nr": 3720,
+    "Solar_ParallelbeladungMoeglich": 3439,
+    "Heizung_Estrichtrocknung_TVorlaufSoll_C": 17207,
+    "SDKarte_Status_KarteVorhanden": 18227,
+    "SDKarte_Status_KarteVoll": 18231,
+}
+
+
+def bx_plus_selector_runtime_read(catalog, name, index):
+    """Use only the exact pinned zero-hash read cohort, not a generic scan."""
+    if BX_PLUS_ZERO_HASH_SELECTOR_INDICES.get(name) != index:
+        return bx_plus_demand_status_read(catalog, name, index)
+    return (
+        catalog.matches(0x7112, BX_PLUS_CHANGESET)
+        and name in catalog.zero_hash_names
+        and name in catalog.exact_index_names
+        and catalog.by_name[name].index == index
+        and index not in catalog.sensitive_indices
+    )
+
+
 def _heating_native_read_conditions(slot, type_value, name, catalog):
     """Reviewed heating properties and configured timer roles, not editor guards."""
     if catalog is None:

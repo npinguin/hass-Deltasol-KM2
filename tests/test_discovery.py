@@ -3360,6 +3360,13 @@ class DiscoveryTests(unittest.TestCase):
         relation["function_applicable"] = False
         self.assertEqual(summary()["fully_understood"], 1)
         relation["resolution"] = "native_reference_only"
+        relation["function_applicable"] = None
+        report = summary()
+        self.assertEqual(report["fully_understood"], 0)
+        self.assertEqual(
+            report["by_slot"][slot]["completion_evidence"]["unresolved_references"],
+            {"input": "applicability_not_confirmed"},
+        )
         relation["function_applicable"] = True
         limit["control_review"] = {
             "contract": "bound",
@@ -6802,7 +6809,11 @@ class DiscoveryTests(unittest.TestCase):
             "Solar_Kol1_Sensor1_Nr": vbus.ParameterObservation(3536, 13, "read"),
             "Solar_Kol2_Sensor1_Nr": vbus.ParameterObservation(3550, 0, "read"),
         }
-        relay.data = replace(relay.data, selector_hints=hints)
+        relay.data = replace(
+            relay.data,
+            selector_hints=hints,
+            selector_observation_times=dict.fromkeys(hints, datetime.now(UTC)),
+        )
         report = diagnostics.controller_discovery_summary(runtime, controller)
         relations = report["native_function_inventory"]["relationships"]
         first = next(
@@ -6828,8 +6839,26 @@ class DiscoveryTests(unittest.TestCase):
             if row["parameter"] == "Solar_Kol2_Sensor1_Nr"
         )
         self.assertEqual(second["resolution"], "unassigned")
+        # A current index/value without a confirming timestamp is not complete
+        # relationship evidence, even when its native source can be displayed.
+        dated = relay.data
+        relay.data = replace(dated, selector_observation_times={})
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        first = next(
+            row
+            for row in report["native_function_inventory"]["relationships"][
+                "Solar_Kol1"
+            ]
+            if row["parameter"] == "Solar_Kol1_Sensor1_Nr"
+        )
+        self.assertNotEqual(first["reference_quality"], "read")
+        self.assertFalse(
+            report["native_function_inventory"]["evidence_summary"]["by_slot"][
+                "Solar_Kol1"
+            ]["fully_understood"]
+        )
         relay.data = replace(
-            relay.data, cached_selectors=frozenset({"Solar_Kol1_Sensor1_Nr"})
+            dated, cached_selectors=frozenset({"Solar_Kol1_Sensor1_Nr"})
         )
         report = diagnostics.controller_discovery_summary(runtime, controller)
         first = next(
@@ -7768,6 +7797,94 @@ class DiscoveryTests(unittest.TestCase):
             set(session.read_parameter_observations.call_args.kwargs["direct"]),
             runtime.keys(),
         )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_historical_zero_hash_selectors_use_exact_existing_read_owners(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        analog = {
+            f"Ausgang_Regler_A{n}_AktorFunktion": 2602 + 15 * (n - 1)
+            for n in range(1, 5)
+        }
+        runtime = {
+            **{f"Solar_Kol{n}_Sensor1_Nr": 3536 + 14 * (n - 1) for n in range(1, 4)},
+            **{f"Solar_Sp{n}_Sensor1_Nr": 3576 + 36 * (n - 1) for n in range(1, 6)},
+            "Solar_ParallelbeladungMoeglich": 3439,
+            "Heizung_Estrichtrocknung_TVorlaufSoll_C": 17207,
+            "SDKarte_Status_KarteVorhanden": 18227,
+            "SDKarte_Status_KarteVoll": 18231,
+        }
+        self.assertEqual(len(analog) + len(runtime), 16)
+        for name, index in runtime.items():
+            self.assertTrue(bx_plus.bx_plus_selector_runtime_read(parsed, name, index))
+            self.assertFalse(
+                bx_plus.bx_plus_selector_runtime_read(parsed, name, index + 1)
+            )
+        self.assertFalse(bx_plus.bx_plus_selector_runtime_read(parsed, "Schema", 1))
+        session = MagicMock()
+        parameters._read_operational_observations(
+            session,
+            profile,
+            profile.configuration_changeset,
+            runtime,
+            parsed,
+            runtime_names=runtime,
+        )
+        kwargs = session.read_parameter_observations.call_args.kwargs
+        self.assertEqual(set(kwargs["direct"]), runtime.keys())
+        self.assertEqual(kwargs["schema"], profile.schema_index)
+        self.assertTrue(kwargs["reuse_schema"])
+        self.assertEqual(
+            parsed.verified_index_names(
+                profile.address, profile.configuration_changeset, analog,
+                runtime_names=analog,
+            ),
+            analog.keys(),
+        )
+        plan = parameters.selector_read_plan(
+            tuple(analog.items()), parsed, {}, profile=profile,
+            include_preferences=False,
+        )
+        self.assertTrue(analog.keys().isdisjoint(dict(plan.selectors)))
+        now = datetime.now(UTC)
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=parameters.DeviceIdentity(0, profile.address, "BX Plus", "test"),
+            changeset=profile.configuration_changeset,
+            output_roles={
+                f"analog/A{n}": (
+                    vbus.ParameterObservation(index, 7, "read"), now
+                )
+                for n, index in enumerate(analog.values(), 1)
+            },
+        )
+        self.assertEqual(
+            state.native_condition_values(parsed, analog), dict.fromkeys(analog, 7)
+        )
+        cached = replace(
+            state, cached_hardware=frozenset({("output", "analog/A1")})
+        )
+        self.assertNotIn(
+            "Ausgang_Regler_A1_AktorFunktion",
+            cached.native_condition_values(parsed, analog),
+        )
+        bad = replace(
+            state,
+            output_roles={
+                **state.output_roles,
+                "analog/A2": (vbus.ParameterObservation(2618, 7, "read"), now),
+                "analog/A3": (vbus.ParameterObservation(2632, None, "read_refused"), now),
+                "analog/A4": (vbus.ParameterObservation(2647, 7, "read"), None),
+            },
+        )
+        self.assertEqual(
+            bad.native_condition_values(parsed, analog),
+            {"Ausgang_Regler_A1_AktorFunktion": 7},
+        )
+        session.write_verified.assert_not_called()
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_controller_technical_history_and_engineering(self):

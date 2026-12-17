@@ -271,6 +271,11 @@ def function_evidence_summary(snapshot, catalog, functions, relationships, reada
                 outcome = "inapplicable"
             elif relation.get("function_technical_only"):
                 outcome = "technical"
+            elif (
+                "function_applicable" in relation
+                and relation["function_applicable"] is None
+            ):
+                outcome = "unresolved"
             elif relation["resolution"] in ("linked", "native_reference_only"):
                 outcome = "admitted_reference"
             elif relation["resolution"] == "unassigned":
@@ -354,11 +359,13 @@ def function_evidence_summary(snapshot, catalog, functions, relationships, reada
                 unresolved_references[name] = "missing_evidence"
                 continue
             for row in rows:
-                if (
-                    row.get("function_applicable") is False
-                    or row.get("function_technical_only")
+                if row.get("function_applicable") is False or row.get(
+                    "function_technical_only"
                 ):
                     continue
+                if "function_applicable" in row and row["function_applicable"] is None:
+                    unresolved_references[name] = "applicability_not_confirmed"
+                    break
                 if row.get("reference_quality") != "read":
                     unresolved_references[name] = row.get(
                         "reference_quality", "not_confirmed"
