@@ -7641,6 +7641,10 @@ async def native_arrangement_activity_dependencies(hass, entry, registry):
         assert Peer.settings[7739] == 0
         assert hass.states.get(flag).state == "off"
         assert mutations() == (before[0], before[1] + 1, before[2])
+    await hass.async_block_till_done()
+    assert hass.states.get(logic).state == (
+        "OR" if original_flag else "unavailable"
+    ), hass.states.get(logic)
     remember(flag)
     remember(logic)
     print("NATIVE_CONTRACT Type 6/9 and four reference modes PASS", flush=True)
@@ -15590,6 +15594,7 @@ async def developer_smoke(directory, phase):
                 runtime = entry.runtime_data
                 assert runtime.capture.started_at == prior["capture_started_at"]
                 assert runtime.capture.offset >= prior["capture_offset"]
+            restoration_started = time.monotonic()
             await await_native_control_recovery(vbus_owner(runtime), prior["cohort"])
             if runtime.auto_start_task:
                 await runtime.auto_start_task
@@ -15629,13 +15634,56 @@ async def developer_smoke(directory, phase):
                 }
             if phase == "smoke-monitoring-stored":
                 identities = prior["arrangement_identity"]
-                for uid, (entity_id, device_id, state) in identities.items():
-                    kind = entity_id.split(".", 1)[0]
-                    assert (
-                        registry.async_get_entity_id(kind, "deltasol", uid) == entity_id
-                    )
-                    assert registry.async_get(entity_id).device_id == device_id
-                    assert hass.states.get(entity_id).state == state
+
+                def mismatches():
+                    result = {}
+                    for uid, (entity_id, device_id, expected) in identities.items():
+                        kind = entity_id.split(".", 1)[0]
+                        row = registry.async_get(entity_id)
+                        actual = hass.states.get(entity_id)
+                        if (
+                            registry.async_get_entity_id(kind, "deltasol", uid)
+                            != entity_id
+                            or row is None
+                            or row.device_id != device_id
+                            or actual is None
+                            or actual.state != expected
+                        ):
+                            result[uid] = {
+                                "entity": entity_id,
+                                "expected": expected,
+                                "actual": actual.state if actual else None,
+                                "expected_device": device_id,
+                                "actual_device": row.device_id if row else None,
+                            }
+                    return result
+
+                # Restored writable controls and completed capture do not
+                # establish fresh read-only function identity/activity. Observe
+                # the same autonomous 90s recovery boundary, without forcing a
+                # refresh or accepting a different entity/state.
+                try:
+                    async with asyncio.timeout(
+                        max(0, 90 - (time.monotonic() - restoration_started))
+                    ):
+                        while mismatches():
+                            await asyncio.sleep(0.1)
+                except TimeoutError as error:
+                    relay = vbus_owner(runtime)
+                    raise AssertionError(
+                        "Native arrangement identity/state did not recover",
+                        {
+                            "mismatches": mismatches(),
+                            "selector_coverage": relay.data.selector_coverage,
+                            "pending_names": sorted(relay._pending_names),
+                            "inventory_cursor": relay.data.inventory_cursor,
+                            "transport": relay.api.parameter_transport_health(),
+                        },
+                    ) from error
+                assert not mismatches()
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == tuple(
+                    prior["peer"][key] for key in ("writes", "saves", "bulk_saves")
+                )
                 print("NATIVE_CONTRACT arrangement activity restart PASS", flush=True)
             button = registry.async_get_entity_id(
                 "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
@@ -15725,6 +15773,15 @@ async def developer_smoke(directory, phase):
                     )
                 finally:
                     Peer.presence_lookup = True
+                # Do not silently use a stale pre-fault state as the restart
+                # expectation. Require the exact native readbacks to survive
+                # the intervening EM recovery before shutting HA down.
+                await await_native_control_recovery(relay, prepared["cohort"])
+                await hass.async_block_till_done()
+                for uid, (entity_id, device_id, state) in identities.items():
+                    actual = hass.states.get(entity_id)
+                    assert actual and actual.state == state, (uid, state, actual)
+                    assert registry.async_get(entity_id).device_id == device_id
                 with qualification_capture_filter():
                     marker = await native_active_capture_shutdown(
                         hass,
