@@ -207,7 +207,7 @@ All 102 IDs remain acceptance requirements, including preservation of existing b
 - **PER-01** (P1) Profile actual backend and frontend baseline.
 - **PER-02** (P1) Accelerate initial dashboard load.
 - **PER-03** (P1) Eliminate redundant full dashboard projections.
-- **PER-04** (P1) Reduce synchronous CPU load on HA event loop.
+- **PER-04** (P1) Reduce synchronous CPU load on HA event loop. Within one projection, pass only each object's current and stored native reference evidence to the existing relationship projector, rather than copying all installation references into every object. Preserve the exact source precedence, controller-local links, historical evidence and permission checks.
 - **PER-05** (P1) Optimize WebSocket payload and update frequency.
 - **PER-06** (P1) Distinguish structural changes from ordinary value changes.
 - **PER-07** (P1) No full page rebuild on ordinary sensor updates.
@@ -215,7 +215,7 @@ All 102 IDs remain acceptance requirements, including preservation of existing b
 - **PER-09** (P1) Build technical details on demand.
 - **PER-10** (P1) Eliminate unnecessary frontend render calculations.
 - **PER-11** (P1) Fast tab navigation and card expansion.
-- **PER-12** (P1) Preserve focus, scroll and unfinished edits. On a necessary same-view structural replacement, retain an unapplied native inline input only when the exact entity, editor owner, observed default and legal input domain remain unchanged and the replacement remains authorized and enabled. Discard drafts on changed native defaults/options/limits, ambiguous ownership, permission withdrawal or context change; never dispatch an action when restoring a draft. Preserve existing reviewed schedule and native command admission.
+- **PER-12** (P1) Preserve focus, scroll and unfinished edits. On a necessary same-view structural replacement, retain an unapplied native inline input only when the exact entity, editor owner, observed default and legal input domain remain unchanged and the replacement remains authorized and enabled. Discard drafts on changed native defaults/options/limits, ambiguous ownership, permission withdrawal or context change; never dispatch an action when restoring a draft. Preserve existing reviewed schedule and native command admission. A focused inline control must reconcile a changed native value, input domain or availability immediately, rather than delaying that reconciliation until focus moves. Other structural projection changes also reconcile while an inline control is focused; unchanged authorized drafts survive the existing same-view replacement, without dispatching a command.
 - **PER-13** (P1) Zero additional active VBus transactions from ordinary navigation.
 
 ##### Engineering & diagnostics quality (15)
