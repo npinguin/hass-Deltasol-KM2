@@ -1312,7 +1312,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                             assert Peer.extra_values[13800] > 0
                     elif index in (6923, 6926, 6933):
                         assert Peer.extra_values[6810] == 6
-                        assert Peer.extra_values[6817] == 1
+                        assert Peer.settings[6817] == 1
                     if Peer.settings[60]:
                         assert (value - 320) * 5 % 9 == 0
                         stored_value = (value - 320) * 5 // 9
@@ -1364,7 +1364,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     assert value % 5 == 0
                 if index == 7748:
                     assert Peer.extra_values[7563] == 9
-                    assert Peer.extra_values[7570] == 1
+                    assert Peer.settings[7570] == 1
                     assert Peer.settings[7747] == 1
                     assert Peer.extra_values[7596] > 0
                 if index in (13747, 13750, 13715, 13717):
@@ -13839,7 +13839,6 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             verify_cadence()
             if direct_presence:
                 require_stale_module_admission(hass, manual, relay, uid)
-            make_relay_observations_due(relay)
             await hass.async_add_executor_job(api.close_parameter_connection)
             baseline = api.parameter_transport_health()
             before = baseline["failed_sessions"]
@@ -13849,11 +13848,29 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5),
                 patch.object(api, "relay_discovery_batches", new=observe_batches),
             ):
-                await relay.async_refresh()
-                health = api.parameter_transport_health()
+                # Age the observations after the asynchronous connection close,
+                # inside the injected read boundary. A budget-deferred turn
+                # must not be mistaken for an attempted failing grant.
+                async with asyncio.timeout(30):
+                    while True:
+                        make_relay_observations_due(relay)
+                        await relay.async_refresh()
+                        health = api.parameter_transport_health()
+                        if armed and health["failed_sessions"] != before:
+                            break
+                        assert health["failed_sessions"] == before, (
+                            armed,
+                            recovery_evidence(),
+                        )
+                        assert relay.last_update_success, recovery_evidence()
+                        await asyncio.sleep(0.1)
                 # The first failure returns control to the scheduler; no
                 # exhausted three-attempt background plan.
-                assert armed and health["failed_sessions"] == before + 1
+                assert armed and health["failed_sessions"] == before + 1, (
+                    armed,
+                    before,
+                    recovery_evidence(),
+                )
                 assert not relay.last_update_success, (scopes, health)
                 assert hass.states.get(manual).state == "unavailable", (
                     hass.states.get(manual),

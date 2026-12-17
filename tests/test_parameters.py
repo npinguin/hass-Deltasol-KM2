@@ -3397,8 +3397,12 @@ class ParameterTests(unittest.TestCase):
                 prefix + "_OMischer": 0,
             }
             for suffix, raw in (
-                ("dTEin", 50), ("dTAus", 30), ("dTSoll", 100),
-                ("TMax", 800), ("TMin", 600), ("Anstieg", 20),
+                ("dTEin", 50),
+                ("dTAus", 30),
+                ("dTSoll", 100),
+                ("TMax", 800),
+                ("TMin", 600),
+                ("Anstieg", 20),
             ):
                 key = prefix + "_" + suffix
                 values[key] = raw
@@ -3407,11 +3411,15 @@ class ParameterTests(unittest.TestCase):
             self.assertTrue(solid.accepts(values, 2), slot)
             self.assertFalse(solid.accepts({**values, root + "_Sensor2_Nr": 0}, 1))
             self.assertFalse(solid.accepts({**values, prefix + "_dTEin_K": 60}, 1))
-            self.assertFalse(solid.accepts({**values, prefix + "_OZieltemperatur": 1}, 1))
+            self.assertFalse(
+                solid.accepts({**values, prefix + "_OZieltemperatur": 1}, 1)
+            )
             self.assertFalse(solid.accepts({**values, prefix + "_OMischer": 1}, 1))
             self.assertTrue(solid.accepts({**values, prefix + "_dTEin_K": 60}, 0))
             target = prefix + "_Zieltemperatur_TZiel"
-            values.update({prefix + "_OZieltemperatur": 1, target: 650, target + "_C": 650})
+            values.update(
+                {prefix + "_OZieltemperatur": 1, target: 650, target + "_C": 650}
+            )
             self.assertTrue(solid.accepts(values, 1))
             self.assertFalse(solid.accepts({**values, root + "_Sensor3_Nr": 0}, 1))
             values.update(
@@ -3449,7 +3457,9 @@ class ParameterTests(unittest.TestCase):
             self.assertTrue(block.accepts(values, 2))
             self.assertFalse(block.accepts({**values, flag: 0}, 1))
             self.assertFalse(block.accepts({**values, prefix + "_OThermostat2": 1}, 1))
-            self.assertFalse(block.accepts({**values, root + "_Aktiviert_SensorSchalter_Nr": 0}, 2))
+            self.assertFalse(
+                block.accepts({**values, root + "_Aktiviert_SensorSchalter_Nr": 0}, 2)
+            )
             self.assertTrue(block.accepts({**values, flag: 0}, 0))
             # The same verified reference and flow contracts also count as
             # surviving predicates for a native thermostat switch.
@@ -3465,7 +3475,9 @@ class ParameterTests(unittest.TestCase):
                 prefix + "_VolumenstromAus_LpMin": 75,
             }
             self.assertTrue(block.accepts(flow, 1))
-            self.assertFalse(block.accepts({**flow, root + "_SensorVolumenstrom1_Nr": 0}, 1))
+            self.assertFalse(
+                block.accepts({**flow, root + "_SensorVolumenstrom1_Nr": 0}, 1)
+            )
             refs = {
                 **values,
                 flag: 0,
@@ -3481,9 +3493,12 @@ class ParameterTests(unittest.TestCase):
                 prefix + "_Bezugsrelais1_Nr": 257,
             }
             self.assertTrue(block.accepts(refs, 1))
-            self.assertFalse(block.accepts({**refs, prefix + "_Bezugsrelais1_Nr": 258}, 1))
+            self.assertFalse(
+                block.accepts({**refs, prefix + "_Bezugsrelais1_Nr": 258}, 1)
+            )
             thermostat = next(
-                s for s in bx_plus.BX_PLUS_THERMAL_OPTIONS
+                s
+                for s in bx_plus.BX_PLUS_THERMAL_OPTIONS
                 if s.name == flag and s.accepts({**values, name: 1})
             )
             for remaining in (flow, refs):

@@ -4952,7 +4952,9 @@ def _timing_settings():
 def _function_block_thermal_groups(root, offset, selector):
     """Reuse the exact thermostat/differential predicate contracts."""
     prefix = root + "_Funktionsblock"
-    temperature_alias, diff_alias, factor = ("_C", "_K", 1) if selector == 0 else ("_F", "_R", 2)
+    temperature_alias, diff_alias, factor = (
+        ("_C", "_K", 1) if selector == 0 else ("_F", "_R", 2)
+    )
     sensors = tuple(
         RangeDependency(f"{root}_Sensor{n}_Nr", 6576 + offset + 4 * (n - 1), 1, 65)
         for n in range(1, 5)
@@ -4986,7 +4988,14 @@ def _function_block_thermal_groups(root, offset, selector):
         (
             (on, 6707 + offset, diff_alias, 10 * factor, 500 * factor, 5 * factor),
             (off, 6710 + offset, diff_alias, 5 * factor, 495 * factor, 5 * factor),
-            (target, 6713 + offset, diff_alias, 20 * factor, 1000 * factor, 10 * factor),
+            (
+                target,
+                6713 + offset,
+                diff_alias,
+                20 * factor,
+                1000 * factor,
+                10 * factor,
+            ),
             (rise, 6732 + offset, diff_alias, 5 * factor, 200 * factor, 5 * factor),
         ),
         (
@@ -5001,14 +5010,22 @@ def _function_block_predicates(root, offset):
     prefix = root + "_Funktionsblock"
     thermal = {}
     for unit in (0, 1):
-        for suffix, index, _, inputs, companions, comparisons in _function_block_thermal_groups(
-            root, offset, unit
-        ):
+        for (
+            suffix,
+            index,
+            _,
+            inputs,
+            companions,
+            comparisons,
+        ) in _function_block_thermal_groups(root, offset, unit):
             thermal.setdefault((prefix + "_" + suffix, index), []).append(
                 (
                     Dependency("TemperatureHysteresisSelector", 60, (unit,)),
                     *inputs,
-                    *(raw_steps(name, idx, lo, hi, step) for name, idx, _, lo, hi, step in companions),
+                    *(
+                        raw_steps(name, idx, lo, hi, step)
+                        for name, idx, _, lo, hi, step in companions
+                    ),
                     *(
                         PeerComparison(name, idx, name + alias, idx + unit + 1, "eq")
                         for name, idx, alias, _, _, _ in companions
@@ -5060,7 +5077,11 @@ def _function_block_predicates(root, offset):
 
 def _remaining_function_block_predicates(root, offset, excluded=None):
     return AnyDependencies(
-        tuple(group for group in _function_block_predicates(root, offset) if group[0].name != excluded)
+        tuple(
+            group
+            for group in _function_block_predicates(root, offset)
+            if group[0].name != excluded
+        )
     )
 
 
@@ -5861,7 +5882,9 @@ def _thermal_option_settings():
             (1, "_F", "_R", 2),
         ):
             selected = Dependency("TemperatureHysteresisSelector", 60, (selector,))
-            thermal_groups = _function_block_thermal_groups(arrangement, ao, selector)
+            thermal_groups = _function_block_thermal_groups(
+                arrangement, ao, selector
+            )
             for suffix, index, label, inputs, companions, relations in thermal_groups:
                 remaining = _remaining_function_block_predicates(
                     arrangement, ao, root + "_" + suffix
@@ -6011,7 +6034,9 @@ def _weekly_timer_options():
                             0,
                             (
                                 Dependency(flag.name, flag.index, (0,)),
-                                _remaining_function_block_predicates(root, ao, flag.name),
+                                _remaining_function_block_predicates(
+                                    root, ao, flag.name
+                                ),
                             ),
                         ),
                     ),
@@ -6959,7 +6984,15 @@ def _installed_function_activity():
                         RangeDependency(root + "_Sensor3_Nr", 6584 + ao, 1, 65),
                         _activity_thermal(
                             solid,
-                            (("Zieltemperatur_TZiel", 6682 + ao, (300, 850, 10), (860, 1860, 20), False),),
+                            (
+                                (
+                                    "Zieltemperatur_TZiel",
+                                    6682 + ao,
+                                    (300, 850, 10),
+                                    (860, 1860, 20),
+                                    False,
+                                ),
+                            ),
                         ),
                     ),
                 ),
@@ -6980,11 +7013,25 @@ def _installed_function_activity():
                         _activity_thermal(
                             solid,
                             (
-                                ("Mischer_dTAuf", 6686 + ao, (5, 300, 5), (10, 600, 10), True),
-                                ("Mischer_dTZu", 6689 + ao, (0, 295, 5), (10, 590, 10), True),
+                                (
+                                    "Mischer_dTAuf",
+                                    6686 + ao,
+                                    (5, 300, 5),
+                                    (10, 600, 10),
+                                    True,
+                                ),
+                                (
+                                    "Mischer_dTZu",
+                                    6689 + ao,
+                                    (0, 295, 5),
+                                    (10, 590, 10),
+                                    True,
+                                ),
                             ),
                         ),
-                        RangeDependency(solid + "_Mischer_dtIntervall", 6692 + ao, 1, 20),
+                        RangeDependency(
+                            solid + "_Mischer_dtIntervall", 6692 + ao, 1, 20
+                        ),
                     ),
                 ),
             ),
@@ -6997,11 +7044,18 @@ def _installed_function_activity():
             Dependency(root + "_Type", 6559 + ao, (9,)),
             (
                 output,
-                *(_enabled_activity_option(flag, requirements) for flag, *requirements in predicates),
+                *(
+                    _enabled_activity_option(flag, requirements)
+                    for flag, *requirements in predicates
+                ),
                 AnyDependencies(predicates),
                 _enabled_activity_option(
                     Dependency(block + "_OMindestausschaltzeit", 6743 + ao, (1,)),
-                    (RangeDependency(block + "_dtMindestausschaltzeit", 6744 + ao, 1, 1439),),
+                    (
+                        RangeDependency(
+                            block + "_dtMindestausschaltzeit", 6744 + ao, 1, 1439
+                        ),
+                    ),
                 ),
             ),
         )
