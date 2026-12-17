@@ -2761,6 +2761,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
             _operational_refresh_lead=MagicMock(return_value=timedelta(0)),
         )
+
         class RefreshSnapshot(SimpleNamespace):
             inventory_rotation_pending = (
                 diagnostics.RelayDiscovery.inventory_rotation_pending
