@@ -20132,9 +20132,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         source = catalog.source_for(0x7112, 0x2734DABC)
         controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
         setting = config.Setting("NativeOption", 41000, "Option", "switch", True)
-        profile = replace(
-            parameters.PROFILES[0], settings=(setting,), weekly_owners=()
-        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,), weekly_owners=())
         definition = catalog.Definition(
             setting.name,
             setting.index,

@@ -1669,9 +1669,13 @@ class RelayDiscovery:
         """Explain a missing typed control without creating a writer."""
         if variants:
             reason = self.property_reasons.get(name)
-            if reason is None and self.controller is not None and all(
-                setting.object_key(self.controller.address) in self.failed_objects
-                for setting in variants
+            if (
+                reason is None
+                and self.controller is not None
+                and all(
+                    setting.object_key(self.controller.address) in self.failed_objects
+                    for setting in variants
+                )
             ):
                 reason = "parameter_unavailable"
             return {

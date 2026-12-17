@@ -171,9 +171,15 @@ class DashboardTests(unittest.TestCase):
             "vbus:" + other.native_key: {"module"},
         }
         inventory = object()
-        relays = {"first": first, "module": module, "invalid": invalid, "old": unavailable}
+        relays = {
+            "first": first,
+            "module": module,
+            "invalid": invalid,
+            "old": unavailable,
+        }
         self.assertEqual(
-            project(relays, inventory, visible), {1: ("controller", 1), 15: ("module", 1)}
+            project(relays, inventory, visible),
+            {1: ("controller", 1), 15: ("module", 1)},
         )
         first.matches.assert_called_once_with(inventory)
         module.matches.assert_called_once_with(inventory)
