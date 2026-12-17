@@ -2761,7 +2761,18 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
             _operational_refresh_lead=MagicMock(return_value=timedelta(0)),
         )
-        result = SimpleNamespace(
+        class RefreshSnapshot(SimpleNamespace):
+            inventory_rotation_pending = (
+                diagnostics.RelayDiscovery.inventory_rotation_pending
+            )
+            structural_renewal_pending = (
+                diagnostics.RelayDiscovery.structural_renewal_pending
+            )
+            selector_plan = None
+            incomplete = False
+            failed_objects = ()
+
+        result = RefreshSnapshot(
             controller=object(),
             selector_coverage={"pending": 0},
             inventory_cursor=None,
@@ -2796,6 +2807,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(interval(owner, result), timedelta(seconds=5))
         result.inventory_pending = None
         self.assertEqual(interval(owner, result), timedelta(seconds=10))
+        result.incomplete = True
+        self.assertEqual(interval(owner, result), timedelta(seconds=5))
+        result.incomplete = False
         result.operational_deadline.return_value = 0
         self.assertEqual(interval(owner, result), timedelta(seconds=1))
         result.inventory_pending = (frozenset({"pending"}), None)

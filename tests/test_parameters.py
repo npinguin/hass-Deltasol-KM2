@@ -10618,7 +10618,18 @@ class ParameterTests(unittest.TestCase):
                 operation = batches.send(None)
                 partial = batches.send(operation()).reconcile(preview)
                 self.assertTrue(partial.incomplete)
-                self.assertEqual(partial.inventory_pending, (frozenset({b, c}), a))
+                renewed = {
+                    cap.setting.name
+                    for cap in partial.configuration.values()
+                    if cap.raw == 1
+                }
+                # Explicit demand precedes background rotation. Either
+                # equally eligible named property can be the first grant.
+                self.assertEqual(len(renewed), 1)
+                self.assertLessEqual(renewed, {b, c})
+                self.assertEqual(
+                    partial.inventory_pending, (frozenset({a, b, c} - renewed), a)
+                )
                 self.assertIsNone(partial.inventory_cursor)
             finally:
                 # The actual coordinator closes an old generator on action
@@ -10627,7 +10638,7 @@ class ParameterTests(unittest.TestCase):
             uid = next(
                 uid
                 for uid, cap in partial.configuration.items()
-                if cap.setting.name == a
+                if cap.setting.name in renewed
             )
             stamp = partial.observation_times[uid]
             before = self.api.transport_health()["sessions"]
@@ -13984,6 +13995,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         class RefreshSnapshot(SimpleNamespace):
             selector_plan = None
             incomplete = False
+            cached_hardware = frozenset()
             structural_renewal_pending = (
                 parameters.RelayDiscovery.structural_renewal_pending
             )
@@ -14409,7 +14421,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     baseline.due_scope.return_value = parameters.RefreshScope(
                         names=frozenset({"operating"})
                     )
-                    updated = SimpleNamespace(**vars(baseline))
+                    updated = RefreshSnapshot(**vars(baseline))
                     updated.reconcile = Mock(return_value=updated)
                     owner.data = baseline
 
@@ -14479,11 +14491,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._configuration_hints = Mock(return_value={})
                     owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
                     relay = SimpleNamespace(current_option="On")
-                    baseline = SimpleNamespace(
+                    baseline = RefreshSnapshot(
                         **{**vars(snapshot), "known_relays": {"relay": relay}}
                     )
                     owner.data = baseline
-                    result = SimpleNamespace(
+                    result = RefreshSnapshot(
                         **{**vars(baseline), "capabilities": {"relay": relay}}
                     )
                     result.reconcile = Mock(return_value=result)
@@ -14576,7 +14588,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     health.return_value = {"consecutive_transport_failures": 0}
                     result = snapshot
                     if phase == "recovered_changed_layout":
-                        result = SimpleNamespace(controller=identity, changeset=124)
+                        result = RefreshSnapshot(controller=identity, changeset=124)
                         result.reconcile = Mock(return_value=result)
                     read = AsyncMock(return_value=result)
                     namespace["refresh_relay_modes"] = read
@@ -14614,7 +14626,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     result = snapshot
                     if phase in ("recovered_exact_relay", "recovered_relay_batch"):
                         relay = SimpleNamespace(current_option="On")
-                        result = SimpleNamespace(
+                        result = RefreshSnapshot(
                             **{
                                 **vars(snapshot),
                                 "capabilities": {"relay": relay},
@@ -14671,7 +14683,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._configuration_hints = Mock(return_value={})
                     target = SimpleNamespace(group=SimpleNamespace(key="group"))
                     sibling = SimpleNamespace(group=SimpleNamespace(key="group"))
-                    initial = SimpleNamespace(
+                    initial = RefreshSnapshot(
                         **{
                             **vars(snapshot),
                             "capabilities": {"sibling": sibling},
@@ -14679,7 +14691,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         }
                     )
                     owner.data = initial
-                    result = SimpleNamespace(
+                    result = RefreshSnapshot(
                         **{
                             **vars(initial),
                             "group_status": {"group": "supported"},
