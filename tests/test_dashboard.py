@@ -165,9 +165,8 @@ class DashboardTests(unittest.TestCase):
         legacy_owner = SimpleNamespace(id="legacy", identifiers={pair[1]})
         native_owner = SimpleNamespace(id="native", identifiers={pair[0]})
         visible = self.ns["visible_native_device"]
-        self.assertIs(
-            visible(native, {pair[1]: {"legacy": legacy_owner}}), legacy_owner
-        )
+        legacy_claims = {pair[1]: {"legacy": legacy_owner}}
+        self.assertIs(visible(native, legacy_claims), legacy_owner)
         self.assertIsNone(
             visible(
                 native,

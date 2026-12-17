@@ -3074,7 +3074,11 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "sensor_device_binding"
         )
-        ns = {"DOMAIN": "deltasol", "physical_identifier": Mock()}
+        ns = {
+            "DOMAIN": "deltasol",
+            "physical_identifier": Mock(),
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
+        }
         exec(  # noqa: S102
             compile(
                 ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
