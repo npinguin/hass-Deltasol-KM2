@@ -3014,13 +3014,7 @@ class RelayDiscovery:
         by_slot = {}
         for uid, cap in self.configuration.items():
             setting = cap.setting
-            if (
-                cap.controller != self.controller
-                or cap.changeset != self.changeset
-                or uid in self.unverified_bindings
-                or self._binding_disproved(cap)
-                or not setting.native_slot
-            ):
+            if not self.current_read_binding(uid, cap) or not setting.native_slot:
                 continue
             root = setting.native_slot[0]
             function = functions.get(root)

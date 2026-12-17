@@ -268,14 +268,29 @@ def capability_role(setting, state, depth):
 
 def capability_availability(state, setting, cap, telemetry_current, parameter_current):
     """Project native state; use source context only to explain unavailable."""
-    if state is None or state.state == "unknown":
+    if state is None:
         return "unknown"
-    if state.state != "unavailable":
-        return "available"
     attributes = getattr(state, "attributes", {})
-    reason = attributes.get("Measurement status") or attributes.get(
-        "observation_quality"
-    )
+    measurement = attributes.get("Measurement status")
+    if state.state == "unknown":
+        return measurement or "unknown"
+    if state.state != "unavailable":
+        # Native sensors deliberately retain last-known HA state. Explicit
+        # lost/faulted source evidence must not become a current measurement
+        # just because the state still has a numeric value. A normal renewal
+        # gap (packet_stale) retains the existing usable observation.
+        if measurement in (
+            "sensor_fault",
+            "telemetry_unavailable",
+            "previously_observed_unavailable",
+            "module_not_observed",
+            "unit_mismatch",
+            "field_missing",
+            "equivalent_source_unavailable",
+        ):
+            return measurement
+        return "available"
+    reason = measurement or attributes.get("observation_quality")
     if reason and reason not in ("available", "unknown"):
         return reason
     # HA can omit extra attributes on unavailable states. These fallbacks

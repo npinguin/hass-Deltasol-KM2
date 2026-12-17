@@ -2455,6 +2455,25 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(availability(state, None, None, False, False), "available")
         state.attributes = {"source": "vbus", "freshness": "unknown"}
         self.assertEqual(availability(state, None, None, False, False), "available")
+        # A retained HA value is distinct from a current physical source.
+        # Ordinary renewal gaps still preserve the usable value.
+        for reason in (
+            "sensor_fault",
+            "telemetry_unavailable",
+            "previously_observed_unavailable",
+            "module_not_observed",
+            "unit_mismatch",
+            "field_missing",
+            "equivalent_source_unavailable",
+        ):
+            state.attributes = {"Measurement status": reason}
+            self.assertEqual(availability(state, None, None, True, True), reason)
+        state.attributes = {"Measurement status": "packet_stale"}
+        self.assertEqual(availability(state, None, None, True, True), "available")
+        state.state = "unknown"
+        for reason in ("input_unconfirmed", "module_not_observed", "sensor_fault"):
+            state.attributes = {"Measurement status": reason}
+            self.assertEqual(availability(state, None, None, True, True), reason)
         state.state = "unavailable"
         for reason in (
             "sensor_fault",

@@ -1206,9 +1206,11 @@ class ResolDashboard extends HTMLElement {
     // A focused inline control must not retain an obsolete native value,
     // input domain or enabled state while waiting for a projection event.
     const inline=this.shadowRoot?.activeElement?.dataset?.input;
-    if(inline&&previous?.states?.[inline]!==hass.states?.[inline])this.render();
+    const inlineChanged=inline&&previous?.states?.[inline]!==hass.states?.[inline];
+    if(inlineChanged)this.render();
     // Compatibility fallback for a connection without native subscriptions.
     if(!this.projectionSubscription&&!this.projectionUnavailable&&this.installations.some(installation=>installation.objects.some(asset=>asset.capabilities.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])))){this.load();return;}
+    if(inlineChanged)return;
     if(this.editingNativeValue()){this.updateObservationLabels();return;}
     if(previous?.language!==hass.language){this.render();return;}
     const changed=rows.filter(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id]);
