@@ -3982,16 +3982,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 ),
             ),
         )
-        if (
-            result.selector_coverage["pending"] > 0
-            or result.selector_coverage.get("cached", 0) > 0
-            or result.inventory_cursor is not None
-            or result.inventory_pending is not None
-            or result.hardware_pending
-            or (
-                getattr(self, "_hardware_refresh_after", None) is not None
-                and result.structural_renewal_pending(self._hardware_refresh_after)
-            )
+        if result.hardware_pending or result.inventory_rotation_pending(
+            getattr(self, "_hardware_refresh_after", None)
         ):
             # Finish the admitted bounded inventory rotation, without
             # postponing an earlier operating observation deadline.
@@ -5325,16 +5317,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._prioritize_control_recovery()
                 self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
                 raise UpdateFailed("Controller telemetry is unavailable")
-            inventory_backlog = previous is not None and (
-                previous.selector_coverage["pending"] > 0
-                or previous.selector_coverage.get("cached", 0) > 0
-                or previous.inventory_cursor is not None
-                or previous.inventory_pending is not None
-                or (
-                    getattr(self, "_hardware_refresh_after", None) is not None
-                    and previous.structural_renewal_pending(
-                        self._hardware_refresh_after
-                    )
+            inventory_backlog = (
+                previous is not None
+                and previous.inventory_rotation_pending(
+                    getattr(self, "_hardware_refresh_after", None)
                 )
             )
             # Commissioning may keep adjacent probe grants only while no
@@ -6076,14 +6062,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if (
                     scope
                     and scope.rotate_inventory
-                    and result.inventory_cursor is None
-                    and result.inventory_pending is None
                     and not grant_metrics["deferred"]
-                    and result.selector_coverage["pending"] == 0
-                    and not result.cached_selectors
-                    and not result.structural_renewal_pending(
-                        scope.selector_renew_after
-                    )
+                    and not result.inventory_rotation_pending(scope.selector_renew_after)
                     and inventory_revision == self._inventory_revision
                 ):
                     self._last_full_attempt = monotonic()
@@ -6094,11 +6074,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and self._last_full_attempt is not None
                     and inventory_revision == self._inventory_revision
                     and not grant_metrics["deferred"]
-                    and not result.inventory_cursor
-                    and result.inventory_pending is None
-                    and result.selector_coverage["pending"] == 0
-                    and not result.cached_selectors
-                    and not result.structural_renewal_pending(
+                    and not result.inventory_rotation_pending(
                         self._hardware_refresh_after
                     )
                     and not result.hardware_pending
@@ -6110,6 +6086,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     if (
                         self._last_reconciled_at is None
                         and not grant_metrics["faulted"]
+                        and not result.incomplete
                         and not result.failed_objects
                         and not result.cached_hardware
                     ):

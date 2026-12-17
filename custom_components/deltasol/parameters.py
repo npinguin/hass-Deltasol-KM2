@@ -1252,6 +1252,21 @@ class RelayDiscovery:
             )
         )
 
+    def inventory_rotation_pending(self, since=None):
+        """Keep unfinished rotation eligible, including a superseded checkpoint."""
+        coverage = self.selector_coverage
+        return bool(
+            coverage["pending"]
+            or coverage.get("cached", 0)
+            or self.inventory_cursor is not None
+            or self.inventory_pending is not None
+            or self.structural_renewal_pending(since)
+            # A progressive snapshot can outlive its generator after an
+            # action supersedes it. Without a failed-object owner, the
+            # existing bounded rotation must finish its incomplete boundary.
+            or (self.incomplete and not self.failed_objects)
+        )
+
     def native_functions(self, catalog):
         """Project the existing read rotation, never restored hints as live."""
         if (
@@ -9483,13 +9498,15 @@ class RelayParameters:
                 ).difference(waiting, configuration),
                 # A foreground action can supersede this scan between grants.
                 # Only the final result commits the background rotation cursor.
+                # Publish the remaining names and proposed cursor at every
+                # intermediate boundary, not just explicit budget deferral.
                 inventory_cursor=(
                     previous.inventory_cursor if previous is not None else None
                 ),
                 inventory_attempted=frozenset(cohort_attempted),
                 inventory_pending=(
                     (frozenset(pending_names), snapshot.inventory_cursor)
-                    if deferred and scoped and scope.rotate_inventory
+                    if scoped and scope.rotate_inventory
                     else previous.inventory_pending
                     if previous is not None
                     else None

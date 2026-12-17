@@ -10587,6 +10587,81 @@ class ParameterTests(unittest.TestCase):
                             snapshot.last_observation(uid), before.last_observation(uid)
                         )
 
+    def test_superseded_rotation_resumes_only_unfinished_grants(self):
+        setting = parameters_configuration.Setting
+        settings = tuple(
+            setting(f"Test_{name}", 100 + index, name, "switch", True)
+            for index, name in enumerate(("A", "B", "C"))
+        )
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({row.name: (row.index, 0) for row in settings})
+        a, b, c = (row.name for row in settings)
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+        ):
+            initial = self.api.discover(telemetry())
+            self.values.update({row.name: (row.index, 1) for row in settings})
+            scope = parameters.RefreshScope(
+                names=frozenset({b, c}),
+                rotate_inventory=True,
+                hardware_refresh_after=datetime.now(UTC),
+            )
+            batches = self.api.discovery_batches(
+                telemetry(), previous=initial, scope=scope, progressive=True
+            )
+            try:
+                planning = next(batches)
+                preview = batches.send(planning())
+                self.assertEqual(preview.inventory_pending, (frozenset({a, b, c}), a))
+                operation = batches.send(None)
+                partial = batches.send(operation()).reconcile(preview)
+                self.assertTrue(partial.incomplete)
+                self.assertEqual(partial.inventory_pending, (frozenset({b, c}), a))
+                self.assertIsNone(partial.inventory_cursor)
+            finally:
+                # The actual coordinator closes an old generator on action
+                # supersession. Only its last published snapshot survives.
+                batches.close()
+            uid = next(
+                uid
+                for uid, cap in partial.configuration.items()
+                if cap.setting.name == a
+            )
+            stamp = partial.observation_times[uid]
+            before = self.api.transport_health()["sessions"]
+            resumed = self.api.discover(
+                telemetry(),
+                previous=partial,
+                scope=replace(scope, names=frozenset()),
+            ).reconcile(partial)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 2)
+            self.assertIsNone(resumed.inventory_pending)
+            self.assertEqual(resumed.inventory_cursor, a)
+            self.assertFalse(resumed.incomplete)
+            self.assertEqual(resumed.observation_times[uid], stamp)
+            self.assertEqual(
+                {cap.setting.name: cap.raw for cap in resumed.configuration.values()},
+                {a: 1, b: 1, c: 1},
+            )
+
+    def test_orphaned_incomplete_boundary_retains_rotation_demand(self):
+        snapshot = parameters.RelayDiscovery(None, {}, {})
+        self.assertFalse(snapshot.inventory_rotation_pending())
+        self.assertTrue(replace(snapshot, incomplete=True).inventory_rotation_pending())
+        # Known failed objects are already owned by their bounded retry path.
+        self.assertFalse(
+            replace(
+                snapshot, incomplete=True, failed_objects=(("device", 1),)
+            ).inventory_rotation_pending()
+        )
+        self.assertTrue(
+            replace(
+                snapshot, inventory_pending=(frozenset({"pending"}), None)
+            ).inventory_rotation_pending()
+        )
+
     def test_selector_backlog_does_not_restart_property_rotation(self):
         setting = parameters_configuration.Setting
         settings = tuple(
@@ -13908,8 +13983,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         class RefreshSnapshot(SimpleNamespace):
             selector_plan = None
+            incomplete = False
             structural_renewal_pending = (
                 parameters.RelayDiscovery.structural_renewal_pending
+            )
+            inventory_rotation_pending = (
+                parameters.RelayDiscovery.inventory_rotation_pending
             )
 
         snapshot = RefreshSnapshot(
@@ -14034,6 +14113,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "mixed_static",
             "mixed_static_rotation",
             "mixed_static_resume",
+            "orphaned_incomplete",
             "post_write_pending",
         ):
             with self.subTest(phase=phase):
@@ -14117,6 +14197,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     "mixed_static",
                     "mixed_static_rotation",
                     "mixed_static_resume",
+                    "orphaned_incomplete",
                 ):
                     # Each new boundary case starts with its own clean cohort;
                     # prior timing scenarios mutate their shared fixture.
@@ -14297,6 +14378,30 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     if rotate:
                         self.assertEqual(baseline.inventory_cursor, "remaining")
                         self.assertEqual(owner._last_full_attempt, 0)
+                    continue
+                if phase == "orphaned_incomplete":
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._configuration_hints = Mock(return_value={})
+                    baseline.incomplete = True
+                    completed = RefreshSnapshot(**vars(baseline))
+                    completed.incomplete = False
+                    completed.reconcile = Mock(return_value=completed)
+                    # A recent prior scan must not hide an orphaned partial
+                    # snapshot or let commissioning reserve its next turn.
+                    self.assertEqual(owner._last_full_attempt, 99)
+
+                    async def finish_rotation(*_, completed=completed, **kwargs):
+                        self.assertTrue(kwargs["scope"].rotate_inventory)
+                        self.assertTrue(kwargs["admission"]())
+                        return completed
+
+                    read = AsyncMock(side_effect=finish_rotation)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), completed)
+                    read.assert_awaited_once()
+                    self.assertFalse(completed.incomplete)
+                    self.assertEqual(owner._last_full_attempt, 100)
+                    self.assertIsNotNone(owner._last_reconciled_at)
                     continue
                 if phase == "p1_publish_before_p2":
                     health.return_value = {"consecutive_transport_failures": 0}
