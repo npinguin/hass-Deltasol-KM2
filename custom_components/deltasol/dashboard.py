@@ -1316,9 +1316,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 # The native mapper, not the dashboard, corrects the owner.
                 kind = None
             route_category = (
-                dashboard_route_category(
-                    device, routes, profile, controller, inventory
-                )
+                dashboard_route_category(device, routes, profile, controller, inventory)
                 if row.entity_id.startswith("sensor.")
                 else None
             )
