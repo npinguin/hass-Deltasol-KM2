@@ -222,7 +222,7 @@ All 102 IDs remain acceptance requirements, including preservation of existing b
 - **DIA-01** (P1) Engineering metrics per physical hardware component.
 - **DIA-02** (P1) Distinguish actual ports from catalogue observations.
 - **DIA-03** (P1) Distinguish selector coverage from functional completeness.
-- **DIA-04** (P1) Report number of fully understood logical functions.
+- **DIA-04** (P1) Report the number of fully understood logical functions within the exact verified controller catalogue and reviewed native contract. For each configured slot, require unambiguous current type/instance, confirmed activation where the native function has an activation mode, positive or explicitly inapplicable relationship evidence, and a complete account of its selected-type property scope: exact dated live typed controls or positively applicable, decoded and dated read-only observations, or positively inactive/technical-only properties. Missing, ambiguous, stale, unassigned applicable references, unresolved applicability and applicable properties with unfulfilled control contracts remain explicit blockers by native name. Unknown slots do not count as complete. This is configuration and mapping evidence, not a claim of actual running state, physical correctness or field acceptance.
 - **DIA-05** (P1) Distinguish verified, unresolved and inapplicable I/O links.
 - **DIA-06** (P1) Distinguish installed telemetry from irrelevant catalogue fields.
 - **DIA-07** (P2) Recent and cumulative communication error rates.
