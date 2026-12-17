@@ -5596,9 +5596,7 @@ async def qualify(directory, phase):
         Peer.extra_values[7741] = 257
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 7741)
         await hass.async_block_till_done()
-        for offset, (mode, raw) in enumerate(
-            (("AND", 1), ("NAND", 3), ("OR", 0)), 2
-        ):
+        for offset, (mode, raw) in enumerate((("AND", 1), ("NAND", 3), ("OR", 0)), 2):
             await set_mode(logic, mode)
             assert Peer.settings[7740] == raw
             assert hass.states.get(logic).state == mode

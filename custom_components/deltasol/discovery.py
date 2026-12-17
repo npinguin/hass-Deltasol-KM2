@@ -1409,9 +1409,7 @@ class VBusPerformanceTest:
 
     @staticmethod
     def workload_digest(controller, parameters):
-        workload = json.dumps(
-            [controller.channel, parameters], separators=(",", ":")
-        )
+        workload = json.dumps([controller.channel, parameters], separators=(",", ":"))
         return hashlib.sha256(workload.encode()).hexdigest()
 
     def recovery_workload(self, controller, context, current):
