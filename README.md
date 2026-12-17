@@ -147,7 +147,7 @@ All 102 IDs remain acceptance requirements, including preservation of existing b
 - **TUN-02** (P1) Reliably determine supported optimal HTTP polling interval.
 - **TUN-03** (P1) Determine optimal VBus batch size and communication load from evidence.
 - **TUN-04** (P1) Derive operational refresh intervals from actual renewal.
-- **TUN-05** (P1) Automatically recalibrate after transient disruption.
+- **TUN-05** (P1) Automatically recalibrate after transient disruption. A VBus benchmark stopped because HTTP coverage degraded must remain unverified and retry after the existing five-minute recovery deadline, including with recurring calibration disabled. Ordinary HTTP renewal, higher-priority VBus work and transport admission retain precedence; preserve the previous independently verified operating profile.
 - **TUN-06** (P1) Do not leave a failed calibration unaddressed for seven days.
 - **TUN-07** (P1) Distinguish completed benchmark from verified profile.
 
