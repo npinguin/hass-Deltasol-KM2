@@ -1691,8 +1691,26 @@ class VBusPerformanceTests(unittest.TestCase):
                 self.assertEqual(report["maximum_verified_batch"], 0)
                 self.assertEqual(report["samples"][0]["verified"], len(names))
                 self.assertFalse(test.active)
+                self.assertFalse(test.requested)
                 self.assertFalse(test.due(self.now))
+                finished = datetime.fromisoformat(report["finished_at"])
+                due = finished + timedelta(minutes=5)
+                self.assertEqual(test.next_due(), due)
+                self.assertEqual(test.commissioning_status, "deferred")
+                self.assertIsNone(
+                    test.measured_capture_batch(
+                        self.snapshot.controller, self.snapshot.changeset
+                    )
+                )
                 self.assertEqual(discovery.restore_performance_report(report), report)
+                restored = discovery.VBusPerformanceTest(periodic=False)
+                restored.restore(test.checkpoint("gateway"), "gateway")
+                restored.reconcile_live_context(self.snapshot, None, finished)
+                self.assertEqual(restored.next_due(), due)
+                self.assertFalse(restored.due(due - timedelta(seconds=1)))
+                self.assertTrue(restored.due(due))
+                self.assertTrue(restored.plan(self.snapshot, self.inventory, due))
+                self.assertIsNone(restored.recovery_at)
 
     def test_invalid_grants_cannot_support_batch_or_timing_evidence(self):
         test = discovery.VBusPerformanceTest()

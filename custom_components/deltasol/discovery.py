@@ -1574,7 +1574,12 @@ class VBusPerformanceTest:
         self.samples = []
         if reason and self.commissioning_status == "running":
             self.commissioning_status = "deferred"
-        if (self.periodic or self.commissioning_status == "deferred") and reason in (
+        if reason == "http_coverage_degraded":
+            # Protect independent HTTP renewal: do not retry an optional
+            # workload immediately, and do not leave it until the next week.
+            self.commissioning_status = "deferred"
+            self.defer_recovery(now)
+        elif (self.periodic or self.commissioning_status == "deferred") and reason in (
             "transport_fault",
             "release_unconfirmed",
             "release_deadline_missed",

@@ -13764,6 +13764,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             and node.name in names
         ]
         identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+
         class RefreshSnapshot(SimpleNamespace):
             selector_plan = None
             structural_renewal_pending = (
