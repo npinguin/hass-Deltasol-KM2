@@ -241,7 +241,7 @@ All 102 IDs remain acceptance requirements, including preservation of existing b
 - **ARC-03** (P1) Maximize native HA states, entities and services.
 - **ARC-04** (P1) One semantic property identity.
 - **ARC-05** (P1) Eliminate unnecessary scheduling, refresh and rendering logic.
-- **ARC-06** (P1) Review obsolete compatibility implementation without breaking user identities.
+- **ARC-06** (P1) Review obsolete compatibility implementation without breaking user identities. Compose the native and historical physical registry identifiers in the existing identity contract, shared by registry ownership and dashboard matching. Preserve the historical alias when an existing entity owns it; conflicting claims remain unresolved.
 - **ARC-07** (P1) Preserve safety guards and command verification.
 - **ARC-08** (P1) No new framework, parallel cache/store or configuration system.
 - **ARC-09** (P1) Extend regression cases with observed field scenarios.
