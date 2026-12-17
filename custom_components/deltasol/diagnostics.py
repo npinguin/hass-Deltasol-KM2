@@ -240,6 +240,8 @@ def function_evidence_summary(functions, relationships, readable):
     mappings = Counter()
     preferences = Counter()
     preference_quality = Counter()
+    control_contracts = Counter()
+    control_reasons = Counter()
     by_slot = {}
     for slot, function in functions.items():
         status = function["status"]
@@ -278,10 +280,21 @@ def function_evidence_summary(functions, relationships, readable):
             if not row.get("technical_only")
             and row.get("applicability") == "applicable"
         )
+        review = [
+            row["control_review"]
+            for row in readable.get(slot, {}).values()
+            if not row.get("technical_only")
+            and row.get("applicability") == "applicable"
+            and row.get("control_review")
+        ]
+        contracts = Counter(row["contract"] for row in review)
+        reasons = Counter(row["reason"] for row in review)
         references.update(io)
         mappings.update(mapping)
         preferences.update(settings)
         preference_quality.update(quality)
+        control_contracts.update(contracts)
+        control_reasons.update(reasons)
         by_slot[slot] = {
             "activity_confirmed": function.get("activity_mode")
             in ("enabled", "disabled", "switch_controlled"),
@@ -289,6 +302,8 @@ def function_evidence_summary(functions, relationships, readable):
             "mapping_evidence": dict(mapping),
             "read_only_applicability": dict(settings),
             "applicable_read_only_quality": dict(quality),
+            "applicable_control_contracts": dict(contracts),
+            "applicable_control_reasons": dict(reasons),
         }
     return {
         "slot_status": dict(slots),
@@ -300,6 +315,8 @@ def function_evidence_summary(functions, relationships, readable):
         "mapping_evidence": dict(mappings),
         "read_only_applicability": dict(preferences),
         "applicable_read_only_quality": dict(preference_quality),
+        "applicable_control_contracts": dict(control_contracts),
+        "applicable_control_reasons": dict(control_reasons),
         "by_slot": by_slot,
         # Native selector coverage and admitted relationships alone do not
         # establish complete applicable properties, actual operation or field

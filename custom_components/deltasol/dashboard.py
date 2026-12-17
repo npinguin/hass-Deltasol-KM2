@@ -426,15 +426,17 @@ def function_reference_sources(asset, objects, observations, sources):
 
 def relay_output_sources(relays, inventory, visible_devices):
     """Map exact native relay layouts to readable, currently observed devices."""
+    role_numbers = {
+        next(iter(ActorReferences.output_layout(("relay", number)))): number
+        for number in range(1, 46)
+    }
+    by_number = {}
+    for cap in relays.values():
+        role = cap.group.parameter(cap.number, "AktorFunktion")
+        if role in role_numbers and cap.matches(inventory):
+            by_number.setdefault(role_numbers[role], []).append(cap)
     result = {}
-    for number in range(1, 46):
-        role = next(iter(ActorReferences.output_layout(("relay", number))), None)
-        matches = [
-            cap
-            for cap in relays.values()
-            if cap.group.parameter(cap.number, "AktorFunktion") == role
-            and cap.matches(inventory)
-        ]
+    for number, matches in by_number.items():
         if len(matches) != 1:
             continue
         device = matches[0].device
@@ -1638,21 +1640,23 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     asset, assignments, retained_assignments, (), False
                 )
         if native_functions and (user.is_admin or assignments):
-            physical = visible_native_device(controller, visible_targets)
             if physical is not None:
+                assets_by_slot = {}
+                for asset in objects.values():
+                    slot = asset.get("native_slot")
+                    if (
+                        slot in native_functions
+                        and asset.get("physical_owner") == physical.id
+                        and asset.get("native_function") == native_functions[slot]
+                    ):
+                        assets_by_slot.setdefault(slot, []).append(asset)
                 admitted_by_slot, stored = snapshot.native_function_relationships(
                     catalog, native_functions
                 )
                 for slot, function in native_functions.items():
                     if function["status"] != "configured" or slot in conflicting_slots:
                         continue
-                    matches = [
-                        asset
-                        for asset in objects.values()
-                        if asset.get("native_slot") == slot
-                        and asset.get("physical_owner") == physical.id
-                        and asset.get("native_function") == function
-                    ]
+                    matches = assets_by_slot.get(slot, ())
                     if len(matches) != 1:
                         continue
                     asset_id = matches[0]["id"]

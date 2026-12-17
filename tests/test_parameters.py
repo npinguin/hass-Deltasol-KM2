@@ -20126,6 +20126,88 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 rows(unresolved)[setting.name]["write_access"], "not_confirmed"
             )
 
+    def test_missing_native_control_evidence_and_current_read_recovery(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        setting = config.Setting("NativeOption", 41000, "Option", "switch", True)
+        profile = replace(
+            parameters.PROFILES[0], settings=(setting,), weekly_owners=()
+        )
+        definition = catalog.Definition(
+            setting.name,
+            setting.index,
+            "persistent",
+            "Boolean",
+            {
+                "type_chain": ["Boolean"],
+                "rpt_storage": "persistent",
+                "menu_refs": [{"menu": "Grundeinstellungen"}],
+            },
+        )
+        vendor = catalog.Catalog(source.digest, (definition,), source)
+        cap = config.ConfigurationCapability(
+            setting, controller, controller, profile.configuration_changeset, 1
+        )
+        now = datetime.now(UTC)
+        previous = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            configuration={cap.unique_id: cap},
+            observation_times={cap.unique_id: now - timedelta(seconds=1)},
+        )
+        state = replace(
+            previous,
+            observation_times={cap.unique_id: now},
+            selector_hints={
+                setting.name: parameters.ParameterObservation(setting.index, 1, "read")
+            },
+        )
+        self.assertEqual(state.property_quality(cap.unique_id), "available")
+        self.assertFalse(state.unresolved_control_reads(previous, {setting.name}))
+        for reason in (None, "read_refused", "layout_mismatch"):
+            unverified = replace(
+                state,
+                unverified_bindings=frozenset({cap.unique_id}),
+                property_reasons={setting.name: reason} if reason else {},
+            )
+            self.assertEqual(
+                unverified.property_quality(cap.unique_id),
+                reason or "requirements_not_confirmed",
+            )
+            self.assertFalse(unverified.native_observed_setting_names(vendor))
+            self.assertEqual(
+                unverified.unresolved_control_reads(previous, {setting.name}),
+                set() if reason == "layout_mismatch" else {setting.name},
+            )
+            row = unverified.native_readable_preferences(
+                vendor, {definition.name: definition}, {setting.name: (setting,)}
+            )[setting.name]
+            self.assertEqual(row["value"], True)
+            self.assertEqual(row["write_access"], "not_confirmed")
+            self.assertEqual(
+                row["control_review"],
+                {"contract": "bound", "reason": reason or "requirements_not_confirmed"},
+            )
+        self.assertEqual(
+            state.native_control_review(
+                setting.name, (), {setting.name: ("bad index",)}
+            ),
+            {
+                "contract": "rejected",
+                "reason": "layout_mismatch",
+                "binding_reasons": ["bad index"],
+            },
+        )
+        self.assertEqual(
+            state.native_control_review("SensorSchalter_Regler_S1_Invertiert", (), {}),
+            {"contract": "not_bound", "reason": "commissioning_or_control_scheme"},
+        )
+
     def test_verified_compound_preference_has_one_native_property_owner(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

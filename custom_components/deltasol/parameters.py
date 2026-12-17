@@ -1350,6 +1350,16 @@ class RelayDiscovery:
             self._native_read_projection[key] = deepcopy(functions)
         return functions
 
+    def current_read_binding(self, uid, cap):
+        """One current native read identity, independent of write authority."""
+        return (
+            self.controller is not None
+            and uid not in self.unverified_bindings
+            and cap.controller == self.controller
+            and cap.changeset == self.changeset
+            and not self._binding_disproved(cap)
+        )
+
     @cached_property
     def native_scalar_observations(self):
         """Index current exact observations from existing owners for read projection."""
@@ -1369,13 +1379,7 @@ class RelayDiscovery:
                     self.selector_observation_times.get(name),
                 )
         for uid, cap in self.configuration.items():
-            if (
-                uid not in self.unverified_bindings
-                and cap.controller == self.controller
-                and cap.changeset == self.changeset
-                and not self._binding_disproved(cap)
-                and type(cap.raw) is int
-            ):
+            if self.current_read_binding(uid, cap) and type(cap.raw) is int:
                 add(
                     cap.setting.name,
                     cap.setting.index,
@@ -1383,12 +1387,7 @@ class RelayDiscovery:
                     self.observation_times.get(uid),
                 )
         for uid, cap in self.capabilities.items():
-            if (
-                uid not in self.unverified_bindings
-                and cap.controller == self.controller
-                and cap.changeset == self.changeset
-                and not self._binding_disproved(cap)
-            ):
+            if self.current_read_binding(uid, cap):
                 stamp = self.observation_times.get(uid)
                 add(cap.name, cap.index, cap.value, stamp)
                 add(
@@ -1616,10 +1615,7 @@ class RelayDiscovery:
         names = {
             cap.setting.name
             for uid, cap in self.configuration.items()
-            if cap.controller == self.controller
-            and cap.changeset == self.changeset
-            and uid not in self.unverified_bindings
-            and not self._binding_disproved(cap)
+            if self.current_read_binding(uid, cap)
             and (
                 catalog is None
                 or (
@@ -1669,6 +1665,34 @@ class RelayDiscovery:
             self._native_read_projection[key] = frozenset(names)
         return names
 
+    def native_control_review(self, name, variants, rejected):
+        """Explain a missing typed control without creating a writer."""
+        if variants:
+            reason = self.property_reasons.get(name)
+            if reason is None and self.controller is not None and all(
+                setting.object_key(self.controller.address) in self.failed_objects
+                for setting in variants
+            ):
+                reason = "parameter_unavailable"
+            return {
+                "contract": "bound",
+                "reason": reason or "requirements_not_confirmed",
+            }
+        if name in rejected:
+            return {
+                "contract": "rejected",
+                "reason": "layout_mismatch",
+                "binding_reasons": list(rejected[name]),
+            }
+        return {
+            "contract": "not_bound",
+            "reason": (
+                self.profile.menu_review(name)
+                if self.profile and self.profile.menu_review
+                else "not_confirmed"
+            ),
+        }
+
     def native_readable_preferences(
         self,
         catalog,
@@ -1683,6 +1707,11 @@ class RelayDiscovery:
         if writable is None:
             writable = self.native_observed_setting_names(catalog)
         rows = {}
+        rejected = (
+            self.profile.binding_review(self.changeset, catalog)[1]
+            if self.profile
+            else {}
+        )
         for name, definition in sorted(fields.items()):
             if name in writable:
                 continue
@@ -1843,6 +1872,19 @@ class RelayDiscovery:
             elif not defer_applicability:
                 rows[name]["applicability"] = self.native_preference_applicability(
                     catalog, definition, variants
+                )
+            if (
+                menus
+                and not rows[name].get("technical_only")
+                and rows[name].get("value_kind") not in ("status", "history")
+                and (
+                    definition.metadata.get("rpt_storage")
+                    in ("preferences", "persistent")
+                    or proxy
+                )
+            ):
+                rows[name]["control_review"] = self.native_control_review(
+                    name, variants, rejected
                 )
             if conflict:
                 rows[name]["raw_candidates"] = {name: raw, source: value}
@@ -3416,7 +3458,8 @@ class RelayDiscovery:
         observed = {
             cap.setting.name
             for uid, cap in self.configuration.items()
-            if (stamp := self.last_observation(uid)[1]) is not None
+            if self.current_read_binding(uid, cap)
+            and (stamp := self.last_observation(uid)[1]) is not None
             and ((prior := previous.last_observation(uid)[1]) is None or stamp > prior)
         }
         known = {cap.setting.name for cap in previous.known_settings.values()}
@@ -3498,7 +3541,8 @@ class RelayDiscovery:
 
     def property_quality(self, uid):
         """Describe retained evidence without granting live authority."""
-        if uid in self.configuration or uid in self.capabilities:
+        live = self.configuration.get(uid) or self.capabilities.get(uid)
+        if live is not None and self.current_read_binding(uid, live):
             return "available"
         known, _ = self.last_observation(uid)
         setting = getattr(known, "setting", None)
@@ -3506,7 +3550,10 @@ class RelayDiscovery:
             return "requirements_not_confirmed"
         if setting.name in self.property_reasons:
             return self.property_reasons[setting.name]
-        if setting.object_key(self.controller.address) in self.failed_objects:
+        if (
+            self.controller is not None
+            and setting.object_key(self.controller.address) in self.failed_objects
+        ):
             return "parameter_unavailable"
         return "requirements_not_confirmed"
 

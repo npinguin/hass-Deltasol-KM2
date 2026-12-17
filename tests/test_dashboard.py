@@ -66,6 +66,7 @@ class DashboardTests(unittest.TestCase):
             "visible_native_device",
             "weekly_reference_sources",
             "function_reference_sources",
+            "relay_output_sources",
             "controller_reference_owner_readable",
             "project_native_inventory",
             "reconcile_native_relationships",
@@ -143,6 +144,49 @@ class DashboardTests(unittest.TestCase):
             )
         ]
         exec(compile(mapper_tree, str(mapper), "exec"), cls.ns)  # noqa: S102
+
+    def test_relay_projection_indexes_exact_roles_once_and_rejects_ambiguity(self):
+        project = self.ns["relay_output_sources"]
+        device = SimpleNamespace(
+            native_key="gateway/00/7112", serial="gateway", source="BX Plus"
+        )
+        other = SimpleNamespace(
+            native_key="gateway/00/6651", serial="gateway", source="EM1"
+        )
+
+        def capability(native, number, role, current=True):
+            return SimpleNamespace(
+                device=native,
+                number=number,
+                group=SimpleNamespace(parameter=lambda *_: role),
+                matches=MagicMock(return_value=current),
+            )
+
+        first = capability(device, 1, "Relais_Regler_R1_AktorFunktion")
+        module = capability(other, 1, "Relais_Modul1_R1_AktorFunktion")
+        invalid = capability(other, 2, "unknown")
+        unavailable = capability(device, 1, "Relais_Regler_R1_AktorFunktion", False)
+        visible = {
+            "vbus:" + device.native_key: {"controller"},
+            "vbus:" + other.native_key: {"module"},
+        }
+        inventory = object()
+        relays = {"first": first, "module": module, "invalid": invalid, "old": unavailable}
+        self.assertEqual(
+            project(relays, inventory, visible), {1: ("controller", 1), 15: ("module", 1)}
+        )
+        first.matches.assert_called_once_with(inventory)
+        module.matches.assert_called_once_with(inventory)
+        invalid.matches.assert_not_called()
+        unavailable.matches.assert_called_once_with(inventory)
+        self.assertEqual(
+            project({**relays, "duplicate": first}, inventory, visible),
+            {15: ("module", 1)},
+        )
+        self.assertEqual(
+            project(relays, inventory, {**visible, "gateway_BX Plus": {"other"}}),
+            {15: ("module", 1)},
+        )
 
     def test_physical_terminal_preserves_distinct_semantic_measurements(self):
         port = self.ns["physical_input_port"]
@@ -1191,7 +1235,11 @@ class DashboardTests(unittest.TestCase):
         }
         readable = {
             "one": {
-                "a": {"applicability": "applicable", "quality": "read"},
+                "a": {
+                    "applicability": "applicable",
+                    "quality": "read",
+                    "control_review": {"contract": "bound", "reason": "read_refused"},
+                },
                 "b": {"applicability": "inactive"},
                 "c": {"applicability": "not_confirmed"},
                 "d": {"applicability": "applicable", "technical_only": True},
@@ -1223,6 +1271,11 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(result["by_slot"]["two"]["references"], {})
         self.assertEqual(result["mapping_evidence"], {"native_reference_only": 1})
         self.assertEqual(result["applicable_read_only_quality"], {"read": 1})
+        self.assertEqual(result["applicable_control_contracts"], {"bound": 1})
+        self.assertEqual(result["applicable_control_reasons"], {"read_refused": 1})
+        self.assertEqual(
+            result["by_slot"]["one"]["applicable_control_reasons"], {"read_refused": 1}
+        )
         self.assertEqual(
             result["by_slot"]["one"]["applicable_read_only_quality"], {"read": 1}
         )
