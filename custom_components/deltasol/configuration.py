@@ -54,12 +54,8 @@ def physical_registry_identifiers(device, domain):
     )
 
 
-def http_field_identity(key, endpoint):
-    """Exact native packet/field route; never infer property equivalence by label.
-
-    DLx JSON converter omits protocol 10 from ordinary VBus packet IDs.
-    Treat only that documented representation difference as an alias.
-    """
+def http_packet_field(key):
+    """Decode the native packet/field key, including the protocol-10 alias."""
     header, separator, field_id = key.partition("__")
     parts = header.split("_")
     if not separator or not field_id or len(parts) not in (4, 5):
@@ -72,12 +68,21 @@ def http_field_identity(key, endpoint):
         return None
     if any(char not in "0123456789abcdefABCDEF" for value in parts for char in value):
         return None
-    serial = (endpoint.product_details or {}).get("serial")
-    if not serial or not endpoint.bus_src:
-        return None
     channel, destination, address, protocol, command = (
         int(value, 16) for value in parts
     )
+    return channel, destination, address, protocol, command, field_id
+
+
+def http_field_identity(key, endpoint):
+    """Exact native packet/field route; never infer property equivalence by label."""
+    route = http_packet_field(key)
+    if route is None:
+        return None
+    serial = (endpoint.product_details or {}).get("serial")
+    if not serial or not endpoint.bus_src:
+        return None
+    channel, destination, address, protocol, command, field_id = route
     device = DeviceIdentity(channel, address, endpoint.bus_src, serial)
     return device, (destination, protocol, command, field_id)
 

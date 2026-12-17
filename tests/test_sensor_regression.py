@@ -170,6 +170,7 @@ def load_sensor_properties():
         }
     )
     namespace["is_operating_control"] = configuration.is_operating_control
+    namespace["http_packet_field"] = configuration.http_packet_field
     # Only our checked-in sensor.py methods are executed in this test harness.
     exec(  # noqa: S102
         compile(
@@ -3616,7 +3617,10 @@ class TelemetryContinuityTests(unittest.TestCase):
             namespace,
         )
         controller = "00_0010_7112_10_0100__000_2_0"
+        controller_extra = "00_0010_7112_10_0101__000_2_0"
         module = "00_0010_6651_10_0100__000_2_0"
+        module_extra = "00_7112_6651_10_0100__000_2_0"
+        module_alias = "00_0010_6651_0100__000_2_0"
         outbound = "00_6651_7112_10_0200__000_1_0"
         live = {
             key: SimpleNamespace(
@@ -3627,7 +3631,10 @@ class TelemetryContinuityTests(unittest.TestCase):
             )
             for key, source in (
                 (controller, "Controller"),
+                (controller_extra, "Controller"),
                 (module, "EM1"),
+                (module_extra, "EM1"),
+                (module_alias, "EM1"),
                 (outbound, "Controller"),
             )
         }
@@ -3654,6 +3661,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertFalse(renewed(owner, capability, baseline, released))
         owner.http_poll_evidence = {"started_at": now.isoformat()}
         owner.http_packet_times[module] = (INITIAL_TIME, now)
+        owner.http_packet_times[module_alias] = (INITIAL_TIME, now)
         self.assertFalse(renewed(owner, capability, baseline, released))
         self.assertTrue(
             renewed(owner, capability, baseline, released, controller_only=True)
@@ -3680,6 +3688,39 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         owner.http_packet_times[controller] = (now, now)
         owner.http_packet_times[module] = (now, now)
+        owner.http_packet_times[module_alias] = (now, now)
+        # Another timed route of the same device remains cached or absent.
+        owner.http_packet_times[module_extra] = (INITIAL_TIME, now)
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.http_packet_times[module_extra] = (now, now)
+        owner.action_telemetry = {
+            key: row for key, row in live.items() if key != module_extra
+        }
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.action_telemetry = {
+            **live,
+            module_extra: SimpleNamespace(
+                product_details={"serial": "other"}, bus_src="EM1"
+            ),
+        }
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.action_telemetry = live
+        owner.http_packet_times[module_alias] = (INITIAL_TIME, now)
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.http_packet_times[module_alias] = (now, now)
+        self.assertTrue(renewed(owner, capability, baseline, released))
+        # One missing field alias is not a missing packet route.
+        owner.action_telemetry = {
+            key: row for key, row in live.items() if key != module_alias
+        }
+        self.assertTrue(renewed(owner, capability, baseline, released))
+        owner.action_telemetry = live
+        owner.http_packet_times[controller_extra] = (INITIAL_TIME, now)
+        self.assertFalse(
+            renewed(owner, capability, baseline, released, controller_only=True)
+        )
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.http_packet_times[controller_extra] = (now, now)
         self.assertTrue(renewed(owner, capability, baseline, released))
         owner.has_action_identity.return_value = False
         self.assertFalse(renewed(owner, capability, baseline, released))

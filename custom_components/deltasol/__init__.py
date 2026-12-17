@@ -69,6 +69,7 @@ from .configuration import (
     change_observation,
     configuration_change_view,
     encode_action,
+    http_packet_field,
     is_operating_control,
     physical_registry_identifiers,
 )
@@ -2076,14 +2077,18 @@ def stale_packet_keys(
     return stale
 
 
-def http_renewal_evidence(previous, current, packet_times, excluded):
+def http_renewal_evidence(previous, current, packet_times, excluded, *, owner=None):
     """Compare sampled packet timestamps, once per physical source route."""
     observations = {}
     for key, endpoint in current.items():
         if key in excluded or key not in previous or key not in packet_times:
             continue
         identity = http_field_identity(key, endpoint)
-        if identity is None or identity[1][2] == 0x0200:
+        if (
+            identity is None
+            or identity[1][2] == 0x0200
+            or (owner is not None and identity[0] != owner)
+        ):
             continue
         old, old_snapshot = previous[key]
         new, snapshot = packet_times[key]
@@ -2663,13 +2668,29 @@ class DeltasolTelemetryCoordinator(DataUpdateCoordinator):
                 return False
         elif not self.has_action_identity(capability, live):
             return False
-        return all(
-            http_renewal_evidence(
-                previous, live, self.http_packet_times, self.unobserved_module_keys
-            )["renewed_packets"]
-            for device, previous in baseline.items()
-            if not controller_only or device == capability.controller
-        )
+        for device, previous in baseline.items():
+            if controller_only and device != capability.controller:
+                continue
+            # The baseline contains only positively identified, timed inbound
+            # fields. Compare the full packet cohort, not one packet per device.
+            # Several fields or the alternative protocol-10 key spelling are
+            # still one route; missing/invalid routes cannot disappear from
+            # the denominator when action_telemetry excludes stale packets.
+            expected = {
+                (route[1], route[3], route[4])
+                for key in previous
+                if (route := http_packet_field(key)) is not None
+            }
+            evidence = http_renewal_evidence(
+                previous,
+                live,
+                self.http_packet_times,
+                self.unobserved_module_keys,
+                owner=device,
+            )
+            if not expected or evidence["renewed_packets"] != len(expected):
+                return False
+        return True
 
     async def async_action_telemetry(self, capability, *, refresh=False):
         """Revalidate the independent source only when registration depends on it."""
