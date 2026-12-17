@@ -279,13 +279,23 @@ function journey(){
     check(query('[data-input="select.mode"]')?.value==="Off","Structural update discarded unrelated native draft");
     check(root.activeElement?.dataset.tab==="devices","Draft update lost focus");
     check(calls.filter(x=>x.type.endsWith("/action")).length===beforeDraftActions,"Draft restoration issued a command");
+    query('[data-input="select.mode"]').focus();
     publish("select.mode",state("Auto",{options:["Auto"]}));
-    await until(()=>query('[data-input="select.mode"]')?.options.length===1,"Changed native options did not render");
+    await until(()=>query('[data-input="select.mode"]')?.options.length===1,"Changed native options did not render while focused");
+    check(root.activeElement?.dataset.input==="select.mode","Changed native options lost authorized input focus");
     check(query('[data-input="select.mode"]')?.value==="Auto","Obsolete draft survived changed native options");
     controllerName=originalControllerName;
     publish("select.mode",state("Auto",{options:["Auto","Off"]}));
     click("[data-refresh]");
     await until(()=>query('[data-input="select.mode"]')?.options.length===2&&card("controller")?.textContent.includes(originalControllerName)&&!card("controller")?.textContent.includes("draft check"),"Native options and registry name did not restore");
+    // Loss of the source must disable the focused control immediately.
+    choose('[data-input="select.mode"]',"Off");
+    query('[data-input="select.mode"]').focus();
+    publish("select.mode",state("unavailable",{options:["Auto","Off"]}));
+    await until(()=>query('[data-input="select.mode"]')?.disabled&&query('[data-apply="select.mode"]')?.disabled,"Unavailable focused control stayed enabled");
+    check(calls.filter(x=>x.type.endsWith("/action")).length===beforeDraftActions,"Source loss issued a command");
+    publish("select.mode",state("Auto",{options:["Auto","Off"]}));
+    await until(()=>query('[data-input="select.mode"]')?.value==="Auto"&&!query('[data-input="select.mode"]')?.disabled,"Recovered control did not discard obsolete draft");
     delayedAction={};
     choose('[data-input="select.mode"]',"Off");
     click('[data-apply="select.mode"]');await tick();

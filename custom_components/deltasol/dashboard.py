@@ -1756,13 +1756,18 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     )
 
             current_assignments = assignments.get(asset["id"], ())
+            current_stored = stored_assignments.get(asset["id"], ())
             asset["relations"] = project_assignments(
                 current_assignments,
                 output_sources,
                 engineering,
                 retained_assignments.get(asset["id"], ()),
                 {
-                    **reference_sources,
+                    **{
+                        relation: reference_sources[relation]
+                        for relation in (*current_assignments, *current_stored)
+                        if relation in reference_sources
+                    },
                     **weekly_reference_sources(
                         asset, objects.values(), current_assignments
                     ),
@@ -1770,11 +1775,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         asset, objects.values(), current_assignments, reference_sources
                     ),
                 },
-                stored_assignments.get(asset["id"], ()),
+                current_stored,
                 (
-                    snapshot.native_reference_quality(
-                        catalog, stored_assignments.get(asset["id"], ())
-                    )
+                    snapshot.native_reference_quality(catalog, current_stored)
                     if parameter_current and catalog is not None
                     else {}
                 ),

@@ -409,6 +409,28 @@ test("live render scheduling coalesces updates without delaying explicit navigat
   }finally{delete scope.requestAnimationFrame;}
 });
 
+test("focused inline controls reconcile native changes without waiting for blur",()=>{
+  const p=model(true,true);p.isConnected=true;p.loaded=true;p.tab="devices";
+  p.projectionSubscription={connection:p._hass.connection};
+  p.shadowRoot={activeElement:{dataset:{input:"select.heating"},matches:()=>true},querySelectorAll:()=>[]};
+  p.connectProjection=()=>{};p.loadNativeLabels=()=>{};p.loadBrand=()=>{};
+  let renders=0;
+  p.render=()=>{renders++;};
+  p.scheduleRender=()=>{};
+  assert.equal(p.editingNativeValue(),false);
+  const old=p._hass;
+  p.hass={...old,states:{...old.states,"select.heating":{state:"Auto",attributes:{options:["Auto"]}}}};
+  assert.equal(renders,1);
+  p.hass={...p._hass,states:{...p._hass.states,"select.heating":{state:"unavailable",attributes:{}}}};
+  assert.equal(renders,2);
+  assert.equal(p.allowed(p.row("select.heating")),false);
+  const next=JSON.parse(JSON.stringify(p.installations));
+  next[0].objects[0].name="New controller name";
+  p.applyProjection(next);
+  assert.equal(renders,3);
+  assert.equal(p.current().objects[0].name,"New controller name");
+});
+
 test("structural replacement restores exact disclosures and unambiguous action focus",()=>{
   const p=model(true,true);
   const oldDetail={dataset:{disclosure:"controller-source"},open:true};

@@ -1203,6 +1203,10 @@ class ResolDashboard extends HTMLElement {
     if(!this.loaded||this.projectionUnavailable)return;
     if(this.tab==="diagnostics"&&this.current()?.engineering&&previous?.connection!==hass.connection)this.protocolRefresh(true);
     const rows=this.rows();
+    // A focused inline control must not retain an obsolete native value,
+    // input domain or enabled state while waiting for a projection event.
+    const inline=this.shadowRoot?.activeElement?.dataset?.input;
+    if(inline&&previous?.states?.[inline]!==hass.states?.[inline])this.render();
     // Compatibility fallback for a connection without native subscriptions.
     if(!this.projectionSubscription&&!this.projectionUnavailable&&this.installations.some(installation=>installation.objects.some(asset=>asset.capabilities.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])))){this.load();return;}
     if(this.editingNativeValue()){this.updateObservationLabels();return;}
@@ -1388,7 +1392,7 @@ class ResolDashboard extends HTMLElement {
       }
     }
     this.loaded=true;
-    if(scopeChanged||reviewChanged||wasUnavailable)this.render();
+    if(scopeChanged||reviewChanged||wasUnavailable||this.shadowRoot?.activeElement?.dataset?.input)this.render();
     else if(!this.editingNativeValue())this.scheduleRender();
     else this.updateObservationLabels();
     if(this.tab==="diagnostics"&&current?.engineering&&!this.protocolState().checked&&!this.protocolState().checking)this.protocolRefresh(true);
@@ -2508,7 +2512,7 @@ class ResolDashboard extends HTMLElement {
   }
   editingNativeValue(){
     const focused=this.shadowRoot?.activeElement;
-    return Boolean(this.editor||focused?.matches("input,select,textarea")&&!["technical-search","object-search"].includes(focused.id));
+    return Boolean(this.editor||focused?.matches("input,select,textarea")&&!focused.dataset?.input&&!["technical-search","object-search"].includes(focused.id));
   }
   inlineControlContract(node){
     const options=node.tagName==="SELECT"?Array.from(node.options):[];
@@ -2523,8 +2527,10 @@ class ResolDashboard extends HTMLElement {
     const drafts=[];
     if(sameView){
       const controls=Array.from(root.querySelectorAll("[data-input]")).filter(node=>node.dataset?.input&&!node.disabled);
+      const counts=new Map();
+      for(const node of controls)counts.set(node.dataset.input,(counts.get(node.dataset.input)||0)+1);
       for(const node of controls){
-        if(controls.filter(other=>other.dataset.input===node.dataset.input).length!==1)continue;
+        if(counts.get(node.dataset.input)!==1)continue;
         const {baseline,signature}=this.inlineControlContract(node);
         if(node.value!==baseline)drafts.push({id:node.dataset.input,value:node.value,signature});
       }
