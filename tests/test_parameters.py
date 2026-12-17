@@ -3309,13 +3309,10 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(setting.accepts({**values, root + "_Mischer_TZiel_C": 510}, 1))
         self.assertTrue(setting.accepts({**values, root + "_Mischer_TZiel_C": 510}, 0))
         self.assertFalse(setting.accepts({**values, root + "_Type": 6}, 0))
-        self.assertFalse(
-            any(
-                s.accepts({**values, root + "_Type": 6})
-                for s in settings
-                if s.name == mode
-            )
-        )
+        # A Type 6 now has its own installed activity contract, never
+        # the previous Type 2 writer or its requested activation conditions.
+        solid = contract(mode, {**values, root + "_Type": 6})
+        self.assertFalse(solid.accepts({**values, root + "_Type": 6}, 1))
 
         root = "Anlage_Wf1"
         mode = root + "_Aktiviert_Modus"
@@ -3369,6 +3366,129 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(
             setting.accepts({**values, root + "_OVolumenstromSensor": 0}, 1)
         )
+
+    def test_solid_fuel_and_function_block_activity_complete_installed_contexts(self):
+        for slot in range(1, 17):
+            root = f"Anlage_Wf{slot}"
+            name = root + "_Aktiviert_Modus"
+            solid, block = (
+                next(
+                    s
+                    for s in bx_plus.BX_PLUS_ACTIVITY_SETTINGS
+                    if s.name == name and s.installed_by.allowed == (kind,)
+                )
+                for kind in (6, 9)
+            )
+            common = {
+                name: 0,
+                root + "_Relais1_Nr": 71,
+                root + "_Sensor1_Nr": 1,
+                root + "_Sensor2_Nr": 2,
+                root + "_Sensor3_Nr": 3,
+                root + "_Sensor4_Nr": 4,
+                root + "_Aktiviert_SensorSchalter_Nr": 5,
+                "TemperatureHysteresisSelector": 0,
+            }
+            prefix = root + "_Feststoffkessel"
+            values = {
+                **common,
+                root + "_Type": 6,
+                prefix + "_OZieltemperatur": 0,
+                prefix + "_OMischer": 0,
+            }
+            for suffix, raw in (
+                ("dTEin", 50), ("dTAus", 30), ("dTSoll", 100),
+                ("TMax", 800), ("TMin", 600), ("Anstieg", 20),
+            ):
+                key = prefix + "_" + suffix
+                values[key] = raw
+                values[key + ("_C" if suffix.startswith("T") else "_K")] = raw
+            self.assertTrue(solid.accepts(values, 1), slot)
+            self.assertTrue(solid.accepts(values, 2), slot)
+            self.assertFalse(solid.accepts({**values, root + "_Sensor2_Nr": 0}, 1))
+            self.assertFalse(solid.accepts({**values, prefix + "_dTEin_K": 60}, 1))
+            self.assertFalse(solid.accepts({**values, prefix + "_OZieltemperatur": 1}, 1))
+            self.assertFalse(solid.accepts({**values, prefix + "_OMischer": 1}, 1))
+            self.assertTrue(solid.accepts({**values, prefix + "_dTEin_K": 60}, 0))
+            target = prefix + "_Zieltemperatur_TZiel"
+            values.update({prefix + "_OZieltemperatur": 1, target: 650, target + "_C": 650})
+            self.assertTrue(solid.accepts(values, 1))
+            self.assertFalse(solid.accepts({**values, root + "_Sensor3_Nr": 0}, 1))
+            values.update(
+                {
+                    prefix + "_OMischer": 1,
+                    root + "_Relais2_Nr": 72,
+                    root + "_Relais3_Nr": 73,
+                    prefix + "_Mischer_dTAuf": 50,
+                    prefix + "_Mischer_dTAuf_K": 50,
+                    prefix + "_Mischer_dTZu": 20,
+                    prefix + "_Mischer_dTZu_K": 20,
+                    prefix + "_Mischer_dtIntervall": 5,
+                }
+            )
+            self.assertTrue(solid.accepts(values, 1))
+            self.assertFalse(solid.accepts({**values, root + "_Relais3_Nr": 72}, 1))
+            prefix = root + "_Funktionsblock"
+            flag = prefix + "_OThermostat1"
+            values = {
+                **common,
+                root + "_Type": 9,
+                flag: 1,
+                prefix + "_OThermostat2": 0,
+                prefix + "_ODifferenz": 0,
+                prefix + "_OBezugsrelais": 0,
+                prefix + "_OVolumenstrom": 0,
+                prefix + "_OMindestausschaltzeit": 0,
+                root + "_OSchaltuhr": 0,
+                prefix + "_TTh1Ein": 400,
+                prefix + "_TTh1Ein_C": 400,
+                prefix + "_TTh1Aus": 450,
+                prefix + "_TTh1Aus_C": 450,
+            }
+            self.assertTrue(block.accepts(values, 1), slot)
+            self.assertTrue(block.accepts(values, 2))
+            self.assertFalse(block.accepts({**values, flag: 0}, 1))
+            self.assertFalse(block.accepts({**values, prefix + "_OThermostat2": 1}, 1))
+            self.assertFalse(block.accepts({**values, root + "_Aktiviert_SensorSchalter_Nr": 0}, 2))
+            self.assertTrue(block.accepts({**values, flag: 0}, 0))
+            # The same verified reference and flow contracts also count as
+            # surviving predicates for a native thermostat switch.
+            flow = {
+                **values,
+                flag: 0,
+                prefix + "_OVolumenstrom": 1,
+                "FlowSelector": 0,
+                root + "_SensorVolumenstrom1_Nr": 4,
+                prefix + "_VolumenstromEin": 80,
+                prefix + "_VolumenstromEin_LpMin": 80,
+                prefix + "_VolumenstromAus": 75,
+                prefix + "_VolumenstromAus_LpMin": 75,
+            }
+            self.assertTrue(block.accepts(flow, 1))
+            self.assertFalse(block.accepts({**flow, root + "_SensorVolumenstrom1_Nr": 0}, 1))
+            refs = {
+                **values,
+                flag: 0,
+                prefix + "_OBezugsrelais": 1,
+                prefix + "_Bezugsrelais_Modus": 3,
+                root + "_Relais1_Funktion": 275,
+                "Aktor71_Funktion": 275,
+                "Aktor71_RelaisNr": 2,
+                "Aktor71_AusgangNr": 0,
+                "Relais_Regler_R2_AktorFunktion": 275,
+                "Relais_Regler_R1_AktorFunktion": 2,
+                **{f"{prefix}_Bezugsrelais{n}_Nr": 0 for n in range(1, 6)},
+                prefix + "_Bezugsrelais1_Nr": 257,
+            }
+            self.assertTrue(block.accepts(refs, 1))
+            self.assertFalse(block.accepts({**refs, prefix + "_Bezugsrelais1_Nr": 258}, 1))
+            thermostat = next(
+                s for s in bx_plus.BX_PLUS_THERMAL_OPTIONS
+                if s.name == flag and s.accepts({**values, name: 1})
+            )
+            for remaining in (flow, refs):
+                self.assertTrue(thermostat.accepts({**remaining, name: 1, flag: 1}, 0))
+            self.assertFalse(thermostat.accepts({**values, name: 1}, 0))
 
     def test_circulation_activity_validates_only_installed_variant(self):
         config = parameters_configuration

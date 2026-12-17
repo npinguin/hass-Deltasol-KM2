@@ -8751,7 +8751,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(definitions[name].index, index)
         activity = bx_plus.BX_PLUS_ACTIVITY_SETTINGS
         self.assertEqual(len({setting.name for setting in activity}), 83)
-        self.assertEqual(len(activity), 218)
+        self.assertEqual(len(activity), 250)
         for setting in activity:
             target = definitions[setting.name]
             self.assertEqual(target.index, setting.index)

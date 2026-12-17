@@ -4949,6 +4949,126 @@ def _timing_settings():
         )
 
 
+def _function_block_thermal_groups(root, offset, selector):
+    """Reuse the exact thermostat/differential predicate contracts."""
+    prefix = root + "_Funktionsblock"
+    temperature_alias, diff_alias, factor = ("_C", "_K", 1) if selector == 0 else ("_F", "_R", 2)
+    sensors = tuple(
+        RangeDependency(f"{root}_Sensor{n}_Nr", 6576 + offset + 4 * (n - 1), 1, 65)
+        for n in range(1, 5)
+    )
+    for n in (1, 2):
+        index = 6716 + offset + (n - 1) * 6
+        on, off = f"{prefix}_TTh{n}Ein", f"{prefix}_TTh{n}Aus"
+        high = 2500 if selector == 0 else 4820
+        yield (
+            f"OThermostat{n}",
+            6704 + offset + n,
+            f"thermostat {n}",
+            (sensors[n - 1],),
+            (
+                (on, index, temperature_alias, -400, high, 10 * factor),
+                (off, index + 3, temperature_alias, -400, high, 10 * factor),
+            ),
+            (PeerComparison(on, index, off, index + 3, "ne"),),
+        )
+    on, off, target, rise = (
+        prefix + "_dTEin",
+        prefix + "_dTAus",
+        prefix + "_dTSoll",
+        prefix + "_Anstieg",
+    )
+    yield (
+        "ODifferenz",
+        6704 + offset,
+        "differential",
+        sensors[2:],
+        (
+            (on, 6707 + offset, diff_alias, 10 * factor, 500 * factor, 5 * factor),
+            (off, 6710 + offset, diff_alias, 5 * factor, 495 * factor, 5 * factor),
+            (target, 6713 + offset, diff_alias, 20 * factor, 1000 * factor, 10 * factor),
+            (rise, 6732 + offset, diff_alias, 5 * factor, 200 * factor, 5 * factor),
+        ),
+        (
+            PeerComparison(on, 6707 + offset, off, 6710 + offset, "gt"),
+            PeerComparison(target, 6713 + offset, on, 6707 + offset, "gt"),
+        ),
+    )
+
+
+def _function_block_predicates(root, offset):
+    """The existing native AND conditions; restart delay is not a predicate."""
+    prefix = root + "_Funktionsblock"
+    thermal = {}
+    for unit in (0, 1):
+        for suffix, index, _, inputs, companions, comparisons in _function_block_thermal_groups(
+            root, offset, unit
+        ):
+            thermal.setdefault((prefix + "_" + suffix, index), []).append(
+                (
+                    Dependency("TemperatureHysteresisSelector", 60, (unit,)),
+                    *inputs,
+                    *(raw_steps(name, idx, lo, hi, step) for name, idx, _, lo, hi, step in companions),
+                    *(
+                        PeerComparison(name, idx, name + alias, idx + unit + 1, "eq")
+                        for name, idx, alias, _, _, _ in companions
+                    ),
+                    *comparisons,
+                )
+            )
+    for (name, index), groups in thermal.items():
+        yield Dependency(name, index, (1,)), AnyDependencies(tuple(groups))
+    yield (
+        Dependency(root + "_OSchaltuhr", 6574 + offset, (1,)),
+        WeeklyProgram(root + "_SchaltuhrNr", 6620 + offset, True),
+    )
+    yield (
+        Dependency(prefix + "_OBezugsrelais", 6735 + offset, (1,)),
+        Dependency(prefix + "_Bezugsrelais_Modus", 6736 + offset, (0, 1, 2, 3)),
+        ActorReferences(
+            root + "_Relais1_Nr",
+            6592 + offset,
+            tuple(
+                (f"{prefix}_Bezugsrelais{n}_Nr", 6736 + offset + n)
+                for n in range(1, 6)
+            ),
+        ),
+    )
+    on, off = prefix + "_VolumenstromEin", prefix + "_VolumenstromAus"
+    oi, ai = 6748 + offset, 6751 + offset
+    yield (
+        Dependency(prefix + "_OVolumenstrom", 6747 + offset, (1,)),
+        RangeDependency(root + "_SensorVolumenstrom1_Nr", 6804 + offset, 1, 65),
+        AnyDependencies(
+            tuple(
+                (
+                    Dependency("FlowSelector", 61, (unit,)),
+                    raw_steps(on, oi, lo, hi, 1),
+                    raw_steps(off, ai, alo, ahi, 1),
+                    PeerComparison(on, oi, on + alias, oi + unit + 1, "eq"),
+                    PeerComparison(off, ai, off + alias, ai + unit + 1, "eq"),
+                    PeerComparison(on, oi, off, ai, "gt"),
+                )
+                for unit, alias, lo, hi, alo, ahi in (
+                    (0, "_LpMin", 10, 9990, 5, 9985),
+                    (1, "_GpMin", 3, 2639, 1, 2638),
+                )
+            )
+        ),
+    )
+
+
+def _remaining_function_block_predicates(root, offset, excluded=None):
+    return AnyDependencies(
+        tuple(group for group in _function_block_predicates(root, offset) if group[0].name != excluded)
+    )
+
+
+def _enabled_activity_option(flag, requirements):
+    """Validate a positively enabled native option; missing flags are unknown."""
+    return AnyDependencies(((replace(flag, allowed=(0,)),), (flag, *requirements)))
+
+
 def _reference_settings():
     """Native reference-dependent options, never the assignments themselves."""
     for slot in range(1, 17):
@@ -5014,7 +5134,16 @@ def _reference_settings():
             True,
             installed_by=installed,
             dependencies=(active, references),
-            requested_conditions=(RequestedCondition(1, (mode,)),),
+            requested_conditions=(
+                RequestedCondition(1, (mode,)),
+                RequestedCondition(
+                    0,
+                    (
+                        replace(flag, allowed=(0,)),
+                        _remaining_function_block_predicates(root, ao, flag.name),
+                    ),
+                ),
+            ),
         )
         yield Setting(
             mode.name,
@@ -5732,98 +5861,10 @@ def _thermal_option_settings():
             (1, "_F", "_R", 2),
         ):
             selected = Dependency("TemperatureHysteresisSelector", 60, (selector,))
-            thermal_groups = []
-            for number in (1, 2):
-                index = 6716 + ao + (number - 1) * 6
-                on = f"{root}_TTh{number}Ein"
-                off = f"{root}_TTh{number}Aus"
-                high = 2500 if selector == 0 else 4820
-                companions = (
-                    (on, index, temperature_alias, -400, high, 10 * factor),
-                    (off, index + 3, temperature_alias, -400, high, 10 * factor),
-                )
-                thermal_groups.append(
-                    (
-                        f"OThermostat{number}",
-                        6704 + ao + number,
-                        f"thermostat {number}",
-                        (sensors[number - 1],),
-                        companions,
-                        (PeerComparison(on, index, off, index + 3, "ne"),),
-                    )
-                )
-            on, off, target, rise = (
-                root + "_dTEin",
-                root + "_dTAus",
-                root + "_dTSoll",
-                root + "_Anstieg",
-            )
-            companions = (
-                (on, 6707 + ao, diff_alias, 10 * factor, 500 * factor, 5 * factor),
-                (off, 6710 + ao, diff_alias, 5 * factor, 495 * factor, 5 * factor),
-                (
-                    target,
-                    6713 + ao,
-                    diff_alias,
-                    20 * factor,
-                    1000 * factor,
-                    10 * factor,
-                ),
-                (rise, 6732 + ao, diff_alias, 5 * factor, 200 * factor, 5 * factor),
-            )
-            thermal_groups.append(
-                (
-                    "ODifferenz",
-                    6704 + ao,
-                    "differential",
-                    sensors[2:],
-                    companions,
-                    (
-                        PeerComparison(on, 6707 + ao, off, 6710 + ao, "gt"),
-                        PeerComparison(target, 6713 + ao, on, 6707 + ao, "gt"),
-                    ),
-                )
-            )
+            thermal_groups = _function_block_thermal_groups(arrangement, ao, selector)
             for suffix, index, label, inputs, companions, relations in thermal_groups:
-                remaining = AnyDependencies(
-                    tuple(
-                        (
-                            Dependency(root + "_" + other, other_index, (1,)),
-                            *other_inputs,
-                            *(
-                                raw_steps(name, idx, lo, hi, step)
-                                for name, idx, _, lo, hi, step in other_companions
-                            ),
-                            *(
-                                PeerComparison(
-                                    name, idx, name + alias, idx + selector + 1, "eq"
-                                )
-                                for name, idx, alias, _, _, _ in other_companions
-                            ),
-                            *other_relations,
-                        )
-                        for (
-                            other,
-                            other_index,
-                            _,
-                            other_inputs,
-                            other_companions,
-                            other_relations,
-                        ) in thermal_groups
-                        if other != suffix
-                    )
-                )
-                # A positively verified existing timer is also an AND predicate.
-                remaining = AnyDependencies(
-                    (
-                        *remaining.groups,
-                        (
-                            Dependency(arrangement + "_OSchaltuhr", 6574 + ao, (1,)),
-                            WeeklyProgram(
-                                arrangement + "_SchaltuhrNr", 6620 + ao, True
-                            ),
-                        ),
-                    )
+                remaining = _remaining_function_block_predicates(
+                    arrangement, ao, root + "_" + suffix
                 )
                 yield Setting(
                     root + "_" + suffix,
@@ -5954,29 +5995,8 @@ def _weekly_timer_options():
                 ),
                 requested_conditions=(enable,),
             )
-            # The thermal switches already describe each valid remaining
-            # predicate, including its unit-dependent companion layout.
             for unit in (0, 1):
                 selected = Dependency("TemperatureHysteresisSelector", 60, (unit,))
-                groups = []
-                for setting in BX_PLUS_THERMAL_OPTIONS:
-                    if not (
-                        setting.name.startswith(root + "_Funktionsblock_")
-                        and selected in setting.dependencies
-                    ):
-                        continue
-                    for rule in setting.requested_conditions:
-                        if rule.raw != 0:
-                            continue
-                        for dep in rule.alternatives:
-                            if isinstance(dep, AnyDependencies):
-                                groups.extend(
-                                    group
-                                    for group in dep.groups
-                                    if not any(
-                                        isinstance(d, WeeklyProgram) for d in group
-                                    )
-                                )
                 yield Setting(
                     flag.name,
                     flag.index,
@@ -5991,7 +6011,7 @@ def _weekly_timer_options():
                             0,
                             (
                                 Dependency(flag.name, flag.index, (0,)),
-                                AnyDependencies(tuple(dict.fromkeys(groups))),
+                                _remaining_function_block_predicates(root, ao, flag.name),
                             ),
                         ),
                     ),
@@ -6904,6 +6924,84 @@ def _installed_function_activity():
                         ("_ONachlauf", "_dtNachlauf", 6621),
                         ("_OVerzoegerung", "_dtVerzoegerung", 6623),
                     )
+                ),
+            ),
+        )
+        # These are variants of the same installed activity parameter,
+        # not allocation, manual relay overrides or new semantic identities.
+        solid = root + "_Feststoffkessel"
+        yield _activity_setting(
+            root,
+            6566 + ao,
+            Dependency(root + "_Type", 6559 + ao, (6,)),
+            (
+                sensor,
+                secondary,
+                output,
+                _activity_thermal(
+                    solid,
+                    (
+                        ("dTEin", 6663 + ao, (20, 300, 10), (40, 600, 20), True),
+                        ("dTAus", 6666 + ao, (10, 290, 10), (20, 580, 20), True),
+                        ("dTSoll", 6669 + ao, (30, 400, 10), (60, 800, 20), True),
+                        ("TMax", 6672 + ao, (40, 950, 10), (400, 2040, 20), False),
+                        ("TMin", 6675 + ao, (40, 950, 10), (400, 2040, 20), False),
+                        ("Anstieg", 6678 + ao, (10, 200, 5), (20, 400, 10), True),
+                    ),
+                    (
+                        ("dTEin", 6663 + ao, "dTAus", 6666 + ao),
+                        ("dTSoll", 6669 + ao, "dTEin", 6663 + ao),
+                    ),
+                ),
+                _enabled_activity_option(
+                    Dependency(solid + "_OZieltemperatur", 6681 + ao, (1,)),
+                    (
+                        RangeDependency(root + "_Sensor3_Nr", 6584 + ao, 1, 65),
+                        _activity_thermal(
+                            solid,
+                            (("Zieltemperatur_TZiel", 6682 + ao, (300, 850, 10), (860, 1860, 20), False),),
+                        ),
+                    ),
+                ),
+                _enabled_activity_option(
+                    Dependency(solid + "_OMischer", 6685 + ao, (1,)),
+                    (
+                        RangeDependency(root + "_Sensor4_Nr", 6588 + ao, 1, 65),
+                        RangeDependency(root + "_Relais2_Nr", 6600 + ao, 1, 100),
+                        RangeDependency(root + "_Relais3_Nr", 6608 + ao, 1, 100),
+                        *(
+                            PeerComparison(root + a, i + ao, root + b, j + ao, "ne")
+                            for a, i, b, j in (
+                                ("_Relais1_Nr", 6592, "_Relais2_Nr", 6600),
+                                ("_Relais1_Nr", 6592, "_Relais3_Nr", 6608),
+                                ("_Relais2_Nr", 6600, "_Relais3_Nr", 6608),
+                            )
+                        ),
+                        _activity_thermal(
+                            solid,
+                            (
+                                ("Mischer_dTAuf", 6686 + ao, (5, 300, 5), (10, 600, 10), True),
+                                ("Mischer_dTZu", 6689 + ao, (0, 295, 5), (10, 590, 10), True),
+                            ),
+                        ),
+                        RangeDependency(solid + "_Mischer_dtIntervall", 6692 + ao, 1, 20),
+                    ),
+                ),
+            ),
+        )
+        block = root + "_Funktionsblock"
+        predicates = tuple(_function_block_predicates(root, ao))
+        yield _activity_setting(
+            root,
+            6566 + ao,
+            Dependency(root + "_Type", 6559 + ao, (9,)),
+            (
+                output,
+                *(_enabled_activity_option(flag, requirements) for flag, *requirements in predicates),
+                AnyDependencies(predicates),
+                _enabled_activity_option(
+                    Dependency(block + "_OMindestausschaltzeit", 6743 + ao, (1,)),
+                    (RangeDependency(block + "_dtMindestausschaltzeit", 6744 + ao, 1, 1439),),
                 ),
             ),
         )

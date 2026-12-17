@@ -114,7 +114,7 @@ CONFIG_SELECTORS = {
     "Anlage_Wf14_Type": (9822, 0),
     "Anlage_Wf15_Type": (10073, 0),
     "Anlage_Wf16_Type": (10324, 0),
-    "Anlage_Wf2_Aktiviert_Modus": (6817, 1),
+    "Anlage_Wf2_Feststoffkessel_OMischer": (6936, 0),
     "Anlage_Wf3_Type": (7061, 11),
     "Anlage_Wf3_Aktiviert_Modus": (7068, 1),
     "Anlage_Wf3_Sensor1_Nr": (7078, 1),
@@ -142,7 +142,9 @@ CONFIG_SELECTORS = {
     "Anlage_Wf6_Sensor2_Nr": (7835, 2),
     "Anlage_Wf6_Relais1_Nr": (7847, 4),
     "Anlage_Wf5_Type": (7563, 9),
-    "Anlage_Wf5_Aktiviert_Modus": (7570, 1),
+    "Anlage_Wf5_Aktiviert_SensorSchalter_Nr": (7572, 4),
+    "Anlage_Wf5_OSchaltuhr": (7578, 0),
+    "Anlage_Wf5_Funktionsblock_OVolumenstrom": (7751, 0),
     "Anlage_Wf5_Relais1_Nr": (7596, 4),
     "Anlage_Wf5_Relais1_Funktion": (7597, 1308),
     "Aktor4_Funktion": (2675, 1308),
@@ -263,6 +265,9 @@ CONFIG_SETTINGS = {
     "Solar_Wf1_Roehrenkollektor_Aktiviert_Modus": (3834, 1, 0, 2),
     "Anlage_Wf5_Funktionsblock_OMindestausschaltzeit": (7747, 1, 0, 1),
     "Anlage_Wf1_Aktiviert_Modus": (6566, 1, 0, 2),
+    "Anlage_Wf2_Aktiviert_Modus": (6817, 1, 0, 2),
+    "Anlage_Wf5_Aktiviert_Modus": (7570, 1, 0, 2),
+    "Anlage_Wf2_Feststoffkessel_Anstieg": (6929, 20, 10, 200),
     "Anlage_Wf9_Aktiviert_Modus": (8574, 1, 0, 2),
     "Heizung_RelaisAnforderung1_OMindestlaufzeit": (10798, 1, 0, 1),
     "Heizung_Wf1_Aktiviert_Modus": (11273, 1, 0, 2),
@@ -445,6 +450,7 @@ COMPOUND_NAMES = (
     "Anlage_Wf6_Waermeaustausch_HMinMax",
     "Heizung_Heizkreis1_Mischer_dTEin",
     "Heizung_Heizkreis1_Mischer_dTAus",
+    "Anlage_Wf2_Feststoffkessel_Anstieg",
     "Anlage_Wf2_Feststoffkessel_dTEin",
     "Anlage_Wf2_Feststoffkessel_dTAus",
     "Anlage_Wf2_Feststoffkessel_dTSoll",
@@ -5624,6 +5630,29 @@ async def qualify(directory, phase):
             await set_mode(logic, mode)
             assert Peer.saves == before + offset
             assert Peer.extra_values[7596] == 4 and Peer.extra_values[7741] == 257
+
+        # Exercise the actual native HA Select for both newly supported
+        # installed contexts. The independent TCP peer, not the profile,
+        # owns the persisted mode and companion values.
+        for slot, index, companion in (
+            (2, 6817, 6914),
+            (5, 7570, 7711),
+        ):
+            mode = entity(f"Anlage_Wf{slot}_Aktiviert_Modus", "select")
+            assert mode, slot
+            previous = Peer.settings[companion]
+            saves = Peer.saves
+            await set_mode(mode, "Deactivated")
+            assert Peer.settings[index] == 0
+            await set_mode(mode, "Deactivated")
+            assert Peer.saves == saves + 1
+            if slot == 5:
+                await set_mode(mode, "External switch")
+                assert Peer.settings[index] == 2
+            await set_mode(mode, "Activated")
+            assert Peer.settings[index] == 1
+            assert Peer.settings[companion] == previous
+            assert Peer.saves == saves + (3 if slot == 5 else 2)
 
         parallel_activity = entity("Anlage_Wf9_Aktiviert_Modus", "select")
         assert parallel_activity
