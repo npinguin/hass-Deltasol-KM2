@@ -5596,9 +5596,16 @@ async def qualify(directory, phase):
         Peer.extra_values[7741] = 257
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 7741)
         await hass.async_block_till_done()
-        await set_mode(logic, "OR")
-        assert Peer.settings[7740] == 0
-        assert Peer.extra_values[7596] == 4 and Peer.extra_values[7741] == 257
+        for offset, (mode, raw) in enumerate(
+            (("AND", 1), ("NAND", 3), ("OR", 0)), 2
+        ):
+            await set_mode(logic, mode)
+            assert Peer.settings[7740] == raw
+            assert hass.states.get(logic).state == mode
+            assert Peer.saves == before + offset
+            await set_mode(logic, mode)
+            assert Peer.saves == before + offset
+            assert Peer.extra_values[7596] == 4 and Peer.extra_values[7741] == 257
 
         parallel_activity = entity("Anlage_Wf9_Aktiviert_Modus", "select")
         assert parallel_activity
@@ -9136,7 +9143,15 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     user = await hass.auth.async_create_user(
                         "Native relationship qualification", group_ids=[GROUP_ID_ADMIN]
                     )
-                    traffic = (Peer.sessions, Peer.writes, Peer.saves, Peer.bulk_saves)
+                    traffic = (
+                        Peer.grants,
+                        Peer.sessions,
+                        Peer.lookups,
+                        Peer.reads,
+                        Peer.writes,
+                        Peer.saves,
+                        Peer.bulk_saves,
+                    )
                     view = next(
                         item
                         for item in dashboard.dashboard_objects(hass, user)
@@ -9255,7 +9270,10 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     finally:
                         await hass.auth.async_remove_user(reader)
                     assert (
+                        Peer.grants,
                         Peer.sessions,
+                        Peer.lookups,
+                        Peer.reads,
                         Peer.writes,
                         Peer.saves,
                         Peer.bulk_saves,
@@ -9387,7 +9405,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
                         )
                     await entry.runtime_data.coordinator.async_refresh()
                     await hass.async_block_till_done()
-                    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == traffic[1:]
+                    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == traffic[-3:]
                 print(
                     "NATIVE_CONTRACT RES-02/03 native relationship parity PASS",
                     flush=True,

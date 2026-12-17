@@ -1407,6 +1407,41 @@ class VBusPerformanceTest:
         self.commissioning_status = "deferred"
         self.request()
 
+    @staticmethod
+    def workload_digest(controller, parameters):
+        workload = json.dumps(
+            [controller.channel, parameters], separators=(",", ":")
+        )
+        return hashlib.sha256(workload.encode()).hexdigest()
+
+    def recovery_workload(self, controller, context, current):
+        """Remeasure a smaller passed stage, never apply a stopped report."""
+        workload = current[:BATCH_SIZE]
+        report = self.latest
+        if (
+            self.recovery_at is None
+            or self.requested
+            or not report
+            or not context
+            or report.get("profile_context") != context
+            or report["reason"] != "http_coverage_degraded"
+            or not report["samples"]
+        ):
+            return workload
+        verified = report["maximum_verified_batch"]
+        failed = report["samples"][-1]
+        if (
+            0 < verified < failed["requested"] <= len(workload)
+            and failed["status"] == "http_coverage_degraded"
+            and any(
+                self.workload_digest(controller, workload[:size])
+                == report.get("workload_digest")
+                for size in range(failed["requested"], len(workload) + 1)
+            )
+        ):
+            return workload[:verified]
+        return workload
+
     def stages(self):
         return sorted(
             {min(size, len(self.parameters)) for size in (1, 4, 8, BATCH_SIZE)}
@@ -1453,13 +1488,15 @@ class VBusPerformanceTest:
                 if self.recovery_at is None or self.retry_probe_context != context:
                     self.clear_probe_retry()
                 self.commissioning_status = "running"
+            # Select before consuming the existing recovery deadline.
+            # Growing inventory must not invalidate still-current members.
+            self.parameters = self.recovery_workload(
+                snapshot.controller, context, current
+            )
             self.recovery_at = None
             self.started_at = now
             self.identity = identity
             self.active_profile_context = context
-            # Cap only the initial selection; growing inventory must not
-            # invalidate still-current members of the frozen workload.
-            self.parameters = current[:BATCH_SIZE]
             self.samples = []
             self.last_probe_session = None
             self.requested = False
@@ -1552,10 +1589,7 @@ class VBusPerformanceTest:
         if not self.active:
             return
         controller, changeset = self.identity
-        workload = json.dumps(
-            [controller.channel, self.parameters], separators=(",", ":")
-        )
-        workload_digest = hashlib.sha256(workload.encode()).hexdigest()
+        workload_digest = self.workload_digest(controller, self.parameters)
         self.previous = self.latest
         self.latest = performance_report(
             self.started_at,

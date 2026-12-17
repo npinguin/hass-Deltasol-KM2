@@ -1712,6 +1712,86 @@ class VBusPerformanceTests(unittest.TestCase):
                 self.assertTrue(restored.plan(self.snapshot, self.inventory, due))
                 self.assertIsNone(restored.recovery_at)
 
+    def test_degraded_large_batch_remeasures_smaller_exact_workload(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.request()
+        for size in (1, 4, 8):
+            for _ in range(discovery.PERFORMANCE_REPEATS):
+                names = test.plan(self.snapshot, self.inventory, self.now)
+                self.assertEqual(len(names), size)
+                self.observe(test, names)
+        names = test.plan(self.snapshot, self.inventory, self.now)
+        self.assertEqual(len(names), 16)
+        test.record(
+            names,
+            {
+                name: vbus.ParameterObservation(index, 1, "read")
+                for name, index in names.items()
+            },
+            {},
+            {"sessions": 1, "read_requests": len(names)},
+            2.5,
+            (95, 0),
+            (95, 1),
+        )
+        report = test.latest
+        self.assertEqual(report["status"], "stopped")
+        self.assertEqual(report["maximum_verified_batch"], 8)
+        self.assertIsNone(
+            test.measured_capture_batch(
+                self.snapshot.controller, self.snapshot.changeset
+            )
+        )
+        due = test.next_due()
+        checkpoint = test.checkpoint("gateway")
+        for changed in ("context", "workload", "manual"):
+            with self.subTest(changed=changed):
+                restored = discovery.VBusPerformanceTest(periodic=False)
+                restored.restore(checkpoint, "gateway")
+                snapshot = SimpleNamespace(**vars(self.snapshot))
+                if changed == "context":
+                    snapshot.changeset += 1
+                elif changed == "workload":
+                    snapshot.capabilities = dict(snapshot.capabilities)
+                    snapshot.capabilities["0"] = SimpleNamespace(
+                        name="changed",
+                        index=42,
+                        matches=lambda inventory: bool(inventory),
+                    )
+                else:
+                    restored.request_recalibration()
+                restored.plan(snapshot, self.inventory, due)
+                self.assertEqual(len(restored.parameters), 16)
+        restored = discovery.VBusPerformanceTest(periodic=False)
+        restored.restore(checkpoint, "gateway")
+        self.assertFalse(
+            restored.plan(self.snapshot, self.inventory, due - timedelta(seconds=1))
+        )
+        with patch.object(discovery, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = due
+            for size in (1, 4, 8):
+                for _ in range(discovery.PERFORMANCE_REPEATS):
+                    names = restored.plan(self.snapshot, self.inventory, due)
+                    self.assertEqual(len(names), size)
+                    self.observe(restored, names)
+        self.assertFalse(restored.active)
+        self.assertEqual(restored.latest["status"], "complete")
+        self.assertEqual(restored.latest["maximum_verified_batch"], 8)
+        self.assertEqual(restored.previous, report)
+        self.assertNotEqual(
+            restored.latest["workload_digest"], report["workload_digest"]
+        )
+        self.assertEqual(restored.report()["comparison_status"], "context_changed")
+        self.assertEqual(
+            restored.measured_capture_batch(
+                self.snapshot.controller, self.snapshot.changeset
+            ),
+            8,
+        )
+        restored.request_recalibration()
+        self.assertTrue(restored.plan(self.snapshot, self.inventory, due))
+        self.assertEqual(len(restored.parameters), 16)
+
     def test_invalid_grants_cannot_support_batch_or_timing_evidence(self):
         test = discovery.VBusPerformanceTest()
         test.request()
