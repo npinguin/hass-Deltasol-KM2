@@ -145,7 +145,7 @@ All 102 IDs remain acceptance requirements, including preservation of existing b
 ##### Automatic performance tuning (7)
 - **TUN-01** (P1) Investigate and resolve HTTP probe budget exhaustion.
 - **TUN-02** (P1) Reliably determine supported optimal HTTP polling interval.
-- **TUN-03** (P1) Determine optimal VBus batch size and communication load from evidence.
+- **TUN-03** (P1) Determine optimal VBus batch size and communication load from evidence. When an optional benchmark degrades HTTP coverage at a larger stage, its delayed recovery must remeasure the smaller fully passed stage on the same exact workload and transport context instead of repeatedly attempting the known failing larger workload. A stopped report is not an operating profile; ordinary admission and fresh verification are mandatory. A later manual or periodic calibration can test the complete workload again.
 - **TUN-04** (P1) Derive operational refresh intervals from actual renewal.
 - **TUN-05** (P1) Automatically recalibrate after transient disruption. A VBus benchmark stopped because HTTP coverage degraded must remain unverified and retry after the existing five-minute recovery deadline, including with recurring calibration disabled. Ordinary HTTP renewal, higher-priority VBus work and transport admission retain precedence; preserve the previous independently verified operating profile.
 - **TUN-06** (P1) Do not leave a failed calibration unaddressed for seven days.
