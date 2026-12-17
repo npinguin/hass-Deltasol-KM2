@@ -1639,52 +1639,51 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 reconcile_native_relationships(
                     asset, assignments, retained_assignments, (), False
                 )
-        if native_functions and (user.is_admin or assignments):
-            if physical is not None:
-                assets_by_slot = {}
-                for asset in objects.values():
-                    slot = asset.get("native_slot")
-                    if (
-                        slot in native_functions
-                        and asset.get("physical_owner") == physical.id
-                        and asset.get("native_function") == native_functions[slot]
-                    ):
-                        assets_by_slot.setdefault(slot, []).append(asset)
-                admitted_by_slot, stored = snapshot.native_function_relationships(
-                    catalog, native_functions
+        if native_functions and (user.is_admin or assignments) and physical is not None:
+            assets_by_slot = {}
+            for asset in objects.values():
+                slot = asset.get("native_slot")
+                if (
+                    slot in native_functions
+                    and asset.get("physical_owner") == physical.id
+                    and asset.get("native_function") == native_functions[slot]
+                ):
+                    assets_by_slot.setdefault(slot, []).append(asset)
+            admitted_by_slot, stored = snapshot.native_function_relationships(
+                catalog, native_functions
+            )
+            for slot, function in native_functions.items():
+                if function["status"] != "configured" or slot in conflicting_slots:
+                    continue
+                matches = assets_by_slot.get(slot, ())
+                if len(matches) != 1:
+                    continue
+                asset_id = matches[0]["id"]
+                # Native role admission is authoritative for both admin
+                # and resident; only admins gain independent read-only roles.
+                names = {name for _, name, _ in assignments.get(asset_id, ())}
+                reconcile_native_relationships(
+                    matches[0],
+                    assignments,
+                    retained_assignments,
+                    admitted_by_slot.get(slot, ()),
+                    user.is_admin,
                 )
-                for slot, function in native_functions.items():
-                    if function["status"] != "configured" or slot in conflicting_slots:
-                        continue
-                    matches = assets_by_slot.get(slot, ())
-                    if len(matches) != 1:
-                        continue
-                    asset_id = matches[0]["id"]
-                    # Native role admission is authoritative for both admin
-                    # and resident; only admins gain independent read-only roles.
-                    names = {name for _, name, _ in assignments.get(asset_id, ())}
-                    reconcile_native_relationships(
-                        matches[0],
-                        assignments,
-                        retained_assignments,
-                        admitted_by_slot.get(slot, ()),
-                        user.is_admin,
-                    )
-                    names.update(name for _, name, _ in assignments.get(asset_id, ()))
-                    # Required independent roles stay visible as unresolved
-                    # in the administrator's ordinary function view.
-                    evidence = scoped_native_reference_evidence(
-                        stored.get(slot, ()),
-                        names,
-                        engineering,
-                        user.is_admin,
-                        snapshot,
-                        catalog,
-                        slot,
-                        function,
-                    )
-                    if evidence:
-                        stored_assignments[asset_id] = evidence
+                names.update(name for _, name, _ in assignments.get(asset_id, ()))
+                # Required independent roles stay visible as unresolved
+                # in the administrator's ordinary function view.
+                evidence = scoped_native_reference_evidence(
+                    stored.get(slot, ()),
+                    names,
+                    engineering,
+                    user.is_admin,
+                    snapshot,
+                    catalog,
+                    slot,
+                    function,
+                )
+                if evidence:
+                    stored_assignments[asset_id] = evidence
         controller_reference_asset = None
         if (
             parameter_current
