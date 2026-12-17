@@ -772,6 +772,59 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(timing.interval("gateway"), 14)
         self.assertEqual(timing.previous["interval_seconds"], 23)
 
+    def test_complete_rejected_lower_trial_refines_after_restart(self):
+        timing = self.timing
+        timing.periodic = False
+        timing.start("gateway", 2, self.now, duration=4)
+        self.sample(timing, 5, renewed=0)
+        self.sample(timing, 10, renewed=0)
+        for spacing in (20, 20, 23, 23):
+            self.sample(timing, spacing)
+        working = timing.latest
+
+        def healthy(owner):
+            self.now += timedelta(seconds=23)
+            owner.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 2},
+                23,
+                0.2,
+                1,
+                self.now,
+            )
+
+        healthy(timing)
+        healthy(timing)
+        self.assertTrue(timing.requested)
+        timing.start("gateway", 2, self.now, duration=0.2)
+        self.assertEqual(timing.candidate, 12)
+        self.sample(timing, 12, renewed=0)
+        self.assertEqual(timing.status, "lower_trial_rejected")
+        self.assertEqual(timing.latest, working)
+        self.assertEqual(timing.lower_trial_candidate("gateway", 2, 23), 16)
+        self.assertEqual(timing.lower_trial_candidate("other", 2, 23), 12)
+        self.assertEqual(timing.lower_trial_candidate("gateway", 3, 23), 12)
+
+        restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        restored.restore(timing.checkpoint(), "gateway")
+        healthy(restored)
+        healthy(restored)
+        self.assertFalse(restored.requested)
+        self.assertEqual(restored.latest, working)
+        self.now += timedelta(minutes=5)
+        healthy(restored)
+        self.assertTrue(restored.requested)
+        restored.start("gateway", 2, self.now, duration=0.2)
+        self.assertEqual(restored.candidate, 16)
+        for spacing in (16, 16, 19):
+            self.sample(restored, spacing)
+            self.assertEqual(restored.latest, working)
+        self.sample(restored, 19)
+        self.assertEqual(restored.interval("gateway"), 19)
+        self.assertEqual(restored.previous, working)
+        self.assertEqual(restored.status, "measured")
+
     def test_transient_route_loss_does_not_replace_verified_profile(self):
         timing = self.measured()
         original = timing.latest

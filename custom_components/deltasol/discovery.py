@@ -495,6 +495,34 @@ class HttpTiming:
         self.confirming = False
         self.consecutive = self.slow_windows = 0
 
+    def lower_trial_candidate(self, context, count, interval):
+        """Refine a rejected half-interval using existing comparable evidence."""
+        lower = max(1, self.minimum_interval, ceil(interval / 2))
+        report = self.last_result or {}
+        samples = report.get("samples") or ()
+        failed = report.get("candidate")
+        # A complete, non-renewed cohort is different from partial renewal,
+        # missing evidence or sustained latency. Leave room for the same
+        # 15% confirmation margin before the working interval.
+        upper = 100 * (interval - 1) // 115
+        if (
+            report.get("status") == "lower_trial_rejected"
+            and report.get("context") == context
+            and type(failed) is int
+            and lower <= failed < upper
+            and samples
+        ):
+            sample = samples[-1]
+            if (
+                sample.get("interval") == failed
+                and sample.get("compared") == count
+                and sample.get("renewed") == 0
+                and sample.get("passed") is False
+                and sample.get("reason") is None
+            ):
+                return (failed + upper + 1) // 2
+        return lower
+
     def check_health(self, context, count, evidence, spacing, duration, age, now):
         """Rollback after repeated comparable degraded windows, not one cached packet."""
         if self.active:
@@ -568,7 +596,7 @@ class HttpTiming:
                 self.status = "restored"
                 return True
             self.healthy_windows += 1
-            lower = max(1, self.minimum_interval, ceil(interval / 2))
+            lower = self.lower_trial_candidate(context, count, interval)
             if (
                 self.healthy_windows >= 2
                 and lower < interval

@@ -12011,15 +12011,19 @@ async def keep_connected_lifecycle(
                 assert Peer.active_connections == {retained}
                 assert not Peer.owner.locked()
 
-            make_relay_observations_due(relay)
-            before = api.parameter_transport_health()
-            await refresh_with_budget(relay, "reuse after idle interval")
-            after = api.parameter_transport_health()
-            assert after["sessions"] > before["sessions"]
-            assert after["tcp_connections"] == before["tcp_connections"]
-            assert after["reused_connections"] > before["reused_connections"]
-            assert await retained_connection() == retained
-            assert_parity(relay.data, live=True)
+            for _ in range(2):
+                make_relay_observations_due(relay)
+                before = api.parameter_transport_health()
+                peer_connections = Peer.sessions
+                await refresh_with_budget(relay, "reuse after idle interval")
+                after = api.parameter_transport_health()
+                assert after["sessions"] > before["sessions"]
+                assert after["tcp_connections"] == before["tcp_connections"]
+                assert after["reused_connections"] > before["reused_connections"]
+                assert Peer.sessions == peer_connections
+                assert await retained_connection() == retained
+                assert not Peer.owner.locked()
+                assert_parity(relay.data, live=True)
 
             # Actual native persistent write and restoration, one save each.
             # The mutation may reuse TCP; post-save verification must use

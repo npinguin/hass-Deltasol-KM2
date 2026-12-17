@@ -2151,8 +2151,9 @@ test("read-only native controls explain the exact reason without an editor",()=>
   assert.ok(technical.includes("bad &lt;index&gt;"));
   assert.ok(!technical.includes("data-input"));
   item.control_review={contract:"not_bound",reason:"commissioning_or_control_scheme"};
-  assert.ok(!p.readOnlySettings(asset,[["NativeOption",item]],false).includes("commissioning or control scheme"));
-  assert.ok(p.readOnlySettings(asset,[["NativeOption",item]],true).includes("commissioning or control scheme"));
+  const reason=p.t("commissioning_or_control_scheme");
+  assert.ok(!p.readOnlySettings(asset,[["NativeOption",item]],false).includes(reason));
+  assert.ok(p.readOnlySettings(asset,[["NativeOption",item]],true).includes(reason));
 });
 
 test("observation timestamp changes do not rebuild structural numeric metadata",()=>{
