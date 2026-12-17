@@ -1127,8 +1127,41 @@ def discovery_refresh_evidence(snapshot, *, current, now):
         for name, row in snapshot.selector_hints.items()
         if name not in snapshot.cached_selectors and row.status == "read"
     }
+    plan = snapshot.selector_plan
+    expected_indices = dict(plan.selectors) if plan is not None else {}
+    nonpositive = {}
+    for name, row in sorted(snapshot.selector_hints.items()):
+        if name in snapshot.cached_selectors or row.status == "read":
+            continue
+        stamp = snapshot.selector_observation_times.get(name)
+        nonpositive[name] = {
+            "status": row.status,
+            "expected_index": expected_indices.get(name),
+            "resolved_index": row.index,
+            "last_attempted_at": stamp.isoformat() if stamp is not None else None,
+        }
+    if not current:
+        refresh_state = "not_current"
+    elif snapshot.failed_objects or recovery_names or recovery_relays:
+        refresh_state = "recovery_pending"
+    elif (
+        pending_names
+        or snapshot.inventory_cursor is not None
+        or snapshot.hardware_pending
+        or coverage["pending"]
+        or coverage["cached"]
+    ):
+        refresh_state = "rotation_pending"
+    elif snapshot.incomplete:
+        refresh_state = "incomplete_without_identified_work"
+    elif nonpositive:
+        refresh_state = "attempted_with_nonpositive"
+    else:
+        refresh_state = "attempted"
+
     return {
         "snapshot_current": current,
+        "refresh_state": refresh_state,
         "as_of": now.isoformat(),
         "incomplete_flag": snapshot.incomplete,
         "failed_object_count": len(snapshot.failed_objects),
@@ -1139,11 +1172,7 @@ def discovery_refresh_evidence(snapshot, *, current, now):
         "hardware_pending": snapshot.hardware_pending,
         "selector_pending": coverage["pending"],
         "selector_cached": coverage["cached"],
-        "nonpositive_selectors": {
-            name: row.status
-            for name, row in sorted(snapshot.selector_hints.items())
-            if name not in snapshot.cached_selectors and row.status != "read"
-        },
+        "nonpositive_selectors": nonpositive,
         # Only exact per-property stamps, not a global scan timestamp.
         # Cohort ages describe provenance, not a freshness or authority SLA.
         "observation_age": {

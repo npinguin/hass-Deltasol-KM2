@@ -3585,7 +3585,18 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(report["pending_rotation_setting_names"], ["pending"])
         self.assertEqual(report["selector_pending"], 1)
         self.assertEqual(report["selector_cached"], 1)
-        self.assertEqual(report["nonpositive_selectors"], {"refused": "read_refused"})
+        self.assertEqual(report["refresh_state"], "rotation_pending")
+        self.assertEqual(
+            report["nonpositive_selectors"],
+            {
+                "refused": {
+                    "status": "read_refused",
+                    "expected_index": None,
+                    "resolved_index": 4,
+                    "last_attempted_at": (now - timedelta(seconds=1)).isoformat(),
+                }
+            },
+        )
         self.assertEqual(
             report["observation_age"]["live_positive_selectors"],
             {
@@ -3605,6 +3616,7 @@ class DiscoveryTests(unittest.TestCase):
             now=now,
         )
         self.assertFalse(stale["snapshot_current"])
+        self.assertEqual(stale["refresh_state"], "not_current")
         self.assertEqual(stale["failed_object_count"], 1)
         deferred = diagnostics.discovery_refresh_evidence(
             replace(snapshot, incomplete=False),
@@ -3616,6 +3628,66 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIsNone(
             diagnostics.discovery_refresh_evidence(None, current=False, now=now)
         )
+
+    def test_unresolved_selector_attempts_do_not_prove_live_values(self):
+        now = datetime(2026, 12, 16, tzinfo=UTC)
+        selectors = (
+            ("Ausgang_Regler_A1_AktorFunktion", 2602),
+            ("Ausgang_Regler_A2_AktorFunktion", 2617),
+            ("Ausgang_Regler_A3_AktorFunktion", 2632),
+            ("Ausgang_Regler_A4_AktorFunktion", 2647),
+            ("Solar_Kol1_Sensor1_Nr", 3536),
+            ("Solar_Kol2_Sensor1_Nr", 3550),
+            ("Solar_Kol3_Sensor1_Nr", 3564),
+            ("Solar_Sp1_Sensor1_Nr", 3576),
+            ("Solar_Sp2_Sensor1_Nr", 3612),
+            ("Solar_Sp3_Sensor1_Nr", 3648),
+            ("Solar_Sp4_Sensor1_Nr", 3684),
+            ("Solar_Sp5_Sensor1_Nr", 3720),
+            ("Solar_ParallelbeladungMoeglich", 3439),
+            ("Heizung_Estrichtrocknung_TVorlaufSoll_C", 17207),
+            ("SDKarte_Status_KarteVorhanden", 18227),
+            ("SDKarte_Status_KarteVoll", 18231),
+        )
+        snapshot = diagnostics.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=object(),
+            selector_total=len(selectors),
+            selector_hints={
+                name: vbus.ParameterObservation(None, None, "not_resolved")
+                for name, _ in selectors
+            },
+            selector_observation_times=dict.fromkeys(
+                (name for name, _ in selectors), now
+            ),
+            selector_plan=SimpleNamespace(selectors=selectors),
+            incomplete=True,
+        )
+        report = diagnostics.discovery_refresh_evidence(snapshot, current=True, now=now)
+        self.assertEqual(report["refresh_state"], "incomplete_without_identified_work")
+        self.assertTrue(report["incomplete_flag"])
+        self.assertEqual(report["observation_age"]["live_positive_selectors"]["count"], 0)
+        self.assertEqual(len(report["nonpositive_selectors"]), 16)
+        for name, index in selectors:
+            self.assertEqual(
+                report["nonpositive_selectors"][name],
+                {
+                    "status": "not_resolved",
+                    "expected_index": index,
+                    "resolved_index": None,
+                    "last_attempted_at": now.isoformat(),
+                },
+            )
+        attempted = diagnostics.discovery_refresh_evidence(
+            replace(snapshot, incomplete=False), current=True, now=now
+        )
+        self.assertEqual(attempted["refresh_state"], "attempted_with_nonpositive")
+        recovery = diagnostics.discovery_refresh_evidence(
+            replace(snapshot, failed_objects=(("device", 1),)), current=True, now=now
+        )
+        self.assertEqual(recovery["refresh_state"], "recovery_pending")
 
     def test_selector_wait_reason_uses_actual_pending_work(self):
         relay = SimpleNamespace(

@@ -105,6 +105,7 @@ CONFIG_SELECTORS = {
     "Anlage_Wf1_Aktiviert_SensorSchalter_Nr": (6568, 4),
     "Anlage_Wf2_Type": (6810, 6),
     "Anlage_Wf2_Nr": (6811, 1),
+    "Anlage_Wf2_Aktiviert_SensorSchalter_Nr": (6819, 0),
     "Heizung_Wf2_FeststoffkesselMaske": (11437, 1),
     "Heizung_Heizkreis1_Nachheizung_FeststoffkesselMaske": (14038, 1),
     "Anlage_Wf10_Type": (8818, 0),
@@ -5611,48 +5612,7 @@ async def qualify(directory, phase):
             assert Peer.settings[index] == 1 and Peer.saves == before + 1
             await native_action("switch", "turn_on", {"entity_id": flag}, blocking=True)
             assert Peer.saves == before + 1
-        logic = entity("Anlage_Wf5_Funktionsblock_Bezugsrelais_Modus", "select")
-        assert logic
-        before = Peer.saves
-        await set_mode(logic, "NOR")
-        assert Peer.settings[7740] == 2
-        Peer.extra_values[7741] = 259  # self-reference to actor 4's relay 3
-        await reject_mode(logic, "AND")
-        assert Peer.settings[7740] == 2 and Peer.saves == before + 1
-        Peer.extra_values[7741] = 257
-        await refresh_external_inventory(vbus_owner(entry.runtime_data), 7741)
-        await hass.async_block_till_done()
-        for offset, (mode, raw) in enumerate((("AND", 1), ("NAND", 3), ("OR", 0)), 2):
-            await set_mode(logic, mode)
-            assert Peer.settings[7740] == raw
-            assert hass.states.get(logic).state == mode
-            assert Peer.saves == before + offset
-            await set_mode(logic, mode)
-            assert Peer.saves == before + offset
-            assert Peer.extra_values[7596] == 4 and Peer.extra_values[7741] == 257
-
-        # Exercise the actual native HA Select for both newly supported
-        # installed contexts. The independent TCP peer, not the profile,
-        # owns the persisted mode and companion values.
-        for slot, index, companion in (
-            (2, 6817, 6914),
-            (5, 7570, 7711),
-        ):
-            mode = entity(f"Anlage_Wf{slot}_Aktiviert_Modus", "select")
-            assert mode, slot
-            previous = Peer.settings[companion]
-            saves = Peer.saves
-            await set_mode(mode, "Deactivated")
-            assert Peer.settings[index] == 0
-            await set_mode(mode, "Deactivated")
-            assert Peer.saves == saves + 1
-            if slot == 5:
-                await set_mode(mode, "External switch")
-                assert Peer.settings[index] == 2
-            await set_mode(mode, "Activated")
-            assert Peer.settings[index] == 1
-            assert Peer.settings[companion] == previous
-            assert Peer.saves == saves + (3 if slot == 5 else 2)
+        await native_arrangement_activity_dependencies(hass, entry, registry)
 
         parallel_activity = entity("Anlage_Wf9_Aktiviert_Modus", "select")
         assert parallel_activity
@@ -7521,6 +7481,170 @@ async def native_solar_assignment_dependencies(hass, registry, entry):
         f"seconds={time.monotonic() - started:.2f} grants={Peer.sessions - sessions}",
         flush=True,
     )
+
+
+async def native_arrangement_activity_dependencies(hass, entry, registry):
+    """Shared real HA Type 6/9 activity and four-mode reference journey.
+
+    Only the isolated protocol peer changes external assignments. No physical
+    command or synthetic HA state; every successful service has native readback.
+    Restore the original reference flag for the developer workload.
+    """
+    from homeassistant.exceptions import HomeAssistantError
+
+    def entity(name, kind):
+        uid = f"isolated-gateway_7112_{name}_configuration"
+        target = registry.async_get_entity_id(kind, "deltasol", uid)
+        assert target, (name, kind)
+        return target
+
+    def mutations():
+        return Peer.writes, Peer.saves, Peer.bulk_saves
+
+    async def action(target, option, index, raw, saves):
+        before = mutations()
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": target, "option": option},
+            blocking=True,
+        )
+        assert hass.states.get(target).state == option
+        assert Peer.settings[index] == raw
+        assert mutations() == (before[0], before[1] + saves, before[2])
+
+    async def reject(target, option, index, raw):
+        before = mutations()
+        try:
+            await hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": target, "option": option},
+                blocking=True,
+            )
+        except HomeAssistantError:
+            pass
+        else:
+            raise AssertionError(("Invalid native activity/reference accepted", target))
+        assert Peer.settings[index] == raw
+        assert mutations() == before
+
+    async def external(index, raw):
+        Peer.extra_values[index] = raw
+        await refresh_external_inventory(vbus_owner(entry.runtime_data), index)
+        await hass.async_block_till_done()
+
+    identities = {}
+
+    def remember(target):
+        row = registry.async_get(target)
+        identities[row.unique_id] = (
+            target,
+            row.device_id,
+            hass.states.get(target).state,
+        )
+
+    root = "Anlage_Wf5_Funktionsblock"
+    flag = entity(root + "_OBezugsrelais", "switch")
+    original_flag = Peer.settings[7739]
+    assert original_flag in (0, 1)
+    if not original_flag:
+        before = mutations()
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": flag}, blocking=True
+        )
+        assert Peer.settings[7739] == 1
+        assert hass.states.get(flag).state == "on"
+        assert mutations() == (before[0], before[1] + 1, before[2])
+    logic = entity(root + "_Bezugsrelais_Modus", "select")
+    assert Peer.settings[7740] == 0
+    await action(logic, "NOR", 7740, 2, 1)
+    # Live command preflight must reject a self-reference even before periodic
+    # discovery has seen the external change. Never apply or replay a write.
+    assert Peer.extra_values[7741] == 257
+    Peer.extra_values[7741] = 259
+    try:
+        await reject(logic, "AND", 7740, 2)
+    finally:
+        await external(7741, 257)
+    for option, raw in (("AND", 1), ("NAND", 3), ("OR", 0)):
+        await action(logic, option, 7740, raw, 1)
+        await action(logic, option, 7740, raw, 0)
+        assert Peer.extra_values[7596] == 4 and Peer.extra_values[7741] == 257
+
+    for slot, index, companion_index, companion_name, sensor in (
+        (2, 6817, 6914, "Feststoffkessel_dTEin", 6831),
+        (5, 7570, 7711, "Funktionsblock_dTEin", 7580),
+    ):
+        root = f"Anlage_Wf{slot}"
+        mode = entity(root + "_Aktiviert_Modus", "select")
+        companion = entity(root + "_" + companion_name, "number")
+        inventory = registry.async_get_entity_id(
+            "sensor",
+            "deltasol",
+            f"isolated-gateway_00_7112_function_{root}_inventory",
+        )
+        assert inventory, root
+
+        def configured(expected):
+            state = hass.states.get(inventory)
+            assert state.attributes["native_function_slot"] == root
+            assert state.attributes["native_function_status"] == "configured"
+            assert state.attributes["configured_activity"] == expected
+
+        original = Peer.settings[companion_index]
+        native_value = hass.states.get(companion).state
+        assert native_value not in ("unknown", "unavailable")
+        assert Peer.settings[index] == 1
+        assert hass.states.get(mode).state == "Activated"
+        configured("enabled")
+        await action(mode, "Deactivated", index, 0, 1)
+        await action(mode, "Deactivated", index, 0, 0)
+        configured("disabled")
+        assert hass.states.get(companion).state == "unavailable"
+
+        assigned = Peer.extra_values[sensor]
+        # The real action reads its own fresh prerequisites. Inject the
+        # external change at the peer, not the HA snapshot.
+        Peer.extra_values[sensor] = 0
+        try:
+            await reject(mode, "Activated", index, 0)
+        finally:
+            await external(sensor, assigned)
+        switch = index + 2
+        assigned = Peer.extra_values[switch]
+        Peer.extra_values[switch] = 0
+        try:
+            await reject(mode, "External switch", index, 0)
+            Peer.extra_values[switch] = 4
+            await action(mode, "External switch", index, 2, 1)
+            await action(mode, "External switch", index, 2, 0)
+            configured("switch_controlled")
+            await action(mode, "Activated", index, 1, 1)
+            await action(mode, "Activated", index, 1, 0)
+            configured("enabled")
+        finally:
+            await external(switch, assigned)
+        assert Peer.settings[companion_index] == original
+        assert entity(root + "_" + companion_name, "number") == companion
+        assert hass.states.get(companion).state == native_value
+        assert entity(root + "_Aktiviert_Modus", "select") == mode
+        remember(mode)
+        remember(companion)
+        remember(inventory)
+
+    if not original_flag:
+        before = mutations()
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": flag}, blocking=True
+        )
+        assert Peer.settings[7739] == 0
+        assert hass.states.get(flag).state == "off"
+        assert mutations() == (before[0], before[1] + 1, before[2])
+    remember(flag)
+    remember(logic)
+    print("NATIVE_CONTRACT Type 6/9 and four reference modes PASS", flush=True)
+    return identities
 
 
 async def native_hqm_dependencies(hass, registry, *, restore=False):
@@ -14040,7 +14164,13 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert Peer.post_write_renewal["renewed"] > 0
                 assert Peer.packet_timestamp > packet_before
                 assert Peer.writes == mutations[0] + 1
-                assert not telemetry.stale_http_keys
+                assert not telemetry.stale_http_keys, {
+                    "stale_keys": sorted(telemetry.stale_http_keys),
+                    "packet": Peer.packet_timestamp,
+                    "snapshot": Peer.snapshot_timestamp,
+                    "module_packet": Peer.module_packet_timestamp,
+                    "post_write_status": relay.post_write_status,
+                }
                 verify_cadence()
                 print(
                     "NATIVE_CONTRACT priority control recovery PASS "
@@ -15497,6 +15627,16 @@ async def developer_smoke(directory, phase):
                         | vbus_owner(runtime).data.configuration.keys()
                     ),
                 }
+            if phase == "smoke-monitoring-stored":
+                identities = prior["arrangement_identity"]
+                for uid, (entity_id, device_id, state) in identities.items():
+                    kind = entity_id.split(".", 1)[0]
+                    assert (
+                        registry.async_get_entity_id(kind, "deltasol", uid) == entity_id
+                    )
+                    assert registry.async_get(entity_id).device_id == device_id
+                    assert hass.states.get(entity_id).state == state
+                print("NATIVE_CONTRACT arrangement activity restart PASS", flush=True)
             button = registry.async_get_entity_id(
                 "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
             )
@@ -15527,7 +15667,23 @@ async def developer_smoke(directory, phase):
                 boundary = developer_capture_boundary("smoke-archive-stored")
             elif phase == "smoke-archive-stored":
                 await representative_refresh(hass, entry, registry, directory, button)
+                # Reuse the packaged semantic journey after the measured
+                # discovery/rotation workload; do not change its sample.
+                with (
+                    patch(
+                        "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
+                        0.05,
+                    ),
+                    patch(
+                        "custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02
+                    ),
+                ):
+                    async with asyncio.timeout(150):
+                        identities = await native_arrangement_activity_dependencies(
+                            hass, entry, registry
+                        )
                 prepared = developer_capture_boundary("smoke-monitoring-stored")
+                prepared["arrangement_identity"] = identities
                 # Exercise the packaged activation-only EM1 branch, not merely
                 # the ordinary positively registered module. Observe the actual
                 # failed presence lookup and new live relay capability first.

@@ -3409,6 +3409,9 @@ class ParameterTests(unittest.TestCase):
                 values[key + ("_C" if suffix.startswith("T") else "_K")] = raw
             self.assertTrue(solid.accepts(values, 1), slot)
             self.assertTrue(solid.accepts(values, 2), slot)
+            self.assertFalse(
+                solid.accepts({**values, root + "_Aktiviert_SensorSchalter_Nr": 0}, 2)
+            )
             self.assertFalse(solid.accepts({**values, root + "_Sensor2_Nr": 0}, 1))
             self.assertFalse(solid.accepts({**values, prefix + "_dTEin_K": 60}, 1))
             self.assertFalse(
