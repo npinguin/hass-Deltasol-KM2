@@ -2510,11 +2510,27 @@ class ResolDashboard extends HTMLElement {
     const focused=this.shadowRoot?.activeElement;
     return Boolean(this.editor||focused?.matches("input,select,textarea")&&!["technical-search","object-search"].includes(focused.id));
   }
+  inlineControlContract(node){
+    const options=node.tagName==="SELECT"?Array.from(node.options):[];
+    const baseline=node.tagName==="SELECT"?(options.find(option=>option.defaultSelected)||options[0])?.value:node.defaultValue;
+    const owner=node.closest("[data-device-card]")?.dataset.deviceCard||"";
+    return {baseline,signature:JSON.stringify([owner,node.tagName,node.type,baseline,node.min,node.max,node.step,options.map(option=>[option.value,option.disabled,option.defaultSelected])])};
+  }
   captureInteraction(root,sameView=true){
     const focused=this.shadowRoot.activeElement;
     const inRoot=focused&&(root===this.shadowRoot||root.contains(focused));
     const navigation=focused?.dataset?.tab!==undefined||["installation","object"].includes(focused?.id);
+    const drafts=[];
+    if(sameView){
+      const controls=Array.from(root.querySelectorAll("[data-input]")).filter(node=>node.dataset?.input&&!node.disabled);
+      for(const node of controls){
+        if(controls.filter(other=>other.dataset.input===node.dataset.input).length!==1)continue;
+        const {baseline,signature}=this.inlineControlContract(node);
+        if(node.value!==baseline)drafts.push({id:node.dataset.input,value:node.value,signature});
+      }
+    }
     return {
+      drafts,
       open:new Set(sameView?Array.from(root.querySelectorAll("[data-disclosure]")).filter(node=>node.open).map(node=>node.dataset.disclosure):[]),
       closed:new Set(sameView?Array.from(root.querySelectorAll("[data-disclosure]")).filter(node=>!node.open).map(node=>node.dataset.disclosure):[]),
       focus:inRoot&&(sameView||navigation)?this.interactionKey(focused):null,
@@ -2525,6 +2541,15 @@ class ResolDashboard extends HTMLElement {
     for(const node of root.querySelectorAll("[data-disclosure]")){
       if(snapshot.open.has(node.dataset.disclosure))node.open=true;
       else if(snapshot.closed?.has(node.dataset.disclosure))node.open=false;
+    }
+    if(snapshot.drafts?.length){
+      const controls=Array.from(root.querySelectorAll("[data-input]")).filter(node=>node.dataset?.input);
+      for(const draft of snapshot.drafts){
+        const matches=controls.filter(node=>node.dataset.input===draft.id);
+        if(matches.length!==1||matches[0].disabled)continue;
+        const node=matches[0];
+        if(this.inlineControlContract(node).signature===draft.signature)node.value=draft.value;
+      }
     }
     if(!snapshot.focus)return;
     const matches=Array.from(root.querySelectorAll("button,input,select,textarea,summary")).filter(node=>this.interactionKey(node)===snapshot.focus&&!node.disabled);

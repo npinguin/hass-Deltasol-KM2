@@ -437,6 +437,44 @@ test("structural replacement restores exact disclosures and unambiguous action f
   assert.equal(p.captureInteraction(before,false).focus,null);
   assert.equal(p.captureInteraction(before,false).open.size,0);
 });
+test("structural updates retain only unchanged authorized inline drafts",()=>{
+  const p=model(true,true);
+  const control=(overrides={})=>({tagName:"INPUT",type:"number",dataset:{input:"number.target"},value:"50",defaultValue:"40",min:"0",max:"80",step:"1",disabled:false,closest:()=>({dataset:{deviceCard:"device"}}),...overrides});
+  const old=control();
+  const root=nodes=>({querySelectorAll:selector=>selector==="[data-input]"?nodes:[]});
+  p.shadowRoot=root([old]);
+  const snapshot=p.captureInteraction(p.shadowRoot);
+  const next=control({value:"40"});
+  p.restoreInteraction(root([next]),snapshot);
+  assert.equal(next.value,"50");
+  for(const changed of [
+    control({value:"41",defaultValue:"41"}),
+    control({value:"40",max:"45"}),
+    control({value:"40",disabled:true}),
+    control({value:"40",closest:()=>({dataset:{deviceCard:"other"}})})
+  ]){
+    const prior=changed.value;
+    p.restoreInteraction(root([changed]),snapshot);
+    assert.equal(changed.value,prior);
+  }
+  const duplicate=control({value:"40"}),other=control({value:"40"});
+  p.restoreInteraction(root([duplicate,other]),snapshot);
+  assert.equal(duplicate.value,"40");assert.equal(other.value,"40");
+  assert.deepEqual(Array.from(p.captureInteraction(p.shadowRoot,false).drafts),[]);
+  assert.deepEqual(Array.from(p.captureInteraction(root([old,old])).drafts),[]);
+  const select=(options,value)=>control({tagName:"SELECT",type:"select-one",dataset:{input:"select.heating"},options,value,defaultValue:undefined,min:undefined,max:undefined,step:undefined});
+  const opts=[{value:"Auto",defaultSelected:true,disabled:false},{value:"Off",defaultSelected:false,disabled:false}];
+  const oldSelect=select(opts,"Off");
+  p.shadowRoot=root([oldSelect]);
+  const selectSnapshot=p.captureInteraction(p.shadowRoot);
+  const same=select(opts,"Auto");
+  p.restoreInteraction(root([same]),selectSnapshot);
+  assert.equal(same.value,"Off");
+  const changed=select(opts.slice(0,1),"Auto");
+  p.restoreInteraction(root([changed]),selectSnapshot);
+  assert.equal(changed.value,"Auto");
+});
+
 test("Engineering owns inventory, not device cards or diagnostic export",()=>{
   const p=model(true,true);p.tab="engineering";
   const asset=p.current().objects[0];

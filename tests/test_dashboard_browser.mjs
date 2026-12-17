@@ -266,6 +266,23 @@ function journey(){
     publish("select.mode",state("Auto",{options:["Auto","Off"]}));
     await until(()=>query('[data-input="select.mode"]')?.value==="Auto","External mode did not restore");
     check(root.textContent.includes("Heating mode"),"Missing routine control");
+    // A structural measurement-quality change must not discard an unrelated
+    // unapplied native choice, even after focus has moved away.
+    choose('[data-input="select.mode"]',"Off");
+    nav.focus();
+    const beforeDraftBody=query("[data-dashboard-body]").firstElementChild;
+    const beforeDraftActions=calls.filter(x=>x.type.endsWith("/action")).length;
+    publish("sensor.temp",state("unavailable",{unit_of_measurement:"°C"}));
+    await until(()=>query("[data-dashboard-body]").firstElementChild!==beforeDraftBody,"Structural update did not render");
+    check(query('[data-input="select.mode"]')?.value==="Off","Structural update discarded unrelated native draft");
+    check(root.activeElement?.dataset.tab==="devices","Draft update lost focus");
+    check(calls.filter(x=>x.type.endsWith("/action")).length===beforeDraftActions,"Draft restoration issued a command");
+    publish("select.mode",state("Auto",{options:["Auto"]}));
+    await until(()=>query('[data-input="select.mode"]')?.options.length===1,"Changed native options did not render");
+    check(query('[data-input="select.mode"]')?.value==="Auto","Obsolete draft survived changed native options");
+    publish("sensor.temp",state("42",{unit_of_measurement:"°C"}));
+    publish("select.mode",state("Auto",{options:["Auto","Off"]}));
+    await until(()=>query('[data-input="select.mode"]')?.options.length===2,"Native options did not restore");
     delayedAction={};
     choose('[data-input="select.mode"]',"Off");
     click('[data-apply="select.mode"]');await tick();
