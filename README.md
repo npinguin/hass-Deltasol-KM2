@@ -180,7 +180,7 @@ All 102 IDs remain acceptance requirements, including preservation of existing b
 - **FUN-12** (P1) Group multiple telemetry representations of one physical input correctly.
 - **FUN-13** (P1) Preserve native HA controls, entity identity and existing automations.
 - **FUN-14** (P1) Preserve custom device and entity names.
-- **FUN-15** (P1) Realize missing native controls wherever verified controller contracts support them.
+- **FUN-15** (P1) Realize missing native controls wherever verified controller contracts support them. The existing arrangement activity Select also supports installed Type 6 solid-fuel and Type 9 function-block contexts across all sixteen slots, using the native 0/1/2 setting and exact existing writer. Activation validates assigned sensors/actors, selected-unit companions and all enabled predicates; an external switch requires its configured input. A function block requires at least one valid operating predicate (not restart delay alone); removing a predicate requires another valid predicate, including existing reference outputs or flow. Retain all topology, settings, protection and identities; no physical operation or safety acceptance inferred from isolated tests.
 
 ##### UX simplification & consistency (19)
 - **UX-01** (P1) Compact recognizable logical function cards.
