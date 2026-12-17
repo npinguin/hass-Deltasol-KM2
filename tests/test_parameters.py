@@ -1426,7 +1426,10 @@ class ParameterTests(unittest.TestCase):
         now = datetime.now(UTC)
         names = ("Target", "Sibling", "Inactive", "ChangedLayout")
         caps = {
-            name: SimpleNamespace(setting=SimpleNamespace(name=name)) for name in names
+            name: SimpleNamespace(
+                setting=SimpleNamespace(name=name), controller="same", changeset=1
+            )
+            for name in names
         }
         previous = parameters.RelayDiscovery(
             None,
