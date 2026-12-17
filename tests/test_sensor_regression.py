@@ -1147,6 +1147,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "input_layout": {},
             "cached_hardware": frozenset(),
             "selector_hints": {"role": 1, "preference": 1},
+            "selector_observation_times": {},
             "cached_selectors": frozenset(),
             "input_roles": {},
             "output_roles": {},
@@ -1191,6 +1192,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             {"input_catalog_digest": None},
             {"cached_hardware": frozenset({("input", "S1")})},
             {"selector_hints": {"role": 2, "preference": 1}},
+            {"selector_observation_times": {"role": INITIAL_TIME}},
             {"cached_selectors": frozenset({"role"})},
             {"input_roles": {"S1": 1}},
             {"output_roles": {"R1": 1}},
@@ -1220,6 +1222,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             **evidence,
             "input_roles": {"S1": (row, stamp)},
             "output_roles": {"R1": (row, stamp)},
+            "selector_observation_times": {"role": stamp},
         }
         prior = SimpleNamespace(**dated)
         for changes, deferred in (
@@ -1231,6 +1234,11 @@ class TelemetryContinuityTests(unittest.TestCase):
                 True,
             ),
             ({"input_roles": {"S1": (row, None)}}, False),
+            (
+                {"selector_observation_times": {"role": stamp + timedelta(seconds=1)}},
+                True,
+            ),
+            ({"selector_observation_times": {}}, False),
             (
                 {
                     "output_roles": {
@@ -1547,6 +1555,7 @@ class TelemetryContinuityTests(unittest.TestCase):
                 input_layout={},
                 cached_hardware=frozenset(),
                 selector_hints={},
+                selector_observation_times={},
                 cached_selectors=frozenset(),
                 input_roles={},
                 output_roles={},

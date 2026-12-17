@@ -1282,21 +1282,43 @@ class DashboardTests(unittest.TestCase):
             "family": "arrangement",
             "status": "configured",
             "activity_mode": "enabled",
+            "type": "Funktionsblock",
+            "number": 1,
         }
         functions = {
             "one": configured,
-            "two": {**configured, "activity_mode": None},
+            "two": {**configured, "number": 2, "activity_mode": None},
             "free": {**configured, "status": "unused"},
             "conflict": {**configured, "identity_conflict": True},
             "program": {**configured, "family": "weekly"},
         }
         relationships = {
             "one": [
-                {"resolution": "native_reference_only"},
-                {"resolution": "unassigned"},
-                {"resolution": "ambiguous"},
-                {"resolution": "linked", "function_applicable": False},
-                {"resolution": "stored_reference", "function_technical_only": True},
+                {
+                    "parameter": "native",
+                    "resolution": "native_reference_only",
+                    "reference_quality": "read",
+                },
+                {
+                    "parameter": "empty",
+                    "resolution": "unassigned",
+                    "reference_quality": "read",
+                },
+                {
+                    "parameter": "conflict",
+                    "resolution": "ambiguous",
+                    "reference_quality": "read",
+                },
+                {
+                    "parameter": "inactive",
+                    "resolution": "linked",
+                    "function_applicable": False,
+                },
+                {
+                    "parameter": "technical",
+                    "resolution": "stored_reference",
+                    "function_technical_only": True,
+                },
             ]
         }
         readable = {
@@ -1304,6 +1326,8 @@ class DashboardTests(unittest.TestCase):
                 "a": {
                     "applicability": "applicable",
                     "quality": "read",
+                    "value": 20,
+                    "observed_at": "2026-12-17T00:00:00+00:00",
                     "control_review": {"contract": "bound", "reason": "read_refused"},
                 },
                 "b": {"applicability": "inactive"},
@@ -1311,8 +1335,20 @@ class DashboardTests(unittest.TestCase):
                 "d": {"applicability": "applicable", "technical_only": True},
             }
         }
+        snapshot = SimpleNamespace(
+            native_observed_setting_names=lambda _: set(),
+            configuration={},
+            native_function_preference_fields=lambda _, slot, __: (
+                {name: SimpleNamespace(index=i) for i, name in enumerate(readable[slot])}
+                if slot in readable
+                else {}
+            ),
+            native_function_reference_fields=lambda _, slot, __: {
+                row["parameter"]: None for row in relationships.get(slot, ())
+            },
+        )
         result = diagnostics.function_evidence_summary(
-            functions, relationships, readable
+            snapshot, None, functions, relationships, readable
         )
         self.assertEqual(result["configured_slots"], 2)
         self.assertEqual(result["activity_confirmed"], 1)
@@ -1345,8 +1381,18 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(
             result["by_slot"]["one"]["applicable_read_only_quality"], {"read": 1}
         )
-        self.assertIsNone(result["fully_understood"])
-        unknown = diagnostics.function_evidence_summary({}, {}, {})
+        self.assertEqual(result["fully_understood"], 0)
+        completion = result["by_slot"]["one"]["completion_evidence"]
+        self.assertEqual(
+            completion["unresolved_properties"],
+            {"a": "read_refused", "c": "applicability_not_confirmed"},
+        )
+        self.assertEqual(
+            completion["unresolved_references"],
+            {"conflict": "ambiguous", "empty": "unassigned"},
+        )
+        self.assertFalse(result["by_slot"]["two"]["fully_understood"])
+        unknown = diagnostics.function_evidence_summary(None, None, {}, {}, {})
         self.assertIsNone(unknown["configured_slots"])
         self.assertIsNone(unknown["activity_confirmed"])
 

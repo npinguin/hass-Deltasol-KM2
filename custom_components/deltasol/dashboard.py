@@ -925,7 +925,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         snapshot = relay.data if relay else None
         telemetry = entry.runtime_data.coordinator
         telemetry_current = telemetry.last_update_success
-        profile, controller = find_profile(telemetry.observed_inventory)
+        inventory = telemetry.observed_inventory
+        profile, controller = find_profile(inventory)
         # Previously supported controls still need outage reporting. An
         # installation with no verified profile has no parameter fault.
         parameter_access = bool(relay and (profile or snapshot and snapshot.controller))
@@ -954,7 +955,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 hass,
                 entry.entry_id,
                 controller,
-                telemetry.observed_inventory,
+                inventory,
                 snapshot,
                 catalog,
             )[0]
@@ -972,9 +973,21 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         objects = {}
         object_owners = {}
         gateway_serial = (telemetry.api.product_details or {}).get("serial")
-        observed_keys = {
-            f"vbus:{device.native_key}" for device in telemetry.observed_inventory
-        }
+        observed_by_key = {}
+        for native in inventory:
+            observed_by_key.setdefault(native.native_key, []).append(native)
+        observed_keys = {f"vbus:{key}" for key in observed_by_key}
+        group_addresses = (
+            {group.address for group in profile.groups} if profile else set()
+        )
+        controller_devices = tuple(
+            native
+            for native in inventory
+            if controller is not None
+            and native.serial == controller.serial
+            and native.channel == controller.channel
+            and native.address in group_addresses
+        )
         assignments = {}
         retained_assignments = {}
         semantic_sources = {}
@@ -1304,7 +1317,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 kind = None
             route_category = (
                 dashboard_route_category(
-                    device, routes, profile, controller, telemetry.observed_inventory
+                    device, routes, profile, controller, inventory
                 )
                 if row.entity_id.startswith("sensor.")
                 else None
@@ -1385,9 +1398,10 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 if len(identities) == 1:
                     identity = next(iter(identities))
                     if any(
-                        native.native_key == capability_device_key(identity)
-                        and dashboard_device_matches(device, native)
-                        for native in telemetry.observed_inventory
+                        dashboard_device_matches(device, native)
+                        for native in observed_by_key.get(
+                            capability_device_key(identity), ()
+                        )
                     ):
                         input_port = physical_input_port(identity)
                         if availability == "available":
@@ -1593,12 +1607,8 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 device
                 and asset["category"] == "physical"
                 and not any(
-                    native.serial == controller.serial
-                    and native.channel == controller.channel
-                    and native.address in {group.address for group in profile.groups}
-                    and dashboard_device_matches(device, native)
-                    for native in telemetry.observed_inventory
-                    if profile and controller
+                    dashboard_device_matches(device, native)
+                    for native in controller_devices
                 )
             ):
                 # Preserve native logical identity even while its settings
@@ -1653,7 +1663,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 },
                 controller,
                 profile,
-                telemetry.observed_inventory,
+                inventory,
                 native_functions,
             )
             native_owners = {

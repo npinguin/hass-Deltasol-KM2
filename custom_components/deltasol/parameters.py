@@ -5534,7 +5534,9 @@ def pending_selector_batch(
     # Use the same bounded budget as first-pass reads.
     limit = INITIAL_SELECTORS_PER_REFRESH
     preferred = {}
-    if retained and isinstance(catalog, Catalog):
+    if eligible and isinstance(catalog, Catalog):
+        # A newly read installed type also deserves its companion reads when
+        # there is no retained archive. Use the same bounded first-pass turn.
         identities = []
         for fields in catalog.function_inventory_fields.values():
             selector = fields.get("type")

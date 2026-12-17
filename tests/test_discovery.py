@@ -3353,7 +3353,12 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(evidence["unresolved_properties"])
         self.assertFalse(evidence["unresolved_references"])
         relation["reference_quality"] = "cached"
-        self.assertEqual(summary()["fully_understood"], 0)
+        cached = summary()
+        self.assertEqual(cached["fully_understood"], 0)
+        self.assertEqual(cached["reference_evidence"], {"unresolved": 1})
+        self.assertEqual(cached["mapping_evidence"], {})
+        relation.pop("reference_quality")
+        self.assertEqual(summary()["reference_evidence"], {"unresolved": 1})
         relation["reference_quality"] = "read"
         relation["resolution"] = "unassigned"
         self.assertEqual(summary()["fully_understood"], 0)

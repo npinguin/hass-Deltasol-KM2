@@ -19210,6 +19210,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 controller=controller,
                 changeset=0x2734DABC,
                 selector_hints=hints,
+                selector_observation_times=dict.fromkeys(hints, datetime.now(UTC)),
                 output_roles={"M1/R1": (observation(2167, 2), None)},
                 module_flags={
                     "M1": {
@@ -19223,6 +19224,14 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertEqual(
                 snapshot.native_verified_references(vendor, {slot: function}, stored),
                 stored,
+            )
+            self.assertEqual(
+                snapshot.native_reference_quality(vendor, stored[slot])[name], "read"
+            )
+            undated = replace(snapshot, selector_observation_times={})
+            self.assertEqual(
+                undated.native_reference_quality(vendor, stored[slot])[name],
+                "not_confirmed",
             )
             # A fixed-flow HQM requires the reference relay regardless of
             # the measured-flow optional relay flag.
@@ -19545,6 +19554,28 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertEqual(len(batch), parameters.INITIAL_SELECTORS_PER_REFRESH)
         self.assertEqual(batch.keys() & partial_hints.keys(), {root + "_Type"})
+        # The same installed reference must be prioritized when the type
+        # was just read on a cold start, without a historical archive.
+        cold = parameters.pending_selector_batch(
+            [*extra, *layout], vendor, partial_hints, frozenset(), profile
+        )
+        self.assertEqual(
+            list(cold.items()),
+            [layout[2], *extra[: parameters.INITIAL_SELECTORS_PER_REFRESH - 1]],
+        )
+        self.assertFalse(cold.keys() & partial_hints.keys())
+        remaining = parameters.pending_selector_batch(
+            [*extra, *layout],
+            vendor,
+            {**partial_hints, **dict.fromkeys(cold, None)},
+            frozenset(),
+            profile,
+        )
+        self.assertFalse(cold.keys() & remaining.keys())
+        self.assertEqual(
+            cold.keys() | remaining.keys(),
+            {name for name, _ in extra} | {layout[2][0]},
+        )
         refused = {
             **hints,
             definitions[0].name: parameters.ParameterObservation(
@@ -20172,7 +20203,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertEqual(result, {"A": "read", "B": "read"})
         snapshot.native_condition_values.assert_called_once_with(
-            catalogue, {"A": 10, "B": 20}
+            catalogue, {"A": 10, "B": 20}, after=datetime.min.replace(tzinfo=UTC)
         )
 
     def test_native_output_reference_index_preserves_ambiguity(self):

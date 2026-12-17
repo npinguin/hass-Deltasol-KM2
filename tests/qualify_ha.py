@@ -15673,6 +15673,17 @@ async def developer_smoke(directory, phase):
                         "Native arrangement identity/state did not recover",
                         {
                             "mismatches": mismatches(),
+                            "function_inventory": {
+                                name: {
+                                    "status": function.get("status"),
+                                    "activity_mode": function.get("activity_mode"),
+                                    "identity_conflict": function.get("identity_conflict"),
+                                }
+                                for name, function in relay.data.native_functions(
+                                    relay._configuration_catalog()
+                                ).items()
+                                if function.get("status") != "unused"
+                            },
                             "selector_coverage": relay.data.selector_coverage,
                             "pending_names": sorted(relay._pending_names),
                             "inventory_cursor": relay.data.inventory_cursor,

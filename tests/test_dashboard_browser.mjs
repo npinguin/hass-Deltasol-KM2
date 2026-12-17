@@ -39,7 +39,7 @@ function journey(){
     if(request.type==="brands/access_token")return {token:"test-brand"};
     if(request.type.endsWith("/list"))return structuredClone([{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selector_coverage:coverage,checkpoint:"checkpoint_incompatible"},objects:[{id:"gateway",name:"KM2",native_name:"KM2",native_serial:"gateway-serial",category:"gateway",network_status:"active",capabilities:[]},{id:"controller",name:controllerName,native_name:"DeltaSol BX Plus",category:"physical",network_status:"active",rename_allowed:admin,capabilities:[]},{id:"native",name:"RESOL Arrangement function 1",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"solid_fuel",object_number:1,native_slot:"Anlage_Wf1",native_function:{type:"Feststoffkessel",family:"arrangement",slot:1,number:1,status:"configured",activity_mode:"enabled"},capabilities:rows.filter(row=>!["solar","hot_water","energy","outputs"].includes(row.section)&&(admin||row.depth!=="engineering"&&row.depth!=="settings"))},{id:"solar_store",name:"RESOL Solar store 1",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"store",object_number:1,capabilities:rows.filter(row=>row.section==="solar"&&admin)},{id:"dhw",name:"RESOL Heating function 2",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"heating_function",object_number:2,capabilities:rows.filter(row=>row.section==="hot_water"&&admin)},{id:"meter",name:"RESOL HQM 1",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"meter",object_number:1,capabilities:rows.filter(row=>row.section==="energy")},{id:"outputs",name:"Extension module 1",native_name:"EM #1",category:"physical",network_status:"active",capabilities:rows.filter(row=>row.section==="outputs")},{id:"inactive",name:"Inactive function",category:"logical",physical_owner:"controller",network_status:"inactive",capabilities:[]},{id:"unresolved",name:"Unresolved function",category:"logical",network_status:"unresolved",capabilities:[]},{id:"unavailable",name:"Unavailable device",category:"physical",network_status:"unavailable",capabilities:[]},...extraObjects]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}]);
     if(request.type==="config/device_registry/update"){if(!admin||request.device_id!=="controller")throw Error("denied");controllerName=request.name_by_user;return {id:"controller",name_by_user:controllerName};}
-    if(request.type.endsWith("/engineering"))return {configuration_discovery:{parameters:{Schema:{status:"read"},...Object.fromEntries(Array.from({length:35},(_,i)=>["ScrollFixture"+i,{status:"read"}]))}}};
+    if(request.type.endsWith("/engineering"))return {configuration_discovery:{parameters:{Schema:{status:"read"},["Receipt"+calls.filter(item=>item.type.endsWith("/engineering")).length]:{status:"read"},...Object.fromEntries(Array.from({length:35},(_,i)=>["ScrollFixture"+i,{status:"read"}]))}}};
     if(request.type.endsWith("/action")&&request.entity_id==="select.mode"&&delayedAction)return new Promise(resolve=>{delayedAction.resolve=resolve;});
     if(request.type.endsWith("/action"))return request.preview?{value:request.value,expected:"08:00-10:00",references:["Heating"],reference_token:"known-links"}:{outcome:"observed",value:request.value};
     throw new Error("Unexpected request "+request.type);
@@ -345,7 +345,7 @@ function journey(){
     const inventoryScroll=oldInventory.scrollTop;
     root.activeElement?.blur();
     click("[data-report-refresh]");
-    await until(()=>query("#inventory")!==oldInventory&&query("#inventory")?.scrollHeight>query("#inventory")?.clientHeight,"Refreshed catalogue not replaced");
+    await until(()=>!query("[data-report-refresh]")?.disabled&&query("#inventory")?.textContent.includes("Receipt"+(beforeReport+2)),"Refreshed catalogue evidence missing");
     check(query("#inventory").scrollTop===inventoryScroll,"Report replacement lost catalogue scroll");
     check(reportCalls()===beforeReport+2,"Unexpected report refresh count");
     check(!root.querySelector("[data-device-card]"),"Duplicate device cards in Engineering");
@@ -362,6 +362,9 @@ function journey(){
     search.value="Schema";search.dispatchEvent(new Event("input",{bubbles:true}));search.setSelectionRange(2,2);
     check(root.activeElement===search,"Inventory search did not acquire initial focus");
     coverage={...coverage,observed:13,unresolved:2};
+    // Discovery coverage belongs to the backend projection, not a numeric
+    // measurement update. Fetch the changed projection explicitly.
+    click("[data-refresh]");
     publish("sensor.temp",state("44",{unit_of_measurement:"°C"}));
     await until(()=>visible("Live confirmed: 13"),"Updated native discovery evidence not presented");
     const replaced=query("#technical-search");

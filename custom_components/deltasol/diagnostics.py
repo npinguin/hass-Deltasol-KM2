@@ -277,7 +277,12 @@ def function_evidence_summary(snapshot, catalog, functions, relationships, reada
             ):
                 outcome = "unresolved"
             elif relation["resolution"] in ("linked", "native_reference_only"):
-                outcome = "admitted_reference"
+                # A projected source is not proof of a current dated read.
+                outcome = (
+                    "admitted_reference"
+                    if relation.get("reference_quality") == "read"
+                    else "unresolved"
+                )
             elif relation["resolution"] == "unassigned":
                 outcome = "unassigned"
             else:

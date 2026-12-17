@@ -1900,10 +1900,12 @@ class ResolDashboard extends HTMLElement {
     const visible=this.visibleRows(asset,"devices").filter(row=>!technicalIds.has(row.entity_id)&&!this.isDiscoveryRow(row));
     // Only positive native inactivity belongs in Not configured. An
     // unavailable, unverified or conflicting applicable control stays visible.
-    const inactiveRows=visible.filter(row=>!row.control&&!this.valid(row)&&(this.status(row)==="inactive"||row.function_applicable===false));
-    const rows=visible.filter(row=>!inactiveRows.includes(row));
-    const outputs=rows.filter(row=>row.section==="outputs"&&row.output_number!=null);
-    const ordinary=rows.filter(row=>!outputs.includes(row)&&!row.transport_only);
+    const inactiveRows=[],outputs=[],ordinary=[];
+    for(const row of visible){
+      if(!row.control&&!this.valid(row)&&(this.status(row)==="inactive"||row.function_applicable===false))inactiveRows.push(row);
+      else if(row.section==="outputs"&&row.output_number!=null)outputs.push(row);
+      else if(!row.transport_only)ordinary.push(row);
+    }
     const allRelations=asset.relations||[];
     const relations=this.operationalRelations(asset);
     // Only the controller profile supplies functional roles; the UI groups
@@ -1914,19 +1916,26 @@ class ResolDashboard extends HTMLElement {
     for(const rel of relations)if(rel.function_group)groupFor(rel.function_group).relations.push(rel);
     const nativeOwners=this.nativePropertyNames(asset);
     const nativeValues=this.readOnlyRows(asset,nativeOwners);
-    const sampled=nativeValues.filter(([,item])=>!item.technical_only&&item.applicability!=="inactive"&&["status","history"].includes(item.value_kind));
-    const preferencesOnly=nativeValues.filter(row=>!sampled.includes(row));
-    const readOnly=preferencesOnly.filter(([name,item])=>!item.technical_only&&item.applicability==="applicable"&&!nativeOwners.has(name));
-    const inactiveReadOnly=preferencesOnly.filter(([,item])=>!item.technical_only&&item.applicability==="inactive");
-    // A competing read of an admitted semantic property is diagnostic
-    // evidence, not another ordinary value or editor. Do not discard it.
-    const diagnosticReadOnly=preferencesOnly.filter(row=>!readOnly.includes(row)&&!inactiveReadOnly.includes(row));
-    const groupedReadOnly=readOnly.filter(([,item])=>item.function_group);
-    for(const row of groupedReadOnly)groupFor(row[1].function_group).readOnly.push(row);
-    const remaining=ordinary.filter(row=>!row.function_group||row.schedule);
-    const measurements=remaining.filter(row=>row.depth==="status"&&row.role!=="configured_activity").sort(byPriority);
-    const preferences=remaining.filter(row=>row.depth==="settings"&&!row.schedule&&row.role!=="configured_activity").sort(byPriority);
-    const operation=remaining.filter(row=>!measurements.includes(row)&&!preferences.includes(row)&&!row.schedule).sort(byPriority);
+    const sampled=[],readOnly=[],inactiveReadOnly=[],diagnosticReadOnly=[];
+    for(const row of nativeValues){
+      const [name,item]=row;
+      if(!item.technical_only&&item.applicability!=="inactive"&&["status","history"].includes(item.value_kind))sampled.push(row);
+      else if(!item.technical_only&&item.applicability==="applicable"&&!nativeOwners.has(name)){
+        if(item.function_group)groupFor(item.function_group).readOnly.push(row);
+        else readOnly.push(row);
+      }
+      else if(!item.technical_only&&item.applicability==="inactive")inactiveReadOnly.push(row);
+      // A competing read remains diagnostic evidence, never another editor.
+      else diagnosticReadOnly.push(row);
+    }
+    const measurements=[],preferences=[],operation=[];
+    for(const row of ordinary){
+      if(row.function_group&&!row.schedule)continue;
+      if(row.depth==="status"&&row.role!=="configured_activity")measurements.push(row);
+      else if(row.depth==="settings"&&!row.schedule&&row.role!=="configured_activity")preferences.push(row);
+      else if(!row.schedule)operation.push(row);
+    }
+    for(const rows of [measurements,preferences,operation])rows.sort(byPriority);
     const inputs=relations.filter(row=>row.kind==="sensor_reference"&&!row.function_group);
     const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference"&&row.kind!=="weekly_reference"&&!row.function_group).sort((a,b)=>Number(this.ownsOutput(b))-Number(this.ownsOutput(a)));
     const order=["function_activation","function_thermostat_a","function_thermostat_b","function_thermostat_1","function_thermostat_2","function_thermostat_3","function_thermostat_4","function_thermostat_5","function_differential","function_target","function_flow","function_reference_logic","function_timing","function_mixer","function_meter_inputs","function_conditions"];
@@ -1958,9 +1967,10 @@ class ResolDashboard extends HTMLElement {
       .map(rel=>rel.source_output_number??asset.capabilities.find(row=>row.entity_id===rel.source_entity&&row.role==="actual_speed")?.output_number);
     const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs,true,reservedOutputs):"");
     const schedule=ordinary.filter(row=>row.schedule&&(!row.program||!row.day)).map(row=>this.detail(row,true)).join("")+this.weekView(Boolean(this.current()?.settings)&&(this.object===asset.id||asset.object_kind==="weekly_program"),asset.id,selected);
-    const configured=grouped+preferences.map(row=>this.detail(row,true)).join("")+this.readOnlySettings(asset,readOnly.filter(row=>!groupedReadOnly.includes(row)),false)+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
+    const configured=grouped+preferences.map(row=>this.detail(row,true)).join("")+this.readOnlySettings(asset,readOnly,false)+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
     const inactive=inactiveRows.map(row=>this.detail(row,false)).join("")+this.readOnlySettings(asset,inactiveReadOnly,false);
-    const references=this.relationView(asset,allRelations.filter(rel=>!relations.includes(rel)),false,false);
+    const admittedRelations=new Set(relations);
+    const references=this.relationView(asset,allRelations.filter(rel=>!admittedRelations.has(rel)),false,false);
     const technical=technicalOpen?'<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.assetStatusLabel(asset))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+this.technicalDetails(technicalRows,asset)+this.readOnlySettings(asset,diagnosticReadOnly,true):null;
     const measurementBody=measured+inputRelations+this.readOnlySettings(asset,sampled,false);
     const operationBody=operated+outputRelations;
@@ -2801,7 +2811,7 @@ class ResolDashboard extends HTMLElement {
     const pages=Math.max(1,Math.ceil(entries.length/size));
     this.page=Math.min(this.page||0,pages-1);
     const visible=entries.slice(this.page*size,(this.page+1)*size);
-    const interaction=this.captureInteraction(host,this.inventoryReport===this.report&&this.inventoryHost===host);
+    const interaction=this.captureInteraction(host,this.inventoryHost===host&&(this.inventoryReport===this.report||this.inventoryRenderContext===context));
     this.inventoryHost=host;
     this.inventoryReport=this.report;
     this.inventoryRenderContext=this.inventoryContext();
