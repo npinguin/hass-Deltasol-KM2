@@ -6063,7 +6063,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     scope
                     and scope.rotate_inventory
                     and not grant_metrics["deferred"]
-                    and not result.inventory_rotation_pending(scope.selector_renew_after)
+                    and not result.inventory_rotation_pending(
+                        scope.selector_renew_after
+                    )
                     and inventory_revision == self._inventory_revision
                 ):
                     self._last_full_attempt = monotonic()
