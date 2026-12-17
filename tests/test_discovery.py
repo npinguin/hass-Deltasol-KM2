@@ -7857,9 +7857,7 @@ class DiscoveryTests(unittest.TestCase):
             profile,
             {},
             {},
-            controller=parameters.DeviceIdentity(
-                0, profile.address, "BX Plus", "test"
-            ),
+            controller=parameters.DeviceIdentity(0, profile.address, "BX Plus", "test"),
             changeset=profile.configuration_changeset,
             output_roles={
                 f"analog/A{n}": (vbus.ParameterObservation(index, 7, "read"), now)
@@ -7879,7 +7877,10 @@ class DiscoveryTests(unittest.TestCase):
             output_roles={
                 **state.output_roles,
                 "analog/A2": (vbus.ParameterObservation(2618, 7, "read"), now),
-                "analog/A3": (vbus.ParameterObservation(2632, None, "read_refused"), now),
+                "analog/A3": (
+                    vbus.ParameterObservation(2632, None, "read_refused"),
+                    now,
+                ),
                 "analog/A4": (vbus.ParameterObservation(2647, 7, "read"), None),
             },
         )

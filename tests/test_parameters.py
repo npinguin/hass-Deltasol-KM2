@@ -20284,6 +20284,31 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertTrue(next_plan.same_inventory_structure(plan, preference_dated, old))
 
+    def test_controller_reference_presentation_retains_unknown_applicability(self):
+        name = "ControllerReference"
+        profile = SimpleNamespace(
+            native_function_presentation=lambda *_: {"function_role": "reference"}
+        )
+        conditions = (object(),)
+        contracts = {"root": {name: ("sensor_reference", object(), conditions)}}
+        present = parameters.RelayDiscovery.native_controller_reference_presentation
+        for applicable in (True, False, None):
+            with self.subTest(applicable=applicable):
+                snapshot = SimpleNamespace(
+                    profile=profile,
+                    native_conditions_applicable=Mock(return_value=applicable),
+                )
+                with patch.object(
+                    parameters, "controller_reference_contracts", return_value=contracts
+                ):
+                    result = present(snapshot, None, name)
+                    self.assertEqual(present(snapshot, None, "Other"), {})
+                self.assertIs(result["function_applicable"], applicable)
+                self.assertEqual(result["function_role"], "reference")
+                snapshot.native_conditions_applicable.assert_called_once_with(
+                    None, conditions
+                )
+
     def test_read_only_selector_plan_reuses_existing_scalar_owners(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         config = parameters_configuration

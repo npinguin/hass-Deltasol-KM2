@@ -5141,10 +5141,12 @@ class SelectorReadPlan:
             or not same_roles(current.output_roles, previous.output_roles)
         ):
             return False
+        current_times = current.selector_observation_times
+        previous_times = previous.selector_observation_times
         if (
             current.selector_hints is previous.selector_hints
             and current.cached_selectors == previous.cached_selectors
-            and current.selector_observation_times is previous.selector_observation_times
+            and current_times is previous_times
         ):
             return True
         return all(
@@ -5153,8 +5155,7 @@ class SelectorReadPlan:
             == (name in previous.cached_selectors)
             # A first dated confirmation is new relationship evidence even
             # when the actual selector word did not change.
-            and (current.selector_observation_times.get(name) is None)
-            == (previous.selector_observation_times.get(name) is None)
+            and (current_times.get(name) is None) == (previous_times.get(name) is None)
             for name in self.structural_observation_names
         )
 
@@ -5252,7 +5253,9 @@ def selector_read_plan(
         return selector_observed_value(hints, definition)
 
     def with_base():
-        layout = {name: index for name, index in base.items() if name not in owned_analog}
+        layout = {
+            name: index for name, index in base.items() if name not in owned_analog
+        }
         for name, index in result.items():
             if name not in owned_analog:
                 layout.setdefault(name, index)
