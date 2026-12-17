@@ -1230,6 +1230,20 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(status(asset("physical", present=True), True, False), "active")
         self.assertEqual(status(asset("physical"), True, False), "unresolved")
+        history = {
+            "depth": "engineering",
+            "role": "module_command",
+            "transport_only": True,
+            "availability": "available",
+            "last_observed_at": "previous",
+        }
+        self.assertEqual(
+            status(asset("physical", rows=[history]), True, True), "unavailable"
+        )
+        self.assertEqual(
+            status(asset("physical", rows=[history], present=True), True, True),
+            "active",
+        )
         self.assertEqual(status(asset("gateway"), False, False), "unavailable")
 
     def test_diagnostics_snapshot_retains_coherent_capture_without_copying_catalogue(
@@ -2440,6 +2454,44 @@ class DashboardTests(unittest.TestCase):
         asset["capabilities"].append({"section": "solar"})
         inherit(asset)
         self.assertEqual(asset["capabilities"][1]["section"], "overview")
+
+    def test_legacy_command_history_is_readable_without_live_measurement(self):
+        availability = self.ns["capability_availability"]
+        state = SimpleNamespace(
+            state="42",
+            attributes={
+                "freshness": "stale_last_known",
+                "observed_at": "2026-12-17T10:00:00+00:00",
+            },
+        )
+        for reason in ("module_not_observed", "previously_observed_unavailable"):
+            state.attributes["Measurement status"] = reason
+            self.assertEqual(availability(state, None, None, True, True), reason)
+            self.assertEqual(
+                availability(
+                    state, None, None, True, True, historical_command=True
+                ),
+                "available",
+            )
+            stamp = state.attributes.pop("observed_at")
+            self.assertEqual(
+                availability(
+                    state, None, None, True, True, historical_command=True
+                ),
+                reason,
+            )
+            state.attributes["observed_at"] = stamp
+        state.attributes["Measurement status"] = "sensor_fault"
+        self.assertEqual(
+            availability(state, None, None, True, True, historical_command=True),
+            "sensor_fault",
+        )
+        state.attributes["Measurement status"] = "module_not_observed"
+        state.state = "unavailable"
+        self.assertEqual(
+            availability(state, None, None, True, True, historical_command=True),
+            "module_not_observed",
+        )
 
     def test_native_availability_precedes_aggregate_health(self):
         availability = self.ns["capability_availability"]

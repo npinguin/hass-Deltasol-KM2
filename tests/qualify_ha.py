@@ -10786,8 +10786,13 @@ async def native_legacy_command_history(hass, entry, registry, excluded):
                 (row,) = rows
                 assert row["availability"] == "available"
                 assert row["role"] == "module_command" and not row["control"]
+                assert row["depth"] == "engineering" and row["transport_only"]
                 assert row["last_observed_at"] == stamp.isoformat()
+                assert float(row["last_observed_value"]) == endpoint.value
                 assert row["name"] == "Legacy command"
+                native = hass.states.get(registered.entity_id)
+                assert native.attributes["Measurement status"] == "module_not_observed"
+                assert native.attributes["freshness"] == "stale_last_known"
 
         verify_projection()
         # A healthy poll may omit the historical command packet altogether.

@@ -231,7 +231,12 @@ def network_object_status(asset, telemetry_current, parameter_current):
         return "unresolved"
     if telemetry_current and (
         asset.get("native_present")
-        or any(row["availability"] == "available" for row in rows)
+        or any(
+            row["availability"] == "available"
+            and not row.get("transport_only")
+            and row.get("role") != "module_command"
+            for row in rows
+        )
     ):
         return "active"
     if not telemetry_current or any(row["last_observed_at"] for row in rows):
@@ -266,8 +271,10 @@ def capability_role(setting, state, depth):
     return "measurement" if depth == "status" else "technical", 20
 
 
-def capability_availability(state, setting, cap, telemetry_current, parameter_current):
-    """Project native state; use source context only to explain unavailable."""
+def capability_availability(
+    state, setting, cap, telemetry_current, parameter_current, *, historical_command=False
+):
+    """Project native state without granting live authority to retained history."""
     if state is None:
         return "unknown"
     attributes = getattr(state, "attributes", {})
@@ -275,6 +282,15 @@ def capability_availability(state, setting, cap, telemetry_current, parameter_cu
     if state.state == "unknown":
         return measurement or "unknown"
     if state.state != "unavailable":
+        # A registered transport-only command observation is readable history,
+        # not a physical measurement. Its native source reason remains intact.
+        if (
+            historical_command
+            and measurement in ("module_not_observed", "previously_observed_unavailable")
+            and attributes.get("freshness") == "stale_last_known"
+            and attributes.get("observed_at")
+        ):
+            return "available"
         # Native sensors deliberately retain last-known HA state. Explicit
         # lost/faulted source evidence must not become a current measurement
         # just because the state still has a numeric value. A normal renewal
@@ -1073,6 +1089,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     relay_control,
                     recovery,
                     access,
+                    command,
                 )
             )
         # Apply the same native identity grouping only after permission and
@@ -1111,6 +1128,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             relay_control,
             recovery,
             access,
+            command,
         ) in visible_rows:
             if row.entity_id in duplicates:
                 continue
@@ -1172,15 +1190,24 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             else:
                 observed = None
             depth, control = access
+            routes = observations.get(row.unique_id, ())
+            presence = {module_route_presence.get(key) for key, _, _ in routes}
+            historical_command = (
+                command
+                and depth == "engineering"
+                and not control
+                and bool(presence)
+                and presence <= {"not_observed", "previously_observed_unavailable"}
+            )
+            source_only = presence == {"not_observed"} or historical_command
             availability = capability_availability(
                 state,
                 setting,
                 cap,
                 telemetry_current or depth == "diagnostics",
                 parameter_current,
+                historical_command=historical_command,
             )
-            routes = observations.get(row.unique_id, ())
-            presence = {module_route_presence.get(key) for key, _, _ in routes}
             native_reason = getattr(state, "attributes", {}).get("Measurement status")
             if availability != "available" and not native_reason:
                 if telemetry_current and presence == {"not_observed"}:
@@ -1227,10 +1254,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 role = "configuration_discovery_status"
             elif row.unique_id == discovery_id + "_progress":
                 role = "configuration_discovery_progress"
-            if routes and all(
-                "/command/" in capability_identities.get(key, "")
-                for key, _, _ in routes
-            ):
+            if command:
                 role = "module_command"
             if depth == "diagnostics":
                 section = "diagnostics"
@@ -1260,7 +1284,6 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     section, role = "outputs", "actual_speed"
             # The registry is the native owner, including a retained legacy
             # association that still needs a reviewed migration.
-            source_only = presence == {"not_observed"}
             binding = cap or known
             kind = object_kind(setting)
             # HQM properties retain their native registry owner. The HA
