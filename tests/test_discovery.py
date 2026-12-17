@@ -7837,13 +7837,18 @@ class DiscoveryTests(unittest.TestCase):
         self.assertTrue(kwargs["reuse_schema"])
         self.assertEqual(
             parsed.verified_index_names(
-                profile.address, profile.configuration_changeset, analog,
+                profile.address,
+                profile.configuration_changeset,
+                analog,
                 runtime_names=analog,
             ),
             analog.keys(),
         )
         plan = parameters.selector_read_plan(
-            tuple(analog.items()), parsed, {}, profile=profile,
+            tuple(analog.items()),
+            parsed,
+            {},
+            profile=profile,
             include_preferences=False,
         )
         self.assertTrue(analog.keys().isdisjoint(dict(plan.selectors)))
@@ -7852,21 +7857,19 @@ class DiscoveryTests(unittest.TestCase):
             profile,
             {},
             {},
-            controller=parameters.DeviceIdentity(0, profile.address, "BX Plus", "test"),
+            controller=parameters.DeviceIdentity(
+                0, profile.address, "BX Plus", "test"
+            ),
             changeset=profile.configuration_changeset,
             output_roles={
-                f"analog/A{n}": (
-                    vbus.ParameterObservation(index, 7, "read"), now
-                )
+                f"analog/A{n}": (vbus.ParameterObservation(index, 7, "read"), now)
                 for n, index in enumerate(analog.values(), 1)
             },
         )
         self.assertEqual(
             state.native_condition_values(parsed, analog), dict.fromkeys(analog, 7)
         )
-        cached = replace(
-            state, cached_hardware=frozenset({("output", "analog/A1")})
-        )
+        cached = replace(state, cached_hardware=frozenset({("output", "analog/A1")}))
         self.assertNotIn(
             "Ausgang_Regler_A1_AktorFunktion",
             cached.native_condition_values(parsed, analog),

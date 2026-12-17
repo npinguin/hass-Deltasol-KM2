@@ -1215,16 +1215,23 @@ class ResolDashboard extends HTMLElement {
     if(previous?.language!==hass.language){this.render();return;}
     const changed=rows.filter(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id]);
     if(changed.length){
-      if(this.tab==="devices"&&this.renderedView===JSON.stringify([this.context,"devices",""])&&changed.every(row=>this.numericObservationOnly(row,previous?.states?.[row.entity_id])))this.updateObservationLabels();
+      if(this.renderedView===this.renderViewKey()&&changed.every(row=>this.numericObservationOnly(row,previous?.states?.[row.entity_id])))this.updateObservationLabels();
       else this.scheduleRender();
     }
+  }
+  renderViewKey(){return JSON.stringify([this.context,this.tab,this.tab==="devices"?"":this.object]);}
+  numericObservationRow(row){
+    // Outside Devices only ordinary measurements are value-only. Catalogue
+    // parameter links and special health/function roles can affect structure.
+    return row.kind==="sensor"&&row.depth==="status"&&!row.control&&!row.transport_only
+      &&!this.isDiscoveryRow(row)&&row.role!=="function_inventory"
+      &&(this.tab==="devices"||(!row.parameter&&(row.role==null||["measurement","temperature","power","energy","flow","actual_speed"].includes(row.role))));
   }
   numericObservationOnly(row,before){
     const after=this.state(row);
     // Same native metadata and valid numeric readings: only bound value
     // text changes. Anything structural retains normal reconciliation.
-    return row.kind==="sensor"&&row.depth==="status"&&!row.control&&!row.transport_only
-      &&!this.isDiscoveryRow(row)&&row.role!=="function_inventory"
+    return this.numericObservationRow(row)
       &&this.valid(row)&&before&&after
       &&typeof before.state==="string"&&before.state.trim()!==""&&Number.isFinite(Number(before.state))
       &&typeof after.state==="string"&&after.state.trim()!==""&&Number.isFinite(Number(after.state))
@@ -1356,8 +1363,8 @@ class ResolDashboard extends HTMLElement {
       if(patch.fields.name!==undefined&&patch.fields.name!==before.name)valueOnly=false;
       installations[index]={...before,...patch.fields,objects};
     }
-    if(valueOnly&&this.loaded&&!this.projectionUnavailable&&this.tab==="devices"
-      &&this.renderedView===JSON.stringify([this.context,"devices",""])){
+    if(valueOnly&&this.loaded&&!this.projectionUnavailable
+      &&this.renderedView===this.renderViewKey()){
       this.installations=installations;this.updateObservationLabels();
     }else this.applyProjection(installations);
     return true;
@@ -1367,8 +1374,7 @@ class ResolDashboard extends HTMLElement {
     // permission change, stale control or different metadata takes full path.
     const {last_observed_value:oldValue,last_observed_at:oldStamp,...old}=before;
     const {last_observed_value:newValue,last_observed_at:newStamp,...next}=after;
-    return after.kind==="sensor"&&after.depth==="status"&&!after.control&&!after.transport_only
-      &&!this.isDiscoveryRow(after)&&after.role!=="function_inventory"&&this.valid(after)
+    return this.numericObservationRow(after)&&this.valid(after)
       &&typeof oldValue==="number"&&Number.isFinite(oldValue)
       &&typeof newValue==="number"&&Number.isFinite(newValue)
       &&JSON.stringify(old)===JSON.stringify(next);
@@ -2537,8 +2543,24 @@ class ResolDashboard extends HTMLElement {
         if(node.value!==baseline)drafts.push({id:node.dataset.input,value:node.value,signature});
       }
     }
+    const scroll=sameView?{ancestors:[],inventory:null}:null;
+    if(scroll){
+      if(root===this.shadowRoot){
+        // Home Assistant may scroll a containing element across a shadow root,
+        // rather than the browser window. Capture only the existing host chain.
+        const owners=new Set();
+        for(let node=this;node;node=node.parentElement||node.getRootNode?.()?.host){owners.add(node);}
+        if(this.ownerDocument?.scrollingElement)owners.add(this.ownerDocument.scrollingElement);
+        for(const node of owners){
+          if(Number.isFinite(node.scrollLeft)&&Number.isFinite(node.scrollTop))scroll.ancestors.push([node,[node.scrollLeft,node.scrollTop]]);
+        }
+      }
+      const inventory=root.id==="inventory"?root:root.querySelector?.("#inventory");
+      if(inventory)scroll.inventory=[inventory.scrollLeft,inventory.scrollTop];
+    }
     return {
       drafts,
+      scroll,
       open:new Set(sameView?Array.from(root.querySelectorAll("[data-disclosure]")).filter(node=>node.open).map(node=>node.dataset.disclosure):[]),
       closed:new Set(sameView?Array.from(root.querySelectorAll("[data-disclosure]")).filter(node=>!node.open).map(node=>node.dataset.disclosure):[]),
       focus:inRoot&&(sameView||navigation)?this.interactionKey(focused):null,
@@ -2559,11 +2581,21 @@ class ResolDashboard extends HTMLElement {
         if(this.inlineControlContract(node).signature===draft.signature)node.value=draft.value;
       }
     }
-    if(!snapshot.focus)return;
-    const matches=Array.from(root.querySelectorAll("button,input,select,textarea,summary")).filter(node=>this.interactionKey(node)===snapshot.focus&&!node.disabled);
-    if(matches.length===1){
-      const node=matches[0];node.focus({preventScroll:true});
-      if(snapshot.caret&&node.value===snapshot.caret[0])node.setSelectionRange?.(...snapshot.caret.slice(1));
+    if(snapshot.focus){
+      const matches=Array.from(root.querySelectorAll("button,input,select,textarea,summary")).filter(node=>this.interactionKey(node)===snapshot.focus&&!node.disabled);
+      if(matches.length===1){
+        const node=matches[0];node.focus({preventScroll:true});
+        if(snapshot.caret&&node.value===snapshot.caret[0])node.setSelectionRange?.(...snapshot.caret.slice(1));
+      }
+    }
+    // Restore after disclosure and focus changes, even when no field is focused.
+    // Explicit navigation has no scroll snapshot and retains its own behavior.
+    if(snapshot.scroll){
+      const restore=(node,[left,top])=>{
+        if(node&&node.isConnected!==false&&(node.scrollLeft!==left||node.scrollTop!==top))node.scrollTo({left,top,behavior:"instant"});
+      };
+      if(snapshot.scroll.inventory)restore(root.id==="inventory"?root:root.querySelector?.("#inventory"),snapshot.scroll.inventory);
+      for(const [node,position] of snapshot.scroll.ancestors)restore(node,position);
     }
   }
   scheduleRender(){
@@ -2581,7 +2613,7 @@ class ResolDashboard extends HTMLElement {
   render(){
     this.renderQueued=false;
     if(!this.shadowRoot)return;
-    const view=JSON.stringify([this.context,this.tab,this.tab==="devices"?"":this.object]);
+    const view=this.renderViewKey();
     const sameView=this.renderedView===view;
     const installation=this.current(),tabs=this.tabs();
     const options=this.installations.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===this.context?"selected":"")+'>'+escape(item.name)+'</option>').join("");

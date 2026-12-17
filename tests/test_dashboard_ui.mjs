@@ -1886,6 +1886,30 @@ test("native delta patches only observed rows and rechecks authorization changes
   assert.equal(p.editor,null);assert.ok(renders>0);
   assert.equal(p.applyProjectionPatch({patch:[{id:"missing",fields:{},objects:[],rows:[]}]}),false);
 });
+test("ordinary measurement updates avoid page rebuild on every mounted tab",()=>{
+  for(const tab of ["overview","devices","settings","engineering","diagnostics"]){
+    const p=model(true,true);p.tab=tab;p.loaded=true;p.renderedView=p.renderViewKey();
+    const asset=p.current().objects[0],row=asset.capabilities[0];
+    Object.assign(row,{role:"temperature",last_observed_value:42,last_observed_at:"old",availability:"available"});
+    let labels=0,renders=0;
+    p.updateObservationLabels=()=>labels++;p.render=()=>renders++;p.scheduleRender=()=>renders++;
+    const before=p.state(row);
+    p._hass.states[row.entity_id]={state:"43",attributes:{...before.attributes}};
+    assert.ok(p.numericObservationOnly(row,before),tab);
+    const patch={patch:[{id:"one",fields:{},objects:[],rows:[{id:asset.id,capabilities:[{...row,last_observed_value:43,last_observed_at:"new"}]}]}]};
+    assert.equal(p.applyProjectionPatch(patch),true,tab);
+    assert.equal(labels,1,tab);assert.equal(renders,0,tab);
+    assert.equal(p.row(row.entity_id).last_observed_value,43,tab);
+    if(tab!=="devices"){
+      assert.ok(!p.numericObservationOnly({...row,parameter:"Native"},before));
+      assert.ok(!p.numericObservationOnly({...row,role:"http_communication"},before));
+    }
+    const current=p.row(row.entity_id);
+    assert.ok(!p.projectionObservationOnly(current,{...current,control:true,last_observed_value:44}));
+    p._hass.states[row.entity_id]={state:"unavailable",attributes:before.attributes};
+    assert.ok(!p.numericObservationOnly(row,before));
+  }
+});
 test("selected device detail is first and technical evidence is built only when opened",()=>{
   const p=model(true,true);p.tab="devices";
   const first=p.current().objects[0],second={...first,id:"second",name:"Second",category:"logical",capabilities:[]};

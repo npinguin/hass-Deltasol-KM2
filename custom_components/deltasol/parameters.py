@@ -25,7 +25,6 @@ from .bx_plus import (
     WEEKLY_OWNERS,
     bx_plus_additional_function_inventory,
     bx_plus_consumed_output_reference,
-    bx_plus_selector_runtime_read,
     bx_plus_function_alias,
     bx_plus_function_presentation,
     bx_plus_hardware_layout,
@@ -33,6 +32,7 @@ from .bx_plus import (
     bx_plus_installation_preference_conditions,
     bx_plus_output_registry,
     bx_plus_reference_conditions,
+    bx_plus_selector_runtime_read,
     bx_plus_sensor_reference_slot,
     bx_plus_sensor_reference_sources,
     bx_plus_telemetry_binding,
@@ -1414,9 +1414,8 @@ class RelayDiscovery:
         # The analog role registry already owns these read-only words.
         # Reuse its exact current evidence rather than a second selector read.
         if self.profile and self.profile.native_output_registry:
-            for slot, (name, index, _, _) in (
-                self.profile.native_output_registry().items()
-            ):
+            registry = self.profile.native_output_registry()
+            for slot, (name, index, _, _) in registry.items():
                 if (
                     not slot.startswith("analog/")
                     or ("output", slot) in self.cached_hardware
@@ -2432,9 +2431,9 @@ class RelayDiscovery:
                 if self.profile.native_function_presentation
                 else {}
             )
-            applicable = self.native_conditions_applicable(catalog, fields[name][2])
-            if applicable is not None:
-                result["function_applicable"] = applicable
+            result["function_applicable"] = self.native_conditions_applicable(
+                catalog, fields[name][2]
+            )
             return result
         return {}
 
@@ -5145,12 +5144,17 @@ class SelectorReadPlan:
         if (
             current.selector_hints is previous.selector_hints
             and current.cached_selectors == previous.cached_selectors
+            and current.selector_observation_times is previous.selector_observation_times
         ):
             return True
         return all(
             current.selector_hints.get(name) == previous.selector_hints.get(name)
             and (name in current.cached_selectors)
             == (name in previous.cached_selectors)
+            # A first dated confirmation is new relationship evidence even
+            # when the actual selector word did not change.
+            and (current.selector_observation_times.get(name) is None)
+            == (previous.selector_observation_times.get(name) is None)
             for name in self.structural_observation_names
         )
 

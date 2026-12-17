@@ -1089,27 +1089,39 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(analog["resolution"], "native_reference_only")
         self.assertIsNone(analog["source_object"])
 
-    def test_disproved_role_keeps_evidence_without_operational_link(self):
+    def test_native_role_requires_confirmed_applicability_for_operational_link(self):
         name = "Heizung_Wf1_Relais2_Nr"
         relation = ("relay_assignment", name, 1)
         evidence = {
             relation: {"source_object": "controller", "source_port": "output/R1"}
         }
-        for engineering in (False, True):
-            with self.subTest(engineering=engineering):
-                (row,) = configuration.project_assignments(
-                    (relation,),
-                    {1: ("controller", 1)},
-                    engineering,
-                    reference_sources=evidence,
-                    presentation=lambda _: {"function_applicable": False},
-                )
-                self.assertFalse(row["function_applicable"])
-                self.assertEqual(row["resolution"], "stored_reference")
-                self.assertIsNone(row["source_object"])
-                self.assertIsNone(row["source_output_number"])
-                self.assertEqual(row["source_port"], "output/R1")
-                self.assertEqual("parameter" in row, engineering)
+        for role, linked in (
+            ({}, True),
+            ({"function_applicable": True}, True),
+            ({"function_applicable": False}, False),
+            ({"function_applicable": None}, False),
+        ):
+            for engineering in (False, True):
+                with self.subTest(role=role, engineering=engineering):
+                    (row,) = configuration.project_assignments(
+                        (relation,),
+                        {1: ("controller", 1)},
+                        engineering,
+                        reference_sources=evidence,
+                        presentation=lambda _, role=role: role,
+                    )
+                    self.assertEqual(
+                        row["resolution"], "linked" if linked else "stored_reference"
+                    )
+                    self.assertEqual(
+                        row["source_object"], "controller" if linked else None
+                    )
+                    self.assertEqual(row["source_output_number"], 1 if linked else None)
+                    self.assertEqual(row["source_port"], "output/R1")
+                    self.assertEqual("parameter" in row, engineering)
+                    self.assertEqual("function_applicable" in row, bool(role))
+                    for key, value in role.items():
+                        self.assertIs(row[key], value)
 
     def test_conflicting_native_reference_cannot_link_operational_output(self):
         name = "Anlage_Wf6_Aktor1_Nr"

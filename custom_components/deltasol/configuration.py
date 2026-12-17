@@ -1456,7 +1456,7 @@ def project_assignments(
         key = (kind, name)
         current = key in current_groups
         role = presentation(name) if presentation else {}
-        admitted = key in grouped and role.get("function_applicable") is not False
+        admitted = key in grouped and role.get("function_applicable", True) is True
         unassigned = number == 0 and kind in (
             "sensor_reference",
             "weekly_reference",

@@ -20244,6 +20244,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             cached_selectors=frozenset(),
             input_roles={},
             output_roles={},
+            selector_observation_times={},
         )
         new = SimpleNamespace(
             **{**vars(old), "selector_hints": {"role": 4, "preference": 2}}
@@ -20265,6 +20266,23 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         ):
             candidate = SimpleNamespace(**{**vars(new), **changed})
             self.assertFalse(next_plan.same_inventory_structure(plan, candidate, old))
+        now = datetime.now(UTC)
+        dated = SimpleNamespace(
+            **{**vars(old), "selector_observation_times": {"role": now}}
+        )
+        self.assertFalse(next_plan.same_inventory_structure(plan, dated, old))
+        renewed = SimpleNamespace(
+            **{
+                **vars(dated),
+                "selector_observation_times": {"role": now + timedelta(seconds=1)},
+            }
+        )
+        self.assertTrue(next_plan.same_inventory_structure(plan, renewed, dated))
+        self.assertFalse(next_plan.same_inventory_structure(plan, old, dated))
+        preference_dated = SimpleNamespace(
+            **{**vars(old), "selector_observation_times": {"preference": now}}
+        )
+        self.assertTrue(next_plan.same_inventory_structure(plan, preference_dated, old))
 
     def test_read_only_selector_plan_reuses_existing_scalar_owners(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
