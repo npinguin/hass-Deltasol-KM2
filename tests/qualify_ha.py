@@ -7642,9 +7642,8 @@ async def native_arrangement_activity_dependencies(hass, entry, registry):
         assert hass.states.get(flag).state == "off"
         assert mutations() == (before[0], before[1] + 1, before[2])
     await hass.async_block_till_done()
-    assert hass.states.get(logic).state == (
-        "OR" if original_flag else "unavailable"
-    ), hass.states.get(logic)
+    expected_logic = "OR" if original_flag else "unavailable"
+    assert hass.states.get(logic).state == expected_logic, hass.states.get(logic)
     remember(flag)
     remember(logic)
     print("NATIVE_CONTRACT Type 6/9 and four reference modes PASS", flush=True)

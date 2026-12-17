@@ -1006,7 +1006,7 @@ def controller_discovery_summary(runtime, target):
                 else None
             ),
             "pending_rotation": (
-                (
+                bool(
                     snapshot.hardware_pending
                     or snapshot.inventory_rotation_pending(
                         getattr(relay, "_hardware_refresh_after", None)

@@ -3337,7 +3337,7 @@ class DiscoveryTests(unittest.TestCase):
             "applicability": "applicable",
         }
         readable = {
-            slot: {"limit": limit, "inactive": {"applicability": "inactive"}}
+            slot: {"limit": limit, "inactive": {"applicability": "inactive"}},
         }
 
         def summary():
