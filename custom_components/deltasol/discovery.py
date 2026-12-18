@@ -1643,9 +1643,14 @@ class VBusPerformanceTest:
         self.samples = []
         if reason and self.commissioning_status == "running":
             self.commissioning_status = "deferred"
-        if reason == "http_coverage_degraded":
-            # Protect independent HTTP renewal: do not retry an optional
-            # workload immediately, and do not leave it until the next week.
+        if reason == "manual_override":
+            # Manual control keeps priority; the coordinator admits another
+            # fresh workload only after all known relays return to Auto.
+            self.commissioning_status = "deferred"
+            self.request()
+        elif reason in ("http_coverage_degraded", "parameter_access_error"):
+            # Protect independent HTTP renewal and let parameter access
+            # recover before another optional read-only workload.
             self.commissioning_status = "deferred"
             self.defer_recovery(now)
         elif (self.periodic or self.commissioning_status == "deferred") and reason in (

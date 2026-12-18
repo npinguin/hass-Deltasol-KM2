@@ -1614,6 +1614,26 @@ class VBusPerformanceTests(unittest.TestCase):
                 self.assertIsNone(restored.recovery_at)
                 self.assertFalse(restored.commissioning_retry_used)
 
+    def test_parameter_access_error_retries_only_after_backoff(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.request_recalibration()
+        self.assertTrue(test.plan(self.snapshot, self.inventory, self.now))
+        test.finish("parameter_access_error", self.now)
+        self.assertEqual(test.latest["status"], "stopped")
+        self.assertEqual(test.commissioning_status, "deferred")
+        self.assertFalse(test.requested)
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(test.next_due(), due)
+        self.assertFalse(test.due(self.now))
+        restored = discovery.VBusPerformanceTest(periodic=False)
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        restored.reconcile_live_context(self.snapshot, None, self.now)
+        self.assertEqual(restored.next_due(), due)
+        self.assertFalse(restored.plan(self.snapshot, self.inventory, self.now))
+        self.assertTrue(restored.plan(self.snapshot, self.inventory, due))
+        restored.finish("parameter_access_error", due)
+        self.assertEqual(restored.next_due(), due + timedelta(minutes=5))
+
     def test_recovered_release_is_not_verified_calibration_evidence(self):
         test = discovery.VBusPerformanceTest(periodic=False)
         test.request_recalibration()
@@ -2410,6 +2430,31 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(health["sessions"], 12)
         self.assertEqual(test.wait_reason, "communication_load_limit")
         self.assertEqual(len(published), 1)
+
+        # Interrupt an admitted recalibration after its first real workload
+        # step. Manual override keeps absolute priority; Auto resumes a
+        # fresh read-only workload even with recurring calibration disabled.
+        api.parameter_load_wait.return_value = 0
+        asyncio.run(step(owner, snapshot, snapshot))
+        self.assertTrue(test.active)
+        self.assertEqual(health["sessions"], 13)
+        snapshot.known_relays = {"relay": SimpleNamespace(current_option="On")}
+        asyncio.run(step(owner, snapshot, snapshot))
+        self.assertFalse(test.active)
+        self.assertEqual(test.latest["reason"], "manual_override")
+        self.assertEqual(health["sessions"], 13)
+        self.assertTrue(test.requested)
+        asyncio.run(step(owner, snapshot, snapshot))
+        self.assertEqual(health["sessions"], 13)
+        self.assertEqual(len(published), 1)
+        snapshot.known_relays["relay"].current_option = "Auto"
+        for _ in range(12):
+            asyncio.run(step(owner, snapshot, snapshot))
+        self.assertEqual(health["sessions"], 25)
+        self.assertEqual(test.latest["status"], "complete")
+        self.assertEqual(test.commissioning_status, "profile_verified")
+        self.assertEqual(len(published), 2)
+        self.assertFalse(test.due(self.now))
 
     def test_timing_fault_ladder_is_bounded(self):
         test = discovery.VBusPerformanceTest(periodic=False)
