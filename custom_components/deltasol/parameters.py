@@ -3055,6 +3055,15 @@ class RelayDiscovery:
 
     def native_function_relationships(self, catalog, functions):
         """One controller-scoped evidence source for native HA and dashboard."""
+        reusable = (
+            isinstance(catalog, Catalog)
+            and self.selector_plan is not None
+            and self.selector_plan.catalog is catalog
+        )
+        key = ("function_relationship_evidence",)
+        cached = self._native_read_projection.get(key) if reusable else None
+        if cached is not None and cached[0] == functions:
+            return deepcopy(cached[1])
         stored = self.native_reference_observations(catalog, functions)
         verified = self.native_verified_references(catalog, functions, stored)
         by_slot = {}
@@ -3105,6 +3114,13 @@ class RelayDiscovery:
             }
             if admitted:
                 result[slot] = admitted
+        if reusable:
+            # Permission-free evidence belongs to this exact published
+            # snapshot. Each consumer still resolves its own native/HA links.
+            self._native_read_projection[key] = (
+                deepcopy(functions),
+                deepcopy((result, stored)),
+            )
         return result, stored
 
     def native_output_reference_verified(self, catalog, slot, function, name, number):

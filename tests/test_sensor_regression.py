@@ -1817,6 +1817,26 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(
             ns["registered_sensor_ids"](registry, "other", "serial", "field"), ()
         )
+        # The projection already enumerated native registry rows in this
+        # entry. Reuse that invocation-local sensor identity set, keeping the
+        # same scoped-before-legacy ordering without repeated registry calls.
+        no_lookup = SimpleNamespace(
+            async_get_entity_id=Mock(side_effect=AssertionError("redundant lookup")),
+            async_get=Mock(side_effect=AssertionError("redundant lookup")),
+        )
+        for registered, expected in (
+            ({"serial_field", "field"}, ("serial_field", "field")),
+            ({"field"}, ("field",)),
+            ({"serial_field"}, ("serial_field",)),
+            ({"other_field"}, ()),
+            (set(), ()),
+        ):
+            self.assertEqual(
+                ns["registered_sensor_ids"](
+                    no_lookup, "first", "serial", "field", registered_uids=registered
+                ),
+                expected,
+            )
 
     def test_reset_and_setup_share_native_telemetry_registration_plan(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))

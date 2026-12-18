@@ -996,9 +996,21 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         capability_identities = {}
         module_route_presence = {}
         equivalent_identity_groups = {}
+        registered = (
+            er.async_entries_for_config_entry(registry, entry.entry_id)
+            if target_entity is None
+            else (registry.async_get(target_entity),)
+        )
         # Single-control authorization needs no sensor routing or alias scan.
         # Non-sensor controls use the exact same row/access logic below.
         if target_entity is None:
+            registered_uids = {
+                row.unique_id
+                for row in registered
+                if row.config_entry_id == entry.entry_id
+                and row.platform == DOMAIN
+                and row.entity_id.startswith("sensor.")
+            }
             # One synchronous projection uses a single set of native source
             # maps. Do not revalidate the cached snapshot for each sensor row.
             capability_identities = telemetry.capability_identities
@@ -1006,7 +1018,13 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             equivalent_identity_groups = telemetry.equivalent_sensor_identity_groups
             for key, (endpoint, timestamp) in telemetry.telemetry_observations.items():
                 serial = endpoint.product_details["serial"]
-                for uid in registered_sensor_ids(registry, entry.entry_id, serial, key):
+                for uid in registered_sensor_ids(
+                    registry,
+                    entry.entry_id,
+                    serial,
+                    key,
+                    registered_uids=registered_uids,
+                ):
                     observations.setdefault(uid, []).append((key, endpoint, timestamp))
             # A newly reported fault may have no valid historical observation.
             # Retain exact source metadata for classification, not a value or stamp.
@@ -1017,14 +1035,15 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 ):
                     continue
                 serial = endpoint.product_details["serial"]
-                for uid in registered_sensor_ids(registry, entry.entry_id, serial, key):
+                for uid in registered_sensor_ids(
+                    registry,
+                    entry.entry_id,
+                    serial,
+                    key,
+                    registered_uids=registered_uids,
+                ):
                     observations.setdefault(uid, []).append((key, endpoint, None))
         visible_rows = []
-        registered = (
-            er.async_entries_for_config_entry(registry, entry.entry_id)
-            if target_entity is None
-            else (registry.async_get(target_entity),)
-        )
         for row in registered:
             if (
                 row is None

@@ -98,8 +98,13 @@ async def async_setup_platform(
     return True
 
 
-def registered_sensor_ids(registry, entry_id, serial, field):
+def registered_sensor_ids(registry, entry_id, serial, field, *, registered_uids=None):
     """Restore all existing same-entry identities of this exact packet field."""
+    if registered_uids is not None:
+        # The caller already enumerated native sensor rows for this entry.
+        return tuple(
+            uid for uid in (f"{serial}_{field}", field) if uid in registered_uids
+        )
     return tuple(
         uid
         for uid in (f"{serial}_{field}", field)

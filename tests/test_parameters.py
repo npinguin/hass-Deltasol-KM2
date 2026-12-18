@@ -24162,6 +24162,59 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(
             snapshot.native_function_relationships(vendor, functions)[0], relation
         )
+        # Multiple consumers of the exact published snapshot must not repeat
+        # the same native relationship calculation or share mutable output.
+        planned = replace(
+            snapshot,
+            selector_plan=parameters.selector_read_plan(
+                (), vendor, snapshot.selector_hints, profile=profile
+            ),
+        )
+        admitted, stored = planned.native_function_relationships(vendor, functions)
+        self.assertEqual(admitted, relation)
+        original_stored = {slot: set(rows) for slot, rows in stored.items()}
+        admitted[root].clear()
+        stored.clear()
+        with patch.object(
+            parameters.RelayDiscovery,
+            "native_reference_observations",
+            side_effect=AssertionError("identical native relationships recomputed"),
+        ):
+            self.assertEqual(
+                planned.native_function_relationships(vendor, functions),
+                (relation, original_stored),
+            )
+        # Identical bytes under a different catalogue object do not inherit
+        # the bound plan's cached evidence.
+        original = parameters.RelayDiscovery.native_reference_observations
+        with patch.object(
+            parameters.RelayDiscovery,
+            "native_reference_observations",
+            autospec=True,
+            side_effect=original,
+        ) as compute:
+            self.assertEqual(
+                planned.native_function_relationships(replace(vendor), functions),
+                (relation, original_stored),
+            )
+            compute.assert_called_once()
+        changed_functions = {root: {**functions[root], "status": "inactive"}}
+        self.assertEqual(
+            planned.native_function_relationships(vendor, changed_functions)[0], {}
+        )
+        self.assertEqual(
+            planned.native_function_relationships(vendor, functions)[0], relation
+        )
+        renewed = replace(
+            planned,
+            selector_hints={
+                name: parameters.ParameterObservation(owner.index, 4, "read")
+            },
+            selector_observation_times={name: newer},
+        )
+        self.assertEqual(
+            renewed.native_function_relationships(vendor, functions)[0], {}
+        )
         for values in (
             {name: 4},
             {name: 0},
