@@ -890,8 +890,8 @@ class ParameterTests(unittest.TestCase):
                     fields,
                     {
                         name: tuple(
-                            selection
-                            for owner, _, selection in variants
+                            (setting, selection)
+                            for owner, setting, selection in variants
                             if owner == root
                         )
                         for name, variants in by_name.items()
@@ -3191,6 +3191,12 @@ class ParameterTests(unittest.TestCase):
             solid.matches({**values, "Anlage_Wf1_Type": 6, "Anlage_Wf1_Nr": 2})
         )
         self.assertFalse(solid.matches({**values, "Anlage_Wf4_Type": None}))
+        for raw in (-1, 13, 99, True):
+            invalid = {**values, "Anlage_Wf4_Type": raw}
+            self.assertFalse(solid.matches(invalid))
+            self.assertEqual(
+                solid.selected_slots(invalid, require_assignments=False), ()
+            )
         self.assertFalse(solid.matches({**values, "mask": 0}))
         internal = c.FunctionSelection("mask", 1, heating=True)
         values = {root + "_Type": 0 for root, _ in internal.slots}
@@ -3205,6 +3211,12 @@ class ParameterTests(unittest.TestCase):
             }
         )
         self.assertTrue(internal.matches(values))
+        for raw in (-1, 2, 99, False):
+            invalid = {**values, "Heizung_Heizkreis4_Type": raw}
+            self.assertFalse(internal.matches(invalid))
+            self.assertEqual(
+                internal.selected_slots(invalid, require_assignments=False), ()
+            )
         self.assertFalse(internal.matches({**values, "Heizung_Heizkreis2_Nr": 1}))
         self.assertFalse(
             internal.matches({**values, "Heizung_Heizkreis2_Relais1_Nr": 0})
@@ -14757,6 +14769,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     result.retained_relays = {"missing": (target, None)}
                     owner.data = result
                     target.matches.return_value = True
+                    # Capture admission can consult priority before the next
+                    # coordinator turn has queued the returning exact owner.
+                    self.assertTrue(owner.has_priority_control_work())
                     confirmed = RefreshSnapshot(
                         **{
                             **vars(result),
@@ -15425,8 +15440,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             _pending_weekly_owners={"weekly"},
             _pending_relay_recovery={"relay"},
             _observations_restored=True,
-            data=SimpleNamespace(restoration_read_names=Mock(return_value={"target"})),
-            telemetry=SimpleNamespace(observed_inventory=()),
+            data=SimpleNamespace(
+                restoration_read_names=Mock(return_value={"target"}),
+                returning_relay_recovery=Mock(return_value=set()),
+            ),
+            telemetry=SimpleNamespace(
+                observed_inventory=(), last_update_success=True
+            ),
             _configuration_catalog=Mock(return_value=None),
         )
         self.assertTrue(pending(owner))
@@ -17743,6 +17763,35 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             "activity_mode": "switch_controlled",
         }
         self.assertEqual(snapshot.native_functions(vendor), {root: expected})
+        # The ordinary projection keeps existing selector evidence visible;
+        # completion proof independently requires its actual dated read.
+        self.assertEqual(
+            snapshot.native_functions(vendor, require_dated=True)[root]["status"],
+            "unknown",
+        )
+        dated = replace(
+            snapshot,
+            selector_observation_times=dict.fromkeys(hints, datetime.now(UTC)),
+        )
+        self.assertEqual(
+            dated.native_functions(vendor, require_dated=True), {root: expected}
+        )
+        for field, key in (
+            (root + "_Type", "type"),
+            (root + "_Nr", "number"),
+            (root + "_Aktiviert_Modus", "activity_mode"),
+        ):
+            incomplete = replace(
+                dated,
+                selector_observation_times={
+                    name: stamp
+                    for name, stamp in dated.selector_observation_times.items()
+                    if name != field
+                },
+            )
+            self.assertIsNone(
+                incomplete.native_functions(vendor, require_dated=True)[root][key]
+            )
         activity_name = root + "_Aktiviert_Modus"
         activity = config.Setting(
             activity_name,
@@ -19059,6 +19108,25 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         }
         current = snapshot(raw)
         self.assertEqual(current.native_functions(vendor)[root]["type_value"], 11)
+        self.assertIn(
+            name, current.native_function_reference_fields(vendor, root, fn[root])
+        )
+        for ordinal, kind in (
+            (1, "Parallelrelais"),
+            (6, "Feststoffkessel"),
+            (9, "Funktionsblock"),
+        ):
+            other = {**fn[root], "type_value": ordinal, "type": kind}
+            changed = snapshot({**raw, root + "_Type": ordinal})
+            self.assertNotIn(
+                name, changed.native_function_reference_fields(vendor, root, other)
+            )
+            self.assertNotIn(
+                ("function_reference", name, 1),
+                changed.native_reference_observations(vendor, {root: other}).get(
+                    root, ()
+                ),
+            )
         self.assertEqual(selection.selected_slots(raw), ())
         self.assertEqual(
             current.native_function_targets(vendor, name, 1),
@@ -19074,6 +19142,25 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             current.native_function_targets(vendor, name, 1, functions=fn),
             ("Heizung_Heizkreis1",),
         )
+        # Even a complete editor predicate may not rescue an unconfirmed
+        # source function identity in the read-only projection.
+        active = snapshot(
+            {
+                **raw,
+                root + "_Aktiviert_Modus": 1,
+                "Heizung_Heizkreis1_Sensor1_Nr": 1,
+                "Heizung_Heizkreis1_Relais1_Nr": 2,
+            }
+        )
+        for wrong in (
+            {root: {**fn[root], "identity_conflict": True}},
+            {root: {**fn[root], "status": "unknown"}},
+            {root: {**fn[root], "type_value": 9}},
+            {},
+        ):
+            self.assertEqual(
+                active.native_function_targets(vendor, name, 1, functions=wrong), ()
+            )
         for field, value in (
             (option, 0),
             ("Heizung_Heizkreis1_Nr", 2),
@@ -19251,7 +19338,7 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         config = parameters_configuration
         source = catalog.source_for(0x7112, 0x2734DABC)
         controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
-        for meter in (1, 7):
+        for meter in range(1, 8):
             slot = f"Wmz{meter}"
             base = 17260 + (meter - 1) * 133
             name = slot + "_Bezugsrelais1_Nr"
@@ -19422,6 +19509,125 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 ),
                 {},
             )
+
+    def test_all_hqm_slots_project_only_current_selected_reference_roles(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        controller = parameters_configuration.DeviceIdentity(
+            0, 0x7112, "Controller", "gateway"
+        )
+        now = datetime.now(UTC)
+        for meter in range(1, 8):
+            slot = f"Wmz{meter}"
+            base = 17260 + (meter - 1) * 133
+            impulse_menu = slot + "_Impulszaehler"
+            rows = (
+                ("Type", 0, "WmzX_Type", 1, (slot, impulse_menu)),
+                ("Nr", 1, "Number", meter, (slot, impulse_menu)),
+                ("Aktiviert_Modus", 3, "ActivityMode", 2, (slot, impulse_menu)),
+                (
+                    "Aktiviert_SensorSchalter_Nr",
+                    5,
+                    "SensorSchalterNr",
+                    4,
+                    (slot, impulse_menu),
+                ),
+                ("OVolumenstromSensor", 10, "Boolean", 1, (slot,)),
+                ("Sensor1_Nr", 99, "SensorNr", 1, (slot,)),
+                ("Sensor2_Nr", 103, "SensorNr", 2, (slot,)),
+                ("Sensor3_Nr", 107, "SensorVolumenstromNr", 13, (slot,)),
+                ("OBezugsrelais1", 111, "Boolean", 0, (slot,)),
+                ("Bezugsrelais1_Nr", 113, "RelaisAllNr", 1, (slot,)),
+                (
+                    "Impulszaehler_Sensor1_Nr",
+                    119,
+                    "SensorVolumenstromImpulsNr",
+                    13,
+                    (impulse_menu,),
+                ),
+            )
+            definitions = []
+            hints = {}
+            for suffix, offset, kind, value, menus in rows:
+                name = slot + "_" + suffix
+                metadata = {
+                    "type_chain": [kind],
+                    "rpt_storage": "preferences",
+                    "menu_refs": [{"menu": menu} for menu in menus],
+                }
+                if suffix == "Type":
+                    metadata["value_text"] = [
+                        {"id": option} for option in ("Frei", "Wmz", "Impulszaehler")
+                    ]
+                definitions.append(
+                    catalog.Definition(
+                        name, base + offset, "preferences", kind, metadata
+                    )
+                )
+                hints[name] = parameters.ParameterObservation(
+                    base + offset, value, "read"
+                )
+            vendor = catalog.Catalog(source.digest, tuple(definitions), source)
+            snapshot = parameters.RelayDiscovery(
+                parameters.PROFILES[0],
+                {},
+                {},
+                controller=controller,
+                changeset=0x2734DABC,
+                selector_hints=hints,
+                selector_observation_times=dict.fromkeys(hints, now),
+                output_roles={
+                    "controller/R1": (
+                        parameters.ParameterObservation(1971, 2, "read"),
+                        now,
+                    ),
+                },
+            )
+
+            temperatures = {"Sensor1_Nr", "Sensor2_Nr"}
+            switch = {"Aktiviert_SensorSchalter_Nr"}
+            for changed, expected in (
+                ({}, temperatures | switch | {"Sensor3_Nr"}),
+                (
+                    {"OVolumenstromSensor": 0},
+                    temperatures | switch | {"Bezugsrelais1_Nr"},
+                ),
+                (
+                    {"OBezugsrelais1": 1},
+                    temperatures | switch | {"Sensor3_Nr", "Bezugsrelais1_Nr"},
+                ),
+                ({"Type": 2}, switch | {"Impulszaehler_Sensor1_Nr"}),
+                ({"Type": 2, "Aktiviert_Modus": 1}, {"Impulszaehler_Sensor1_Nr"}),
+                ({"OVolumenstromSensor": 99}, temperatures | switch),
+            ):
+                with self.subTest(meter=meter, changed=changed):
+                    selected = replace(
+                        snapshot,
+                        selector_hints={
+                            **hints,
+                            **{
+                                slot + "_" + suffix: replace(
+                                    hints[slot + "_" + suffix], value=value
+                                )
+                                for suffix, value in changed.items()
+                            },
+                        },
+                    )
+                    functions = selected.native_functions(vendor, require_dated=True)
+                    self.assertEqual(functions[slot]["number"], meter)
+                    observations = selected.native_reference_observations(
+                        vendor, functions
+                    )
+                    verified = selected.native_verified_references(
+                        vendor, functions, observations
+                    )
+                    self.assertEqual(
+                        {
+                            name.removeprefix(slot + "_")
+                            for _, name, _ in verified[slot]
+                        },
+                        expected,
+                    )
 
     def test_native_optional_roles_follow_current_exact_profile_conditions(self):
         from dataclasses import replace

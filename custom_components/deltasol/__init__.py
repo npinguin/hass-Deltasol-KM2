@@ -3736,6 +3736,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self.data
                 and (
                     not self._observations_restored
+                    or (
+                        self.telemetry.last_update_success
+                        and self.data.returning_relay_recovery(
+                            self.telemetry.observed_inventory
+                        ).difference(relays)
+                    )
                     or self.data.restoration_read_names(
                         first_attempt=True,
                         inventory=self.telemetry.observed_inventory,

@@ -551,9 +551,12 @@ class FunctionSelection:
             return ()
         available = 0
         selected = []
+        # Reviewed BX Plus enum domains: arrangement 0..12, internal
+        # heating 0..1. An unknown ordinal cannot exclude a possible owner.
+        types = range(2 if self.heating else 13)
         for slot, (root, _) in enumerate(self.slots, 1):
             kind = values.get(root + "_Type")
-            if type(kind) is not int:
+            if type(kind) is not int or kind not in types:
                 return ()
             if kind != (1 if self.heating else 6):
                 continue

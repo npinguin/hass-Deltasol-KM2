@@ -1337,6 +1337,7 @@ class DashboardTests(unittest.TestCase):
         }
         snapshot = SimpleNamespace(
             native_observed_setting_names=lambda _: set(),
+            native_functions=lambda _, *, require_dated: functions,
             configuration={},
             native_function_preference_fields=lambda _, slot, __: (
                 {

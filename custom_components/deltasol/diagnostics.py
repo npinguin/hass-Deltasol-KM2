@@ -248,6 +248,7 @@ def function_evidence_summary(snapshot, catalog, functions, relationships, reada
     # undecodable or undated binding must not disappear from the audit merely
     # because the duplicate read-only row is suppressed.
     writable = snapshot.native_observed_setting_names(catalog)
+    dated_functions = snapshot.native_functions(catalog, require_dated=True)
     live_controls = Counter(
         (cap.setting.name, cap.setting.index)
         for uid, cap in snapshot.configuration.items()
@@ -380,16 +381,23 @@ def function_evidence_summary(snapshot, catalog, functions, relationships, reada
                 if row["resolution"] not in ("linked", "native_reference_only"):
                     unresolved_references[name] = row["resolution"]
                     break
+        dated = dated_functions.get(slot, {})
         identity_confirmed = (
             bool(function.get("type"))
             and type(function.get("number")) is int
             and function["number"] > 0
             and not function.get("ownership_unconfirmed")
+            and dated.get("status") == "configured"
+            and not dated.get("identity_conflict")
+            and not dated.get("ownership_unconfirmed")
+            and all(
+                dated.get(field) == function.get(field)
+                for field in ("type", "type_value", "number", "native_alias")
+            )
         )
-        activity_confirmed = function.get("activity_mode") in (
-            "enabled",
-            "disabled",
-            "switch_controlled",
+        activity_confirmed = (
+            function.get("activity_mode") in ("enabled", "disabled", "switch_controlled")
+            and dated.get("activity_mode") == function["activity_mode"]
         )
         activity_evidence = (
             "confirmed"

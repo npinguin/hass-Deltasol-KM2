@@ -201,8 +201,10 @@ class ControllerProfile:
         """Index the existing static selection contracts by native owner."""
         roots = {}
         for name, variants in self.function_selection_contracts.items():
-            for root, _, selection in variants:
-                roots.setdefault(root, {}).setdefault(name, []).append(selection)
+            for root, setting, selection in variants:
+                roots.setdefault(root, {}).setdefault(name, []).append(
+                    (setting, selection)
+                )
         return {
             root: {name: tuple(rows) for name, rows in fields.items()}
             for root, fields in roots.items()
@@ -1267,8 +1269,8 @@ class RelayDiscovery:
             or (self.incomplete and not self.failed_objects)
         )
 
-    def native_functions(self, catalog):
-        """Project the existing read rotation, never restored hints as live."""
+    def native_functions(self, catalog, *, require_dated=False):
+        """Project the same rotation, optionally requiring dated completion evidence."""
         if (
             not isinstance(catalog, Catalog)
             or self.controller is None
@@ -1279,13 +1281,18 @@ class RelayDiscovery:
         reusable = (
             self.selector_plan is not None and self.selector_plan.catalog is catalog
         )
-        key = ("functions",)
+        key = ("functions", require_dated)
         if reusable and key in self._native_read_projection:
             return deepcopy(self._native_read_projection[key])
 
         def observed(definition, *, retained=False):
-            if definition is None or (
-                (definition.name in self.cached_selectors) != retained
+            if (
+                definition is None
+                or (definition.name in self.cached_selectors) != retained
+                or (
+                    require_dated
+                    and self.selector_observation_times.get(definition.name) is None
+                )
             ):
                 return None
             row = self.selector_hints.get(definition.name)
@@ -1305,7 +1312,9 @@ class RelayDiscovery:
             if definition is None or definition.name in self.cached_selectors:
                 return None
             return self.native_condition_values(
-                catalog, {definition.name: definition.index}
+                catalog,
+                {definition.name: definition.index},
+                after=datetime.min.replace(tzinfo=UTC) if require_dated else None,
             ).get(definition.name)
 
         functions = native_function_identities(catalog, self.profile, observed)
@@ -2525,13 +2534,17 @@ class RelayDiscovery:
                         and any(
                             selection.index == definition.index
                             and (
-                                not isinstance(selection, SolarSelection)
-                                or self.native_role_conditions(
+                                self.native_role_conditions(
                                     catalog, slot, function, name
                                 )
                                 is not None
+                                if isinstance(selection, SolarSelection)
+                                else setting is not None
+                                and setting.installed_by.matches(
+                                    {root + "_Type": function.get("type_value")}
+                                )
                             )
-                            for selection in variants
+                            for setting, selection in variants
                         )
                     ):
                         fields[name] = ("function_reference", definition)
@@ -2714,6 +2727,14 @@ class RelayDiscovery:
                     functions = self.native_functions(catalog)
                 slot = setting.native_slot[0]
                 function = functions.get(slot, {})
+                if (
+                    function.get("status") != "configured"
+                    or function.get("identity_conflict")
+                    or not setting.installed_by.matches(
+                        {slot + "_Type": function.get("type_value")}
+                    )
+                ):
+                    continue
                 conditions = self.native_role_conditions(catalog, slot, function, name)
                 if conditions is not None:
                     if self.native_conditions_applicable(catalog, conditions) is True:

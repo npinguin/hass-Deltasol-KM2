@@ -3288,6 +3288,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             "manual",
             "pending",
             "recovery",
+            "returning",
             "offline",
         ):
             with self.subTest(condition=condition):
@@ -3297,6 +3298,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 snapshot.incomplete = False
                 snapshot.failed_objects = ()
                 snapshot.restoration_read_names = MagicMock(return_value=set())
+                snapshot.returning_relay_recovery = MagicMock(
+                    return_value={"relay"} if condition == "returning" else set()
+                )
                 snapshot.known_relays = {
                     "relay": SimpleNamespace(
                         current_option="Min" if condition == "manual" else "Auto"
@@ -3412,6 +3416,8 @@ class DiscoveryTests(unittest.TestCase):
             "activity_mode": "enabled",
         }
         functions = {slot: function}
+        dated = {slot: dict(function)}
+        snapshot.native_functions = lambda _, *, require_dated: dated
         relation = {
             "parameter": "input",
             "resolution": "native_reference_only",
@@ -3440,6 +3446,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(evidence["verified_read_only"], ["limit"])
         self.assertFalse(evidence["unresolved_properties"])
         self.assertFalse(evidence["unresolved_references"])
+        for field in ("number", "type", "activity_mode"):
+            dated[slot][field] = None
+            self.assertEqual(summary()["fully_understood"], 0)
+            dated[slot][field] = function[field]
         relation["reference_quality"] = "cached"
         cached = summary()
         self.assertEqual(cached["fully_understood"], 0)
