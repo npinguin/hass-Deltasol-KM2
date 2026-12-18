@@ -7258,6 +7258,111 @@ class ParameterTests(unittest.TestCase):
             self.api.set_configuration(telemetry(), cap, 8)
         self.session.write_verified.assert_called_once()
 
+    def test_live_invalid_native_enum_does_not_disprove_setting_applicability(self):
+        c = parameters_configuration
+        cat = importlib.import_module(f"{PACKAGE}.catalog")
+        source = cat.source_for(0x7112, 0x2734DABC)
+        guard = c.Dependency("Anlage_Wf1_Type", 6559, (1,))
+        setting = c.Setting("Test_A", 100, "A", "switch", True, installed_by=guard)
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        self.session.read.return_value = profile.configuration_changeset
+        vendor = cat.Catalog(
+            source.digest,
+            (
+                cat.Definition(
+                    guard.name,
+                    guard.index,
+                    "preferences",
+                    "Number",
+                    {
+                        "type_chain": ["Anlage_WfX_Type"],
+                        "value_text": [
+                            {"id": name} for name in ("Frei", "Parallelrelais")
+                        ],
+                        "rpt_storage": "preferences",
+                    },
+                ),
+                cat.Definition(
+                    setting.name,
+                    setting.index,
+                    "preferences",
+                    "Boolean",
+                    {
+                        "type_chain": ["Boolean"],
+                        "rpt_storage": "preferences",
+                    },
+                ),
+            ),
+            source,
+        )
+        self.values.update(
+            {guard.name: (guard.index, 1), setting.name: (setting.index, 1)}
+        )
+        scope = parameters.RefreshScope(names=frozenset({setting.name}))
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=(setting,)
+            ),
+        ):
+            self.values[guard.name] = (guard.index, 99)
+            cold = self.api.discover(telemetry(), catalog=vendor)
+            self.assertNotIn(
+                setting.name, {cap.setting.name for cap in cold.configuration.values()}
+            )
+            self.assertNotEqual(cold.property_reasons.get(setting.name), "inactive")
+            self.values[guard.name] = (guard.index, 1)
+            initial = self.api.discover(telemetry(), catalog=vendor)
+            (uid,) = initial.configuration
+            for raw, reason in ((99, "requirements_not_confirmed"), (0, "inactive")):
+                self.values[guard.name] = (guard.index, raw)
+                result = self.api.discover(
+                    telemetry(),
+                    catalog=vendor,
+                    previous=initial,
+                    scope=scope,
+                ).reconcile(initial)
+                self.assertEqual(result.property_reasons[setting.name], reason)
+                self.assertNotIn(uid, result.configuration)
+                self.assertEqual(
+                    result.last_observation(uid), initial.last_observation(uid)
+                )
+            self.values[guard.name] = (guard.index, 1)
+            recovered = self.api.discover(
+                telemetry(),
+                catalog=vendor,
+                previous=result,
+                scope=scope,
+            ).reconcile(result)
+            self.assertIn(uid, recovered.configuration)
+        boolean_guard = replace(
+            setting,
+            name="Test_B",
+            index=101,
+            installed_by=c.Dependency(setting.name, setting.index, (1,)),
+        )
+        for raw, expected in ((2, set()), (0, {"Test_B"}), (1, set())):
+            with self.subTest(boolean=raw):
+                values = {setting.name: raw}
+                hints = {
+                    setting.name: parameters.ParameterObservation(
+                        setting.index, raw, "read"
+                    )
+                }
+                self.assertEqual(
+                    parameters.inactive_contracts(
+                        (boolean_guard,), values, catalog=vendor
+                    ),
+                    expected,
+                )
+                self.assertEqual(
+                    parameters.inactive_rotation_names(
+                        (boolean_guard,), hints, {"Test_B": "inactive"}, catalog=vendor
+                    ),
+                    expected,
+                )
+        self.session.write_verified.assert_not_called()
+
     def test_live_negative_assignment_ends_read_demand_and_restores_identity(self):
         c = parameters_configuration
         output = c.RangeDependency("Assigned_Output", 3452, 1, 100)
@@ -9216,9 +9321,15 @@ class ParameterTests(unittest.TestCase):
                     scope = parameters.RefreshScope(
                         names=frozenset({meter.name}), routine=True
                     )
+                    # A previously exhausted read retry is a different
+                    # recovery episode from an exact physical owner loss.
+                    pending = replace(
+                        initial,
+                        retry_counts={meter.name: parameters.PROPERTY_RETRY_LIMIT},
+                    )
                     missing = self.api.discover(
-                        data, previous=initial, scope=scope
-                    ).reconcile(initial)
+                        data, previous=pending, scope=scope
+                    ).reconcile(pending)
                     self.assertEqual(self.api.transport_health()["sessions"], before)
                     self.assertFalse(read_names())
                     self.assertEqual(set(missing.configuration), {main_uid})
@@ -9230,10 +9341,49 @@ class ParameterTests(unittest.TestCase):
                         missing.last_observation(main_uid),
                         initial.last_observation(main_uid),
                     )
-                    self.assertEqual(
-                        missing.property_quality(meter_uid),
-                        "requirements_not_confirmed",
+                    # No grant is possible: keep action reconciliation
+                    # incomplete but release the urgent read-only queue.
+                    self.assertFalse(
+                        missing.unresolved_control_reads(initial, scope.names)
                     )
+                    self.assertEqual(
+                        missing.unresolved_control_reads(
+                            initial, scope.names, include_deferred=True
+                        ),
+                        {meter.name},
+                    )
+                    self.assertEqual(
+                        missing.property_quality(meter_uid), "module_not_observed"
+                    )
+                    self.assertNotIn(meter.name, missing.retry_counts)
+                    # A native profile rebinds the same property to the
+                    # controller, although the old meter is still absent.
+                    with patch.object(
+                        parameters.ControllerProfile,
+                        "settings_for",
+                        return_value=(moved, main),
+                    ):
+                        self.assertEqual(
+                            missing.restoration_read_names(
+                                first_attempt=True,
+                                inventory=parameters.device_inventory(data),
+                            ),
+                            {meter.name},
+                        )
+                        migrated = self.api.discover(
+                            data,
+                            previous=missing,
+                            scope=parameters.RefreshScope(
+                                names=frozenset({meter.name})
+                            ),
+                        ).reconcile(missing)
+                        self.assertEqual(
+                            migrated.configuration[meter_uid].device, initial.controller
+                        )
+                        self.assertEqual(
+                            migrated.last_observation(main_uid),
+                            initial.last_observation(main_uid),
+                        )
                     failed = replace(missing, failed_objects=(("device", 0x7131),))
                     self.session.read_parameter_observations.reset_mock()
                     recovered_queue = self.api.discover(
@@ -13963,12 +14113,33 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
         )
-        for fault in ("unresolved", "cached_owner", None):
+        for fault in (
+            "unresolved",
+            "cached_owner",
+            "missing_owner",
+            "retry_suspended",
+            None,
+        ):
             with self.subTest(fault=fault):
                 if fault == "unresolved":
                     result = replace(
                         previous,
                         property_reasons={"Target": "requirements_not_confirmed"},
+                    )
+                elif fault in ("missing_owner", "retry_suspended"):
+                    result = replace(
+                        previous,
+                        property_reasons={
+                            "Target": "module_not_observed"
+                            if fault == "missing_owner"
+                            else "requirements_not_confirmed"
+                        },
+                        retry_counts=(
+                            {"Target": parameters.PROPERTY_RETRY_LIMIT}
+                            if fault == "retry_suspended"
+                            else {}
+                        ),
+                        selector_observation_times={"weekly": datetime.now(UTC)},
                     )
                 else:
                     result = replace(
@@ -13999,7 +14170,11 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _check_open=Mock(),
                     _configuration_hints=Mock(return_value={}),
                     _configuration_catalog=Mock(return_value=None),
-                    _pending_names={"Target", "Unrelated"},
+                    _pending_names=(
+                        {"Target"}
+                        if fault in ("missing_owner", "retry_suspended")
+                        else {"Target", "Unrelated"}
+                    ),
                     _pending_weekly_owners={"weekly"},
                     _request_control_recovery=Mock(),
                     async_set_update_error=Mock(),
@@ -14010,11 +14185,16 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 if fault:
                     with self.assertRaisesRegex(ValueError, "Mutation verified"):
                         await confirm(coordinator, {"Target"}, {"weekly"})
-                    coordinator._request_control_recovery.assert_called_once_with(
-                        scoped=True
-                    )
+                    if fault in ("missing_owner", "retry_suspended"):
+                        coordinator._request_control_recovery.assert_not_called()
+                        self.assertFalse(coordinator._pending_weekly_owners)
+                        self.assertFalse(coordinator._pending_names)
+                    else:
+                        coordinator._request_control_recovery.assert_called_once_with(
+                            scoped=True
+                        )
+                        self.assertEqual(coordinator._pending_weekly_owners, {"weekly"})
                     coordinator._async_wait_action_entities.assert_not_awaited()
-                    self.assertEqual(coordinator._pending_weekly_owners, {"weekly"})
                 else:
                     await confirm(coordinator, {"Target"}, {"weekly"})
                     coordinator._request_control_recovery.assert_not_called()
@@ -14022,7 +14202,11 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(coordinator._pending_weekly_owners)
                 self.assertEqual(
                     coordinator._pending_names,
-                    {"Target", "Unrelated"} if fault == "unresolved" else {"Unrelated"},
+                    {"Target", "Unrelated"}
+                    if fault == "unresolved"
+                    else set()
+                    if fault in ("missing_owner", "retry_suspended")
+                    else {"Unrelated"},
                 )
                 published = coordinator._publish_action.call_args.args[0]
                 self.assertEqual(
@@ -24852,6 +25036,134 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                 observe(values).native_function_relationships(vendor, functions)[0],
                 relation,
             )
+
+    def test_newer_sensor_assignment_withdraws_only_its_obsolete_relationship(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        config = parameters_configuration
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        root = "Anlage_Wf1"
+        first, second = root + "_Sensor1_Nr", root + "_Sensor2_Nr"
+        setting = config.Setting(
+            root + "_Test",
+            6663,
+            "Test",
+            "switch",
+            True,
+            installed_by=config.Dependency(root + "_Type", 6559, (6,)),
+            dependencies=(
+                config.RangeDependency(first, 6576, 1, 65),
+                config.RangeDependency(second, 6580, 1, 65),
+            ),
+        )
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        defs = tuple(
+            catalog.Definition(
+                name,
+                index,
+                "unspecified",
+                "Number",
+                {
+                    "type_chain": ["SensorNr" if name in (first, second) else "Number"],
+                    "rpt_storage": "preferences",
+                    **(
+                        {
+                            "type_chain": ["Anlage_WfX_Type"],
+                            "value_text": [
+                                {"id": kind}
+                                for kind in (
+                                    "Frei",
+                                    "Parallelrelais",
+                                    "Mischer",
+                                    "Boilerladung",
+                                    "Fehlerrelais",
+                                    "Waermeaustausch",
+                                    "Feststoffkessel",
+                                    "ZirkulationDeprecated",
+                                    "Ruecklaufanhebung",
+                                    "Funktionsblock",
+                                    "Strahlungsschalter",
+                                    "RLBeimischung",
+                                    "Volumenstromueberwachung",
+                                )
+                            ],
+                        }
+                        if name == setting.installed_by.name
+                        else {}
+                    ),
+                },
+            )
+            for name, index in setting.expected.items()
+        )
+        vendor = catalog.Catalog(source.digest, defs, source)
+        one = ("sensor_reference", first, 2)
+        two = ("sensor_reference", second, 4)
+        cap = config.ConfigurationCapability(
+            setting,
+            controller,
+            controller,
+            0x2734DABC,
+            1,
+            assignment_observations=(one, two),
+        )
+        stamp = datetime(2026, 12, 10, tzinfo=UTC)
+        snapshot = parameters.RelayDiscovery(
+            parameters.PROFILES[0],
+            {},
+            {},
+            controller=controller,
+            changeset=cap.changeset,
+            configuration={cap.unique_id: cap},
+            observation_times={cap.unique_id: stamp},
+        )
+        for raw, index, seconds, cached, status, expected in (
+            (3, 6576, 1, False, "read", {one}),
+            (0, 6576, 1, False, "read", {one}),
+            (2, 6576, 1, False, "read", set()),
+            (66, 6576, 1, False, "read", set()),
+            (3, 6577, 1, False, "read", set()),
+            (3, 6576, 0, False, "read", set()),
+            (3, 6576, -1, False, "read", set()),
+            (3, 6576, 1, True, "read", set()),
+            (None, 6576, 1, False, "read_refused", set()),
+        ):
+            with self.subTest(raw=raw, index=index, seconds=seconds, cached=cached):
+                current = replace(
+                    snapshot,
+                    selector_hints={
+                        first: parameters.ParameterObservation(index, raw, status)
+                    },
+                    selector_observation_times={
+                        first: stamp + timedelta(seconds=seconds)
+                    },
+                    cached_selectors=frozenset({first}) if cached else frozenset(),
+                )
+                self.assertEqual(
+                    current.assignment_evidence(cap, vendor),
+                    ({one, two} - expected, expected),
+                )
+                self.assertEqual(current.last_observation(cap.unique_id), (cap, stamp))
+        live = replace(
+            snapshot,
+            selector_hints={
+                first: parameters.ParameterObservation(6576, 3, "read"),
+                second: parameters.ParameterObservation(6580, 4, "read"),
+            },
+            selector_observation_times=dict.fromkeys(
+                (first, second), stamp + timedelta(seconds=1)
+            ),
+        )
+        fn = {
+            root: {
+                "status": "configured",
+                "type_value": 6,
+                "type_index": 6559,
+                "type": "Feststoffkessel",
+            }
+        }
+        self.assertEqual(
+            live.native_function_relationships(vendor, fn)[0],
+            {root: {("sensor_reference", first, 3), two}},
+        )
 
     def test_newer_actor_registry_evidence_withdraws_only_affected_assignments(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")

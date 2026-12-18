@@ -4435,17 +4435,32 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         }
         # A known dependent with no new observation is not reconciled
         # merely because the scoped grant returned without throwing.
-        failed.update(snapshot.unresolved_control_reads(previous, names))
+        failed.update(
+            snapshot.unresolved_control_reads(previous, names, include_deferred=True)
+        )
         unresolved_owners = snapshot.unresolved_weekly_owners(previous, owners)
         if failed or unresolved_owners:
             self._pending_names.difference_update(names)
-            self._pending_names.update(failed)
+            # Missing physical owners are still incomplete action evidence,
+            # but cannot consume repeated urgent grants. The existing
+            # restoration planner re-admits them on valid owner return.
+            self._pending_names.update(
+                name
+                for name in failed
+                if snapshot.property_reasons.get(name) != "module_not_observed"
+                and not snapshot.discovery_suspended(name)
+            )
             self._pending_weekly_owners.difference_update(owners)
             self._pending_weekly_owners.update(unresolved_owners)
             health = self.api.parameter_transport_health() or {}
-            self._request_control_recovery(
-                scoped=not health.get("consecutive_transport_failures", 0)
-            )
+            if (
+                self._pending_names
+                or self._pending_weekly_owners
+                or health.get("consecutive_transport_failures", 0)
+            ):
+                self._request_control_recovery(
+                    scoped=not health.get("consecutive_transport_failures", 0)
+                )
             raise HomeAssistantError(f"{outcome}; dependent reconciliation incomplete")
         try:
             await self._async_wait_action_entities(

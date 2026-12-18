@@ -2984,9 +2984,35 @@ class RelayDiscovery:
             or not catalog.matches(capability.controller.address, capability.changeset)
         ):
             return active, withdrawn
+        # A sensor relationship established by a control readback is not
+        # permanent. Exact, newer reassignment or detachment replaces only
+        # that relationship, independently of any actor dependencies.
+        expected = capability.setting.expected
+        sensor_values = self.native_condition_values(
+            catalog,
+            {
+                name: expected[name]
+                for kind, name, _ in active
+                if kind == "sensor_reference" and name in expected
+            },
+            after=observed_at,
+        )
+        for kind, name, number in active:
+            if kind != "sensor_reference":
+                continue
+            raw = sensor_values.get(name)
+            if raw != number and (
+                raw == 0
+                or (
+                    self.profile
+                    and self.profile.native_sensor_reference
+                    and self.profile.native_sensor_reference(raw)
+                )
+            ):
+                withdrawn.add((kind, name, number))
         references = tuple(capability.setting.actor_references())
         if not references:
-            return active, withdrawn
+            return active - withdrawn, withdrawn
         context = dict(capability.reference_context)
         outputs = (
             self.profile.native_output_registry()
@@ -3492,9 +3518,7 @@ class RelayDiscovery:
         retained_names = {
             cap.setting.name
             for uid, (cap, _) in self.retained_settings.items()
-            if uid not in self.configuration
-            and cap.setting.name in names
-            and find_device(inventory, cap.device.address) == cap.device
+            if uid not in self.configuration and cap.setting.name in names
         }
         return tuple(
             setting
@@ -3548,8 +3572,12 @@ class RelayDiscovery:
             name for key in objects for name in by_object.get(key, ())
         )
 
-    def unresolved_control_reads(self, previous, names):
-        """Retain explicit demand until fresh readback or a proven invalid contract."""
+    def unresolved_control_reads(self, previous, names, *, include_deferred=False):
+        """Retain urgent read debt only while the exact owner can receive a grant.
+
+        Action completion also reports debt deferred by owner loss or retry limits.
+        """
+
         if (
             self.controller != previous.controller
             or self.changeset != previous.changeset
@@ -3570,8 +3598,14 @@ class RelayDiscovery:
         return {
             name
             for name in set(names) - observed
-            if not self.discovery_suspended(name)
-            and self.property_reasons.get(name) not in ("inactive", "layout_mismatch")
+            if self.property_reasons.get(name) not in ("inactive", "layout_mismatch")
+            and (
+                include_deferred
+                or (
+                    not self.discovery_suspended(name)
+                    and self.property_reasons.get(name) != "module_not_observed"
+                )
+            )
             and (
                 name in known
                 or self.property_reasons.get(name)
@@ -6026,10 +6060,15 @@ def inactive_rotation_names(contracts, hints, reasons, *, catalog=None):
                 return False
             if catalog is not None:
                 definition = catalog.by_name.get(selector.name)
-                if definition is not None and definition.index == selector.index:
-                    options = ordinal_options(definition)
-                    if options and row.value not in options:
-                        return False
+                if (
+                    definition is not None
+                    and definition.index == selector.index
+                    and RelayDiscovery.native_predicate_value(
+                        catalog, selector.name, row.value
+                    )
+                    is None
+                ):
+                    return False
         return not selector.matches({selector.name: row.value})
 
     return {
@@ -6599,11 +6638,30 @@ def _read_actor_dependencies(
             values.pop(name, None)
 
 
-def inactive_contracts(settings, values, *, inactive_relays=()):
+def inactive_contracts(settings, values, *, inactive_relays=(), catalog=None):
     """Only classify inactive when every variant has a disproved live contract."""
     variants = {}
     for setting in settings:
         variants.setdefault(setting.name, []).append(setting)
+    if isinstance(catalog, Catalog):
+        # The operational grant already verified exact parameter indices.
+        # Apply the same domain check as the native read-only predicates:
+        # invalid enum and Boolean words do not prove negative applicability.
+        expected = {
+            name: index
+            for candidates in variants.values()
+            for setting in candidates
+            for name, index in setting.expected.items()
+        }
+        values = {
+            name: value
+            for name, value in values.items()
+            if type(value) is not int
+            or (definition := catalog.by_name.get(name)) is None
+            or definition.index != expected.get(name)
+            or name not in catalog.exact_index_names
+            or RelayDiscovery.native_predicate_value(catalog, name, value) is not None
+        }
     return {
         name
         for name, candidates in variants.items()
@@ -6942,7 +7000,13 @@ def _read_settings(
         )
     if reasons is not None:
         inactive = inactive_contracts(
-            contracts, values, inactive_relays=inactive_relays
+            contracts,
+            values,
+            inactive_relays=inactive_relays,
+            catalog=catalog
+            if isinstance(catalog, Catalog)
+            and catalog.matches(profile.address, changeset)
+            else None,
         )
         for name, candidates in variants.items():
             if competing.get(name) in changed_types:
@@ -9249,7 +9313,7 @@ class RelayParameters:
                 retry_counts={
                     name: count
                     for name, count in previous.retry_counts.items()
-                    if name not in invalidated
+                    if name not in invalidated and name not in unobserved_names
                 },
                 property_reasons={
                     **{
@@ -9263,8 +9327,8 @@ class RelayParameters:
                         if previous.property_reasons.get(name) != "inactive"
                     },
                     **dict.fromkeys(
-                        unobserved_names & known_names,
-                        "requirements_not_confirmed",
+                        (unobserved_names & known_names) - suspended,
+                        "module_not_observed",
                     ),
                     **dict.fromkeys(detached, "inactive"),
                 },
@@ -9377,6 +9441,10 @@ class RelayParameters:
                         and setting.name not in read_names
                     ),
                     values,
+                    catalog=catalog
+                    if isinstance(catalog, Catalog)
+                    and catalog.matches(profile.address, changeset)
+                    else None,
                 ),
                 "inactive",
             )
