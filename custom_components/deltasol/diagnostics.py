@@ -9,6 +9,7 @@ from math import isfinite
 from statistics import median
 from types import SimpleNamespace
 
+from .bx_plus import BX_PLUS_ZERO_HASH_SELECTOR_INDICES
 from .catalog import BX_PLUS_CHANGESET, bx_plus_other_hardware_menu
 from .configuration import (
     ActorReferences,
@@ -1206,6 +1207,85 @@ def checkpoint_attention(runtime):
     )
 
 
+def historical_selector_cohort(snapshot, *, current, now):
+    """Explain the original BX Plus unresolved cohort from its existing owners."""
+    profile = snapshot.profile
+    if (
+        profile is None
+        or profile.address != 0x7112
+        or not profile.native_output_registry
+    ):
+        return {}
+    analog = {
+        name: (index, slot)
+        for slot, (name, index, _, _) in profile.native_output_registry().items()
+        if slot.startswith("analog/")
+    }
+    expected = BX_PLUS_ZERO_HASH_SELECTOR_INDICES | {
+        name: index for name, (index, _) in analog.items()
+    }
+    plan = snapshot.selector_plan
+    catalog = plan.catalog if plan is not None else None
+    verified = catalog is not None and catalog.matches(
+        profile.address, snapshot.changeset
+    )
+    planned = dict(plan.selectors) if plan is not None else {}
+    values = (
+        snapshot.native_condition_values(catalog, expected)
+        if current and verified
+        else {}
+    )
+    result = {}
+    for name, index in expected.items():
+        if name in analog:
+            slot = analog[name][1]
+            row, stamp = snapshot.output_roles.get(slot, (None, None))
+            cached = ("output", slot) in snapshot.cached_hardware
+            owner = "output_registry"
+        else:
+            row = snapshot.selector_hints.get(name)
+            stamp = snapshot.selector_observation_times.get(name)
+            cached = name in snapshot.cached_selectors
+            owner = "selector"
+        dated = stamp is not None and stamp.tzinfo is not None and stamp <= now
+        if not verified:
+            status = "catalogue_unverified"
+        elif (
+            name not in catalog.zero_hash_names
+            or name not in catalog.exact_index_names
+            or catalog.by_name[name].index != index
+            or index in catalog.sensitive_indices
+        ):
+            status = "layout_mismatch"
+        elif owner == "selector" and planned.get(name) != index:
+            status = "not_in_current_read_plan"
+        elif row is None:
+            status = "pending"
+        elif cached or not current:
+            status = "historical"
+        elif row.index is not None and row.index != index:
+            status = "layout_mismatch"
+        elif row.status != "read":
+            status = row.status
+        elif row.index != index:
+            status = "layout_mismatch"
+        elif not dated or type(row.value) is not int:
+            status = "undated_or_invalid"
+        elif values.get(name) != row.value:
+            status = "conflicting_observations"
+        else:
+            status = "read"
+        result[name] = {
+            "owner": owner,
+            "status": status,
+            "expected_index": index,
+            "resolved_index": row.index if row is not None else None,
+            "last_attempted_at": stamp.isoformat() if dated else None,
+            "observed_value": row.value if status == "read" else None,
+        }
+    return result
+
+
 def discovery_refresh_evidence(snapshot, *, current, now):
     """Explain refresh progress and actual observation ages without new reads."""
     if snapshot is None or snapshot.controller is None:
@@ -1285,6 +1365,9 @@ def discovery_refresh_evidence(snapshot, *, current, now):
         "selector_pending": coverage["pending"],
         "selector_cached": coverage["cached"],
         "nonpositive_selectors": nonpositive,
+        "historical_selector_cohort": historical_selector_cohort(
+            snapshot, current=current, now=now
+        ),
         # Only exact per-property stamps, not a global scan timestamp.
         # Cohort ages describe provenance, not a freshness or authority SLA.
         "observation_age": {

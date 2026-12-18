@@ -1077,6 +1077,49 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(timing.last_result["status"], "context_changed")
         self.assertTrue(timing.requested)
 
+    def test_interrupted_timed_cohort_retries_after_timestamp_loss(self):
+        for verified in (False, True):
+            with self.subTest(verified=verified):
+                self.timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                timing = self.measured() if verified else self.timing
+                profile = timing.latest
+                timing.request()
+                timing.start("gateway", 2, self.now, duration=4)
+                for attempt in range(2):
+                    self.now += timedelta(seconds=5)
+                    timing.observe(None, 0, None, 5, 0.1, None, self.now)
+                    self.assertEqual(timing.active, attempt == 0)
+                due = self.now + timedelta(minutes=5)
+                self.assertEqual(timing.last_result["status"], "context_changed")
+                self.assertEqual(timing.latest, profile)
+                self.assertEqual(timing.next_due(), due)
+                self.assertFalse(timing.requested)
+                self.assertFalse(timing.due(self.now))
+                # The ordinary poller can recover without a restart as well.
+                timing.check_health("gateway", 2, None, None, None, None, self.now)
+                self.assertFalse(timing.requested)
+                self.assertTrue(timing.due(due))
+                self.assertEqual(timing.next_due(), due)
+                # Restart on the original timed cohort; a transient absence
+                # must not silently cancel the unfinished calibration.
+                restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                restored.restore(timing.checkpoint(), "gateway")
+                self.assertEqual(restored.latest, profile)
+                self.assertEqual(restored.status, "context_changed")
+                self.assertEqual(restored.next_due(), due)
+                if profile:
+                    self.assertEqual(restored.interval("gateway"), 6)
+                self.assertFalse(restored.due(due - timedelta(seconds=1)))
+                self.assertTrue(restored.due(due))
+                self.now = due
+                restored.start("gateway", 2, self.now, duration=4)
+                self.assertEqual(restored.samples, [])
+                for spacing in (5, 5, 6, 6):
+                    self.sample(restored, spacing)
+                self.assertEqual(restored.status, "measured")
+                self.assertEqual(restored.latest["interval_seconds"], 6)
+                self.assertIsNone(restored.next_due())
+
     def test_restore_requires_same_verified_context(self):
         timing = self.measured()
         restored = discovery.HttpTiming(minimum_interval=0)
@@ -3747,6 +3790,148 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(deferred["pending_rotation_setting_names"], ["pending"])
         self.assertIsNone(
             diagnostics.discovery_refresh_evidence(None, current=False, now=now)
+        )
+
+    def test_historical_selector_cohort_preserves_exact_owner_and_quality(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        profile = parameters.PROFILES[0]
+        source = catalog.CATALOG_SOURCES[0]
+        now = datetime.now(UTC)
+        analog = {
+            name: index
+            for slot, (name, index, _, _) in profile.native_output_registry().items()
+            if slot.startswith("analog/")
+        }
+        selectors = bx_plus.BX_PLUS_ZERO_HASH_SELECTOR_INDICES
+        expected = analog | selectors
+        self.assertEqual(len(expected), 16)
+        parsed = catalog.Catalog(
+            source.digest,
+            tuple(
+                catalog.Definition(
+                    name,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"rpt_storage": "volatile", "type_chain": ["Number"]},
+                )
+                for name, index in expected.items()
+            ),
+            source,
+        )
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=parameters.DeviceIdentity(0, profile.address, "BX Plus", "test"),
+            changeset=profile.configuration_changeset,
+            selector_hints={
+                "Solar_Kol1_Sensor1_Nr": vbus.ParameterObservation(3536, 1, "read"),
+                "Solar_Kol2_Sensor1_Nr": vbus.ParameterObservation(3550, 2, "read"),
+                "Solar_Kol3_Sensor1_Nr": vbus.ParameterObservation(
+                    3564, None, "read_refused"
+                ),
+                "Solar_Sp1_Sensor1_Nr": vbus.ParameterObservation(3577, 3, "read"),
+                "Solar_Sp2_Sensor1_Nr": vbus.ParameterObservation(3612, 4, "read"),
+            },
+            selector_observation_times={
+                name: now
+                for name in (
+                    "Solar_Kol1_Sensor1_Nr",
+                    "Solar_Kol2_Sensor1_Nr",
+                    "Solar_Kol3_Sensor1_Nr",
+                    "Solar_Sp1_Sensor1_Nr",
+                )
+            },
+            cached_selectors=frozenset({"Solar_Kol2_Sensor1_Nr"}),
+            output_roles={
+                "analog/A1": (vbus.ParameterObservation(2602, 7, "read"), now),
+                "analog/A2": (vbus.ParameterObservation(2617, 9, "read"), now),
+            },
+            cached_hardware=frozenset({("output", "analog/A2")}),
+            selector_plan=SimpleNamespace(
+                catalog=parsed,
+                selectors=tuple(selectors.items()),
+            ),
+        )
+        rows = diagnostics.historical_selector_cohort(snapshot, current=True, now=now)
+        self.assertEqual(set(rows), set(expected))
+        self.assertEqual(
+            rows["Ausgang_Regler_A1_AktorFunktion"]["owner"], "output_registry"
+        )
+        self.assertEqual(rows["Solar_Kol1_Sensor1_Nr"]["owner"], "selector")
+        self.assertEqual(
+            {
+                name: row["status"]
+                for name, row in rows.items()
+                if row["status"] != "pending"
+            },
+            {
+                "Ausgang_Regler_A1_AktorFunktion": "read",
+                "Ausgang_Regler_A2_AktorFunktion": "historical",
+                "Solar_Kol1_Sensor1_Nr": "read",
+                "Solar_Kol2_Sensor1_Nr": "historical",
+                "Solar_Kol3_Sensor1_Nr": "read_refused",
+                "Solar_Sp1_Sensor1_Nr": "layout_mismatch",
+                "Solar_Sp2_Sensor1_Nr": "undated_or_invalid",
+            },
+        )
+        self.assertEqual(rows["Solar_Kol1_Sensor1_Nr"]["observed_value"], 1)
+        self.assertEqual(rows["Solar_Sp1_Sensor1_Nr"]["resolved_index"], 3577)
+        self.assertEqual(
+            rows["Solar_Kol3_Sensor1_Nr"]["last_attempted_at"], now.isoformat()
+        )
+        self.assertIsNone(rows["Solar_Kol2_Sensor1_Nr"]["observed_value"])
+        historical = diagnostics.historical_selector_cohort(
+            snapshot, current=False, now=now
+        )
+        self.assertFalse(
+            any(row["observed_value"] is not None for row in historical.values())
+        )
+        plan = SimpleNamespace(
+            catalog=parsed,
+            selectors=tuple(
+                (name, index)
+                for name, index in selectors.items()
+                if name != "Solar_Kol1_Sensor1_Nr"
+            ),
+        )
+        withdrawn = diagnostics.historical_selector_cohort(
+            replace(snapshot, selector_plan=plan), current=True, now=now
+        )
+        self.assertEqual(
+            withdrawn["Solar_Kol1_Sensor1_Nr"]["status"], "not_in_current_read_plan"
+        )
+        self.assertIsNone(withdrawn["Solar_Kol1_Sensor1_Nr"]["observed_value"])
+        # Conflicting same-index evidence must not complete the cohort.
+        conflicted = replace(
+            snapshot,
+            selector_hints={
+                **snapshot.selector_hints,
+                "Ausgang_Regler_A1_AktorFunktion": vbus.ParameterObservation(
+                    2602, 8, "read"
+                ),
+            },
+            selector_observation_times={
+                **snapshot.selector_observation_times,
+                "Ausgang_Regler_A1_AktorFunktion": now,
+            },
+        )
+        conflicting = diagnostics.historical_selector_cohort(
+            conflicted, current=True, now=now
+        )
+        self.assertEqual(
+            conflicting["Ausgang_Regler_A1_AktorFunktion"]["status"],
+            "conflicting_observations",
+        )
+        self.assertIsNone(
+            conflicting["Ausgang_Regler_A1_AktorFunktion"]["observed_value"]
+        )
+        unverified = diagnostics.historical_selector_cohort(
+            replace(snapshot, selector_plan=None), current=True, now=now
+        )
+        self.assertTrue(
+            all(row["status"] == "catalogue_unverified" for row in unverified.values())
         )
 
     def test_unresolved_selector_attempts_do_not_prove_live_values(self):

@@ -323,9 +323,11 @@ class HttpTiming:
                 else {}
             ),
         }
-        if reason in ("probe_budget_exhausted", "no_supported_interval") or (
-            not startup and reason in ("http_failure", "source_recovery")
-        ):
+        if reason in (
+            "probe_budget_exhausted",
+            "no_supported_interval",
+            "context_changed",
+        ) or (not startup and reason in ("http_failure", "source_recovery")):
             # An exhausted or interrupted calibration has not completed.
             # Retry on the existing poller, even with periodic opt-out.
             # Startup interruption keeps its existing immediate deferral.
@@ -574,6 +576,11 @@ class HttpTiming:
         }
         if self.supported(sample, interval, count):
             self.degraded_windows = 0
+            if self.recovery_at is not None:
+                # A healthy window is not a completed interrupted trial. Let
+                # the existing recovery deadline own its fresh verification.
+                self.healthy_windows = 0
+                return False
             # A latency-driven widening is provisional when the source has
             # recovered. Re-probe from the current response, not the old peak.
             if (
@@ -770,6 +777,7 @@ class HttpTiming:
                                     "no_supported_interval",
                                     "http_failure",
                                     "source_recovery",
+                                    "context_changed",
                                 )
                                 else "rolled_back"
                             )
