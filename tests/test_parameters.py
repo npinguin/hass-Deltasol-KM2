@@ -14032,7 +14032,6 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             selector_plan = None
             incomplete = False
             cached_hardware = frozenset()
-            retained_relays = {}
             returning_relay_recovery = (
                 parameters.RelayDiscovery.returning_relay_recovery
             )
@@ -14042,6 +14041,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             inventory_rotation_pending = (
                 parameters.RelayDiscovery.inventory_rotation_pending
             )
+
+            def __init__(self, **kwargs):
+                kwargs.setdefault("retained_relays", {})
+                super().__init__(**kwargs)
 
         snapshot = RefreshSnapshot(
             controller=identity,
@@ -14126,6 +14129,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "local_refusal",
             "local_refusal_with_dependencies",
             "local_missing_owner",
+            "local_missing_commissioning",
             "recovered_parameter_only",
             "recovered_changed_layout",
             "priority_partial",
@@ -14714,7 +14718,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertFalse(owner._control_recovery)
                     continue
-                if phase == "local_missing_owner":
+                if phase in ("local_missing_owner", "local_missing_commissioning"):
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
                     owner._configuration_hints = Mock(return_value={})
@@ -14764,6 +14768,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     confirmed.reconcile = Mock(return_value=confirmed)
                     read.reset_mock()
                     read.return_value = confirmed
+                    # Neither optional capture nor commissioning may hide a
+                    # recovered route behind an early-return handoff.
+                    if phase == "local_missing_owner":
+                        owner._capture_waiting = True
+                        owner._capture_turn.set()
+                    else:
+                        owner._commissioning = True
                     self.assertIs(await refresh(owner), confirmed)
                     self.assertEqual(
                         read.call_args.kwargs["scope"].recovery_relays, {"missing"}

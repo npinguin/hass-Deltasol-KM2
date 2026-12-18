@@ -5274,6 +5274,19 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     "Controller telemetry is unavailable", "telemetry"
                 )
             if (
+                self.data
+                and self.data.controller is not None
+                and self.data.controller
+                == find_profile(self.telemetry.observed_inventory)[1]
+            ):
+                # A returning exact owner rejoins P1 before either capture
+                # handoff or commissioning can yield this turn.
+                self._pending_relay_recovery.update(
+                    self.data.returning_relay_recovery(
+                        self.telemetry.observed_inventory
+                    )
+                )
+            if (
                 self._capture_waiting
                 and self._capture_turn.is_set()
                 and self.last_update_success
@@ -5408,12 +5421,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     owners.clear()
                     requested_names.clear()
                     requested_owners.clear()
-            if same_owner:
-                # A deferred missing module rejoins P1 as soon as its exact
-                # physical identity returns. Its retained mode is not live.
-                self._pending_relay_recovery.update(
-                    previous.returning_relay_recovery(self.telemetry.observed_inventory)
-                )
             recovery = self._pending_relay_recovery.copy()
             if same_owner and len(recovery) > 1:
                 recovery = previous.recovery_relay_batch(
