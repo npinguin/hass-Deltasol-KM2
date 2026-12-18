@@ -525,6 +525,11 @@ class FunctionSelection:
         return tuple((f"{prefix}{n + 1}", base + stride * n) for n in range(count))
 
     @property
+    def type_domain(self):
+        """Reviewed arrangement and internal heating native Type ordinals."""
+        return range(2 if self.heating else 13)
+
+    @property
     def expected(self):
         return self.selection_layout()
 
@@ -553,7 +558,7 @@ class FunctionSelection:
         selected = []
         # Reviewed BX Plus enum domains: arrangement 0..12, internal
         # heating 0..1. An unknown ordinal cannot exclude a possible owner.
-        types = range(2 if self.heating else 13)
+        types = self.type_domain
         for slot, (root, _) in enumerate(self.slots, 1):
             kind = values.get(root + "_Type")
             if type(kind) is not int or kind not in types:
@@ -1124,7 +1129,7 @@ class Setting:
                     return True
                 for root, _ in slots:
                     kind = values.get(root + "_Type")
-                    if type(kind) is not int:
+                    if type(kind) is not int or kind not in dependency.type_domain:
                         return False
                     if kind != (1 if dependency.heating else 6):
                         continue

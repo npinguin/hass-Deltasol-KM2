@@ -962,6 +962,16 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(inactive(contracts, hints, reasons), set())
         hints = {"Native_Type": parameters.ParameterObservation(90, 0, "read")}
         self.assertEqual(inactive(contracts, hints, reasons), {"Test_A"})
+        reviewed = tuple(
+            replace(
+                setting,
+                installed_by=replace(setting.installed_by, known_values=(0, 1, 2)),
+            )
+            for setting in (first, second)
+        )
+        self.assertEqual(inactive(reviewed, hints, reasons), {"Test_A"})
+        unknown = {"Native_Type": parameters.ParameterObservation(90, 99, "read")}
+        self.assertFalse(inactive(reviewed, unknown, reasons))
         self.assertEqual(inactive(contracts, hints, {}), set())
         self.assertEqual(inactive(contracts, {}, reasons), set())
         for observation in (
@@ -1095,6 +1105,17 @@ class ParameterTests(unittest.TestCase):
                     requested_conditions=(c.RequestedCondition(1, (dependency,)),),
                 )
                 self.assertFalse(requested_only.inactive(negative))
+        # An unknown native slot Type cannot rule out the actual selected
+        # instance, regardless of otherwise valid exact assignment evidence.
+        for dependency in (function, c.FunctionSelection("Mask", 40)):
+            control = replace(setting, dependencies=(dependency,))
+            registry = {root + "_Type": 0 for root, _ in dependency.slots}
+            root = dependency.slots[0][0]
+            registry.update({"Mask": 1, root + "_Type": 99})
+            self.assertFalse(dependency.matches(registry))
+            self.assertFalse(control.inactive(registry))
+            registry[root + "_Type"] = 0
+            self.assertTrue(control.inactive(registry))
 
     def test_solar_topology_withdrawal_survives_missing_read_and_recovers(self):
         tube = "Solar_Wf1_Roehrenkollektor"
@@ -2275,11 +2296,50 @@ class ParameterTests(unittest.TestCase):
                 if slot != "M1"
             },
         )
+        for value in (0, 3):
+            self.values["Modul1_Vorhanden"] = (193, value)
+            uncertain = self.api.discover(
+                data, previous=pending, scope=scope
+            ).reconcile(pending)
+            self.assertEqual(uncertain.group_status["M1"], "not_registered_or_present")
+            self.assertFalse(
+                uncertain.returning_relay_recovery(parameters.device_inventory(data))
+            )
+            self.assertIsNone(uncertain.command_binding(M1_UID))
+        self.values["Modul1_Vorhanden"] = (193, 1)
         renewed = self.api.discover(data, previous=pending, scope=scope)
         self.assertNotIn(M1_UID, renewed.capabilities)
         self.assertIsNone(renewed.command_binding(M1_UID))
-        fresh = self.api.discover(data)
+        recovered = renewed.reconcile(pending)
+        self.assertEqual(recovered.group_status["M1"], "not_observed_or_ambiguous")
+        self.assertEqual(
+            recovered.returning_relay_recovery(parameters.device_inventory(data)),
+            {M1_UID},
+        )
+        self.assertFalse(
+            recovered.returning_relay_recovery(
+                parameters.device_inventory({**telemetry(), **module(2)})
+            )
+        )
+        self.assertIsNone(recovered.command_binding(M1_UID))
+        self.assertEqual(
+            recovered.last_observation(M1_UID), first.last_observation(M1_UID)
+        )
+        for uid in (UID, M2_UID):
+            self.assertEqual(
+                recovered.last_observation(uid), first.last_observation(uid)
+            )
+        fresh = self.api.discover(
+            data,
+            previous=recovered,
+            scope=parameters.RefreshScope(recovery_relays=frozenset({M1_UID})),
+        ).reconcile(recovered)
         self.assertEqual(fresh.capabilities[M1_UID], first.capabilities[M1_UID])
+        self.assertIsNotNone(fresh.command_binding(M1_UID))
+        self.assertFalse(
+            fresh.returning_relay_recovery(parameters.device_inventory(data))
+        )
+
         # Combined discovery with a missing physical route still observes
         # exact negative controller registration. Preserve that withdrawal
         # when a later inconclusive read no longer reports the zero.
@@ -19244,6 +19304,36 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             (), vendor, current.selector_hints, profile=profile
         )
         self.assertIn(name, dict(plan.references))
+        # An action changed Type after the plan was built, while a late
+        # checkpoint still carries fields of the former Type.
+        previous_plan = plan
+        changed = snapshot({**raw, root + "_Type": 9})
+        changed = replace(
+            changed,
+            selector_plan=previous_plan,
+            selector_hints={
+                field: row
+                for field, row in changed.selector_hints.items()
+                if field not in (name, option)
+            },
+        )
+        self.assertFalse(previous_plan.matches(changed.selector_hints))
+        merged = changed.merge_restored_inventory(current)
+        self.assertNotIn(name, merged.selector_hints)
+        self.assertNotIn(option, merged.selector_hints)
+        self.assertTrue(merged is changed)
+        unknown = snapshot({**raw, root + "_Type": 99})
+        self.assertFalse(
+            parameters.inactive_rotation_names(
+                (setting,), unknown.selector_hints, {option: "inactive"}, catalog=vendor
+            )
+        )
+        self.assertEqual(
+            parameters.inactive_rotation_names(
+                (setting,), changed.selector_hints, {option: "inactive"}, catalog=vendor
+            ),
+            {option},
+        )
         for ordinal, kind in (
             (1, "Parallelrelais"),
             (6, "Feststoffkessel"),

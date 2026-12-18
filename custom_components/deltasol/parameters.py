@@ -4100,6 +4100,20 @@ class RelayDiscovery:
         # A late checkpoint may describe a different historical function or
         # module scope. Once the live plan exists, restore only its evidence.
         plan = self.selector_plan
+        if (
+            plan is not None
+            and plan.catalog is not None
+            and not plan.matches(self.selector_hints)
+        ):
+            plan = selector_read_plan(
+                plan.base,
+                plan.catalog,
+                self.selector_hints,
+                profile=plan.profile,
+                include_preferences=plan.include_preferences,
+                observed_settings=plan.observed_settings,
+                hardware_groups=plan.hardware_groups,
+            )
         live_layout = (
             dict(plan.selectors)
             if plan is not None and plan.catalog is not None
@@ -4114,7 +4128,8 @@ class RelayDiscovery:
                 or name in live_layout
                 and (
                     row.index == live_layout[name]
-                    or row.index is None and row.status == "not_resolved"
+                    or row.index is None
+                    and row.status == "not_resolved"
                 )
             )
         }
@@ -4215,8 +4230,9 @@ class RelayDiscovery:
                 },
             },
             cached_selectors=self.cached_selectors.union(selectors),
+            selector_plan=plan,
             selector_total=(
-                self.selector_total
+                len(live_layout.keys() | self.selector_hints.keys())
                 if live_layout is not None
                 else max(self.selector_total, restored.selector_total)
             ),
@@ -5979,7 +5995,7 @@ def scheduled_setting_names(contracts, hints):
     return eligible
 
 
-def inactive_rotation_names(contracts, hints, reasons):
+def inactive_rotation_names(contracts, hints, reasons, *, catalog=None):
     """Exclude only retained, already disproved ordinary property variants.
 
     A negative exact selector is scheduling evidence, never authority.
@@ -5989,19 +6005,37 @@ def inactive_rotation_names(contracts, hints, reasons):
     for setting in contracts:
         if reasons.get(setting.name) == "inactive":
             variants.setdefault(setting.name, []).append(setting)
+
+    def disproved(setting):
+        selector = setting.installed_by
+        if setting.weekly_slot is not None or selector is None:
+            return False
+        row = hints.get(selector.name)
+        if (
+            row is None
+            or row.status != "read"
+            or row.index != selector.index
+            or type(row.value) is not int
+        ):
+            return False
+        if isinstance(selector, Dependency):
+            if (
+                selector.known_values is not None
+                and row.value not in selector.known_values
+            ):
+                return False
+            if catalog is not None:
+                definition = catalog.by_name.get(selector.name)
+                if definition is not None and definition.index == selector.index:
+                    options = ordinal_options(definition)
+                    if options and row.value not in options:
+                        return False
+        return not selector.matches({selector.name: row.value})
+
     return {
         name
         for name, candidates in variants.items()
-        if all(
-            setting.weekly_slot is None
-            and (selector := setting.installed_by) is not None
-            and (row := hints.get(selector.name)) is not None
-            and row.status == "read"
-            and row.index == selector.index
-            and type(row.value) is int
-            and not selector.matches({selector.name: row.value})
-            for setting in candidates
-        )
+        if all(disproved(setting) for setting in candidates)
     }
 
 
@@ -6153,9 +6187,12 @@ def inventory_rotation(
     *,
     selector_backlog=False,
     attempted=None,
+    catalog=None,
 ):
     """Select one background batch, without I/O or advancing live state."""
-    inactive = inactive_rotation_names(contracts, hints, previous.property_reasons)
+    inactive = inactive_rotation_names(
+        contracts, hints, previous.property_reasons, catalog=catalog
+    )
     # A full reconciliation may span many read-only selector turns. Once a
     # property has been attempted, do not restart its broad rotation merely
     # because the remaining preference cohort is still being read.
@@ -8855,6 +8892,30 @@ class RelayParameters:
                         **status,
                         **dict.fromkeys(withdrawn_groups, "not_registered_or_present"),
                     }
+                # Fresh registration can settle a former negative without
+                # verifying a single relay mode. Re-admit read-only recovery
+                # when the exact physical owner is present (now or later).
+                for group in profile.groups:
+                    if (
+                        status.get(group.key) != "not_registered_or_present"
+                        or group.key not in observed_flags
+                    ):
+                        continue
+                    rows = observed_flags[group.key]
+                    flags, _ = _module_flag_evidence(group.flags, rows)
+                    registered = len(flags) == len(group.flags) and all(flags.values())
+                    device = find_device(inventory, group.address)
+                    if not registered and (
+                        device is not None
+                        and device.serial == controller.serial
+                        and device.channel == controller.channel
+                    ):
+                        _, source, _ = _group_registration(
+                            profile, changeset, group, controller, device, rows
+                        )
+                        registered = source is not None
+                    if registered:
+                        status = {**status, group.key: "not_observed_or_ambiguous"}
             if scope.relays or capabilities != previous.capabilities:
                 # A local controller action or withdrawn registration can
                 # invalidate pump properties. Revalidate known dependencies.
@@ -9020,6 +9081,12 @@ class RelayParameters:
                     hints,
                     new_names,
                     selector_backlog=selector_backlog,
+                    catalog=(
+                        catalog
+                        if isinstance(catalog, Catalog)
+                        and catalog.matches(profile.address, changeset)
+                        else None
+                    ),
                     attempted=(
                         inventory_attempted
                         if scope.hardware_refresh_after is not None
