@@ -2539,9 +2539,8 @@ class RelayDiscovery:
                                 )
                                 is not None
                                 if isinstance(selection, SolarSelection)
-                                else setting is not None
-                                and setting.installed_by.matches(
-                                    {root + "_Type": function.get("type_value")}
+                                else function_selection_type_matches(
+                                    catalog, root, setting, function.get("type_value")
                                 )
                             )
                             for setting, selection in variants
@@ -2730,8 +2729,8 @@ class RelayDiscovery:
                 if (
                     function.get("status") != "configured"
                     or function.get("identity_conflict")
-                    or not setting.installed_by.matches(
-                        {slot + "_Type": function.get("type_value")}
+                    or not function_selection_type_matches(
+                        catalog, slot, setting, function.get("type_value")
                     )
                 ):
                     continue
@@ -3460,7 +3459,7 @@ class RelayDiscovery:
         )
         return names & {setting.name for setting in settings}
 
-    def recovery_inventory_names(self):
+    def recovery_inventory_names(self, resumed_names=()):
         """Schedule missing known settings after operational recovery, not a rescan."""
         return {
             cap.setting.name
@@ -3468,7 +3467,11 @@ class RelayDiscovery:
             if uid not in self.configuration
             and not self.discovery_suspended(cap.setting.name)
             and self.property_reasons.get(cap.setting.name)
-            not in ("inactive", "monitoring_disabled", "layout_mismatch")
+            not in ("inactive", "layout_mismatch")
+            and (
+                self.property_reasons.get(cap.setting.name) != "monitoring_disabled"
+                or cap.setting.name in resumed_names
+            )
         }
 
     def _restoration_candidates(self, names, inventory, catalog):
@@ -3501,10 +3504,10 @@ class RelayDiscovery:
         )
 
     def restoration_read_names(
-        self, *, first_attempt=False, inventory=None, catalog=None
+        self, *, first_attempt=False, inventory=None, catalog=None, resumed_names=()
     ):
         """Keep missing controls P1; admit only structurally eligible reads."""
-        names = self.recovery_inventory_names()
+        names = self.recovery_inventory_names(resumed_names)
         if not first_attempt:
             return names
         if inventory is None:
@@ -3518,9 +3521,13 @@ class RelayDiscovery:
             if setting.object_key(self.controller.address) not in self.failed_objects
         }
 
-    def failed_recovery_scope(self, excluded_names=(), *, inventory=None, catalog=None):
+    def failed_recovery_scope(
+        self, excluded_names=(), *, inventory=None, catalog=None, resumed_names=()
+    ):
         """Admit known adaptable recovery before optional failed objects."""
-        missing = self.restoration_read_names() - set(excluded_names)
+        missing = self.restoration_read_names(resumed_names=resumed_names) - set(
+            excluded_names
+        )
         # Without live inventory this is a historical recovery query only.
         candidates = (
             self._restoration_candidates(missing, inventory, catalog)
@@ -4090,10 +4097,26 @@ class RelayDiscovery:
             for uid, row in restored.retained_settings.items()
             if uid not in self.known_settings
         }
+        # A late checkpoint may describe a different historical function or
+        # module scope. Once the live plan exists, restore only its evidence.
+        plan = self.selector_plan
+        live_layout = (
+            dict(plan.selectors)
+            if plan is not None and plan.catalog is not None
+            else None
+        )
         selectors = {
             name: row
             for name, row in restored.selector_hints.items()
             if name not in self.selector_hints
+            and (
+                live_layout is None
+                or name in live_layout
+                and (
+                    row.index == live_layout[name]
+                    or row.index is None and row.status == "not_resolved"
+                )
+            )
         }
         modules = {
             slot: row
@@ -4192,10 +4215,14 @@ class RelayDiscovery:
                 },
             },
             cached_selectors=self.cached_selectors.union(selectors),
-            selector_total=max(self.selector_total, restored.selector_total),
+            selector_total=(
+                self.selector_total
+                if live_layout is not None
+                else max(self.selector_total, restored.selector_total)
+            ),
             selector_cursor=(
                 self.selector_cursor
-                if self.selector_hints
+                if self.selector_hints or live_layout is not None
                 else restored.selector_cursor
             ),
             retained_relays={**self.retained_relays, **relays},
@@ -4947,6 +4974,19 @@ def selector_observed_value(hints, definition):
     return None
 
 
+def function_selection_type_matches(catalog, root, setting, type_value):
+    """Match profile-derived masks to the exact selected native Type contract."""
+    selector = catalog.function_inventory_fields.get(root, {}).get("type")
+    dependency = setting.installed_by if setting else None
+    return bool(
+        selector is not None
+        and dependency is not None
+        and dependency.name == selector.name
+        and dependency.index == selector.index
+        and dependency.matches({selector.name: type_value})
+    )
+
+
 def native_function_identities(catalog, profile, observed):
     """Resolve native identity and alias once, from caller-qualified evidence.
 
@@ -5393,6 +5433,10 @@ def selector_read_plan(
                                 else {dep.name: dep.index}
                             )
                     # No duplicate editor or other-type read mandate.
+                    continue
+                if not function_selection_type_matches(
+                    catalog, root, setting, native_types.get(root)
+                ):
                     continue
                 include_exact(
                     {setting.name: setting.index, selection.name: selection.index}
@@ -5865,6 +5909,18 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
             ):
                 prefix = slot + "_"
                 invalidated.update(name for name in hints if name.startswith(prefix))
+    # A different solar topology can reassign even surviving collectors,
+    # stores and global solar roles. The unchanged status is not a renewed
+    # native binding. Keep the old observations as history until read again.
+    solar = catalog.by_name.get("Solar_SystemId")
+    if (
+        solar is not None
+        and solar.index == 3416
+        and solar.name in catalog.exact_index_names
+        and solar.index not in catalog.sensitive_indices
+        and solar.name in changed_names
+    ):
+        invalidated.update(name for name in hints if name.startswith("Solar_"))
     # A changed actor ID or role also withdraws its previously read companion
     # registry words, including controller-wide references. Shared records
     # remain in the same bounded rotation.

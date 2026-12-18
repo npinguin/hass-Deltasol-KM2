@@ -396,7 +396,8 @@ def function_evidence_summary(snapshot, catalog, functions, relationships, reada
             )
         )
         activity_confirmed = (
-            function.get("activity_mode") in ("enabled", "disabled", "switch_controlled")
+            function.get("activity_mode")
+            in ("enabled", "disabled", "switch_controlled")
             and dated.get("activity_mode") == function["activity_mode"]
         )
         activity_evidence = (

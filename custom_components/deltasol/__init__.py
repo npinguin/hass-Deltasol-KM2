@@ -5486,13 +5486,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # Keep admitted P0 visible to optional capture at every grant.
                     self._pending_names.update(names)
                     self._pending_weekly_owners.update(owners)
-                elif restored_names := (
-                    previous.restoration_read_names(
-                        first_attempt=True,
-                        inventory=self.telemetry.observed_inventory,
-                        catalog=self._configuration_catalog(),
-                    )
-                    | resumed
+                elif restored_names := previous.restoration_read_names(
+                    first_attempt=True,
+                    inventory=self.telemetry.observed_inventory,
+                    catalog=self._configuration_catalog(),
+                    resumed_names=resumed,
                 ):
                     # Known, previously live controls are recovery work, not
                     # optional alphabetic inventory rotation. The existing
@@ -5577,6 +5575,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         disabled,
                         inventory=self.telemetry.observed_inventory,
                         catalog=self._configuration_catalog(),
+                        resumed_names=resumed,
                     )
                     if self._capture_waiting and not retry_names:
                         # Capture already owns optional inventory demand.

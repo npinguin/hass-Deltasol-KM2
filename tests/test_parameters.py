@@ -1422,6 +1422,65 @@ class ParameterTests(unittest.TestCase):
                 {old.name},
             )
 
+    def test_reenabled_monitoring_respects_current_owner_and_retry(self):
+        old = parameters_configuration.Setting(
+            "Known", 100, "Known", "switch", True, owner_address=0x7112
+        )
+        current = replace(old, owner_address=0x7131)
+        data = telemetry()
+        present = {
+            **data,
+            **telemetry(address="7131", source="DeltaSol BX Plus [HQM #1]"),
+        }
+        absent = parameters.device_inventory(data)
+        observed = parameters.device_inventory(present)
+        controller = parameters.find_device(absent, 0x7112)
+        profile = replace(parameters.PROFILES[0], settings=(current,))
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            retained_settings={
+                "known": (SimpleNamespace(setting=old, device=controller), None)
+            },
+            property_reasons={old.name: "monitoring_disabled"},
+        )
+        with patch.object(
+            parameters.ControllerProfile, "settings_for", return_value=(current,)
+        ):
+            self.assertFalse(
+                snapshot.restoration_read_names(first_attempt=True, inventory=observed)
+            )
+            for inventory, expected in ((absent, set()), (observed, {old.name})):
+                self.assertEqual(
+                    snapshot.restoration_read_names(
+                        first_attempt=True,
+                        inventory=inventory,
+                        resumed_names={old.name},
+                    ),
+                    expected,
+                )
+            retry = replace(snapshot, failed_objects=(current.object_key(0x7112),))
+            self.assertFalse(
+                retry.restoration_read_names(
+                    first_attempt=True,
+                    inventory=observed,
+                    resumed_names={old.name},
+                )
+            )
+            self.assertEqual(
+                retry.failed_recovery_scope(
+                    inventory=observed, resumed_names={old.name}
+                ),
+                ({current.object_key(0x7112)}, {old.name}),
+            )
+            self.assertEqual(
+                snapshot.property_reasons, {old.name: "monitoring_disabled"}
+            )
+            self.assertEqual(snapshot.retained_settings, retry.retained_settings)
+
     def test_control_priority_keeps_unverified_demand_and_restores_known_settings(self):
         now = datetime.now(UTC)
         names = ("Target", "Sibling", "Inactive", "ChangedLayout")
@@ -1992,6 +2051,70 @@ class ParameterTests(unittest.TestCase):
         self.assertNotIn(slot, rejected.output_roles)
         self.assertNotIn(("output", slot), rejected.cached_hardware)
         self.session.write_verified.assert_not_called()
+
+    def test_late_checkpoint_keeps_exact_live_selector_scope(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        definitions = tuple(
+            catalog.Definition(
+                name,
+                index,
+                "preferences",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            )
+            for name, index in (("current", 100), ("pending", 101), ("old", 102))
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        now = datetime.now(UTC)
+        layout = (("current", 100), ("pending", 101))
+        plan = parameters.selector_read_plan(layout, vendor, {}, profile=profile)
+        prior = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_plan=plan,
+            selector_total=2,
+            selector_cursor=1,
+            selector_hints={"current": parameters.ParameterObservation(100, 1, "read")},
+            selector_observation_times={"current": now},
+        )
+        restored = replace(
+            prior,
+            selector_plan=None,
+            selector_total=3,
+            selector_cursor=0,
+            selector_hints={
+                "current": parameters.ParameterObservation(100, 2, "read"),
+                "pending": parameters.ParameterObservation(101, 3, "read"),
+                "old": parameters.ParameterObservation(102, 4, "read"),
+            },
+            selector_observation_times=dict.fromkeys(
+                ("current", "pending", "old"), now - timedelta(minutes=1)
+            ),
+        )
+        result = prior.merge_restored_inventory(restored)
+        self.assertEqual(result.selector_total, 2)
+        self.assertEqual(result.selector_cursor, 1)
+        self.assertEqual(set(result.selector_hints), {"current", "pending"})
+        self.assertEqual(
+            result.selector_hints["current"], prior.selector_hints["current"]
+        )
+        self.assertEqual(result.selector_observation_times["current"], now)
+        self.assertEqual(result.cached_selectors, {"pending"})
+        self.assertEqual(result.selector_coverage["pending"], 0)
+        mismatch = replace(
+            restored,
+            selector_hints={
+                "pending": parameters.ParameterObservation(102, 3, "read"),
+                "old": restored.selector_hints["old"],
+            },
+        )
+        self.assertIs(prior.merge_restored_inventory(mismatch), prior)
 
     def test_late_catalogue_retains_unfinished_rotation_without_live_authority(self):
         profile = parameters.PROFILES[0]
@@ -14920,7 +15043,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         if phase == "restored_controls"
                         else set()
                     )
-                    snapshot.restoration_read_names.return_value = restored
+                    snapshot.restoration_read_names.return_value = restored | {
+                        "resumed"
+                    }
                     snapshot.property_reasons = {
                         "resumed": "monitoring_disabled",
                         "disabled": "monitoring_disabled",
@@ -14934,6 +15059,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         scope = kwargs["scope"]
                         self.assertEqual(scope.names, expected)
                         self.assertEqual(scope.monitoring_disabled, {"disabled"})
+                        self.assertEqual(
+                            snapshot.restoration_read_names.call_args.kwargs[
+                                "resumed_names"
+                            ],
+                            {"resumed"},
+                        )
                         self.assertFalse(scope.rotate_inventory)
                         self.assertFalse(owner._pending_names)
                         self.assertIsNone(kwargs["background_gap"])
@@ -15444,9 +15575,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 restoration_read_names=Mock(return_value={"target"}),
                 returning_relay_recovery=Mock(return_value=set()),
             ),
-            telemetry=SimpleNamespace(
-                observed_inventory=(), last_update_success=True
-            ),
+            telemetry=SimpleNamespace(observed_inventory=(), last_update_success=True),
             _configuration_catalog=Mock(return_value=None),
         )
         self.assertTrue(pending(owner))
@@ -19111,6 +19240,10 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertIn(
             name, current.native_function_reference_fields(vendor, root, fn[root])
         )
+        plan = parameters.selector_read_plan(
+            (), vendor, current.selector_hints, profile=profile
+        )
+        self.assertIn(name, dict(plan.references))
         for ordinal, kind in (
             (1, "Parallelrelais"),
             (6, "Feststoffkessel"),
@@ -19121,12 +19254,29 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             self.assertNotIn(
                 name, changed.native_function_reference_fields(vendor, root, other)
             )
+            plan = parameters.selector_read_plan(
+                (), vendor, changed.selector_hints, profile=profile
+            )
+            self.assertNotIn(name, dict(plan.references))
+            self.assertNotIn(option, dict(plan.references))
             self.assertNotIn(
                 ("function_reference", name, 1),
                 changed.native_reference_observations(vendor, {root: other}).get(
                     root, ()
                 ),
             )
+        wrong_guard = replace(
+            setting, installed_by=replace(setting.installed_by, index=6558)
+        )
+        invalid = replace(current, profile=replace(profile, settings=(wrong_guard,)))
+        self.assertNotIn(
+            name, invalid.native_function_reference_fields(vendor, root, fn[root])
+        )
+        invalid_plan = parameters.selector_read_plan(
+            (), vendor, invalid.selector_hints, profile=invalid.profile
+        )
+        self.assertNotIn(name, dict(invalid_plan.references))
+        self.assertFalse(invalid.native_function_targets(vendor, name, 1, functions=fn))
         self.assertEqual(selection.selected_slots(raw), ())
         self.assertEqual(
             current.native_function_targets(vendor, name, 1),
@@ -22333,6 +22483,49 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         role = actor.removesuffix("_Nr") + "_Funktion"
         self.assertEqual(planned[role], 6363)
         self.assertTrue({"Aktor1_Funktion", maximum, excess} <= planned.keys())
+        # The same collector and first store survive a topology change.
+        # Their old roles and the global solar references are not current
+        # under the new layout merely because those objects still exist.
+        topology = "Solar_SystemId"
+        changed_topology = {
+            topology: parameters.ParameterObservation(3416, 10101, "read")
+        }
+        cached_topology = parameters.invalidate_native_function_context(
+            vendor, hints, changed_topology, frozenset(), profile=profile
+        )
+        self.assertIn("Solar_Sp1_Sensor1_Nr", cached_topology)
+        self.assertIn(flow, cached_topology)
+        self.assertIn(actor, cached_topology)
+        changed = replace(
+            snapshot,
+            selector_hints={**hints, **changed_topology},
+            cached_selectors=cached_topology,
+        )
+        self.assertEqual(
+            changed.native_functions(vendor)["Solar_Sp1"]["status"], "configured"
+        )
+        self.assertIsNone(
+            changed.native_functions(vendor)["Solar_Sp1"]["primary_reference"]
+        )
+        self.assertNotIn(
+            ("sensor_reference", flow, 1),
+            changed.native_controller_relationships(vendor)[0],
+        )
+        # A same-grant sensor and guard observation stays current.
+        renewal = {
+            flow: hints[flow],
+            "Solar_OVorlaufSensor": hints["Solar_OVorlaufSensor"],
+        }
+        freshly_read = parameters.invalidate_native_function_context(
+            vendor,
+            hints,
+            {**changed_topology, **renewal},
+            frozenset(),
+            profile=profile,
+        )
+        self.assertFalse(renewal.keys() & freshly_read)
+        self.assertIn(actor, freshly_read)
+
         # A newly read actor number must not borrow a previously read local
         # role or either actor's historical assignment. Renew through the
         # existing rotation, including when the controller owns the reference.
