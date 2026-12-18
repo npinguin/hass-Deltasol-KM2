@@ -14090,6 +14090,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "priority_partial",
             "priority_confirmed",
             "restored_controls",
+            "resumed_monitoring_only",
             "inventory_cursor_pending",
             "hardware_pending",
             "hardware_cycle_with_failed_object",
@@ -14786,28 +14787,36 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     )
                     owner._async_performance_cycle.assert_not_awaited()
                     continue
-                if phase == "restored_controls":
+                if phase in ("restored_controls", "resumed_monitoring_only"):
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._last_full_attempt = None
                     owner._configuration_hints = Mock(return_value={})
                     owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
-                    snapshot.restoration_read_names.return_value = {
-                        "target",
-                        "disabled",
+                    restored = (
+                        {"target", "disabled"}
+                        if phase == "restored_controls"
+                        else set()
+                    )
+                    snapshot.restoration_read_names.return_value = restored
+                    snapshot.property_reasons = {
+                        "resumed": "monitoring_disabled",
+                        "disabled": "monitoring_disabled",
                     }
                     namespace["disabled_static_setting_names"].return_value = {
                         "disabled"
                     }
+                    expected = (restored - {"disabled"}) | {"resumed"}
 
-                    async def restore(*_, owner=owner, **kwargs):
+                    async def restore(*_, owner=owner, expected=expected, **kwargs):
                         scope = kwargs["scope"]
-                        self.assertEqual(scope.names, {"target"})
+                        self.assertEqual(scope.names, expected)
                         self.assertEqual(scope.monitoring_disabled, {"disabled"})
                         self.assertFalse(scope.rotate_inventory)
                         self.assertFalse(owner._pending_names)
                         self.assertIsNone(kwargs["background_gap"])
                         owner._async_refresh_missing_measurements.assert_not_awaited()
                         snapshot.restoration_read_names.return_value = set()
+                        snapshot.property_reasons = {}
                         return snapshot
 
                     namespace["refresh_relay_modes"] = AsyncMock(side_effect=restore)

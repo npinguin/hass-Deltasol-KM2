@@ -5450,6 +5450,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # Use bounded inventory turns for a verified VBus owner even
                 # after inventory invalidation, so optional work can progress.
                 timed = bool(test.live_timing_context)
+                disabled = disabled_settings(previous)
+                # Re-enabled native leaves are recovery work, even while
+                # another retained control still needs restoration.
+                resumed = {
+                    name
+                    for name, reason in previous.property_reasons.items()
+                    if reason == "monitoring_disabled" and name not in disabled
+                }
                 # An explicit action demand is not replaced by an overdue scan.
                 # Keep failed-object recovery separate from the action's properties.
                 if names or owners:
@@ -5459,16 +5467,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # Keep admitted P0 visible to optional capture at every grant.
                     self._pending_names.update(names)
                     self._pending_weekly_owners.update(owners)
-                elif restored_names := previous.restoration_read_names(
-                    first_attempt=True,
-                    inventory=self.telemetry.observed_inventory,
-                    catalog=self._configuration_catalog(),
+                elif restored_names := (
+                    previous.restoration_read_names(
+                        first_attempt=True,
+                        inventory=self.telemetry.observed_inventory,
+                        catalog=self._configuration_catalog(),
+                    )
+                    | resumed
                 ):
                     # Known, previously live controls are recovery work, not
                     # optional alphabetic inventory rotation. The existing
                     # scoped planner still verifies every live contract.
                     restoring_controls = True
-                    disabled = disabled_settings(previous)
                     scope = RefreshScope(
                         names=frozenset(restored_names - disabled),
                         monitoring_disabled=disabled,
@@ -5522,12 +5532,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     hardware_only = inventory_admitted and not full_due
                     if rotate and self._hardware_refresh_after is None:
                         self._hardware_refresh_after = now
-                    disabled = disabled_settings(previous)
-                    resumed = {
-                        name
-                        for name, reason in previous.property_reasons.items()
-                        if reason == "monitoring_disabled" and name not in disabled
-                    }
                     lead = self._operational_refresh_lead()
                     if reserve:
                         lead = max(
@@ -5560,7 +5564,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         objects = frozenset()
                     scope = RefreshScope(
                         objects=objects,
-                        names=due.names | frozenset(resumed) | retry_names,
+                        names=due.names | retry_names,
                         relays=due.relays
                         or (
                             rotate
@@ -5608,7 +5612,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # still takes precedence, regardless of the property's kind.
             fallback_first = False
             if scope and scope.routine:
-                static_names = due.static_names - resumed - retry_names
+                static_names = due.static_names - retry_names
                 # A deferred P3 batch owns the next eligible inventory turn.
                 # Do not let newly aged static properties grow its pending
                 # cohort indefinitely. Their original timestamps keep them
