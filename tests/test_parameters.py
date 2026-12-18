@@ -2201,6 +2201,42 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(unresolved.group_status["M1"], "not_observed_or_ambiguous")
         self.assertNotIn(M1_UID, unresolved.capabilities)
         self.assertEqual(unresolved.module_flags["M1"]["Modul1_Vorhanden"].value, 1)
+        self.assertEqual(
+            unresolved.last_observation(M1_UID), first.last_observation(M1_UID)
+        )
+        self.assertFalse(
+            unresolved.returning_relay_recovery(parameters.device_inventory(missing))
+        )
+        self.assertEqual(
+            unresolved.returning_relay_recovery(parameters.device_inventory(data)),
+            {M1_UID},
+        )
+        self.assertFalse(
+            removed.returning_relay_recovery(parameters.device_inventory(data))
+        )
+        foreign = {**telemetry(), **module(2)}
+        foreign.update(
+            {
+                key: endpoint._replace(serial="foreign")
+                for key, endpoint in module(1).items()
+            }
+        )
+        self.assertFalse(
+            unresolved.returning_relay_recovery(parameters.device_inventory(foreign))
+        )
+        prior = unresolved.known_relays[M1_UID]
+        self.values[prior.name] = (prior.index, 0)
+        returned = self.api.discover(
+            data, previous=unresolved, scope=recovery
+        ).reconcile(unresolved)
+        self.assertEqual(returned.capabilities[M1_UID].current_option, "Off")
+        self.assertFalse(
+            returned.returning_relay_recovery(parameters.device_inventory(data))
+        )
+        for uid in (UID, M2_UID):
+            self.assertEqual(
+                returned.last_observation(uid), first.last_observation(uid)
+            )
         self.session.write_verified.assert_not_called()
 
     def test_native_output_speed_read_applicability_does_not_require_editor(self):
@@ -13996,6 +14032,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             selector_plan = None
             incomplete = False
             cached_hardware = frozenset()
+            retained_relays = {}
+            returning_relay_recovery = (
+                parameters.RelayDiscovery.returning_relay_recovery
+            )
             structural_renewal_pending = (
                 parameters.RelayDiscovery.structural_renewal_pending
             )
@@ -14085,6 +14125,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovered_relay_batch",
             "local_refusal",
             "local_refusal_with_dependencies",
+            "local_missing_owner",
             "recovered_parameter_only",
             "recovered_changed_layout",
             "priority_partial",
@@ -14672,6 +14713,62 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             owner._background_read_gap,
                         )
                         self.assertFalse(owner._control_recovery)
+                    continue
+                if phase == "local_missing_owner":
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    owner._configuration_hints = Mock(return_value={})
+                    target = SimpleNamespace(
+                        group=SimpleNamespace(key="M1"),
+                        matches=Mock(return_value=False),
+                    )
+                    initial = RefreshSnapshot(
+                        **{
+                            **vars(snapshot),
+                            "known_relays": {"missing": target},
+                        }
+                    )
+                    owner.data = initial
+                    owner._pending_relay_recovery.add("missing")
+                    result = RefreshSnapshot(
+                        **{
+                            **vars(initial),
+                            "group_status": {"M1": "not_observed_or_ambiguous"},
+                        }
+                    )
+                    result.reconcile = Mock(return_value=result)
+                    read = AsyncMock(return_value=result)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), result)
+                    self.assertEqual(
+                        read.call_args.kwargs["scope"].recovery_relays, {"missing"}
+                    )
+                    self.assertFalse(owner._pending_relay_recovery)
+                    self.assertFalse(owner.has_priority_control_work())
+                    # The next ordinary poll can run despite the missing route.
+                    # Once the same module returns, its retained identity is
+                    # queued for a fresh read, never treated as live state.
+                    target.controller = identity
+                    target.changeset = initial.changeset
+                    result.retained_relays = {"missing": (target, None)}
+                    owner.data = result
+                    target.matches.return_value = True
+                    confirmed = RefreshSnapshot(
+                        **{
+                            **vars(result),
+                            "capabilities": {"missing": target},
+                            "group_status": {"M1": "supported"},
+                            "retained_relays": {},
+                        }
+                    )
+                    confirmed.reconcile = Mock(return_value=confirmed)
+                    read.reset_mock()
+                    read.return_value = confirmed
+                    self.assertIs(await refresh(owner), confirmed)
+                    self.assertEqual(
+                        read.call_args.kwargs["scope"].recovery_relays, {"missing"}
+                    )
+                    self.assertFalse(owner._pending_relay_recovery)
                     continue
                 if phase in ("local_refusal", "local_refusal_with_dependencies"):
                     health.return_value = {"consecutive_transport_failures": 0}

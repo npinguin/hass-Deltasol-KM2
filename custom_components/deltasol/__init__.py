@@ -5408,6 +5408,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     owners.clear()
                     requested_names.clear()
                     requested_owners.clear()
+            if same_owner:
+                # A deferred missing module rejoins P1 as soon as its exact
+                # physical identity returns. Its retained mode is not live.
+                self._pending_relay_recovery.update(
+                    previous.returning_relay_recovery(self.telemetry.observed_inventory)
+                )
             recovery = self._pending_relay_recovery.copy()
             if same_owner and len(recovery) > 1:
                 recovery = previous.recovery_relay_batch(
@@ -6105,8 +6111,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and (requested_names or requested_owners)
                 )
                 if scope and scope.recovery_relays:
-                    # Do not consume an uncertain relay demand on an empty
-                    # or partially successful read. Positive removal is final.
+                    # A present but unresolved relay keeps urgent recovery.
+                    # A missing/ambiguous physical route cannot receive it:
+                    # retain history and action evidence, then re-admit on return.
                     self._pending_relay_recovery.difference_update(recovery)
                     self._pending_relay_recovery.update(
                         uid
@@ -6114,6 +6121,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         if (cap := previous.known_relays.get(uid)) is not None
                         and result.group_status.get(cap.group.key)
                         != "not_registered_or_present"
+                        and (
+                            result.group_status.get(cap.group.key)
+                            != "not_observed_or_ambiguous"
+                            or cap.matches(self.telemetry.observed_inventory)
+                        )
                     )
                     # A local uncertain action does not need a second full
                     # relay pass after exact, released readback. A previously

@@ -3374,6 +3374,18 @@ class RelayDiscovery:
             "monitoring_disabled",
         )
 
+    def returning_relay_recovery(self, inventory):
+        """Re-admit a previously absent exact physical owner, read-only."""
+        return {
+            uid
+            for uid, (cap, _) in self.retained_relays.items()
+            if uid not in self.capabilities
+            and cap.controller == self.controller
+            and cap.changeset == self.changeset
+            and self.group_status.get(cap.group.key) == "not_observed_or_ambiguous"
+            and cap.matches(inventory)
+        }
+
     def recovery_relay_batch(self, requested, inventory):
         """Keep exact manual priority; bound other recovery to one live device."""
         known = self.known_relays
