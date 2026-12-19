@@ -122,6 +122,30 @@ test("operating reason, effective temperature and SD health preserve native evid
     for(const key of ["runtime_reason","effective_flow_target","actual_dew_point","effective_demand_target","effective_drying_target","sd_card_absent","sd_card_present","sd_card_write_error","sd_card_unrecognized","sd_card_unformatted","sd_card_full","sd_card_write_protected","sd_card_remaining_days","reason_Frostschutz","reason_FeuchteNotAus"]){assert.notEqual(p.t(key),key,lang+" "+key);}
   }
 });
+test("controller message presence and new-message quality are independent read-only evidence",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";asset.category="physical";
+  asset.capabilities.push({entity_id:"sensor.controller_discovery_status",depth:"status",role:"configuration_discovery_status",kind:"sensor"});
+  const stamp="2026-12-19T11:00:00+00:00";
+  const values={
+    interruption:{label:"message_sensor_interruption",value:true,quality:"read",applicability:"applicable",value_kind:"status",observed_at:stamp,write_access:"not_confirmed"},
+    old:{label:"message_sensor_interruption_new",value:false,quality:"read",applicability:"applicable",value_kind:"status",observed_at:stamp,write_access:"not_confirmed"},
+    pressure:{label:"message_high_pressure",value:true,quality:"value_conflict",applicability:"applicable",value_kind:"status",observed_at:stamp,write_access:"not_confirmed"}
+  };
+  p._hass.states["sensor.controller_discovery_status"]={state:"complete",attributes:{rpt_settings:values}};
+  const html=p.objectDetail(asset);
+  for(const label of ["Sensor interruption · message present","Sensor interruption · new message","High pressure · message present",p.t("value_conflict"),stamp])assert.ok(html.includes(label),label);
+  p.current().engineering=false;p.current().settings=false;
+  assert.ok(p.objectDetail(asset).includes("Sensor interruption · message present"));
+  assert.ok(p.objectDetail(asset).includes("Sensor interruption · new message"));
+  const keys=["sensor_interruption","sensor_short_circuit","excessive_differential","night_circulation","reversed_flow_return","high_pressure","low_pressure","restarts","store_maximum","data_storage","real_time_clock","flow_monitoring"];
+  for(const lang of ["en","nl","fr","de","it"]){
+    p._hass.language=lang;
+    for(const key of keys)for(const suffix of ["","_new"]){
+      const label="message_"+key+suffix;assert.notEqual(p.t(label),label,lang+" "+label);
+    }
+  }
+});
 test("native RPT read-only settings share function groups and never merge foreign slots",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   p._hass.language="en";p.tab="devices";p.object=asset.id;

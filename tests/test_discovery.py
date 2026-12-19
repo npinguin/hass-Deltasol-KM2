@@ -7828,6 +7828,7 @@ class DiscoveryTests(unittest.TestCase):
         for number in range(1, 8):
             slot = f"Heizung_Heizkreis{number}"
             values[slot + "_Type"] = 1
+            values[slot + "_Nr"] = number
             values[slot + "_Relais6_Nr"] = 1
             cases[slot] = (
                 slot + "_Brennerstarts",
@@ -7837,6 +7838,7 @@ class DiscoveryTests(unittest.TestCase):
         for number in (1, 2):
             slot = f"Heizung_RelaisAnforderung{number}"
             values[slot + "_Type"] = 1
+            values[slot + "_Nr"] = number
             values[slot + "_Aktiviert_Modus"] = 1
             values[slot + "_Status"] = 10
             values[slot + "_OAusgang1"] = 1
@@ -7856,7 +7858,7 @@ class DiscoveryTests(unittest.TestCase):
             )
             source = row if kind == "history" else parsed.preference_variant(row, 0)[1]
             self.assertIsNotNone(source, name)
-            values[source.name] = 10
+            values[source.name] = 10 if kind == "history" else 425
             expected[name] = source
         hints = {
             name: vbus.ParameterObservation(parsed.by_name[name].index, raw, "read")
@@ -7959,16 +7961,22 @@ class DiscoveryTests(unittest.TestCase):
             controller=controller,
             changeset=profile.configuration_changeset,
             selector_hints=hints,
+            selector_observation_times=dict.fromkeys(hints, datetime.now(UTC)),
         )
         functions = state.native_functions(parsed)
         settings = state.native_readable_function_settings(parsed, functions)
         for slot, (name, index, kind) in cases.items():
             source = expected[name]
             row = settings[slot][name]
-            self.assertEqual(plan[name], index)
+            if bx_plus.bx_plus_runtime_temperature(parsed, name):
+                self.assertNotIn(name, plan)  # abstract, not a wire value
+            else:
+                self.assertEqual(plan[name], index)
             self.assertEqual(plan[source.name], source.index)
             self.assertEqual(row["source_parameter"], source.name)
-            self.assertEqual(row["value"], catalog.decoded_value(source, 10))
+            self.assertEqual(
+                row["value"], catalog.decoded_value(source, hints[source.name].value)
+            )
             self.assertEqual(row["quality"], "read")
             self.assertEqual(row["value_kind"], kind)
             self.assertFalse(row.get("technical_only", False))
@@ -8302,6 +8310,56 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(inactive[name]["write_access"], "not_confirmed")
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_native_controller_message_registry(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        expected = {
+            "Unterbrechung": 6384,
+            "Kurzschluss": 6395,
+            "dTZuHoch": 6406,
+            "Nachtzirkulation": 6416,
+            "VlRlVertauscht": 6425,
+            "Ueberdruck": 6435,
+            "Minderdruck": 6445,
+            "Neustarts": 6455,
+            "SpeicherMaximal": 6466,
+            "Datenspeicher": 6482,
+            "Echtzeituhr": 6492,
+            "Volumenstromueberwachung": 6501,
+        }
+        words = {
+            f"Solar_Funktionskontrolle_{kind}_Basis_{suffix}": index + offset
+            for kind, index in expected.items()
+            for suffix, offset in (("MeldungVorhanden", 0), ("NeueMeldungVorhanden", 3))
+        }
+        actual = bx_plus.bx_plus_message_definitions(parsed)
+        self.assertEqual({name: row.index for name, (row, _) in actual.items()}, words)
+        layout = dict(
+            parameters.reference_selector_layout((), parsed, {}, profile=profile)
+        )
+        self.assertEqual({name: layout[name] for name in words}, words)
+        self.assertTrue(
+            all(
+                bx_plus.bx_plus_selector_runtime_read(parsed, name, index)
+                for name, index in words.items()
+            )
+        )
+        session = MagicMock()
+        parameters._read_operational_observations(
+            session,
+            profile,
+            profile.configuration_changeset,
+            words,
+            parsed,
+            runtime_names=words,
+        )
+        self.assertEqual(
+            set(session.read_parameter_observations.call_args.kwargs["direct"]),
+            set(words),
+        )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_native_status_targets_use_selected_unit_and_owner(self):
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
@@ -8313,6 +8371,7 @@ class DiscoveryTests(unittest.TestCase):
         for number in range(1, 8):
             slot = f"Heizung_Heizkreis{number}"
             values[slot + "_Type"] = 1
+            values[slot + "_Nr"] = number
             values[slot + "_System"] = 2
             values[slot + "_Kuehlung_Taupunkt_Modus"] = 2
             cases.extend(
@@ -8374,7 +8433,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(child.index, row.index + 1 + selected)
                 self.assertIsNotNone(catalog.decoded_value(child, 100), child.metadata)
                 if selected == 0:
-                    values[child.name] = 100
+                    values[child.name] = 300 if name == drying[0] else 100
         hints = {
             name: vbus.ParameterObservation(parsed.by_name[name].index, raw, "read")
             for name, raw in values.items()
@@ -8389,6 +8448,7 @@ class DiscoveryTests(unittest.TestCase):
             controller=controller,
             changeset=profile.configuration_changeset,
             selector_hints=hints,
+            selector_observation_times=dict.fromkeys(hints, datetime.now(UTC)),
         )
         functions = state.native_functions(parsed)
         settings = state.native_readable_function_settings(parsed, functions)
@@ -8400,7 +8460,10 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(row["value_kind"], "status")
             self.assertEqual(row["quality"], "read", name)
             self.assertEqual(row["write_access"], "not_confirmed")
-            self.assertIn(name, layout)
+            if bx_plus.bx_plus_runtime_temperature(parsed, name):
+                self.assertNotIn(name, layout)  # abstract, not a wire value
+            else:
+                self.assertIn(name, layout)
             self.assertEqual(layout[row["source_parameter"]], index + 1)
         self.assertEqual(controller_rows[drying[0]]["value_kind"], "status")
         self.assertEqual(controller_rows[drying[0]]["quality"], "read")

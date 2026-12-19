@@ -17566,6 +17566,167 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertFalse(bx_plus.bx_plus_selector_runtime_read(vendor, rest, 18234))
 
+    def test_native_controller_messages_independent_dated_and_read_only(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        profile = parameters.PROFILES[0]
+        source = catalog.CATALOG_SOURCES[0]
+        controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "test")
+        stamp = datetime.now(UTC)
+        cases = (
+            ("Unterbrechung", 6384, "message_sensor_interruption"),
+            ("Kurzschluss", 6395, "message_sensor_short_circuit"),
+            ("dTZuHoch", 6406, "message_excessive_differential"),
+            ("Nachtzirkulation", 6416, "message_night_circulation"),
+            ("VlRlVertauscht", 6425, "message_reversed_flow_return"),
+            ("Ueberdruck", 6435, "message_high_pressure"),
+            ("Minderdruck", 6445, "message_low_pressure"),
+            ("Neustarts", 6455, "message_restarts"),
+            ("SpeicherMaximal", 6466, "message_store_maximum"),
+            ("Datenspeicher", 6482, "message_data_storage"),
+            ("Echtzeituhr", 6492, "message_real_time_clock"),
+            ("Volumenstromueberwachung", 6501, "message_flow_monitoring"),
+        )
+        definitions = []
+        hints = {}
+        for kind, index, label in cases:
+            root = f"Solar_Funktionskontrolle_{kind}_Basis"
+            for offset, suffix in (
+                (0, "MeldungVorhanden"),
+                (3, "NeueMeldungVorhanden"),
+            ):
+                name = root + "_" + suffix
+                definitions.append(
+                    catalog.Definition(
+                        name,
+                        index + offset,
+                        "volatile",
+                        "Boolean",
+                        {
+                            "rpt_storage": "volatile",
+                            "type_chain": ["Boolean"],
+                            "struct_ref": root,
+                            "value_text": [{"label": "Nein"}, {"label": "Ja"}],
+                        },
+                    )
+                )
+                hints[name] = parameters.ParameterObservation(index + offset, 1, "read")
+        vendor = catalog.Catalog(source.digest, tuple(definitions), source)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+            selector_observation_times=dict.fromkeys(hints, stamp),
+        )
+        plan = dict(
+            parameters.selector_read_plan((), vendor, hints, profile=profile).selectors
+        )
+        self.assertEqual(len(bx_plus.bx_plus_message_definitions(vendor)), 24)
+        self.assertEqual(
+            {name: plan[name] for name in hints},
+            {name: row.index for name, row in hints.items()},
+        )
+
+        def project(current):
+            return current.native_readable_controller_settings(vendor)
+
+        rows = project(snapshot)
+        for kind, index, label in cases:
+            with self.subTest(kind=kind):
+                root = f"Solar_Funktionskontrolle_{kind}_Basis_"
+                present, new = root + "MeldungVorhanden", root + "NeueMeldungVorhanden"
+                for name, expected_label, expected_index in (
+                    (present, label, index),
+                    (new, label + "_new", index + 3),
+                ):
+                    self.assertTrue(
+                        bx_plus.bx_plus_selector_runtime_read(
+                            vendor, name, expected_index
+                        )
+                    )
+                    self.assertFalse(
+                        bx_plus.bx_plus_selector_runtime_read(
+                            vendor, name, expected_index + 1
+                        )
+                    )
+                    self.assertEqual(rows[name]["label"], expected_label)
+                    self.assertIs(rows[name]["value"], True)
+                    self.assertEqual(rows[name]["quality"], "read")
+                    self.assertEqual(rows[name]["observed_at"], stamp.isoformat())
+                    self.assertEqual(rows[name]["value_kind"], "status")
+                    self.assertEqual(rows[name]["write_access"], "not_confirmed")
+                for a, b, expected in (
+                    (1, 0, "read"),
+                    (0, 0, "read"),
+                    (0, 1, "value_conflict"),
+                ):
+                    changed = dict(hints)
+                    changed[present] = replace(hints[present], value=a)
+                    changed[new] = replace(hints[new], value=b)
+                    actual = project(replace(snapshot, selector_hints=changed))
+                    self.assertEqual(actual[present]["quality"], expected)
+                    self.assertEqual(actual[new]["quality"], expected)
+                    self.assertIs(actual[present]["value"], bool(a))
+                    self.assertIs(actual[new]["value"], bool(b))
+                for changes, expected in (
+                    ({"cached_selectors": frozenset({present})}, "cached"),
+                    (
+                        {
+                            "selector_observation_times": {
+                                k: stamp for k in hints if k != present
+                            }
+                        },
+                        "timestamp_unconfirmed",
+                    ),
+                    (
+                        {
+                            "selector_hints": {
+                                k: v for k, v in hints.items() if k != present
+                            }
+                        },
+                        "not_confirmed",
+                    ),
+                    (
+                        {
+                            "selector_hints": {
+                                **hints,
+                                present: replace(hints[present], value=2),
+                            }
+                        },
+                        "raw_only",
+                    ),
+                    (
+                        {
+                            "selector_hints": {
+                                **hints,
+                                present: replace(
+                                    hints[present], status="read_refused", value=None
+                                ),
+                            }
+                        },
+                        "read_refused",
+                    ),
+                ):
+                    actual = project(replace(snapshot, **changes))
+                    self.assertEqual(actual[present]["quality"], expected)
+                    self.assertEqual(actual[new]["quality"], "not_confirmed")
+                self.assertFalse(
+                    bx_plus.bx_plus_selector_runtime_read(
+                        vendor, root + "MeldungRuecksetzen", index + 1
+                    )
+                )
+        self.assertEqual(
+            bx_plus.bx_plus_message_definitions(replace(vendor, source=None)), {}
+        )
+        altered = replace(
+            definitions[0],
+            metadata={**definitions[0].metadata, "struct_ref": "foreign"},
+        )
+        wrong = catalog.Catalog(source.digest, (altered, *definitions[1:]), source)
+        self.assertNotIn(altered.name, bx_plus.bx_plus_message_definitions(wrong))
+
     def test_native_function_runtime_status_is_exact_dated_and_read_only(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalog.CATALOG_SOURCES[0]

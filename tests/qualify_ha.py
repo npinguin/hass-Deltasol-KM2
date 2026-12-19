@@ -90,6 +90,36 @@ CONFIG_SELECTORS = {
     "Heizung_Wf2_Sensor2_Nr": (11445, 5),
     "Heizung_Wf2_SensorBetriebsartenschalter1_Nr": (11458, 6),
     "Heizung_Wf2_SensorSchalter1_Nr": (11462, 7),
+    "Solar_Funktionskontrolle_Unterbrechung_Basis_MeldungVorhanden": (6384, 0),
+    "Solar_Funktionskontrolle_Unterbrechung_Basis_NeueMeldungVorhanden": (6387, 0),
+    "Solar_Funktionskontrolle_Kurzschluss_Basis_MeldungVorhanden": (6395, 1),
+    "Solar_Funktionskontrolle_Kurzschluss_Basis_NeueMeldungVorhanden": (6398, 0),
+    "Solar_Funktionskontrolle_dTZuHoch_Basis_MeldungVorhanden": (6406, 1),
+    "Solar_Funktionskontrolle_dTZuHoch_Basis_NeueMeldungVorhanden": (6409, 1),
+    "Solar_Funktionskontrolle_Nachtzirkulation_Basis_MeldungVorhanden": (6416, 0),
+    "Solar_Funktionskontrolle_Nachtzirkulation_Basis_NeueMeldungVorhanden": (6419, 0),
+    "Solar_Funktionskontrolle_VlRlVertauscht_Basis_MeldungVorhanden": (6425, 1),
+    "Solar_Funktionskontrolle_VlRlVertauscht_Basis_NeueMeldungVorhanden": (6428, 0),
+    "Solar_Funktionskontrolle_Ueberdruck_Basis_MeldungVorhanden": (6435, 1),
+    "Solar_Funktionskontrolle_Ueberdruck_Basis_NeueMeldungVorhanden": (6438, 1),
+    "Solar_Funktionskontrolle_Minderdruck_Basis_MeldungVorhanden": (6445, 0),
+    "Solar_Funktionskontrolle_Minderdruck_Basis_NeueMeldungVorhanden": (6448, 0),
+    "Solar_Funktionskontrolle_Neustarts_Basis_MeldungVorhanden": (6455, 1),
+    "Solar_Funktionskontrolle_Neustarts_Basis_NeueMeldungVorhanden": (6458, 0),
+    "Solar_Funktionskontrolle_SpeicherMaximal_Basis_MeldungVorhanden": (6466, 1),
+    "Solar_Funktionskontrolle_SpeicherMaximal_Basis_NeueMeldungVorhanden": (6469, 1),
+    "Solar_Funktionskontrolle_Datenspeicher_Basis_MeldungVorhanden": (6482, 0),
+    "Solar_Funktionskontrolle_Datenspeicher_Basis_NeueMeldungVorhanden": (6485, 0),
+    "Solar_Funktionskontrolle_Echtzeituhr_Basis_MeldungVorhanden": (6492, 1),
+    "Solar_Funktionskontrolle_Echtzeituhr_Basis_NeueMeldungVorhanden": (6495, 0),
+    "Solar_Funktionskontrolle_Volumenstromueberwachung_Basis_MeldungVorhanden": (
+        6501,
+        1,
+    ),
+    "Solar_Funktionskontrolle_Volumenstromueberwachung_Basis_NeueMeldungVorhanden": (
+        6504,
+        1,
+    ),
     "SDKarte_Status_KeineKarte": (18226, 0),
     "SDKarte_Status_KarteVorhanden": (18227, 1),
     "SDKarte_Status_Restzeit": (18233, 12),
@@ -9349,6 +9379,33 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     assert health["SDKarte_Status_Schreibfehler"]["value"] is False, (
                         health
                     )
+                    # Independent peer message flags: false, present-only and
+                    # new-message cases, not inferred from HTTP error masks.
+                    for ordinal, kind in enumerate(
+                        (
+                            "Unterbrechung",
+                            "Kurzschluss",
+                            "dTZuHoch",
+                            "Nachtzirkulation",
+                            "VlRlVertauscht",
+                            "Ueberdruck",
+                            "Minderdruck",
+                            "Neustarts",
+                            "SpeicherMaximal",
+                            "Datenspeicher",
+                            "Echtzeituhr",
+                            "Volumenstromueberwachung",
+                        )
+                    ):
+                        root = f"Solar_Funktionskontrolle_{kind}_Basis_"
+                        for suffix, expected in (
+                            ("MeldungVorhanden", ordinal % 3 != 0),
+                            ("NeueMeldungVorhanden", ordinal % 3 == 2),
+                        ):
+                            row = health[root + suffix]
+                            assert row["value"] is expected, row
+                            assert row["quality"] == "read" and row["observed_at"], row
+                            assert row["write_access"] == "not_confirmed", row
 
                 def primary(rows):
                     matches = [

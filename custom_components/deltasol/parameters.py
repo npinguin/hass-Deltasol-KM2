@@ -32,6 +32,7 @@ from .bx_plus import (
     bx_plus_heating_reason_definition,
     bx_plus_input_registry,
     bx_plus_installation_preference_conditions,
+    bx_plus_message_definitions,
     bx_plus_output_registry,
     bx_plus_reference_conditions,
     bx_plus_runtime_temperature,
@@ -2034,6 +2035,41 @@ class RelayDiscovery:
                     if presence is not True and row["quality"] == "read":
                         row["quality"] = "not_confirmed"
             rows.update(storage_rows)
+        messages = bx_plus_message_definitions(catalog)
+        if messages:
+            message_rows = self.native_readable_preferences(
+                catalog,
+                {name: definition for name, (definition, _) in messages.items()},
+                {},
+                writable=writable,
+                defer_applicability=True,
+            )
+            for name, row in message_rows.items():
+                row.update(
+                    label=messages[name][1],
+                    value_kind="status",
+                    applicability="applicable",
+                )
+                if row["quality"] == "read" and row["observed_at"] is None:
+                    row["quality"] = "timestamp_unconfirmed"
+            for name, new in message_rows.items():
+                if (
+                    not name.endswith("_Basis_NeueMeldungVorhanden")
+                    or new["quality"] != "read"
+                ):
+                    continue
+                present = message_rows.get(
+                    name.removesuffix("NeueMeldungVorhanden") + "MeldungVorhanden", {}
+                )
+                if present.get("quality") != "read":
+                    # Preserve the raw observation but don't assert the new
+                    # message is current without independent presence proof.
+                    new["quality"] = "not_confirmed"
+                elif new["value"] is True and present["value"] is False:
+                    # The flags may have changed between separate reads.
+                    # Never present incompatible flags as current truth.
+                    new["quality"] = present["quality"] = "value_conflict"
+            rows.update(message_rows)
         if reusable:
             self._native_read_projection[key] = deepcopy(rows)
         return rows
@@ -5730,7 +5766,10 @@ def selector_read_plan(
         include_exact(
             {
                 name: row.index
-                for name, (row, _) in bx_plus_sd_status_definitions(catalog).items()
+                for name, (row, _) in {
+                    **bx_plus_sd_status_definitions(catalog),
+                    **bx_plus_message_definitions(catalog),
+                }.items()
             }
         )
         # Use the same verified bounded read turn, after structural references.

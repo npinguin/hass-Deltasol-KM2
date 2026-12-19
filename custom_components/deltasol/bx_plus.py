@@ -2445,9 +2445,70 @@ def bx_plus_sd_status_definitions(catalog):
     return rows
 
 
+# Exact native incident message classes. These are stored controller
+# message flags, not inferred physical faults or acknowledgement commands.
+BX_PLUS_MESSAGE_CLASSES = {
+    "Unterbrechung": (6384, "message_sensor_interruption"),
+    "Kurzschluss": (6395, "message_sensor_short_circuit"),
+    "dTZuHoch": (6406, "message_excessive_differential"),
+    "Nachtzirkulation": (6416, "message_night_circulation"),
+    "VlRlVertauscht": (6425, "message_reversed_flow_return"),
+    "Ueberdruck": (6435, "message_high_pressure"),
+    "Minderdruck": (6445, "message_low_pressure"),
+    "Neustarts": (6455, "message_restarts"),
+    "SpeicherMaximal": (6466, "message_store_maximum"),
+    "Datenspeicher": (6482, "message_data_storage"),
+    "Echtzeituhr": (6492, "message_real_time_clock"),
+    "Volumenstromueberwachung": (6501, "message_flow_monitoring"),
+}
+
+
+def bx_plus_message_definition(catalog, name):
+    """Review only the exact Boolean present/new-message words."""
+    if not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    match = re.fullmatch(
+        r"(Solar_Funktionskontrolle_([^_]+)_Basis)_(MeldungVorhanden|NeueMeldungVorhanden)",
+        name,
+    )
+    if not match or match[2] not in BX_PLUS_MESSAGE_CLASSES:
+        return None
+    base, label = BX_PLUS_MESSAGE_CLASSES[match[2]]
+    new = match[3] == "NeueMeldungVorhanden"
+    row = catalog.by_name.get(name)
+    if (
+        row is None
+        or row.index != base + (3 if new else 0)
+        or name not in catalog.exact_index_names
+        or name not in catalog.zero_hash_names
+        or row.index in catalog.sensitive_indices
+        or row.metadata.get("rpt_storage") != "volatile"
+        or row.metadata.get("struct_ref") != match[1]
+        or row.metadata.get("type_chain", ())[-1:] != ["Boolean"]
+        or [v.get("label") for v in row.metadata.get("value_text", ())]
+        != ["Nein", "Ja"]
+    ):
+        return None
+    return row, label + ("_new" if new else "")
+
+
+def bx_plus_message_definitions(catalog):
+    """Bounded, existing controller owner; no acknowledgement or reset fields."""
+    rows = {}
+    for kind in BX_PLUS_MESSAGE_CLASSES:
+        for suffix in ("MeldungVorhanden", "NeueMeldungVorhanden"):
+            name = f"Solar_Funktionskontrolle_{kind}_Basis_{suffix}"
+            if definition := bx_plus_message_definition(catalog, name):
+                rows[name] = definition
+    return rows
+
+
 def bx_plus_selector_runtime_read(catalog, name, index):
     """Use only the exact pinned zero-hash read cohort, not a generic scan."""
     if BX_PLUS_ZERO_HASH_SELECTOR_INDICES.get(name) != index:
+        if name.startswith("Solar_Funktionskontrolle_"):
+            message = bx_plus_message_definition(catalog, name)
+            return message is not None and message[0].index == index
         if name.startswith("SDKarte_Status_"):
             row, _ = bx_plus_sd_status_definitions(catalog).get(name, (None, None))
             return row is not None and row.index == index
