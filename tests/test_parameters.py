@@ -9847,6 +9847,66 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(report[role.name]["raw_value"], 1)
         self.session.write_verified.assert_not_called()
 
+    def test_actual_output_zero_hash_reads_use_same_serialized_owner(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        self.session.read.return_value = source.changeset
+        initial = self.api.discover(telemetry())
+        definitions = []
+        for owner, base in (("Regler", 1972), ("Modul1", 2168), ("Modul2", 2238)):
+            for number in range(1, 6):
+                name = f"Relais_{owner}_R{number}_Wert"
+                definitions.append((name, base + 14 * (number - 1), "Relais"))
+        definitions.extend(
+            (f"Ausgang_Regler_A{n}_Wert", index, "Ausgang")
+            for n, index in ((1, 2603), (2, 2618), (3, 2633))
+        )
+        rows = tuple(
+            catalogue.Definition(
+                name,
+                index,
+                "volatile",
+                f"Vt{name}",
+                {
+                    "type_chain": (
+                        f"Vt{name}",
+                        f"{kind}_Vt{{0}}_Wert",
+                        "Percent",
+                        "Number",
+                    ),
+                    "rpt_storage": "volatile",
+                    "struct_ref": name.removesuffix("_Wert"),
+                    "unit": "%",
+                    "minimum": "0",
+                    "maximum": "100",
+                    "menu_refs": ({"menu": "Datenlogger_CSV_BX_Plus"},),
+                },
+            )
+            for name, index, kind in definitions
+        )
+        trusted = catalogue.Catalog(source.digest, rows, source)
+        names = {row.name: row.index for row in rows}
+        allowed = set(names) - {"Ausgang_Regler_A3_Wert"}
+        self.values.update({row.name: (row.index, 37) for row in rows})
+        self.session.read_parameter_observations.reset_mock()
+        result = self.api.read_configuration_batch(
+            telemetry(), initial.controller, names, source.changeset, catalog=trusted
+        )
+        call = self.session.read_parameter_observations.call_args
+        self.assertEqual(set(call.args[1]), allowed)
+        self.assertEqual(set(call.kwargs["direct"]), allowed)
+        self.assertTrue(all(result[name].value == 37 for name in allowed))
+        self.assertEqual(result["Ausgang_Regler_A3_Wert"].status, "not_resolved")
+        self.session.write_verified.assert_not_called()
+        # Catalog mismatch is rejected before receiving any read grant.
+        bad = replace(trusted, digest="foreign")
+        self.session.read_parameter_observations.reset_mock()
+        with self.assertRaises(parameters.VBusError):
+            self.api.read_configuration_batch(
+                telemetry(), initial.controller, names, source.changeset, catalog=bad
+            )
+        self.session.read_parameter_observations.assert_not_called()
+
     def test_capture_owner_selects_only_verified_catalogue_indices(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalogue.source_for(0x7112, 0x2734DABC)

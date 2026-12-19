@@ -1591,7 +1591,7 @@ def measurement_value(endpoint, target_unit):
         type(value) not in (int, float) or reserved_temperature(endpoint)
     ):
         return None
-    if target in ("Wh", "kWh", "MWh", "GWh", "W", "kW", "l", "L") and type(
+    if target in ("Wh", "kWh", "MWh", "GWh", "W", "kW", "l", "L", "%") and type(
         value
     ) not in (int, float):
         return None
@@ -1790,7 +1790,7 @@ def temperature_fallback_candidates(previous, current, stale, controller):
 
 
 def telemetry_fallback_candidates(previous, current, stale, controller):
-    """One demand plan for temperature and positively observed HQM properties."""
+    """One demand plan for positively observed temperatures, meters and outputs."""
     candidates = list(
         temperature_fallback_candidates(previous, current, stale, controller)
     )
@@ -1813,8 +1813,14 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
         if (
             binding
             and route is not None
-            and profile.telemetry_route_role is not None
-            and profile.telemetry_route_role(binding, route[0].address) == "heat_meter"
+            and (
+                binding[1].startswith("output/")
+                or (
+                    profile.telemetry_route_role is not None
+                    and profile.telemetry_route_role(binding, route[0].address)
+                    == "heat_meter"
+                )
+            )
         ):
             groups.setdefault(binding, []).append(key)
             native_routes.setdefault(route, set()).add(binding)
@@ -1837,8 +1843,13 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
     equivalent = None
     for binding, keys in groups.items():
         owner = find_device(fresh_inventory, binding[0])
-        if owner is None or owner.serial != controller.serial:
+        if (
+            owner is None
+            or owner.serial != controller.serial
+            or owner.channel != controller.channel
+        ):
             continue
+        output = binding[1].startswith("output/")
         # A conflicting current route must not be hidden by an alternative.
         routes = related_routes[binding]
         if any(
@@ -1849,6 +1860,7 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
                 or (
                     type(current[key].value) in (int, float)
                     and isfinite(current[key].value)
+                    and (not output or key not in stale)
                 )
             )
             for key in routes
@@ -4815,9 +4827,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         stable or None,
                     )
                 else:
+                    read = self.api.read_configuration_batch
+                    if any(kind == "output_percent" for kind, _ in missing.values()):
+                        read = partial(read, catalog=catalog)
                     observed = await run_parameter_job(
                         self.hass,
-                        self.api.read_configuration_batch,
+                        read,
                         live,
                         identity,
                         names,

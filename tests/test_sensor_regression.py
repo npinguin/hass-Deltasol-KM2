@@ -6152,6 +6152,105 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             plan(previous, {**live, alternate: conflict}, set(), controller), ()
         )
 
+    def test_actual_output_fallback_requires_independent_fresh_owner(self):
+        ns = self.reconcile.__globals__
+
+        def endpoint(source, unit="%", value=42, serial="gateway"):
+            return SimpleNamespace(
+                name="Actual output",
+                unit=unit,
+                value=value,
+                product_details={"serial": serial},
+                bus_src=source,
+                bus_dest="Broadcast",
+            )
+
+        controller_key = "00_0010_7112_0100__000_2_0"
+        first = "00_7112_6651_0100__000_4_0"
+        second = "00_7112_6652_0100__000_4_0"
+        live = {
+            controller_key: endpoint("Controller", "°C"),
+            first: endpoint("EM1", "Ohm"),
+            second: endpoint("EM2", "Ohm"),
+        }
+        _, controller = parameters.find_profile(parameters.device_inventory(live))
+        previous = {
+            f"00_0010_{address:04X}_0100__{offset + number:03d}_1_0": (
+                endpoint(source),
+                INITIAL_TIME,
+            )
+            for address, offset, source in (
+                (0x7112, 39, "Controller"),
+                (0x7E61, 11, "EM1 telemetry"),
+                (0x7E62, 11, "EM2 telemetry"),
+            )
+            for number in range(1, 6)
+        }
+        for field in ("064_1_0", "065_1_0"):
+            previous[f"00_0010_7112_0100__{field}"] = (
+                endpoint("Controller"),
+                INITIAL_TIME,
+            )
+        command = "00_6651_7112_0200__000_1_0"
+        previous[command] = (endpoint("Controller"), INITIAL_TIME)
+        plan = ns["telemetry_fallback_candidates"]
+        actual = set(previous) - {command}
+        self.assertEqual(len(actual), 17)
+        self.assertEqual(set(plan(previous, live, set(), controller)), actual)
+        without_module = {key for key in actual if "7E61" not in key}
+        self.assertEqual(set(plan(previous, live, {first}, controller)), without_module)
+        self.assertEqual(
+            set(
+                plan(
+                    previous,
+                    {k: v for k, v in live.items() if k != first},
+                    set(),
+                    controller,
+                )
+            ),
+            without_module,
+        )
+        self.assertEqual(
+            set(
+                plan(
+                    previous,
+                    {**live, first: endpoint("EM1", "Ohm", serial="foreign")},
+                    set(),
+                    controller,
+                )
+            ),
+            without_module,
+        )
+        self.assertEqual(plan(previous, {}, set(), controller), ())
+        for key in actual:
+            with self.subTest(key=key):
+                self.assertEqual(
+                    set(
+                        plan(
+                            previous, {**live, key: previous[key][0]}, set(), controller
+                        )
+                    ),
+                    actual - {key},
+                )
+                self.assertEqual(
+                    set(
+                        plan(
+                            previous, {**live, key: previous[key][0]}, {key}, controller
+                        )
+                    ),
+                    actual,
+                )
+                invalid = endpoint(previous[key][0].bus_src, value="invalid")
+                self.assertEqual(
+                    set(plan(previous, {**live, key: invalid}, set(), controller)),
+                    actual,
+                )
+                conflict = endpoint(previous[key][0].bus_src, unit="W")
+                self.assertEqual(
+                    set(plan(previous, {**live, key: conflict}, set(), controller)),
+                    actual - {key},
+                )
+
     def test_hqm_fallback_resolves_known_bindings_once_per_planning_turn(self):
         ns = self.reconcile.__globals__
         controller_key = "00_0010_7112_0100__000_2_0"

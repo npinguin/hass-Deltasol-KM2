@@ -8495,6 +8495,111 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(projected[target[0]][target[1]]["applicability"], expected)
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_actual_output_readback(self):
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "fixture")
+        inventory = {controller: []}
+        for address in (0x6651, 0x6652):
+            inventory[parameters.DeviceIdentity(0, address, "Fixture", "fixture")] = []
+        # Each physically distinct actual output must resolve on its exact
+        # packet, direct-read index and independent owner, not command data.
+        outputs = [
+            (
+                address,
+                f"{offset + number:03d}_1_0",
+                f"Relais_{owner}_R{number}_Wert",
+                base + 14 * (number - 1),
+            )
+            for address, offset, owner, base in (
+                (0x7112, 39, "Regler", 1972),
+                (0x7E61, 11, "Modul1", 2168),
+                (0x7E62, 11, "Modul2", 2238),
+            )
+            for number in range(1, 6)
+        ] + [
+            (0x7112, "064_1_0", "Ausgang_Regler_A1_Wert", 2603),
+            (0x7112, "065_1_0", "Ausgang_Regler_A2_Wert", 2618),
+        ]
+        for address, field, name, index in outputs:
+            with self.subTest(output=name):
+                endpoint = SimpleNamespace(
+                    product_details={"serial": "fixture"},
+                    bus_src="Controller" if address == 0x7112 else "Fixture",
+                    unit="%",
+                )
+                key = f"00_0010_{address:04X}_0100__{field}"
+                args = (key, endpoint, controller, catalog.BX_PLUS_CHANGESET, parsed)
+                plan = ("output_percent", ((name, index),))
+                self.assertEqual(parameters.telemetry_read_plan(*args, inventory), plan)
+                self.assertIsNone(parameters.telemetry_read_plan(*args, {}))
+                self.assertEqual(parameters.telemetry_read_guards((plan,)), {})
+                self.assertTrue(
+                    bx_plus.bx_plus_selector_runtime_read(parsed, name, index)
+                )
+                self.assertFalse(
+                    bx_plus.bx_plus_selector_runtime_read(parsed, name, index + 1)
+                )
+                self.assertEqual(
+                    parsed.verified_index_names(
+                        controller.address,
+                        catalog.BX_PLUS_CHANGESET,
+                        {name: index},
+                        runtime_names={name},
+                    ),
+                    {name},
+                )
+                for value in (0, 37, 100):
+                    read = {name: vbus.ParameterObservation(index, value, "read")}
+                    self.assertEqual(
+                        parameters.telemetry_read_observation(plan, read, "%", parsed),
+                        (name, index, value, "%"),
+                    )
+                    self.assertIsNone(
+                        parameters.telemetry_read_observation(plan, read, "W", parsed)
+                    )
+                for bad in (
+                    vbus.ParameterObservation(index, -1, "read"),
+                    vbus.ParameterObservation(index, 101, "read"),
+                    vbus.ParameterObservation(index, True, "read"),
+                    vbus.ParameterObservation(index + 1, 37, "read"),
+                    vbus.ParameterObservation(index, None, "read_refused"),
+                ):
+                    self.assertIsNone(
+                        parameters.telemetry_read_observation(
+                            plan, {name: bad}, "%", parsed
+                        )
+                    )
+                endpoint.unit = "W"
+                self.assertIsNone(parameters.telemetry_read_plan(*args, inventory))
+                endpoint.unit = "%"
+                endpoint.product_details = {"serial": "foreign"}
+                self.assertIsNone(parameters.telemetry_read_plan(*args, inventory))
+        for excluded in (
+            "Ausgang_Regler_A3_Wert",
+            "Ausgang_Regler_A4_Wert",
+            "Relais_Modul3_R1_Wert",
+            "Relais_Regler_R1_Handbetrieb",
+        ):
+            self.assertIsNone(
+                bx_plus.bx_plus_output_measurement_definition(parsed, excluded)
+            )
+        command = SimpleNamespace(
+            product_details={"serial": "fixture"}, bus_src="Controller", unit="%"
+        )
+        self.assertIsNone(
+            parameters.telemetry_read_plan(
+                "00_6651_7112_0200__000_1_0",
+                command,
+                controller,
+                catalog.BX_PLUS_CHANGESET,
+                parsed,
+                inventory,
+            )
+        )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_vendor_archive(self):
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
         self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
@@ -9094,9 +9199,6 @@ class DiscoveryTests(unittest.TestCase):
             (0x7112, "038_2_0", "bar", (722, 711)),
             (0x7112, "020_2_0", "°C", (531, 532)),
             (0x7112, "022_2_0", "°C", (548, 549)),
-            (0x7112, "040_1_0", "%", (1972,)),
-            (0x7E61, "012_1_0", "%", (2168,)),
-            (0x7E62, "012_1_0", "%", (2238,)),
             (0x7121, "000_2_0", "°C", (13812, 13813)),
             (0x7121, "002_1_0", "", (13686,)),
             (0x7127, "002_1_0", "", (16656,)),

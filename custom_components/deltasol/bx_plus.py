@@ -1081,6 +1081,50 @@ def bx_plus_temperature_parameter_binding(
     return _temperature_reference(catalog, owner, number, suffix)
 
 
+def bx_plus_output_measurement_definition(catalog, name):
+    """The BX logger's exact read-only actual relay and analogue percentages."""
+    expected = {
+        f"Relais_{owner}_R{number}_Wert": (base + 14 * (number - 1), "Relais")
+        for owner, base in (("Regler", 1972), ("Modul1", 2168), ("Modul2", 2238))
+        for number in range(1, 6)
+    }
+    expected.update(
+        Ausgang_Regler_A1_Wert=(2603, "Ausgang"),
+        Ausgang_Regler_A2_Wert=(2618, "Ausgang"),
+    )
+    if name not in expected or not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    index, kind = expected[name]
+    row = catalog.by_name.get(name)
+    if (
+        row is None
+        or row.index != index
+        or row.excluded is not None
+        or name not in catalog.exact_index_names
+        or name not in catalog.zero_hash_names
+        or index in catalog.sensitive_indices
+    ):
+        return None
+    metadata = row.metadata
+    if (
+        metadata.get("rpt_storage") != "volatile"
+        or metadata.get("struct_ref") != name.removesuffix("_Wert")
+        or tuple(metadata.get("type_chain", ()))
+        != (f"Vt{name}", f"{kind}_Vt{{0}}_Wert", "Percent", "Number")
+        or metadata.get("unit") != "%"
+        or metadata.get("minimum") != "0"
+        or metadata.get("maximum") != "100"
+        or metadata.get("storeFactor", "1") != "1"
+        or metadata.get("displayFactor", "1") != "1"
+        or not any(
+            ref.get("menu") == "Datenlogger_CSV_BX_Plus"
+            for ref in metadata.get("menu_refs", ())
+        )
+    ):
+        return None
+    return row
+
+
 def bx_plus_telemetry_parameter_candidates(
     key, endpoint, controller, catalog, inventory
 ):
@@ -1121,6 +1165,25 @@ def bx_plus_telemetry_parameter_candidates(
         ):
             return None
         return name, index
+
+    if capability.startswith("output/"):
+        port = capability.split("/")[1]
+        if capability.endswith("/actual_speed"):
+            group = {
+                0x7112: "Regler",
+                0x6651: "Modul1",
+                0x6652: "Modul2",
+            }.get(address)
+            if group is None:
+                return ()
+            name = f"Relais_{group}_{port}_Wert"
+        elif address == controller.address and port in ("A", "B"):
+            name = f"Ausgang_Regler_A{1 if port == 'A' else 2}_Wert"
+        else:
+            return ()
+        if row := bx_plus_output_measurement_definition(catalog, name):
+            return (("output_percent", ((name, row.index),)),)
+        return ()
 
     if capability.endswith("/temperature"):
         direct = bx_plus_temperature_parameter_binding(
@@ -1253,16 +1316,6 @@ def bx_plus_review_candidates(address, capability, catalog):
             base = 225 + 17 * (number - 1)
             for suffix, offset in (("C", 0), ("F", 1)):
                 refs.append((f"Sensor_Regler_S{number}_Wert_{suffix}", base + offset))
-    if address in (0x7112, 0x6651, 0x6652) and capability.endswith("/actual_speed"):
-        group = {
-            0x7112: ("Regler", 1972),
-            0x6651: ("Modul1", 2168),
-            0x6652: ("Modul2", 2238),
-        }
-        owner, base = group[address]
-        number = int(capability.split("/")[1][1:])
-        if 1 <= number <= 5:
-            refs.append((f"Relais_{owner}_R{number}_Wert", base + 14 * (number - 1)))
     if 0x7121 <= address <= 0x7127:
         slot = address - 0x7120
         prefix = f"Heizung_Heizkreis{slot}"
@@ -2506,6 +2559,9 @@ def bx_plus_message_definitions(catalog):
 def bx_plus_selector_runtime_read(catalog, name, index):
     """Use only the exact pinned zero-hash read cohort, not a generic scan."""
     if BX_PLUS_ZERO_HASH_SELECTOR_INDICES.get(name) != index:
+        if name.startswith(("Relais_", "Ausgang_")) and name.endswith("_Wert"):
+            row = bx_plus_output_measurement_definition(catalog, name)
+            return row is not None and row.index == index
         if name.startswith("Solar_Funktionskontrolle_"):
             message = bx_plus_message_definition(catalog, name)
             return message is not None and message[0].index == index

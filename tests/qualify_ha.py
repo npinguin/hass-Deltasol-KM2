@@ -631,6 +631,9 @@ class Peer:
     em_mode = 2
     em_speed_control = 1
     em_actual_speed = None
+    # Opt-in actual output packet fixture; no addressed command equivalents.
+    output_fields: ClassVar[dict[str, dict[str, int]]] = {}
+    output_missing: ClassVar[set[str]] = set()
     em_present = True
     unused_module_commands = False
     observed_module_commands = False
@@ -1856,6 +1859,30 @@ class HttpHandler(BaseHTTPRequestHandler):
                     result["headersets"][0]["packets"][-1]["field_values"].append(
                         {"raw_value": Peer.em_actual_speed}
                     )
+            if Peer.output_fields:
+                for header, packet in zip(
+                    result["headers"], result["headersets"][0]["packets"], strict=True
+                ):
+                    address = header["id"].split("_")[2]
+                    if address not in Peer.output_fields:
+                        continue
+                    fields = header["fields"]
+                    values = packet["field_values"]
+                    retained = [
+                        (field, value)
+                        for field, value in zip(fields, values, strict=True)
+                        if field["id"] not in Peer.output_fields[address]
+                    ]
+                    fields[:] = [field for field, _ in retained]
+                    values[:] = [value for _, value in retained]
+                    for field, value in Peer.output_fields[address].items():
+                        if f"{address}/{field}" not in Peer.output_missing:
+                            name = {
+                                ("7112", "043_1_0"): "Relay 4",
+                                ("7E61", "012_1_0"): "Relay R1 speed",
+                            }.get((address, field), f"Output {field}")
+                            fields.append({"id": field, "name": name, "unit": "%"})
+                            values.append({"raw_value": value})
             if Peer.all_packet_timestamps and Peer.packet_timestamp is not None:
                 for packet in result["headersets"][0]["packets"]:
                     packet["timestamp"] = Peer.packet_timestamp
@@ -8778,7 +8805,16 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
             await runtime.capture_task
             assert runtime.capture.status == "complete"
-            assert runtime.capture.offset == len(qualification_fixture_names())
+            expected_names = qualification_fixture_names()
+            captured_names = {d.name for d in runtime.capture.candidates}
+            assert runtime.capture.offset == len(expected_names), (
+                runtime.capture.offset,
+                len(expected_names),
+                sorted(captured_names - expected_names),
+                sorted(expected_names - captured_names),
+                runtime.capture.summary(),
+            )
+            assert captured_names == expected_names
             assert len(runtime.capture.catalog.definitions) == 15680
             relay = vbus_owner(runtime)
             before = Peer.sessions
@@ -10307,6 +10343,98 @@ async def native_hqm_fallback(hass, entry, registry):
         finally:
             Peer.hqm_power_missing = False
             Peer.hqm_fields.clear()
+            await telemetry.async_refresh()
+
+
+async def native_actual_output_fallback(hass, entry, registry):
+    """Actual controller and EM1 output entities through native HTTP/TCP reads."""
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = vbus_owner(runtime)
+    fields = {
+        "7112": {f"{39 + n:03d}_1_0": 100 if n == 4 else 20 + n for n in range(1, 6)},
+        "7E61": {f"{11 + n:03d}_1_0": 30 + n for n in range(1, 6)},
+    }
+    fields["7112"].update({"064_1_0": 65, "065_1_0": 66})
+    # The independent peer responds to numeric native registers, never
+    # semantic lookup for these volatile zero-hash values.
+    indices = {
+        f"{address}/{offset + n:03d}_1_0": base + 14 * (n - 1)
+        for address, offset, base in (("7112", 39, 1972), ("7E61", 11, 2168))
+        for n in range(1, 6)
+    }
+    indices.update({"7112/064_1_0": 2603, "7112/065_1_0": 2618})
+    values = {index: 40 + i for i, index in enumerate(indices.values())}
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    assert Peer.em_present
+    entities = {}
+    identity = {}
+    with (
+        patch.dict(Peer.output_fields, fields, clear=True),
+        patch.dict(Peer.extra_values, values),
+        patch.dict(Peer.module_temperature_packets, {"7E61": (30, "°C")}),
+    ):
+        try:
+            await telemetry.async_refresh()
+            await hass.async_block_till_done()
+            for route in indices:
+                address, field = route.split("/")
+                uid = f"isolated-gateway_00_0010_{address}_0100__{field}"
+                entity = registry.async_get_entity_id("sensor", "deltasol", uid)
+                assert entity, (route, uid)
+                entities[route] = entity
+                row = registry.async_get(entity)
+                identity[route] = (row.id, row.device_id)
+                state = hass.states.get(entity)
+                assert state and float(state.state) == fields[address][field], (
+                    route,
+                    state,
+                )
+
+            def observed(route):
+                state = hass.states.get(entities[route])
+                return (
+                    state is not None
+                    and state.state not in ("unknown", "unavailable")
+                    and float(state.state) == values[indices[route]]
+                    and state.attributes.get("source") == "vbus"
+                    and state.attributes.get("source_mapping", "").endswith(
+                        f"/{indices[route]}"
+                    )
+                )
+
+            def evidence():
+                return {
+                    route: str(hass.states.get(entity))
+                    for route, entity in entities.items()
+                }
+
+            Peer.output_missing.update(indices)
+            await telemetry.async_refresh()
+            await await_native_measurement_outcome(
+                relay,
+                "actual physical output readback",
+                lambda: all(map(observed, indices)),
+                evidence,
+            )
+            # Recovery uses the same registered sensor, not a second output
+            # entity; the live packet always takes precedence.
+            Peer.output_missing.clear()
+            await telemetry.async_refresh()
+            for route, entity in entities.items():
+                address, field = route.split("/")
+                state = hass.states.get(entity)
+                row = registry.async_get(entity)
+                assert (row.id, row.device_id) == identity[route]
+                assert float(state.state) == fields[address][field], (route, state)
+                assert state.attributes["source"] == "http", (route, state)
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            print(
+                "NATIVE_CONTRACT physical output readback (12 ports) PASS", flush=True
+            )
+        finally:
+            Peer.output_missing.clear()
+            Peer.output_fields.clear()
             await telemetry.async_refresh()
 
 
@@ -15976,6 +16104,8 @@ async def developer_smoke(directory, phase):
                     await native_registry_rebuild_lifecycle(hass, entry, registry)
                 async with asyncio.timeout(60):
                     await native_hqm_fallback(hass, entry, registry)
+                async with asyncio.timeout(60):
+                    await native_actual_output_fallback(hass, entry, registry)
                 # Reuse the packaged fallback journey before Ready, including
                 # the retained equivalent module observation after source loss.
                 async with asyncio.timeout(120):

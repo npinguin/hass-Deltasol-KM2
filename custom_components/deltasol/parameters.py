@@ -33,6 +33,7 @@ from .bx_plus import (
     bx_plus_input_registry,
     bx_plus_installation_preference_conditions,
     bx_plus_message_definitions,
+    bx_plus_output_measurement_definition,
     bx_plus_output_registry,
     bx_plus_reference_conditions,
     bx_plus_runtime_temperature,
@@ -708,6 +709,7 @@ def telemetry_read_plan(
         "energy_counter",
         "volume_counter",
         "power_scalar",
+        "output_percent",
     ):
         return candidates[0]
     return None
@@ -717,7 +719,7 @@ def telemetry_read_guards(plans):
     """Check selectors and counter rollover within the existing serialized grant."""
     stable = {}
     for kind, components in plans:
-        if kind == "temperature_scalar":
+        if kind in ("temperature_scalar", "output_percent"):
             continue
         selector = components[0][0]
         stable.setdefault(selector, set()).update(name for name, _ in components[1:])
@@ -733,6 +735,15 @@ def telemetry_read_observation(plan, observations, native_unit, catalog):
     kind, components = plan
     if kind in ("temperature_scalar", "temperature_proxy"):
         return temperature_read_observation(plan, observations, native_unit)
+    if kind == "output_percent":
+        if len(components) != 1 or native_unit != "%":
+            return None
+        name, index = components[0]
+        row = bx_plus_output_measurement_definition(catalog, name)
+        raw = exact_read_value(observations, (name, index))
+        if row is None or row.index != index or raw is None or not 0 <= raw <= 100:
+            return None
+        return name, index, raw, "%"
     if kind not in ("energy_counter", "volume_counter", "power_scalar"):
         return None
     if exact_read_value(observations, components[0]) not in (1, 2):
