@@ -297,12 +297,14 @@ def function_evidence_summary(snapshot, catalog, functions, relationships, reada
             if row.get("technical_only")
             else row.get("applicability", "not_confirmed")
             for row in readable.get(slot, {}).values()
+            if row.get("label") != "runtime_status"
         )
         quality = Counter(
             row.get("quality", "not_confirmed")
             for row in readable.get(slot, {}).values()
             if not row.get("technical_only")
             and row.get("applicability") == "applicable"
+            and row.get("label") != "runtime_status"
         )
         review = [
             row["control_review"]
@@ -558,7 +560,13 @@ def controller_discovery_summary(runtime, target):
             historical = exact_layout and ("output", slot) in snapshot.cached_hardware
             if historical:
                 status = "historical"
-            assigned = not historical and ActorReferences.assigned_role(raw)
+            elif status == "read" and stamp is None:
+                status = "timestamp_unconfirmed"
+            assigned = (
+                not historical
+                and stamp is not None
+                and ActorReferences.assigned_role(raw)
+            )
             group = groups_by_key.get(group_key)
             output_registry[slot] = {
                 "parameter": name,
@@ -569,7 +577,7 @@ def controller_discovery_summary(runtime, target):
                     "assigned_role"
                     if assigned
                     else "role_unclassified"
-                    if valid and not historical
+                    if valid and not historical and stamp is not None
                     else "not_confirmed"
                 ),
                 "role": raw & 0xFF if assigned else None,
@@ -629,6 +637,8 @@ def controller_discovery_summary(runtime, target):
             historical = ("input", name) in snapshot.cached_hardware
             if historical:
                 status = "historical"
+            elif status == "read" and stamp is None:
+                status = "timestamp_unconfirmed"
             state_word = name.startswith("SensorSchalter_") and name.endswith("_Wert")
             if input_catalog_status != "catalog_verified":
                 historical = historical or evidence is not None
@@ -647,6 +657,7 @@ def controller_discovery_summary(runtime, target):
                 options.get(raw)
                 if options is not None
                 and not historical
+                and stamp is not None
                 and (switch_status if state_word else status) == "read"
                 else None
             )
@@ -663,7 +674,10 @@ def controller_discovery_summary(runtime, target):
                     "configured_type_observed"
                     if name.endswith("_Type") and decoded is not None
                     else "type_unclassified"
-                    if name.endswith("_Type") and raw is not None and not historical
+                    if name.endswith("_Type")
+                    and raw is not None
+                    and not historical
+                    and stamp is not None
                     else "not_confirmed"
                 ),
                 "availability_status": (
@@ -759,7 +773,9 @@ def controller_discovery_summary(runtime, target):
                 # terminal. Do not silently choose the last one iterated.
                 port["native_input_slots"] = sorted(slots)
             port["observation_status"] = (
-                "source_unavailable"
+                "not_observed"
+                if source == "not_observed"
+                else "source_unavailable"
                 if source != "source_observed"
                 else "reported_current"
                 if "reported_current" in port["properties"].values()
@@ -772,6 +788,11 @@ def controller_discovery_summary(runtime, target):
                 else "not_confirmed"
             )
         port_status = Counter(port["observation_status"] for port in ports.values())
+        registry_coverage = scope_coverage(
+            (module_registry[group.key],) if group.key in module_registry else (),
+            grouped_outputs.get(group.key, ()),
+            grouped_inputs.get(group.key, ()),
+        )
         return {
             "address": f"0x{group.address:04X}",
             "source_status": source,
@@ -782,6 +803,7 @@ def controller_discovery_summary(runtime, target):
             ),
             "relay_slots": len(group.indices),
             "profile_port_limits": limits,
+            "registry_coverage": registry_coverage,
             "port_evidence": {
                 "profile_declared": len(declared),
                 "reported_outside_profile": len(ports.keys() - declared.keys()),
@@ -830,6 +852,8 @@ def controller_discovery_summary(runtime, target):
             status, value = read_evidence(observed.get(name), index, 0, 1)
             if historical and status == "read":
                 status = "historical"
+            elif status == "read" and stamp is None:
+                status = "timestamp_unconfirmed"
             flags[name] = {"index": index, "status": status, "value": value}
         module_registry[slot] = {
             "physical_address": f"0x{group.address:04X}" if group else None,
@@ -858,6 +882,43 @@ def controller_discovery_summary(runtime, target):
                 max(0, expected - len(attempted)) if expected is not None else None
             ),
         }
+
+    def scope_coverage(modules, outputs, input_entries):
+        """Reconcile registry observations independently of physical presence."""
+        flags = [
+            (flag["status"], module["observed_at"])
+            for module in modules
+            for flag in module["flags"].values()
+        ]
+        definitions = {
+            name: definition
+            for _, entry in input_entries
+            for name, definition in entry["definitions"].items()
+            if name in input_layout
+        }
+        inputs = [
+            definition
+            for name, definition in definitions.items()
+            if input_layout[name][4] is not None
+        ]
+        # Incomplete input catalogues cannot establish per-scope totals.
+        result = {
+            "modules": coverage(len(flags), flags),
+            "outputs": coverage(
+                len(outputs),
+                ((record["status"], record["observed_at"]) for _, record in outputs),
+            ),
+            "inputs": coverage(
+                len(inputs) if complete_input_layout else None,
+                ((record["status"], record["observed_at"]) for record in inputs),
+            ),
+        }
+        result["inputs"].update(
+            definitions_expected=len(definitions) if complete_input_layout else None,
+            definitions_verified=len(definitions),
+            read_candidates_verified=len(inputs),
+        )
+        return result
 
     module_coverage = coverage(
         sum(len(flags) for flags in profile.module_registry.values()),
@@ -1060,6 +1121,25 @@ def controller_discovery_summary(runtime, target):
             "modules": module_coverage,
             "outputs": output_coverage,
             "inputs": input_coverage,
+            "without_physical_mapping": scope_coverage(
+                tuple(
+                    record
+                    for slot, record in module_registry.items()
+                    if slot not in groups_by_key
+                ),
+                [
+                    pair
+                    for group, records in grouped_outputs.items()
+                    if group not in groups_by_key
+                    for pair in records
+                ],
+                [
+                    pair
+                    for group, records in grouped_inputs.items()
+                    if group not in groups_by_key
+                    for pair in records
+                ],
+            ),
         },
         "protocol_capability": protocol,
         "module_registry": module_registry,

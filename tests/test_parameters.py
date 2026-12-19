@@ -2736,6 +2736,20 @@ class ParameterTests(unittest.TestCase):
             self.assertIsNone(value(current)["value"])
             self.assertEqual(value(current)["status"], status)
         for current in (
+            replace(
+                snapshot,
+                input_roles={
+                    **snapshot.input_roles,
+                    state: (snapshot.input_roles[state][0], None),
+                },
+            ),
+            replace(
+                snapshot,
+                input_roles={
+                    **snapshot.input_roles,
+                    selector: (snapshot.input_roles[selector][0], None),
+                },
+            ),
             replace(snapshot, cached_hardware=frozenset({("input", state)})),
             replace(snapshot, cached_hardware=frozenset({("input", selector)})),
             replace(
@@ -17169,6 +17183,188 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NativeFunctionInventoryTests(unittest.TestCase):
+    def test_native_function_runtime_status_is_exact_dated_and_read_only(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.CATALOG_SOURCES[0]
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(
+            0, profile.address, "Controller", "gateway"
+        )
+        stamp = datetime.now(UTC)
+        root = "Anlage_Wf1"
+        name = root + "_Status"
+        labels = (
+            "Frei",
+            "Unbekannt",
+            "HandAus",
+            "HandMin",
+            "HandMax",
+            "HandEin",
+            "Deaktiviert",
+            "OK",
+            "Fehler",
+            "Inaktiv",
+            "Aktiv",
+        )
+
+        def definition(name, index, kind, labels=(), storage="preferences"):
+            return catalog.Definition(
+                name,
+                index,
+                storage,
+                kind,
+                {
+                    "type_chain": [kind],
+                    "rpt_storage": storage,
+                    "struct_ref": name.rsplit("_", 1)[0],
+                    "value_text": [{"id": label} for label in labels],
+                },
+            )
+
+        status = definition(name, 6561, "WfX_Status", labels, "volatile")
+        definitions = (
+            definition(
+                root + "_Type", 6559, "Anlage_WfX_Type", ("Frei", "Parallelrelais")
+            ),
+            definition(root + "_Nr", 6560, "Number"),
+            status,
+        )
+        vendor = catalog.Catalog(source.digest, definitions, source)
+        hints = {
+            root + "_Type": parameters.ParameterObservation(6559, 1, "read"),
+            root + "_Nr": parameters.ParameterObservation(6560, 1, "read"),
+            name: parameters.ParameterObservation(6561, 10, "read"),
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+            selector_observation_times=dict.fromkeys(hints, stamp),
+        )
+
+        def projected(current):
+            return current.native_readable_function_settings(
+                vendor, current.native_functions(vendor)
+            )[root][name]
+
+        self.assertEqual(projected(snapshot)["value"], "Aktiv")
+        self.assertEqual(projected(snapshot)["quality"], "read")
+        self.assertEqual(projected(snapshot)["value_kind"], "status")
+        self.assertEqual(projected(snapshot)["observed_at"], stamp.isoformat())
+        self.assertEqual(projected(snapshot)["write_access"], "not_confirmed")
+        self.assertNotIn(
+            name,
+            snapshot.native_function_preference_fields(
+                vendor, root, snapshot.native_functions(vendor)[root]
+            ),
+        )
+        for raw, expected in enumerate(labels):
+            current = replace(
+                snapshot,
+                selector_hints={
+                    **hints,
+                    name: parameters.ParameterObservation(6561, raw, "read"),
+                },
+            )
+            self.assertEqual(projected(current)["value"], expected)
+        for current, quality in (
+            (replace(snapshot, cached_selectors=frozenset({name})), "cached"),
+            (
+                replace(
+                    snapshot,
+                    selector_observation_times={k: stamp for k in hints if k != name},
+                ),
+                "timestamp_unconfirmed",
+            ),
+            (
+                replace(
+                    snapshot,
+                    selector_observation_times={
+                        k: stamp for k in hints if k != root + "_Nr"
+                    },
+                ),
+                "not_confirmed",
+            ),
+            (
+                replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        name: parameters.ParameterObservation(6562, 10, "read"),
+                    },
+                ),
+                "layout_mismatch",
+            ),
+            (
+                replace(
+                    snapshot,
+                    selector_hints={
+                        **hints,
+                        name: parameters.ParameterObservation(6561, 99, "read"),
+                    },
+                ),
+                "raw_only",
+            ),
+        ):
+            self.assertEqual(projected(current)["quality"], quality)
+        self.assertIn(
+            name,
+            dict(
+                parameters.selector_read_plan(
+                    (), vendor, hints, profile=profile
+                ).selectors
+            ),
+        )
+        for value in (0, 99):
+            free = {
+                **hints,
+                root + "_Type": parameters.ParameterObservation(6559, value, "read"),
+            }
+            self.assertNotIn(
+                name,
+                dict(
+                    parameters.selector_read_plan(
+                        (), vendor, free, profile=profile
+                    ).selectors
+                ),
+            )
+        self.assertNotIn(
+            name,
+            dict(
+                parameters.selector_read_plan(
+                    (),
+                    vendor,
+                    {k: v for k, v in hints.items() if k != root + "_Nr"},
+                    profile=profile,
+                ).selectors
+            ),
+        )
+        self.assertTrue(bx_plus.bx_plus_selector_runtime_read(vendor, name, 6561))
+        self.assertFalse(bx_plus.bx_plus_selector_runtime_read(vendor, name, 6562))
+        for malformed in (
+            replace(status, index=6562),
+            replace(status, metadata={**status.metadata, "struct_ref": "Anlage_Wf2"}),
+            replace(
+                status,
+                metadata={
+                    **status.metadata,
+                    "value_text": [{"id": label} for label in reversed(labels)],
+                },
+            ),
+        ):
+            bad = catalog.Catalog(source.digest, (*definitions[:-1], malformed), source)
+            self.assertIsNone(bx_plus.bx_plus_function_status_definition(bad, root))
+        fresh = {root + "_Nr": parameters.ParameterObservation(6560, 2, "read")}
+        self.assertIn(
+            name,
+            parameters.invalidate_native_function_context(
+                vendor, hints, fresh, frozenset(), profile=profile
+            ),
+        )
+
     def test_topology_and_weekly_allocation_without_editable_settings(self):
         from dataclasses import replace
 
@@ -18931,6 +19127,31 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             snapshot.native_verified_references(vendor, fn, stored),
             {root: expected},
         )
+        # A stored reference cannot override a different current selector,
+        # even when its role and the function's primary reference look valid.
+        name = root + "_Sensor1_Nr"
+        for observation, cached in (
+            (parameters.ParameterObservation(words[name][0], 3, "read"), frozenset()),
+            (
+                parameters.ParameterObservation(words[name][0] + 1, 22, "read"),
+                frozenset(),
+            ),
+            (
+                parameters.ParameterObservation(words[name][0], 22, "read"),
+                frozenset({name}),
+            ),
+        ):
+            changed = replace(
+                snapshot,
+                selector_hints={**hints, name: observation},
+                cached_selectors=cached,
+            )
+            self.assertNotIn(
+                ("sensor_reference", name, 22),
+                changed.native_verified_references(
+                    vendor, {root: {**fn[root], "primary_reference": 22}}, stored
+                )[root],
+            )
         stale = replace(
             snapshot,
             cached_selectors=frozenset({root + "_Funktionsblock_ODifferenz"}),
@@ -20052,6 +20273,25 @@ class NativeFunctionInventoryTests(unittest.TestCase):
                         },
                         expected,
                     )
+                    # Independent source changes must never preserve a stale
+                    # temperature, flow or impulse reference across a read.
+                    for relation in verified[slot]:
+                        kind, name, number = relation
+                        if kind != "sensor_reference":
+                            continue
+                        moved = replace(
+                            selected,
+                            selector_hints={
+                                **selected.selector_hints,
+                                name: replace(selected.selector_hints[name], value=0),
+                            },
+                        )
+                        self.assertNotIn(
+                            (kind, name, number),
+                            moved.native_verified_references(
+                                vendor, functions, observations
+                            ).get(slot, set()),
+                        )
 
     def test_native_optional_roles_follow_current_exact_profile_conditions(self):
         from dataclasses import replace

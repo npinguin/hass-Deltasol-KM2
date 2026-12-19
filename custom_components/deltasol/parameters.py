@@ -27,6 +27,7 @@ from .bx_plus import (
     bx_plus_consumed_output_reference,
     bx_plus_function_alias,
     bx_plus_function_presentation,
+    bx_plus_function_status_definition,
     bx_plus_hardware_layout,
     bx_plus_input_registry,
     bx_plus_installation_preference_conditions,
@@ -2002,6 +2003,8 @@ class RelayDiscovery:
                 return None, row.status, stamp
             if row.index != index or type(row.value) is not int:
                 return None, "invalid_value", stamp
+            if stamp is None:
+                return None, "timestamp_unconfirmed", None
             return row.value, "read", stamp
 
         groups = {group.key: group.address for group in self.profile.groups}
@@ -2227,6 +2230,7 @@ class RelayDiscovery:
         )
         contracts = None
         writable = None
+        dated_functions = None
         result = {}
         for slot, function in functions.items():
             if function["status"] != "configured" or function.get("identity_conflict"):
@@ -2295,6 +2299,38 @@ class RelayDiscovery:
                             if setting.index == definition.index
                         ),
                     )
+            if definition := bx_plus_function_status_definition(catalog, slot):
+                if dated_functions is None:
+                    dated_functions = self.native_functions(catalog, require_dated=True)
+                dated = dated_functions.get(slot, {})
+                identity_confirmed = (
+                    dated.get("status") == "configured"
+                    and dated.get("number") is not None
+                    and not dated.get("identity_conflict")
+                    and dated.get("number") == function.get("number")
+                    and dated.get("type_value") == function.get("type_value")
+                )
+                status_rows = self.native_readable_preferences(
+                    catalog,
+                    {definition.name: definition},
+                    {},
+                    writable=writable,
+                    defer_applicability=True,
+                )
+                if row := status_rows.get(definition.name):
+                    row.update(
+                        label="runtime_status",
+                        value_kind="status",
+                        applicability="applicable"
+                        if identity_confirmed
+                        else "not_confirmed",
+                    )
+                    if row["quality"] == "read":
+                        if not identity_confirmed:
+                            row["quality"] = "not_confirmed"
+                        elif row["observed_at"] is None:
+                            row["quality"] = "timestamp_unconfirmed"
+                    rows[definition.name] = row
             if reusable:
                 self._native_read_projection[("function_settings", slot)] = (
                     deepcopy(function),
@@ -2912,16 +2948,30 @@ class RelayDiscovery:
         for slot, function in functions.items():
             if function["status"] != "configured" or function.get("identity_conflict"):
                 continue
-            for kind, name, number in stored.get(slot, ()):
+            observations = stored.get(slot, ())
+            sensor_values = self.native_condition_values(
+                catalog,
+                {
+                    name: definition.index
+                    for kind, name, _ in observations
+                    if kind == "sensor_reference"
+                    and (definition := catalog.by_name.get(name)) is not None
+                },
+            )
+            for kind, name, number in observations:
                 if type(number) is not int or number <= 0:
                     continue
-                if kind == "sensor_reference" and (
-                    (
-                        name == slot + "_Sensor1_Nr"
-                        and function.get("primary_reference") == number
-                    )
-                    or self.native_sensor_role_applicable(
-                        catalog, slot, function, name, number
+                if (
+                    kind == "sensor_reference"
+                    and sensor_values.get(name) == number
+                    and (
+                        (
+                            name == slot + "_Sensor1_Nr"
+                            and function.get("primary_reference") == number
+                        )
+                        or self.native_sensor_role_applicable(
+                            catalog, slot, function, name, number
+                        )
                     )
                 ):
                     result.setdefault(slot, set()).add((kind, name, number))
@@ -3123,7 +3173,8 @@ class RelayDiscovery:
                 function["status"] != "configured"
                 or function.get("identity_conflict")
                 or (
-                    setting.installed_by.name == root + "_Type"
+                    setting.installed_by is not None
+                    and setting.installed_by.name == root + "_Type"
                     and (
                         setting.installed_by.index != function.get("type_index")
                         or not setting.installed_by.matches(
@@ -5403,9 +5454,8 @@ def selector_read_plan(
     roots = {}
     native_types = {}
     additional = {}
-    for slot, function in native_function_identities(
-        catalog, profile, observed
-    ).items():
+    identities = native_function_identities(catalog, profile, observed)
+    for slot, function in identities.items():
         if function["status"] != "configured":
             continue
         roots[slot] = function["type"]
@@ -5552,6 +5602,14 @@ def selector_read_plan(
     structural = with_base()
     structural_inputs = tuple(inputs.items())
     if include_preferences:
+        for slot, function in {**identities, **additional}.items():
+            if (
+                function["status"] == "configured"
+                and function.get("number") is not None
+                and not function.get("identity_conflict")
+                and (definition := bx_plus_function_status_definition(catalog, slot))
+            ):
+                include_exact({definition.name: definition.index})
         # Use the same verified bounded read turn, after structural references.
         # Typed properties have their own existing live configuration read path.
         observed_settings = set(observed_settings)

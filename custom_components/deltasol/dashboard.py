@@ -310,6 +310,7 @@ def capability_availability(
             "unit_mismatch",
             "field_missing",
             "equivalent_source_unavailable",
+            "input_unconfirmed",
         ):
             return measurement
         return "available"

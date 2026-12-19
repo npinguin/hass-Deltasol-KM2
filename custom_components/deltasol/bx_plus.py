@@ -2218,10 +2218,68 @@ BX_PLUS_ZERO_HASH_SELECTOR_INDICES = {
 }
 
 
+def bx_plus_function_status_definition(catalog, slot):
+    """Exact reviewed volatile operation status, not configuration activity."""
+    if not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    for pattern, maximum, base, stride in (
+        (r"Anlage_Wf([1-9][0-9]*)", 16, 6561, 251),
+        (r"Solar_Wf([1-9][0-9]*)", 16, 4411, 120),
+        (r"Heizung_Wf([1-9][0-9]*)", 16, 11268, 151),
+        (r"Heizung_Heizkreis([1-9][0-9]*)", 7, 13686, 495),
+        (r"Heizung_RelaisAnforderung([12])", 2, 10726, 221),
+    ):
+        match = re.fullmatch(pattern, slot)
+        if match is None or int(match[1]) > maximum:
+            continue
+        name = slot + "_Status"
+        index = base + stride * (int(match[1]) - 1)
+        row = catalog.by_name.get(name)
+        if (
+            row is not None
+            and row.index == index
+            and name in catalog.exact_index_names
+            and name in catalog.zero_hash_names
+            and index not in catalog.sensitive_indices
+            and row.metadata.get("rpt_storage") == "volatile"
+            and row.metadata.get("struct_ref") == slot
+            and "WfX_Status" in row.metadata.get("type_chain", ())
+            and ordinal_options(row)
+            == dict(
+                enumerate(
+                    (
+                        "Frei",
+                        "Unbekannt",
+                        "HandAus",
+                        "HandMin",
+                        "HandMax",
+                        "HandEin",
+                        "Deaktiviert",
+                        "OK",
+                        "Fehler",
+                        "Inaktiv",
+                        "Aktiv",
+                    )
+                )
+            )
+        ):
+            return row
+    return None
+
+
 def bx_plus_selector_runtime_read(catalog, name, index):
     """Use only the exact pinned zero-hash read cohort, not a generic scan."""
     if BX_PLUS_ZERO_HASH_SELECTOR_INDICES.get(name) != index:
-        return bx_plus_demand_status_read(catalog, name, index)
+        return (
+            name.endswith("_Status")
+            and (
+                row := bx_plus_function_status_definition(
+                    catalog, name.removesuffix("_Status")
+                )
+            )
+            is not None
+            and row.index == index
+        ) or bx_plus_demand_status_read(catalog, name, index)
     return (
         catalog.matches(0x7112, BX_PLUS_CHANGESET)
         and name in catalog.zero_hash_names

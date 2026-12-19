@@ -1400,6 +1400,72 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(unknown["configured_slots"])
         self.assertIsNone(unknown["activity_confirmed"])
 
+    def test_eight_configured_function_slots_report_completion_independently(self):
+        slots = [f"Anlage_Wf{i}" for i in range(1, 9)]
+        functions = {
+            slot: {
+                "family": "arrangement",
+                "status": "configured",
+                "type": "Funktionsblock",
+                "number": i,
+                "activity_mode": "enabled",
+            }
+            for i, slot in enumerate(slots, 1)
+        }
+        stamp = "2026-12-19T10:00:00+00:00"
+        readable = {
+            slot: {
+                "p": {
+                    "applicability": "applicable",
+                    "quality": "read",
+                    "value": 20,
+                    "observed_at": stamp,
+                }
+            }
+            for slot in slots
+        }
+        references = {
+            slot: [
+                {
+                    "parameter": "s",
+                    "resolution": "linked",
+                    "reference_quality": "read",
+                    "function_applicable": True,
+                }
+            ]
+            for slot in slots
+        }
+        dated = {slot: dict(fn) for slot, fn in functions.items()}
+        snapshot = SimpleNamespace(
+            native_observed_setting_names=lambda _: set(),
+            native_functions=lambda _, *, require_dated: dated,
+            configuration={},
+            native_function_preference_fields=lambda *_: {
+                "p": SimpleNamespace(index=1)
+            },
+            native_function_reference_fields=lambda *_: {"s": None},
+        )
+
+        def project():
+            return diagnostics.function_evidence_summary(
+                snapshot, None, functions, references, readable
+            )
+
+        self.assertEqual(project()["fully_understood"], 8)
+        readable[slots[1]]["p"]["observed_at"] = None
+        readable[slots[2]]["p"]["quality"] = "historical"
+        readable[slots[3]]["p"]["applicability"] = "not_confirmed"
+        references[slots[4]][0]["reference_quality"] = "cached"
+        references[slots[5]].clear()
+        dated[slots[6]]["activity_mode"] = None
+        dated[slots[7]]["identity_conflict"] = True
+        result = project()
+        self.assertEqual(result["configured_slots"], 8)
+        self.assertEqual(result["fully_understood"], 1)
+        self.assertTrue(result["by_slot"][slots[0]]["fully_understood"])
+        for slot in slots[1:]:
+            self.assertFalse(result["by_slot"][slot]["fully_understood"], slot)
+
     def test_native_hardware_discovery_does_not_promote_historical_registration(self):
         project = diagnostics.controller_discovery_summary
         details = {"serial": "gateway"}
@@ -1623,6 +1689,29 @@ class DashboardTests(unittest.TestCase):
             coverage["outputs"],
             {"expected": 49, "attempted": 3, "read": 3, "unresolved": 0, "pending": 46},
         )
+        controller_coverage = projected["groups"]["controller"]["registry_coverage"]
+        self.assertEqual(controller_coverage["outputs"]["read"], 2)
+        self.assertEqual(controller_coverage["outputs"]["attempted"], 2)
+        self.assertIsNone(controller_coverage["inputs"]["expected"])
+        self.assertIsNone(controller_coverage["inputs"]["pending"])
+        self.assertEqual(controller_coverage["modules"]["expected"], 0)
+        module_coverage = projected["groups"]["M1"]["registry_coverage"]
+        self.assertEqual(module_coverage["modules"]["expected"], 2)
+        self.assertEqual(module_coverage["modules"]["pending"], 2)
+        self.assertEqual(projected["groups"]["M2"]["source_status"], "not_observed")
+        self.assertEqual(
+            projected["groups"]["M2"]["ports"]["input/S1"]["observation_status"],
+            "not_observed",
+        )
+        for registry in ("modules", "outputs"):
+            parts = [
+                group["registry_coverage"][registry]
+                for group in projected["groups"].values()
+            ] + [coverage["without_physical_mapping"][registry]]
+            for metric in ("expected", "attempted", "read", "unresolved", "pending"):
+                self.assertEqual(
+                    sum(row[metric] for row in parts), coverage[registry][metric]
+                )
         self.assertEqual(coverage["modules"]["expected"], 10)
         self.assertEqual(coverage["modules"]["pending"], 10)
         self.assertEqual(coverage["inputs"]["definitions_expected"], 312)
@@ -1708,6 +1797,49 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(coverage["inputs"]["read_candidates_verified"], 3)
         self.assertEqual(coverage["inputs"]["read"], 3)
         self.assertEqual(coverage["inputs"]["pending"], 164)
+        controller_inputs = inputs["groups"]["controller"]["registry_coverage"][
+            "inputs"
+        ]
+        self.assertEqual(controller_inputs["read"], 1)
+        self.assertEqual(controller_inputs["read_candidates_verified"], 1)
+        self.assertIsNone(controller_inputs["expected"])
+        # An undated role is raw evidence, not a confirmed assignment.
+        prior = relay.data
+        relay.data = replace(
+            relay.data,
+            output_roles={
+                "controller/R1": (
+                    parameters.ParameterObservation(1971, 2, "read"),
+                    None,
+                )
+            },
+        )
+        undated = project(runtime, controller)
+        self.assertEqual(undated["output_registry"]["controller/R1"]["raw_role"], 2)
+        self.assertEqual(
+            undated["output_registry"]["controller/R1"]["status"],
+            "timestamp_unconfirmed",
+        )
+        self.assertEqual(
+            undated["output_registry"]["controller/R1"]["assignment_status"],
+            "not_confirmed",
+        )
+        self.assertEqual(
+            undated["groups"]["controller"]["registry_coverage"]["outputs"]["read"], 0
+        )
+        name = "Sensor_Virtuell_Hk1_Moeglich"
+        relay.data = replace(
+            prior,
+            input_roles={**prior.input_roles, name: (prior.input_roles[name][0], None)},
+        )
+        undated_input = project(runtime, controller)["input_registry"]["virtual/Hk1"][
+            "definitions"
+        ][name]
+        self.assertEqual(undated_input["status"], "timestamp_unconfirmed")
+        self.assertIsNone(undated_input["availability_status"])
+        self.assertEqual(undated_input["raw_value"], 1)
+        relay.data = prior
+
         self.assertEqual(
             inputs["groups"]["controller"]["virtual_port_inventory"], "partial"
         )
@@ -2575,6 +2707,7 @@ class DashboardTests(unittest.TestCase):
             "unit_mismatch",
             "field_missing",
             "equivalent_source_unavailable",
+            "input_unconfirmed",
         ):
             state.attributes = {"Measurement status": reason}
             self.assertEqual(availability(state, None, None, True, True), reason)

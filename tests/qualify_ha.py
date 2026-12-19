@@ -105,6 +105,7 @@ CONFIG_SELECTORS = {
     "Anlage_Wf1_Aktiviert_SensorSchalter_Nr": (6568, 4),
     "Anlage_Wf2_Type": (6810, 6),
     "Anlage_Wf2_Nr": (6811, 1),
+    "Anlage_Wf2_Status": (6812, 10),
     "Anlage_Wf2_Aktiviert_SensorSchalter_Nr": (6819, 0),
     "Heizung_Wf2_FeststoffkesselMaske": (11437, 1),
     "Heizung_Heizkreis1_Nachheizung_FeststoffkesselMaske": (14038, 1),
@@ -8969,6 +8970,29 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert coverage["outputs"]["attempted"] == 49, coverage
             assert coverage["modules"]["attempted"] == 10, coverage
             assert coverage["status"] in ("observed", "unresolved"), coverage
+            # Reconcile the independent peer's full native registry exactly:
+            # virtual and unmapped slots cannot be counted as physical ports.
+            for registry_kind in ("modules", "outputs", "inputs"):
+                parts = [
+                    group["registry_coverage"][registry_kind]
+                    for group in hardware["groups"].values()
+                ] + [coverage["without_physical_mapping"][registry_kind]]
+                for metric in (
+                    "expected",
+                    "attempted",
+                    "read",
+                    "unresolved",
+                    "pending",
+                ):
+                    assert (
+                        sum(row[metric] for row in parts)
+                        == coverage[registry_kind][metric]
+                    ), (registry_kind, metric, parts)
+                if registry_kind == "inputs":
+                    assert (
+                        sum(row["definitions_verified"] for row in parts)
+                        == coverage[registry_kind]["definitions_verified"]
+                    ), parts
             analog = hardware["output_registry"]["analog/A1"]
             assert analog["status"] == "read" and analog["raw_role"] == 7, analog
             assert analog["physical_port"] == "output/A", analog
@@ -9246,6 +9270,23 @@ async def representative_refresh(hass, entry, registry, directory, button):
                         assert (
                             state.attributes["native_function_status"] == "configured"
                         )
+
+                from custom_components.deltasol import parameters as native_parameters
+
+                if hasattr(native_parameters, "bx_plus_function_status_definition"):
+                    slot = "Anlage_Wf2"
+                    name = slot + "_Status"
+                    status = native["read_only_settings"][slot][name]
+                    assert status["value"] == "Aktiv", status
+                    assert status["quality"] == "read" and status["observed_at"], status
+                    assert status["value_kind"] == "status", status
+                    assert status["write_access"] == "not_confirmed", status
+                    uid = f"isolated-gateway_00_7112_function_{slot}_inventory"
+                    entity_id = registry.async_get_entity_id("sensor", "deltasol", uid)
+                    state = hass.states.get(entity_id)
+                    assert state and state.attributes["rpt_settings"][name] == status, (
+                        status
+                    )
 
                 def primary(rows):
                     matches = [

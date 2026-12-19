@@ -85,6 +85,21 @@ test("logical configuration, unavailable evidence and actual operation stay dist
   assert.ok(p.identity(asset).includes('data-status="inactive"'));
   assert.ok(p.identity(asset).includes(p.t("configured_disabled")));
 });
+test("runtime operation is independent of configured activity and requires dated exact evidence",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";asset.category="logical";asset.network_status="configured";asset.native_slot="Anlage_Wf1";asset.native_function={status:"configured",family:"arrangement",type:"Feststoffkessel",number:1,activity_mode:"enabled"};
+  asset.capabilities.push({entity_id:"sensor.function_inventory",depth:"status",role:"configured_activity",kind:"sensor"});
+  const status={label:"runtime_status",value:"Inaktiv",quality:"read",applicability:"applicable",value_kind:"status",observed_at:"2026-12-19T10:00:00+00:00"};
+  p._hass.states["sensor.function_inventory"]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{status}}};
+  assert.ok(p.identity(asset).includes(" · Inactive"));
+  assert.ok(p.objectDetail(asset).includes("Runtime status"));
+  assert.ok(p.objectDetail(asset).includes("2026-12-19T10:00:00+00:00"));
+  status.value="OK";assert.ok(p.identity(asset).includes(" · OK"));
+  for(const quality of ["cached","timestamp_unconfirmed","not_confirmed","raw_only"]){
+    status.quality=quality;assert.ok(p.identity(asset).includes(p.t("operation_not_confirmed")));
+  }
+  status.quality="read";status.observed_at=null;assert.ok(p.identity(asset).includes(p.t("operation_not_confirmed")));
+});
 test("native RPT read-only settings share function groups and never merge foreign slots",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   p._hass.language="en";p.tab="devices";p.object=asset.id;
@@ -1416,6 +1431,9 @@ test("relay presentation groups native mode and output and retains sensor freshn
   assert.ok(p.detail(speed,false,undefined,true).includes(p.t("last_known")));
   p._hass.states[speed.entity_id].attributes["Measurement status"]="telemetry_unavailable";
   assert.equal(p.value(speed),p.t("unavailable"));
+  p._hass.states[speed.entity_id].attributes["Measurement status"]="input_unconfirmed";
+  assert.equal(p.status(speed),"input_unconfirmed");
+  assert.notEqual(p.value(speed),"100 %");
   p._hass.states[speed.entity_id].attributes["Measurement status"]="packet_stale";
   assert.ok(!markup.includes("2026-12-08"));
   assert.ok(!markup.includes("data-observed"));
@@ -1988,8 +2006,15 @@ test("native discovery hardware inventory is owned by Engineering and rendered o
   p._hass.states[row.entity_id].attributes.hardware_discovery.native_function_inventory.evidence_summary={
     configured_slots:1,activity_confirmed:1,fully_understood:null,
     reference_evidence:{admitted_reference:1,unresolved:2},
-    by_slot:{Anlage_Wf1:{references:{admitted_reference:1,unresolved:2},mapping_evidence:{native_reference_only:1},read_only_applicability:{applicable:3,not_confirmed:2},applicable_read_only_quality:{read:2,read_refused:1}}}
+    by_slot:{Anlage_Wf1:{references:{admitted_reference:1,unresolved:2},mapping_evidence:{native_reference_only:1},read_only_applicability:{applicable:3,not_confirmed:2},applicable_read_only_quality:{read:2,read_refused:1},fully_understood:false,completion_evidence:{identity_confirmed:true,activity:"confirmed",scope_confirmed:true,expected_property_count:5,expected_reference_count:3,unresolved_properties:{Exact_Property:"read_refused"},unresolved_references:{"Exact<Reference>":"ambiguous"}}}}
   };
+  const hardware=p._hass.states[row.entity_id].attributes.hardware_discovery;
+  hardware.groups={M1:{address:"0x6651",source_status:"source_observed",registry_coverage:{modules:{expected:2,attempted:1,read:1,unresolved:0,pending:1},inputs:{expected:null,attempted:1,read:1,unresolved:0,pending:null,definitions_verified:2,read_candidates_verified:1}}}};
+  const hardwareView=p.hardwareDiscoveryDetails(row,hardware);
+  assert.ok(hardwareView.includes("M1 / 0x6651"));
+  assert.ok(hardwareView.includes(p.t("Hardware inventory coverage")));
+  assert.ok(hardwareView.includes(p.t("Verified read candidates")));
+  assert.ok(hardwareView.includes(p.t("not_confirmed")));
   const metrics=p.functionalInventory(true);
   assert.ok(metrics.includes(p.t("configured_slots")));
   assert.ok(metrics.includes(p.t("reference_unresolved")+": 2"));
@@ -1997,6 +2022,9 @@ test("native discovery hardware inventory is owned by Engineering and rendered o
   assert.ok(metrics.includes(p.t("rpt_applicability_applicable")+": 3"));
   assert.ok(metrics.includes(p.t("read_refused")+": 1"));
   assert.ok(metrics.includes(p.t("native_reference_only")+": 1"));
+  assert.ok(metrics.includes("Exact_Property"));
+  assert.ok(metrics.includes("Exact&lt;Reference&gt;"));
+  assert.ok(!metrics.includes("Exact<Reference>"));
   assert.ok(!p.functionalInventory(true).includes("data-input"));
   asset.native_slot="Anlage_Wf1";asset.name="Foreign slot";asset.physical_owner="foreign";
   assert.ok(!p.functionalInventory(true).includes("Foreign slot"));
