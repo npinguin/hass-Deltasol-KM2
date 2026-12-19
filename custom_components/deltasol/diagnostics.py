@@ -3,10 +3,13 @@
 import re
 from collections import Counter
 from copy import copy
+from datetime import UTC, datetime
 from hashlib import sha256
 from math import isfinite
+from statistics import median
 from types import SimpleNamespace
 
+from .bx_plus import BX_PLUS_ZERO_HASH_SELECTOR_INDICES
 from .catalog import BX_PLUS_CHANGESET, bx_plus_other_hardware_menu
 from .configuration import (
     ActorReferences,
@@ -140,7 +143,13 @@ def native_source_inventory(telemetry):
     for (channel, address), group in sorted(groups.items()):
         live = group["live"]
         keys = set().union(*live.values()) if live else set()
-        eligible = keys - telemetry.stale_http_keys - telemetry.unobserved_module_keys
+        available = keys - telemetry.unobserved_module_keys
+        http_current = available - telemetry.stale_http_keys
+        passive_current = available.intersection(getattr(telemetry, "passive_keys", ()))
+        parameter_current = available.intersection(
+            getattr(telemetry, "fallback_keys", ())
+        )
+        eligible = http_current | passive_current | parameter_current
         routes = {}
         for role, sources in (("historical", group["historical"]), ("live", live)):
             for device, source_keys in sources.items():
@@ -179,6 +188,13 @@ def native_source_inventory(telemetry):
                 "reported_fields": len(keys),
                 "wire_route_count": len(group["wire"]),
                 "eligible_current_fields": len(eligible) if len(live) == 1 else 0,
+                "nonstale_http_fields": len(http_current) if len(live) == 1 else 0,
+                "selected_passive_fields": (
+                    len(passive_current) if len(live) == 1 else 0
+                ),
+                "selected_parameter_fields": (
+                    len(parameter_current) if len(live) == 1 else 0
+                ),
                 "routes": [
                     {
                         "destination_address": f"0x{destination:04X}",
@@ -210,6 +226,234 @@ def native_source_inventory(telemetry):
             }
         )
     return result
+
+
+def function_evidence_summary(snapshot, catalog, functions, relationships, readable):
+    """Count exact configured-function evidence, not physical operation."""
+    if not functions:
+        return {
+            "configured_slots": None,
+            "activity_confirmed": None,
+            "fully_understood": None,
+        }
+    slots = Counter()
+    references = Counter()
+    mappings = Counter()
+    preferences = Counter()
+    preference_quality = Counter()
+    control_contracts = Counter()
+    control_reasons = Counter()
+    by_slot = {}
+    # Reuse the read projection's exact current control identity. A retained,
+    # undecodable or undated binding must not disappear from the audit merely
+    # because the duplicate read-only row is suppressed.
+    writable = snapshot.native_observed_setting_names(catalog)
+    dated_functions = snapshot.native_functions(catalog, require_dated=True)
+    live_controls = Counter(
+        (cap.setting.name, cap.setting.index)
+        for uid, cap in snapshot.configuration.items()
+        if cap.setting.name in writable
+        and snapshot.current_read_binding(uid, cap)
+        and snapshot.observation_times.get(uid) is not None
+        and cap.value is not None
+    )
+    for slot, function in functions.items():
+        status = function["status"]
+        if function.get("identity_conflict"):
+            status = "identity_conflict"
+        if function["family"] == "weekly":
+            continue
+        slots[status] += 1
+        if status != "configured":
+            continue
+        io = Counter()
+        mapping = Counter()
+        for relation in relationships.get(slot, ()):
+            if relation.get("function_applicable") is False:
+                outcome = "inapplicable"
+            elif relation.get("function_technical_only"):
+                outcome = "technical"
+            elif (
+                "function_applicable" in relation
+                and relation["function_applicable"] is None
+            ):
+                outcome = "unresolved"
+            elif relation["resolution"] in ("linked", "native_reference_only"):
+                # A projected source is not proof of a current dated read.
+                outcome = (
+                    "admitted_reference"
+                    if relation.get("reference_quality") == "read"
+                    else "unresolved"
+                )
+            elif relation["resolution"] == "unassigned":
+                outcome = "unassigned"
+            else:
+                outcome = "unresolved"
+            io[outcome] += 1
+            if outcome == "admitted_reference":
+                mapping[relation["resolution"]] += 1
+        settings = Counter(
+            "technical"
+            if row.get("technical_only")
+            else row.get("applicability", "not_confirmed")
+            for row in readable.get(slot, {}).values()
+            if row.get("label") != "runtime_status"
+        )
+        quality = Counter(
+            row.get("quality", "not_confirmed")
+            for row in readable.get(slot, {}).values()
+            if not row.get("technical_only")
+            and row.get("applicability") == "applicable"
+            and row.get("label") != "runtime_status"
+        )
+        review = [
+            row["control_review"]
+            for row in readable.get(slot, {}).values()
+            if not row.get("technical_only")
+            and row.get("applicability") == "applicable"
+            and row.get("control_review")
+        ]
+        contracts = Counter(row["contract"] for row in review)
+        reasons = Counter(row["reason"] for row in review)
+        references.update(io)
+        mappings.update(mapping)
+        preferences.update(settings)
+        preference_quality.update(quality)
+        control_contracts.update(contracts)
+        control_reasons.update(reasons)
+        fields = snapshot.native_function_preference_fields(catalog, slot, function)
+        unresolved_properties = {}
+        verified_controls = []
+        verified_read_only = []
+        for name, definition in fields.items():
+            if live_controls[(name, definition.index)] == 1:
+                verified_controls.append(name)
+                continue
+            row = readable.get(slot, {}).get(name)
+            if row is None:
+                unresolved_properties[name] = (
+                    "unverified_control" if name in writable else "missing_evidence"
+                )
+            elif row.get("technical_only") or row.get("applicability") == "inactive":
+                continue
+            elif row.get("applicability") != "applicable":
+                unresolved_properties[name] = "applicability_not_confirmed"
+            elif (
+                row.get("quality") != "read"
+                or row.get("value") is None
+                or not row.get("observed_at")
+            ):
+                unresolved_properties[name] = (
+                    row.get("quality", "not_confirmed")
+                    if row.get("quality") != "read"
+                    else "undated_or_undecoded"
+                )
+            elif row.get("control_review"):
+                unresolved_properties[name] = row["control_review"]["reason"]
+            else:
+                verified_read_only.append(name)
+        expected_references = set(
+            snapshot.native_function_reference_fields(catalog, slot, function)
+        )
+        if "primary_reference" in function:
+            expected_references.add(slot + "_Sensor1_Nr")
+        reference_rows = {}
+        for relation in relationships.get(slot, ()):
+            if name := relation.get("parameter"):
+                reference_rows.setdefault(name, []).append(relation)
+        unresolved_references = {}
+        for name in sorted(expected_references | reference_rows.keys()):
+            rows = reference_rows.get(name, ())
+            if not rows:
+                unresolved_references[name] = "missing_evidence"
+                continue
+            for row in rows:
+                if row.get("function_applicable") is False or row.get(
+                    "function_technical_only"
+                ):
+                    continue
+                if "function_applicable" in row and row["function_applicable"] is None:
+                    unresolved_references[name] = "applicability_not_confirmed"
+                    break
+                if row.get("reference_quality") != "read":
+                    unresolved_references[name] = row.get(
+                        "reference_quality", "not_confirmed"
+                    )
+                    break
+                if row["resolution"] not in ("linked", "native_reference_only"):
+                    unresolved_references[name] = row["resolution"]
+                    break
+        dated = dated_functions.get(slot, {})
+        identity_confirmed = (
+            bool(function.get("type"))
+            and type(function.get("number")) is int
+            and function["number"] > 0
+            and not function.get("ownership_unconfirmed")
+            and dated.get("status") == "configured"
+            and not dated.get("identity_conflict")
+            and not dated.get("ownership_unconfirmed")
+            and all(
+                dated.get(field) == function.get(field)
+                for field in ("type", "type_value", "number", "native_alias")
+            )
+        )
+        activity_confirmed = (
+            function.get("activity_mode")
+            in ("enabled", "disabled", "switch_controlled")
+            and dated.get("activity_mode") == function["activity_mode"]
+        )
+        activity_evidence = (
+            "confirmed"
+            if activity_confirmed
+            else "inapplicable"
+            if function.get("activity_applicable") is False
+            else "not_confirmed"
+        )
+        scope_confirmed = bool(fields or expected_references)
+        fully_understood = (
+            identity_confirmed
+            and activity_evidence != "not_confirmed"
+            and scope_confirmed
+            and not unresolved_properties
+            and not unresolved_references
+        )
+        by_slot[slot] = {
+            "activity_confirmed": activity_confirmed,
+            "fully_understood": fully_understood,
+            "completion_evidence": {
+                "identity_confirmed": identity_confirmed,
+                "activity": activity_evidence,
+                "scope_confirmed": scope_confirmed,
+                "expected_property_count": len(fields),
+                "expected_reference_count": len(expected_references),
+                "verified_controls": sorted(verified_controls),
+                "verified_read_only": sorted(verified_read_only),
+                "unresolved_properties": unresolved_properties,
+                "unresolved_references": unresolved_references,
+            },
+            "references": dict(io),
+            "mapping_evidence": dict(mapping),
+            "read_only_applicability": dict(settings),
+            "applicable_read_only_quality": dict(quality),
+            "applicable_control_contracts": dict(contracts),
+            "applicable_control_reasons": dict(reasons),
+        }
+    return {
+        "slot_status": dict(slots),
+        "configured_slots": slots["configured"],
+        "activity_confirmed": sum(
+            row["activity_confirmed"] for row in by_slot.values()
+        ),
+        "reference_evidence": dict(references),
+        "mapping_evidence": dict(mappings),
+        "read_only_applicability": dict(preferences),
+        "applicable_read_only_quality": dict(preference_quality),
+        "applicable_control_contracts": dict(control_contracts),
+        "applicable_control_reasons": dict(control_reasons),
+        "by_slot": by_slot,
+        "fully_understood": sum(row["fully_understood"] for row in by_slot.values()),
+        "completion_semantics": "verified_configuration_and_mapping",
+    }
 
 
 def controller_discovery_summary(runtime, target):
@@ -265,6 +509,9 @@ def controller_discovery_summary(runtime, target):
         for address, properties in observed_io.items()
     }
     current_data = telemetry.data or {}
+    alternative = set(getattr(telemetry, "passive_keys", ())) | set(
+        getattr(telemetry, "fallback_keys", ())
+    )
     for key, identity in telemetry.capability_identities.items():
         if key not in current_data or key in telemetry.unobserved_module_keys:
             continue
@@ -275,7 +522,7 @@ def controller_discovery_summary(runtime, target):
             if name.startswith(("input/", "output/")):
                 quality = (
                     "reported_cached"
-                    if key in telemetry.stale_http_keys
+                    if key in telemetry.stale_http_keys and key not in alternative
                     else "reported_current"
                 )
                 if properties.get(name) != "reported_current":
@@ -313,7 +560,13 @@ def controller_discovery_summary(runtime, target):
             historical = exact_layout and ("output", slot) in snapshot.cached_hardware
             if historical:
                 status = "historical"
-            assigned = not historical and ActorReferences.assigned_role(raw)
+            elif status == "read" and stamp is None:
+                status = "timestamp_unconfirmed"
+            assigned = (
+                not historical
+                and stamp is not None
+                and ActorReferences.assigned_role(raw)
+            )
             group = groups_by_key.get(group_key)
             output_registry[slot] = {
                 "parameter": name,
@@ -324,7 +577,7 @@ def controller_discovery_summary(runtime, target):
                     "assigned_role"
                     if assigned
                     else "role_unclassified"
-                    if valid and not historical
+                    if valid and not historical and stamp is not None
                     else "not_confirmed"
                 ),
                 "role": raw & 0xFF if assigned else None,
@@ -384,6 +637,8 @@ def controller_discovery_summary(runtime, target):
             historical = ("input", name) in snapshot.cached_hardware
             if historical:
                 status = "historical"
+            elif status == "read" and stamp is None:
+                status = "timestamp_unconfirmed"
             state_word = name.startswith("SensorSchalter_") and name.endswith("_Wert")
             if input_catalog_status != "catalog_verified":
                 historical = historical or evidence is not None
@@ -402,6 +657,7 @@ def controller_discovery_summary(runtime, target):
                 options.get(raw)
                 if options is not None
                 and not historical
+                and stamp is not None
                 and (switch_status if state_word else status) == "read"
                 else None
             )
@@ -418,7 +674,10 @@ def controller_discovery_summary(runtime, target):
                     "configured_type_observed"
                     if name.endswith("_Type") and decoded is not None
                     else "type_unclassified"
-                    if name.endswith("_Type") and raw is not None and not historical
+                    if name.endswith("_Type")
+                    and raw is not None
+                    and not historical
+                    and stamp is not None
                     else "not_confirmed"
                 ),
                 "availability_status": (
@@ -490,7 +749,7 @@ def controller_discovery_summary(runtime, target):
                 port = f"output/R{cap.number}"
                 if port not in ports:
                     continue
-                observed_at = snapshot.observation_times.get(uid, snapshot.observed_at)
+                observed_at = snapshot.observation_times.get(uid)
                 ports[port]["relay_configuration"] = {
                     "status": "observed" if observed_at else "timestamp_unconfirmed",
                     "observed_at": observed_at.isoformat() if observed_at else None,
@@ -514,7 +773,9 @@ def controller_discovery_summary(runtime, target):
                 # terminal. Do not silently choose the last one iterated.
                 port["native_input_slots"] = sorted(slots)
             port["observation_status"] = (
-                "source_unavailable"
+                "not_observed"
+                if source == "not_observed"
+                else "source_unavailable"
                 if source != "source_observed"
                 else "reported_current"
                 if "reported_current" in port["properties"].values()
@@ -526,6 +787,12 @@ def controller_discovery_summary(runtime, target):
                 if "relay_configuration" in port
                 else "not_confirmed"
             )
+        port_status = Counter(port["observation_status"] for port in ports.values())
+        registry_coverage = scope_coverage(
+            (module_registry[group.key],) if group.key in module_registry else (),
+            grouped_outputs.get(group.key, ()),
+            grouped_inputs.get(group.key, ()),
+        )
         return {
             "address": f"0x{group.address:04X}",
             "source_status": source,
@@ -536,6 +803,18 @@ def controller_discovery_summary(runtime, target):
             ),
             "relay_slots": len(group.indices),
             "profile_port_limits": limits,
+            "registry_coverage": registry_coverage,
+            "port_evidence": {
+                "profile_declared": len(declared),
+                "reported_outside_profile": len(ports.keys() - declared.keys()),
+                "observation_status": dict(port_status),
+                "current_io_properties": sum(
+                    quality == "reported_current" for quality in properties.values()
+                ),
+                "cached_io_properties": sum(
+                    quality == "reported_cached" for quality in properties.values()
+                ),
+            },
             "reported_io_properties": properties,
             "ports": ports,
             "virtual_port_inventory": (
@@ -573,6 +852,8 @@ def controller_discovery_summary(runtime, target):
             status, value = read_evidence(observed.get(name), index, 0, 1)
             if historical and status == "read":
                 status = "historical"
+            elif status == "read" and stamp is None:
+                status = "timestamp_unconfirmed"
             flags[name] = {"index": index, "status": status, "value": value}
         module_registry[slot] = {
             "physical_address": f"0x{group.address:04X}" if group else None,
@@ -601,6 +882,43 @@ def controller_discovery_summary(runtime, target):
                 max(0, expected - len(attempted)) if expected is not None else None
             ),
         }
+
+    def scope_coverage(modules, outputs, input_entries):
+        """Reconcile registry observations independently of physical presence."""
+        flags = [
+            (flag["status"], module["observed_at"])
+            for module in modules
+            for flag in module["flags"].values()
+        ]
+        definitions = {
+            name: definition
+            for _, entry in input_entries
+            for name, definition in entry["definitions"].items()
+            if name in input_layout
+        }
+        inputs = [
+            definition
+            for name, definition in definitions.items()
+            if input_layout[name][4] is not None
+        ]
+        # Incomplete input catalogues cannot establish per-scope totals.
+        result = {
+            "modules": coverage(len(flags), flags),
+            "outputs": coverage(
+                len(outputs),
+                ((record["status"], record["observed_at"]) for _, record in outputs),
+            ),
+            "inputs": coverage(
+                len(inputs) if complete_input_layout else None,
+                ((record["status"], record["observed_at"]) for record in inputs),
+            ),
+        }
+        result["inputs"].update(
+            definitions_expected=len(definitions) if complete_input_layout else None,
+            definitions_verified=len(definitions),
+            read_candidates_verified=len(inputs),
+        )
+        return result
 
     module_coverage = coverage(
         sum(len(flags) for flags in profile.module_registry.values()),
@@ -772,11 +1090,10 @@ def controller_discovery_summary(runtime, target):
             ),
             "pending_rotation": (
                 bool(
-                    snapshot.inventory_cursor
-                    or snapshot.inventory_pending
-                    or selector_coverage["pending"]
-                    or snapshot.cached_selectors
-                    or snapshot.hardware_pending
+                    snapshot.hardware_pending
+                    or snapshot.inventory_rotation_pending(
+                        getattr(relay, "_hardware_refresh_after", None)
+                    )
                 )
                 if current
                 else None
@@ -795,12 +1112,34 @@ def controller_discovery_summary(runtime, target):
             "functions": functions,
             "relationships": relationships,
             "read_only_settings": readable,
+            "evidence_summary": function_evidence_summary(
+                snapshot, catalog, functions, relationships, readable
+            ),
         },
         "hardware_coverage": {
             "status": registry_status,
             "modules": module_coverage,
             "outputs": output_coverage,
             "inputs": input_coverage,
+            "without_physical_mapping": scope_coverage(
+                tuple(
+                    record
+                    for slot, record in module_registry.items()
+                    if slot not in groups_by_key
+                ),
+                [
+                    pair
+                    for group, records in grouped_outputs.items()
+                    if group not in groups_by_key
+                    for pair in records
+                ],
+                [
+                    pair
+                    for group, records in grouped_inputs.items()
+                    if group not in groups_by_key
+                    for pair in records
+                ],
+            ),
         },
         "protocol_capability": protocol,
         "module_registry": module_registry,
@@ -957,6 +1296,179 @@ def checkpoint_attention(runtime):
     )
 
 
+def historical_selector_cohort(snapshot, *, current, now):
+    """Explain the original BX Plus unresolved cohort from its existing owners."""
+    profile = snapshot.profile
+    if (
+        profile is None
+        or profile.address != 0x7112
+        or not profile.native_output_registry
+    ):
+        return {}
+    analog = {
+        name: (index, slot)
+        for slot, (name, index, _, _) in profile.native_output_registry().items()
+        if slot.startswith("analog/")
+    }
+    expected = BX_PLUS_ZERO_HASH_SELECTOR_INDICES | {
+        name: index for name, (index, _) in analog.items()
+    }
+    plan = snapshot.selector_plan
+    catalog = plan.catalog if plan is not None else None
+    verified = catalog is not None and catalog.matches(
+        profile.address, snapshot.changeset
+    )
+    planned = dict(plan.selectors) if plan is not None else {}
+    values = (
+        snapshot.native_condition_values(catalog, expected)
+        if current and verified
+        else {}
+    )
+    result = {}
+    for name, index in expected.items():
+        if name in analog:
+            slot = analog[name][1]
+            row, stamp = snapshot.output_roles.get(slot, (None, None))
+            cached = ("output", slot) in snapshot.cached_hardware
+            owner = "output_registry"
+        else:
+            row = snapshot.selector_hints.get(name)
+            stamp = snapshot.selector_observation_times.get(name)
+            cached = name in snapshot.cached_selectors
+            owner = "selector"
+        dated = stamp is not None and stamp.tzinfo is not None and stamp <= now
+        if not verified:
+            status = "catalogue_unverified"
+        elif (
+            name not in catalog.zero_hash_names
+            or name not in catalog.exact_index_names
+            or catalog.by_name[name].index != index
+            or index in catalog.sensitive_indices
+        ):
+            status = "layout_mismatch"
+        elif owner == "selector" and planned.get(name) != index:
+            status = "not_in_current_read_plan"
+        elif row is None:
+            status = "pending"
+        elif cached or not current:
+            status = "historical"
+        elif row.index is not None and row.index != index:
+            status = "layout_mismatch"
+        elif row.status != "read":
+            status = row.status
+        elif row.index != index:
+            status = "layout_mismatch"
+        elif not dated or type(row.value) is not int:
+            status = "undated_or_invalid"
+        elif values.get(name) != row.value:
+            status = "conflicting_observations"
+        else:
+            status = "read"
+        result[name] = {
+            "owner": owner,
+            "status": status,
+            "expected_index": index,
+            "resolved_index": row.index if row is not None else None,
+            "last_attempted_at": stamp.isoformat() if dated else None,
+            "observed_value": row.value if status == "read" else None,
+        }
+    return result
+
+
+def discovery_refresh_evidence(snapshot, *, current, now):
+    """Explain refresh progress and actual observation ages without new reads."""
+    if snapshot is None or snapshot.controller is None:
+        return None
+
+    def ages(names, stamps):
+        observed = sorted(
+            (now - stamp).total_seconds()
+            for name in names
+            if (stamp := stamps.get(name)) is not None
+            and stamp.tzinfo is not None
+            and stamp <= now
+        )
+        return {
+            "count": len(names),
+            "dated": len(observed),
+            "undated_or_invalid": len(names) - len(observed),
+            "newest_seconds": observed[0] if observed else None,
+            "median_seconds": median(observed) if observed else None,
+            "oldest_seconds": observed[-1] if observed else None,
+        }
+
+    coverage = snapshot.selector_coverage
+    pending_names = (
+        sorted(snapshot.inventory_pending[0]) if snapshot.inventory_pending else []
+    )
+    recovery_names = sorted(snapshot.restoration_read_names())
+    recovery_relays = snapshot.known_relays.keys() - snapshot.capabilities.keys()
+    live_selectors = {
+        name
+        for name, row in snapshot.selector_hints.items()
+        if name not in snapshot.cached_selectors and row.status == "read"
+    }
+    plan = snapshot.selector_plan
+    expected_indices = dict(plan.selectors) if plan is not None else {}
+    nonpositive = {}
+    for name, row in sorted(snapshot.selector_hints.items()):
+        if name in snapshot.cached_selectors or row.status == "read":
+            continue
+        stamp = snapshot.selector_observation_times.get(name)
+        nonpositive[name] = {
+            "status": row.status,
+            "expected_index": expected_indices.get(name),
+            "resolved_index": row.index,
+            "last_attempted_at": stamp.isoformat() if stamp is not None else None,
+        }
+    if not current:
+        refresh_state = "not_current"
+    elif snapshot.failed_objects or recovery_names or recovery_relays:
+        refresh_state = "recovery_pending"
+    elif (
+        pending_names
+        or snapshot.inventory_cursor is not None
+        or snapshot.hardware_pending
+        or coverage["pending"]
+        or coverage["cached"]
+    ):
+        refresh_state = "rotation_pending"
+    elif snapshot.incomplete:
+        refresh_state = "incomplete_without_identified_work"
+    elif nonpositive:
+        refresh_state = "attempted_with_nonpositive"
+    else:
+        refresh_state = "attempted"
+
+    return {
+        "snapshot_current": current,
+        "refresh_state": refresh_state,
+        "as_of": now.isoformat(),
+        "incomplete_flag": snapshot.incomplete,
+        "failed_object_count": len(snapshot.failed_objects),
+        "recovery_setting_names": recovery_names,
+        "missing_known_relay_count": len(recovery_relays),
+        "pending_rotation_setting_names": pending_names,
+        "inventory_cursor_pending": snapshot.inventory_cursor is not None,
+        "hardware_pending": snapshot.hardware_pending,
+        "selector_pending": coverage["pending"],
+        "selector_cached": coverage["cached"],
+        "nonpositive_selectors": nonpositive,
+        "historical_selector_cohort": historical_selector_cohort(
+            snapshot, current=current, now=now
+        ),
+        # Only exact per-property stamps, not a global scan timestamp.
+        # Cohort ages describe provenance, not a freshness or authority SLA.
+        "observation_age": {
+            "live_positive_selectors": ages(
+                live_selectors, snapshot.selector_observation_times
+            ),
+            "live_settings": ages(snapshot.configuration, snapshot.observation_times),
+            "live_relays": ages(snapshot.capabilities, snapshot.observation_times),
+        },
+    }
+
+
 def selector_wait_reason(runtime):
     """Explain current pending live Discovery using existing admission evidence."""
     relay = runtime.vbus_coordinator
@@ -1050,7 +1562,15 @@ def vbus_communication_summary(runtime):
             if total
             else None
         ),
+        "release_deadline_misses": health.get("release_deadline_misses"),
+        "release_unconfirmed_sessions": health.get("release_unconfirmed_sessions"),
+        "release_recoveries": health.get("release_recoveries"),
         "last_failure": health.get("last_failure"),
+        "last_session_outcome": (
+            "failed" if health["recent_outcomes"][-1][1] else "successful"
+        )
+        if health.get("recent_outcomes")
+        else None,
         "last_session_finished_at": health.get("last_session_finished_at"),
         "capture_batch_limit": (
             runtime.performance_test.capture_batch_limit(
@@ -1797,7 +2317,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
                 cap.key,
                 (
                     cap,
-                    discovery.observation_times.get(uid, discovery.observed_at),
+                    discovery.observation_times.get(uid),
                     True,
                 ),
             )
@@ -1889,7 +2409,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             **{
                 uid: (
                     cap,
-                    discovery.observation_times.get(uid, discovery.observed_at),
+                    discovery.observation_times.get(uid),
                     True,
                 )
                 for uid, cap in discovery.configuration.items()
@@ -1995,6 +2515,9 @@ async def async_get_config_entry_diagnostics(hass, entry):
             if relay
             else 0,
             "refresh_incomplete": bool(discovery and discovery.incomplete),
+            "refresh_evidence": discovery_refresh_evidence(
+                discovery, current=bool(current), now=datetime.now(UTC)
+            ),
             "failed_objects": [
                 {"kind": kind, "native_id": native_id}
                 for kind, native_id in sorted(

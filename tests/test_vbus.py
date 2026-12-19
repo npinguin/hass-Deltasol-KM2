@@ -1519,6 +1519,10 @@ class VBusTests(unittest.TestCase):
                     self.assertEqual(session.read(ADDRESS, 2173), 2)
                 self.assertEqual(session.acquisition_stats["non_offer_datagrams"], 1)
                 self.assertAlmostEqual(session.phase_seconds["acquire"], 36)
+                self.assertAlmostEqual(
+                    session.phase_seconds["grant_confirmation"], 0.08
+                )
+                self.assertAlmostEqual(session.phase_seconds["operation"], 0.06)
                 self.assertAlmostEqual(session.phase_seconds["release"], 13)
                 self.assertEqual(session.release_confirmation, "controller_live_packet")
             else:
@@ -1770,6 +1774,9 @@ class VBusTests(unittest.TestCase):
             "controller_live_packet",
         )
         self.assertEqual(session.grant_intervals, [])
+        self.assertIn("grant_confirmation", session.phase_seconds)
+        self.assertIn("acquisition_recovery", session.phase_seconds)
+        self.assertNotIn("operation", session.phase_seconds)
 
     def test_recovery_lookup_and_read_use_one_request_for_delayed_replies(self):
         conn = Mock()

@@ -38,6 +38,7 @@ from . import (
     physical_identifier,
     reserved_temperature,
 )
+from .configuration import physical_registry_identifiers
 from .configuration_entity import (
     exclusive_entry_devices,
     native_function_device_plan,
@@ -97,8 +98,13 @@ async def async_setup_platform(
     return True
 
 
-def registered_sensor_ids(registry, entry_id, serial, field):
+def registered_sensor_ids(registry, entry_id, serial, field, *, registered_uids=None):
     """Restore all existing same-entry identities of this exact packet field."""
+    if registered_uids is not None:
+        # The caller already enumerated native sensor rows for this entry.
+        return tuple(
+            uid for uid in (f"{serial}_{field}", field) if uid in registered_uids
+        )
     return tuple(
         uid
         for uid in (f"{serial}_{field}", field)
@@ -1401,12 +1407,12 @@ def sensor_device_binding(hass, registry, entry_devices, entry_id, uid, source, 
             # This is preservation of a registered association, not proof
             # that an older transport device is the canonical physical owner.
             preferred = [
-                (DOMAIN, f"vbus:{device.native_key}")
+                physical_registry_identifiers(device, DOMAIN)[0]
                 for device in (owner, source)
                 if device is not None
             ]
             if source:
-                preferred.append((DOMAIN, f"{source.serial}_{source.source}"))
+                preferred.append(physical_registry_identifiers(source, DOMAIN)[1])
             identifier = next(
                 (item for item in preferred if item in identifiers), identifiers[0]
             )
@@ -1515,8 +1521,7 @@ async def async_setup_entry(
         entry_devices = dr.async_entries_for_config_entry(devices, config.entry_id)
         ordered = sorted(inventory, key=lambda device: device != controller)
         for device in ordered:
-            native = (DOMAIN, f"vbus:{device.native_key}")
-            legacy = (DOMAIN, f"{device.serial}_{device.source}")
+            native, legacy = physical_registry_identifiers(device, DOMAIN)
             # An ambiguous native address must not gain a shared registry alias.
             if sum(other.native_key == device.native_key for other in inventory) != 1:
                 continue

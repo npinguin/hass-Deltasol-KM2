@@ -25,6 +25,30 @@ function model(admin=false,engineering=false){
   panel._hass={language:"nl",states:{"sensor.temperature":{state:"42",attributes:{unit_of_measurement:"°C"}},"select.heating":{state:"Auto",attributes:{}},"text.week":{state:"08:00-10:00",attributes:{}},"button.discovery":{state:"unknown",attributes:{}}}};
   return panel;
 }
+test("physical terminal grouping preserves native values, names and unproven rows",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";p.tab="devices";p.object=asset.id;
+  const rows=[
+    {entity_id:"sensor.resistance",kind:"sensor",depth:"status",input_port:"input/S1",name:"Resistance"},
+    {entity_id:"binary_sensor.switch",kind:"binary_sensor",depth:"status",input_port:"input/S1",renamed:true,name:"My contact"},
+    {entity_id:"sensor.other",kind:"sensor",depth:"status",name:"Unmapped input"}
+  ];
+  asset.capabilities.push(...rows);
+  p._hass.states["sensor.resistance"]={state:"1000",attributes:{unit_of_measurement:"Ω"}};
+  p._hass.states["binary_sensor.switch"]={state:"on",attributes:{}};
+  p._hass.states["sensor.other"]={state:"20",attributes:{}};
+  const html=p.objectDetail(asset);
+  assert.equal(html.split('data-input-port="input/S1"').length-1,1);
+  const group=html.split('data-input-port="input/S1"')[1].split("</section>")[0];
+  assert.ok(group.includes("1000 Ω")&&group.includes("My contact"));
+  assert.ok(!group.includes("Unmapped input"));
+  assert.ok(html.includes("Unmapped input"));
+  p._hass.states["binary_sensor.switch"].state="unavailable";
+  assert.ok(p.objectDetail(asset).includes("My contact"));
+  const row={kind:"number",native_label:"Arrangement function 6 solid fuel mixer interval",function_group:"function_mixer"};
+  assert.equal(p.capabilityLabel(row),"solid fuel mixer interval");
+  assert.equal(p.capabilityLabel({...row,renamed:true,name:"My mixer"}),"My mixer");
+});
 test("single navigation, object context, role and unavailable state",()=>{
   const p=model();
   assert.ok(p.tabs().includes("devices"));
@@ -35,6 +59,46 @@ test("single navigation, object context, role and unavailable state",()=>{
   p._hass.states["select.heating"].state="unavailable";
   assert.equal(p.allowed(p.row("select.heating")),false);
   assert.equal(p.value(p.row("select.heating")),"Niet beschikbaar");
+});
+test("logical configuration, unavailable evidence and actual operation stay distinct",()=>{
+  const p=model(),asset=p.current().objects[0];
+  asset.category="logical";asset.native_function={status:"configured",activity_mode:"enabled",type:"Funktionsblock",number:1,family:"arrangement"};
+  for(const language of ["en","nl","fr","de","it"]){
+    p._hass.language=language;
+    asset.network_status="configured";
+    const html=p.identity(asset);
+    assert.ok(html.includes('data-status="configured"'));
+    assert.ok(html.includes('icon="mdi:shape"'));
+    assert.ok(html.includes(p.t("configured_enabled")));
+    assert.ok(html.includes(p.t("operation_not_confirmed")));
+    assert.notEqual(p.t("operation_not_confirmed"),"operation_not_confirmed");
+    asset.network_status="unavailable";
+    const lost=p.identity(asset);
+    assert.ok(lost.includes('data-status="unavailable"'));
+    assert.ok(lost.includes(p.t("configured_enabled")));
+    assert.ok(lost.includes(p.t("unavailable")));
+    asset.network_status="unresolved";asset.native_function.activity_mode=null;
+    assert.ok(p.identity(asset).includes(p.t("activation_not_confirmed")));
+    asset.native_function.activity_mode="enabled";
+  }
+  asset.network_status="inactive";asset.native_function.activity_mode="disabled";
+  assert.ok(p.identity(asset).includes('data-status="inactive"'));
+  assert.ok(p.identity(asset).includes(p.t("configured_disabled")));
+});
+test("runtime operation is independent of configured activity and requires dated exact evidence",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";asset.category="logical";asset.network_status="configured";asset.native_slot="Anlage_Wf1";asset.native_function={status:"configured",family:"arrangement",type:"Feststoffkessel",number:1,activity_mode:"enabled"};
+  asset.capabilities.push({entity_id:"sensor.function_inventory",depth:"status",role:"configured_activity",kind:"sensor"});
+  const status={label:"runtime_status",value:"Inaktiv",quality:"read",applicability:"applicable",value_kind:"status",observed_at:"2026-12-19T10:00:00+00:00"};
+  p._hass.states["sensor.function_inventory"]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:{status}}};
+  assert.ok(p.identity(asset).includes(" · Inactive"));
+  assert.ok(p.objectDetail(asset).includes("Runtime status"));
+  assert.ok(p.objectDetail(asset).includes("2026-12-19T10:00:00+00:00"));
+  status.value="OK";assert.ok(p.identity(asset).includes(" · OK"));
+  for(const quality of ["cached","timestamp_unconfirmed","not_confirmed","raw_only"]){
+    status.quality=quality;assert.ok(p.identity(asset).includes(p.t("operation_not_confirmed")));
+  }
+  status.quality="read";status.observed_at=null;assert.ok(p.identity(asset).includes(p.t("operation_not_confirmed")));
 });
 test("native RPT read-only settings share function groups and never merge foreign slots",()=>{
   const p=model(true,true),asset=p.current().objects[0];
@@ -66,6 +130,10 @@ test("native RPT read-only settings share function groups and never merge foreig
   assert.ok(html.includes(p.t("cached")));
   assert.equal(html.split("Verified threshold").length-1,1);
   assert.ok(html.includes(p.t("function_thermostat_a")));
+  const inactiveSection=html.indexOf(p.t("not_configured")),diagnosticSection=html.indexOf(p.t("technical_information"));
+  assert.ok(inactiveSection>configured&&diagnosticSection>inactiveSection);
+  assert.ok(html.indexOf("Inactive option")>inactiveSection&&html.indexOf("Inactive option")<diagnosticSection);
+  assert.ok(html.indexOf("Stored engineering flag")>diagnosticSection);
   assert.ok(html.includes(p.t("rpt_other_settings")));
   assert.ok(!html.includes("Foreign preference"));
   p._hass.states["sensor.function_inventory"].state="unavailable";
@@ -110,7 +178,14 @@ test("cached RPT preference does not duplicate its current permitted native prop
   for(const quality of ["read","value_conflict","not_confirmed"]){
     preference.quality=quality;assert.ok(names().includes(name));
   }
-  preference.quality="cached";preference.technical_only=true;
+  preference.quality="read";
+  preference.label="Independent duplicate";
+  const detail=p.objectDetail(asset);
+  assert.ok(detail.indexOf("Independent duplicate")>detail.indexOf(p.t("technical_information")));
+  assert.equal(detail.split("Independent duplicate").length-1,1);
+  preference.quality="cached";preference.applicability="inactive";
+  assert.ok(names().includes(name));
+  preference.applicability="applicable";preference.technical_only=true;
   assert.ok(names().includes(name));
   delete preference.technical_only;preference.value_kind="history";
   assert.ok(names().includes(name));
@@ -349,6 +424,28 @@ test("live render scheduling coalesces updates without delaying explicit navigat
   }finally{delete scope.requestAnimationFrame;}
 });
 
+test("focused inline controls reconcile native changes without waiting for blur",()=>{
+  const p=model(true,true);p.isConnected=true;p.loaded=true;p.tab="devices";
+  p.projectionSubscription={connection:p._hass.connection};
+  p.shadowRoot={activeElement:{dataset:{input:"select.heating"},matches:()=>true},querySelectorAll:()=>[]};
+  p.connectProjection=()=>{};p.loadNativeLabels=()=>{};p.loadBrand=()=>{};
+  let renders=0;
+  p.render=()=>{renders++;};
+  p.scheduleRender=()=>{};
+  assert.equal(p.editingNativeValue(),false);
+  const old=p._hass;
+  p.hass={...old,states:{...old.states,"select.heating":{state:"Auto",attributes:{options:["Auto"]}}}};
+  assert.equal(renders,1);
+  p.hass={...p._hass,states:{...p._hass.states,"select.heating":{state:"unavailable",attributes:{}}}};
+  assert.equal(renders,2);
+  assert.equal(p.allowed(p.row("select.heating")),false);
+  const next=JSON.parse(JSON.stringify(p.installations));
+  next[0].objects[0].name="New controller name";
+  p.applyProjection(next);
+  assert.equal(renders,3);
+  assert.equal(p.current().objects[0].name,"New controller name");
+});
+
 test("structural replacement restores exact disclosures and unambiguous action focus",()=>{
   const p=model(true,true);
   const oldDetail={dataset:{disclosure:"controller-source"},open:true};
@@ -377,6 +474,44 @@ test("structural replacement restores exact disclosures and unambiguous action f
   assert.equal(p.captureInteraction(before,false).focus,null);
   assert.equal(p.captureInteraction(before,false).open.size,0);
 });
+test("structural updates retain only unchanged authorized inline drafts",()=>{
+  const p=model(true,true);
+  const control=(overrides={})=>({tagName:"INPUT",type:"number",dataset:{input:"number.target"},value:"50",defaultValue:"40",min:"0",max:"80",step:"1",disabled:false,closest:()=>({dataset:{deviceCard:"device"}}),...overrides});
+  const old=control();
+  const root=nodes=>({querySelectorAll:selector=>selector==="[data-input]"?nodes:[]});
+  p.shadowRoot=root([old]);
+  const snapshot=p.captureInteraction(p.shadowRoot);
+  const next=control({value:"40"});
+  p.restoreInteraction(root([next]),snapshot);
+  assert.equal(next.value,"50");
+  for(const changed of [
+    control({value:"41",defaultValue:"41"}),
+    control({value:"40",max:"45"}),
+    control({value:"40",disabled:true}),
+    control({value:"40",closest:()=>({dataset:{deviceCard:"other"}})})
+  ]){
+    const prior=changed.value;
+    p.restoreInteraction(root([changed]),snapshot);
+    assert.equal(changed.value,prior);
+  }
+  const duplicate=control({value:"40"}),other=control({value:"40"});
+  p.restoreInteraction(root([duplicate,other]),snapshot);
+  assert.equal(duplicate.value,"40");assert.equal(other.value,"40");
+  assert.deepEqual(Array.from(p.captureInteraction(p.shadowRoot,false).drafts),[]);
+  assert.deepEqual(Array.from(p.captureInteraction(root([old,old])).drafts),[]);
+  const select=(options,value)=>control({tagName:"SELECT",type:"select-one",dataset:{input:"select.heating"},options,value,defaultValue:undefined,min:undefined,max:undefined,step:undefined});
+  const opts=[{value:"Auto",defaultSelected:true,disabled:false},{value:"Off",defaultSelected:false,disabled:false}];
+  const oldSelect=select(opts,"Off");
+  p.shadowRoot=root([oldSelect]);
+  const selectSnapshot=p.captureInteraction(p.shadowRoot);
+  const same=select(opts,"Auto");
+  p.restoreInteraction(root([same]),selectSnapshot);
+  assert.equal(same.value,"Off");
+  const changed=select(opts.slice(0,1),"Auto");
+  p.restoreInteraction(root([changed]),selectSnapshot);
+  assert.equal(changed.value,"Auto");
+});
+
 test("Engineering owns inventory, not device cards or diagnostic export",()=>{
   const p=model(true,true);p.tab="engineering";
   const asset=p.current().objects[0];
@@ -434,6 +569,23 @@ test("Diagnostics separates passive evidence and fresh active TCP from legacy re
   assert.ok(rendered.includes("Matched fields"));
   assert.ok(!rendered.includes("TCP idle timeout"));
   assert.ok(!rendered.includes("VBus Protocol Test"));
+});
+
+test("Diagnostics separates release deadlines, recovery and current session outcome",()=>{
+  const p=model(true,false),asset=p.current().objects[0];
+  asset.capabilities.push({entity_id:"sensor.bus",depth:"diagnostics",section:"diagnostics",kind:"sensor",role:"vbus_communication"});
+  p._hass.states["sensor.bus"]={state:"connected",attributes:{release_failures:3,release_deadline_misses:2,release_unconfirmed_sessions:1,release_recoveries:2,last_session_outcome:"successful"}};
+  p.tab="diagnostics";
+  for(const language of ["nl","fr","en","de","it"]){
+    p._hass.language=language;
+    const rendered=p.diagnosticsView();
+    for(const label of ["Release deadline or confirmation issues","Release deadline misses","Unconfirmed releases","Release recoveries","Last session outcome"])assert.ok(rendered.includes(p.t(label)),label);
+    assert.ok(rendered.includes(">3<"));
+    assert.ok(rendered.includes(">2<"));
+    assert.ok(rendered.includes(">1<"));
+  }
+  delete p._hass.states["sensor.bus"].attributes.release_unconfirmed_sessions;
+  assert.ok(p.diagnosticsView().includes(p.t("not_confirmed")));
 });
 
 test("Diagnostics distinguishes completed VBus attempts from applied timing",()=>{
@@ -1279,6 +1431,9 @@ test("relay presentation groups native mode and output and retains sensor freshn
   assert.ok(p.detail(speed,false,undefined,true).includes(p.t("last_known")));
   p._hass.states[speed.entity_id].attributes["Measurement status"]="telemetry_unavailable";
   assert.equal(p.value(speed),p.t("unavailable"));
+  p._hass.states[speed.entity_id].attributes["Measurement status"]="input_unconfirmed";
+  assert.equal(p.status(speed),"input_unconfirmed");
+  assert.notEqual(p.value(speed),"100 %");
   p._hass.states[speed.entity_id].attributes["Measurement status"]="packet_stale";
   assert.ok(!markup.includes("2026-12-08"));
   assert.ok(!markup.includes("data-observed"));
@@ -1732,6 +1887,60 @@ test("native sensor and analog links show only exact readable source values",()=
 });
 
 
+test("native delta patches only observed rows and rechecks authorization changes",()=>{
+  const p=model(true,true);p.tab="devices";p.renderedView=JSON.stringify(["one","devices",""]);p.loaded=true;
+  const asset=p.current().objects[0],old=asset.capabilities[0];
+  Object.assign(old,{last_observed_value:42,last_observed_at:"old",availability:"available"});
+  let labels=0,renders=0;
+  p.updateObservationLabels=()=>labels++;p.render=()=>renders++;p.scheduleRender=()=>renders++;
+  const patch={patch:[{id:"one",fields:{},objects:[],rows:[{id:asset.id,capabilities:[{...old,last_observed_value:43,last_observed_at:"new"}]}]}]};
+  assert.equal(p.applyProjectionPatch(patch),true);
+  assert.equal(p.row("sensor.temperature").last_observed_value,43);
+  assert.equal(labels,1);assert.equal(renders,0);
+  assert.equal(asset.capabilities[0].last_observed_value,42);
+  p.editor={id:"select.heating"};
+  const current=p.current().objects[0];
+  assert.equal(p.applyProjectionPatch({patch:[{id:"one",fields:{},objects:[{...current,capabilities:current.capabilities.filter(row=>row.entity_id!=="select.heating")}],rows:[]}]}),true);
+  assert.equal(p.editor,null);assert.ok(renders>0);
+  assert.equal(p.applyProjectionPatch({patch:[{id:"missing",fields:{},objects:[],rows:[]}]}),false);
+});
+test("ordinary measurement updates avoid page rebuild on every mounted tab",()=>{
+  for(const tab of ["overview","devices","settings","engineering","diagnostics"]){
+    const p=model(true,true);p.tab=tab;p.loaded=true;p.renderedView=p.renderViewKey();
+    const asset=p.current().objects[0],row=asset.capabilities[0];
+    Object.assign(row,{role:"temperature",last_observed_value:42,last_observed_at:"old",availability:"available"});
+    let labels=0,renders=0;
+    p.updateObservationLabels=()=>labels++;p.render=()=>renders++;p.scheduleRender=()=>renders++;
+    const before=p.state(row);
+    p._hass.states[row.entity_id]={state:"43",attributes:{...before.attributes}};
+    assert.ok(p.numericObservationOnly(row,before),tab);
+    const patch={patch:[{id:"one",fields:{},objects:[],rows:[{id:asset.id,capabilities:[{...row,last_observed_value:43,last_observed_at:"new"}]}]}]};
+    assert.equal(p.applyProjectionPatch(patch),true,tab);
+    assert.equal(labels,1,tab);assert.equal(renders,0,tab);
+    assert.equal(p.row(row.entity_id).last_observed_value,43,tab);
+    if(tab!=="devices"){
+      assert.ok(!p.numericObservationOnly({...row,parameter:"Native"},before));
+      assert.ok(!p.numericObservationOnly({...row,role:"http_communication"},before));
+    }
+    const current=p.row(row.entity_id);
+    assert.ok(!p.projectionObservationOnly(current,{...current,control:true,last_observed_value:44}));
+    p._hass.states[row.entity_id]={state:"unavailable",attributes:before.attributes};
+    assert.ok(!p.numericObservationOnly(row,before));
+  }
+});
+test("selected device detail is first and technical evidence is built only when opened",()=>{
+  const p=model(true,true);p.tab="devices";
+  const first=p.current().objects[0],second={...first,id:"second",name:"Second",category:"logical",capabilities:[]};
+  p.current().objects.push(second);p.object=second.id;
+  const compact=p.devicesView();
+  assert.ok(compact.indexOf('data-device-card="second"')<compact.indexOf('data-device-card="device"'));
+  assert.equal(compact.split('data-device-card="second"').length-1,1);
+  assert.ok(compact.includes('data-object-technical="second"'));
+  assert.ok(!compact.includes("data-technical-content"));
+  p.shadowRoot={querySelectorAll:selector=>selector==="[data-object-technical]"?[{open:true,dataset:{objectTechnical:"second"}}]:[]};
+  assert.ok(p.devicesView().includes("data-technical-content"));
+});
+
 test("native subscription is the initial projection owner; a failed explicit list retains scope without controls",async()=>{
   const p=model(true,true);p.render=()=>{};p.isConnected=true;
   let received,subscriptions=0,lists=0;
@@ -1771,6 +1980,17 @@ test("installation settings show configured preferences, not device controls",()
   assert.ok(html.includes("/config/integrations/integration/deltasol"));
   assert.ok(!html.includes("data-input"));
   assert.ok(!html.includes("Keep connection open"));
+  const asset=p.current().objects[0];
+  const http={entity_id:"sensor.http",role:"http_communication",kind:"sensor",depth:"diagnostics"};
+  const vbus={entity_id:"sensor.vbus",role:"vbus_communication",kind:"sensor",depth:"diagnostics"};
+  asset.capabilities.push(http,vbus);
+  p._hass.states[http.entity_id]={state:"available",attributes:{effective_poll_interval_seconds:7,effective_packet_age_seconds:19}};
+  p._hass.states[vbus.entity_id]={state:"available",attributes:{effective_timing:{operational_target_seconds:11,communication_load:{target_percent:15}}}};
+  const observed=p.settingsView();
+  for(const value of ["7 s","19 s","11 s","15 %"])assert.ok(observed.includes(value));
+  p._hass.states[http.entity_id].state="unavailable";
+  assert.ok(!p.settingsView().includes("19 s"));
+  assert.ok(p.settingsView().includes(p.t("not_confirmed")));
 });
 test("native discovery hardware inventory is owned by Engineering and rendered on demand",()=>{
   const p=model(true,true),asset=p.current().objects[0];
@@ -1783,6 +2003,28 @@ test("native discovery hardware inventory is owned by Engineering and rendered o
   assert.ok(!p.engineeringDiscovery(false).includes("Anlage_Wf1"));
   assert.ok(!p.engineeringDiscovery(true).includes("Anlage_Wf1"));
   assert.ok(p.functionalInventory(true).includes("Anlage_Wf1"));
+  p._hass.states[row.entity_id].attributes.hardware_discovery.native_function_inventory.evidence_summary={
+    configured_slots:1,activity_confirmed:1,fully_understood:null,
+    reference_evidence:{admitted_reference:1,unresolved:2},
+    by_slot:{Anlage_Wf1:{references:{admitted_reference:1,unresolved:2},mapping_evidence:{native_reference_only:1},read_only_applicability:{applicable:3,not_confirmed:2},applicable_read_only_quality:{read:2,read_refused:1},fully_understood:false,completion_evidence:{identity_confirmed:true,activity:"confirmed",scope_confirmed:true,expected_property_count:5,expected_reference_count:3,unresolved_properties:{Exact_Property:"read_refused"},unresolved_references:{"Exact<Reference>":"ambiguous"}}}}
+  };
+  const hardware=p._hass.states[row.entity_id].attributes.hardware_discovery;
+  hardware.groups={M1:{address:"0x6651",source_status:"source_observed",registry_coverage:{modules:{expected:2,attempted:1,read:1,unresolved:0,pending:1},inputs:{expected:null,attempted:1,read:1,unresolved:0,pending:null,definitions_verified:2,read_candidates_verified:1}}}};
+  const hardwareView=p.hardwareDiscoveryDetails(row,hardware);
+  assert.ok(hardwareView.includes("M1 / 0x6651"));
+  assert.ok(hardwareView.includes(p.t("Hardware inventory coverage")));
+  assert.ok(hardwareView.includes(p.t("Verified read candidates")));
+  assert.ok(hardwareView.includes(p.t("not_confirmed")));
+  const metrics=p.functionalInventory(true);
+  assert.ok(metrics.includes(p.t("configured_slots")));
+  assert.ok(metrics.includes(p.t("reference_unresolved")+": 2"));
+  assert.ok(metrics.includes(p.t("fully_understood")));
+  assert.ok(metrics.includes(p.t("rpt_applicability_applicable")+": 3"));
+  assert.ok(metrics.includes(p.t("read_refused")+": 1"));
+  assert.ok(metrics.includes(p.t("native_reference_only")+": 1"));
+  assert.ok(metrics.includes("Exact_Property"));
+  assert.ok(metrics.includes("Exact&lt;Reference&gt;"));
+  assert.ok(!metrics.includes("Exact<Reference>"));
   assert.ok(!p.functionalInventory(true).includes("data-input"));
   asset.native_slot="Anlage_Wf1";asset.name="Foreign slot";asset.physical_owner="foreign";
   assert.ok(!p.functionalInventory(true).includes("Foreign slot"));
@@ -1991,6 +2233,86 @@ test("room thermostat instances group exact inputs and existing controls separat
   assert.ok(html.includes("Thermostat switch"));
 });
 
+test("consumed relay reference does not take the physical output editor",()=>{
+  const p=model(true,true);p._hass.language="en";p.tab="devices";
+  const physical=p.current().objects[0];
+  const relay={entity_id:"select.relay",kind:"select",depth:"outputs",section:"outputs",role:"relay_mode",output_number:1,control:true};
+  physical.capabilities.push(relay);
+  p._hass.states[relay.entity_id]={state:"Auto",attributes:{options:["Auto","Off","On"]}};
+  const reference={kind:"output_reference",number:257,source_object:physical.id,source_output_number:1,resolution:"linked"};
+  const asset={id:"consumer",category:"logical",capabilities:[],relations:[reference]};
+  p.current().objects.push(asset);p.object=asset.id;
+  const html=p.objectDetail(asset);
+  assert.ok(html.includes('data-inspect="select.relay"'));
+  assert.ok(!html.includes('data-input="select.relay"'));
+  assert.ok(p.objectDetail(physical,asset).includes('data-input="select.relay"'));
+  asset.relations.push({...reference,kind:"relay_assignment",number:1});
+  assert.equal(p.objectDetail(asset).split('data-input="select.relay"').length-1,1);
+  assert.ok(!p.objectDetail(physical,asset).includes('data-input="select.relay"'));
+});
+
+test("read-only native controls explain the exact reason without an editor",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";
+  const item={value:7,quality:"read",applicability:"applicable",control_review:{contract:"bound",reason:"read_refused"}};
+  const html=p.readOnlySettings(asset,[["NativeOption",item]],false);
+  assert.ok(html.includes(p.t("read_refused")));
+  assert.ok(!html.includes("data-input"));
+  item.control_review={contract:"rejected",reason:"layout_mismatch",binding_reasons:["bad <index>"]};
+  const technical=p.readOnlySettings(asset,[["NativeOption",item]],true);
+  assert.ok(technical.includes("bad &lt;index&gt;"));
+  assert.ok(!technical.includes("data-input"));
+  item.control_review={contract:"not_bound",reason:"commissioning_or_control_scheme"};
+  const reason=p.t("commissioning_or_control_scheme");
+  assert.ok(!p.readOnlySettings(asset,[["NativeOption",item]],false).includes(reason));
+  assert.ok(p.readOnlySettings(asset,[["NativeOption",item]],true).includes(reason));
+});
+
+test("observation timestamp changes do not rebuild structural numeric metadata",()=>{
+  const p=model(true,true),row=p.rows()[0],before=p.state(row);
+  before.attributes={...before.attributes,observed_at:"2026-12-17T08:00:00Z",packet_at:"2026-12-17T07:59:59Z",source:"http",freshness:"current"};
+  const after={state:"43",attributes:{...before.attributes,observed_at:"2026-12-17T08:01:00Z",packet_at:"2026-12-17T08:00:59Z"}};
+  p._hass.states[row.entity_id]=after;
+  assert.ok(p.numericObservationOnly(row,before));
+  for(const attrs of [
+    {...after.attributes,observed_at:null},
+    {...after.attributes,source:"vbus"},
+    {...after.attributes,freshness:"cached"},
+    {...after.attributes,extra:true},
+    Object.fromEntries(Object.entries(after.attributes).filter(([key])=>key!=="packet_at"))
+  ]){
+    p._hass.states[row.entity_id]={...after,attributes:attrs};
+    assert.ok(!p.numericObservationOnly(row,before));
+  }
+});
+
+test("ordinary navigation only uses the current authorized projection",()=>{
+  const p=model(true,true);p.isConnected=true;p.loaded=true;p.render=()=>{};
+  p.shadowRoot={querySelectorAll:()=>[]};
+  const calls=[];p._hass.callWS=request=>{calls.push(request.type);throw Error("unexpected request");};
+  for(const tab of ["devices","settings","engineering","overview"]){
+    p.selectTab(tab);
+    assert.equal(p.tab,tab);
+  }
+  p.openObject("device");
+  assert.equal(p.object,"device");
+  assert.equal(p.tab,"devices");
+  p.selectTab("overview");
+  assert.deepEqual(calls,[]);
+});
+
+test("numeric observation fast path requires identical structural metadata",()=>{
+  const p=model(true,true),row=p.rows()[0],before=p.state(row);
+  p._hass.states[row.entity_id]={state:"43",attributes:{...before.attributes}};
+  assert.ok(p.numericObservationOnly(row,before));
+  p._hass.states[row.entity_id]={state:"43",attributes:{...before.attributes,source:"vbus"}};
+  assert.ok(!p.numericObservationOnly(row,before));
+  p._hass.states[row.entity_id]={state:"unavailable",attributes:before.attributes};
+  assert.ok(!p.numericObservationOnly(row,before));
+  p._hass.states[row.entity_id]={state:"43",attributes:before.attributes};
+  assert.ok(!p.numericObservationOnly({...row,role:"function_inventory"},before));
+});
+
 test("optional reference positions stay in native assignments when a reference is linked",()=>{
   const p=model(true,true);p._hass.language="en";p.tab="devices";
   const role={kind:"output_reference",function_group:"function_reference_logic",function_role:"function_reference_relay",function_applicable:true};
@@ -2002,6 +2324,10 @@ test("optional reference positions stay in native assignments when a reference i
   assert.ok(asset.relations.includes(empty));
   asset.relations=[empty,unresolved];
   assert.deepEqual(p.operationalRelations(asset),[empty,unresolved]);
+  const unknown={...empty,function_applicable:undefined};
+  asset.relations=[unknown,unresolved];
+  assert.deepEqual(p.operationalRelations(asset),[unresolved]);
+  assert.ok(asset.relations.includes(unknown));
 });
 
 test("operational RPT view keeps inactive and raw candidates in technical assignments",()=>{

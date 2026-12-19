@@ -170,6 +170,7 @@ def load_sensor_properties():
         }
     )
     namespace["is_operating_control"] = configuration.is_operating_control
+    namespace["http_packet_field"] = configuration.http_packet_field
     # Only our checked-in sensor.py methods are executed in this test harness.
     exec(  # noqa: S102
         compile(
@@ -470,6 +471,31 @@ class TelemetryContinuityTests(unittest.TestCase):
             owner.passive_observation["observed_wire_protocols"], ["0x10", "0x31"]
         )
         self.assertFalse(owner.passive_observation["live_authority"])
+        # Independent snapshots may contain repeated exact route samples.
+        # The newest receipt wins regardless of enumeration order, while
+        # contradictory observations at the same instant remain unselected.
+        owner.api.passive_broadcast_snapshot.return_value = (
+            6,
+            0,
+            ((packet, 109.0, 3), (packet, 108.0, 2), (packet, 109.0, 4)),
+            (),
+        )
+        owner.passive_packet_candidates.side_effect = [
+            {"a": endpoint(20, "W"), "b": endpoint(35, "W")},
+            {"a": endpoint(25, "W"), "b": endpoint(30, "W")},
+            {"a": endpoint(20, "W"), "b": endpoint(36, "W")},
+        ]
+        compare(owner, data)
+        self.assertEqual(owner.passive_observation["matched_field_count"], 2)
+        self.assertEqual(owner.passive_observation["ambiguous_field_count"], 1)
+        self.assertEqual(owner.passive_observation["selectable_field_count"], 1)
+        self.assertEqual(owner.passive_observation["equal_value_count"], 1)
+        self.assertEqual(owner.passive_observation["different_value_count"], 0)
+        self.assertEqual(
+            owner.select_passive_observations.call_args.args[1],
+            {"a": (endpoint(20, "W"), 109.0)},
+        )
+        owner.passive_packet_candidates.side_effect = None
         owner.api.dedicated_passive_stream = False
         compare(owner, data)
         self.assertEqual(owner.passive_observation["source"], "shared_active_socket")
@@ -1121,6 +1147,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "input_layout": {},
             "cached_hardware": frozenset(),
             "selector_hints": {"role": 1, "preference": 1},
+            "selector_observation_times": {},
             "cached_selectors": frozenset(),
             "input_roles": {},
             "output_roles": {},
@@ -1165,6 +1192,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             {"input_catalog_digest": None},
             {"cached_hardware": frozenset({("input", "S1")})},
             {"selector_hints": {"role": 2, "preference": 1}},
+            {"selector_observation_times": {"role": INITIAL_TIME}},
             {"cached_selectors": frozenset({"role"})},
             {"input_roles": {"S1": 1}},
             {"output_roles": {"R1": 1}},
@@ -1194,6 +1222,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             **evidence,
             "input_roles": {"S1": (row, stamp)},
             "output_roles": {"R1": (row, stamp)},
+            "selector_observation_times": {"role": stamp},
         }
         prior = SimpleNamespace(**dated)
         for changes, deferred in (
@@ -1205,6 +1234,11 @@ class TelemetryContinuityTests(unittest.TestCase):
                 True,
             ),
             ({"input_roles": {"S1": (row, None)}}, False),
+            (
+                {"selector_observation_times": {"role": stamp + timedelta(seconds=1)}},
+                True,
+            ),
+            ({"selector_observation_times": {}}, False),
             (
                 {
                     "output_roles": {
@@ -1521,6 +1555,7 @@ class TelemetryContinuityTests(unittest.TestCase):
                 input_layout={},
                 cached_hardware=frozenset(),
                 selector_hints={},
+                selector_observation_times={},
                 cached_selectors=frozenset(),
                 input_roles={},
                 output_roles={},
@@ -1782,6 +1817,26 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(
             ns["registered_sensor_ids"](registry, "other", "serial", "field"), ()
         )
+        # The projection already enumerated native registry rows in this
+        # entry. Reuse that invocation-local sensor identity set, keeping the
+        # same scoped-before-legacy ordering without repeated registry calls.
+        no_lookup = SimpleNamespace(
+            async_get_entity_id=Mock(side_effect=AssertionError("redundant lookup")),
+            async_get=Mock(side_effect=AssertionError("redundant lookup")),
+        )
+        for registered, expected in (
+            ({"serial_field", "field"}, ("serial_field", "field")),
+            ({"field"}, ("field",)),
+            ({"serial_field"}, ("serial_field",)),
+            ({"other_field"}, ()),
+            (set(), ()),
+        ):
+            self.assertEqual(
+                ns["registered_sensor_ids"](
+                    no_lookup, "first", "serial", "field", registered_uids=registered
+                ),
+                expected,
+            )
 
     def test_reset_and_setup_share_native_telemetry_registration_plan(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
@@ -3049,7 +3104,11 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "sensor_device_binding"
         )
-        ns = {"DOMAIN": "deltasol", "physical_identifier": Mock()}
+        ns = {
+            "DOMAIN": "deltasol",
+            "physical_identifier": Mock(),
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
+        }
         exec(  # noqa: S102
             compile(
                 ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
@@ -3157,6 +3216,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         namespace = {
             "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
             "dr": SimpleNamespace(async_get=lambda _hass: devices),
             "er": SimpleNamespace(async_get=lambda _hass: entities),
         }
@@ -3586,7 +3646,10 @@ class TelemetryContinuityTests(unittest.TestCase):
             namespace,
         )
         controller = "00_0010_7112_10_0100__000_2_0"
+        controller_extra = "00_0010_7112_10_0101__000_2_0"
         module = "00_0010_6651_10_0100__000_2_0"
+        module_extra = "00_7112_6651_10_0100__000_2_0"
+        module_alias = "00_0010_6651_0100__000_2_0"
         outbound = "00_6651_7112_10_0200__000_1_0"
         live = {
             key: SimpleNamespace(
@@ -3597,7 +3660,10 @@ class TelemetryContinuityTests(unittest.TestCase):
             )
             for key, source in (
                 (controller, "Controller"),
+                (controller_extra, "Controller"),
                 (module, "EM1"),
+                (module_extra, "EM1"),
+                (module_alias, "EM1"),
                 (outbound, "Controller"),
             )
         }
@@ -3624,6 +3690,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertFalse(renewed(owner, capability, baseline, released))
         owner.http_poll_evidence = {"started_at": now.isoformat()}
         owner.http_packet_times[module] = (INITIAL_TIME, now)
+        owner.http_packet_times[module_alias] = (INITIAL_TIME, now)
         self.assertFalse(renewed(owner, capability, baseline, released))
         self.assertTrue(
             renewed(owner, capability, baseline, released, controller_only=True)
@@ -3650,6 +3717,39 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         owner.http_packet_times[controller] = (now, now)
         owner.http_packet_times[module] = (now, now)
+        owner.http_packet_times[module_alias] = (now, now)
+        # Another timed route of the same device remains cached or absent.
+        owner.http_packet_times[module_extra] = (INITIAL_TIME, now)
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.http_packet_times[module_extra] = (now, now)
+        owner.action_telemetry = {
+            key: row for key, row in live.items() if key != module_extra
+        }
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.action_telemetry = {
+            **live,
+            module_extra: SimpleNamespace(
+                product_details={"serial": "other"}, bus_src="EM1"
+            ),
+        }
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.action_telemetry = live
+        owner.http_packet_times[module_alias] = (INITIAL_TIME, now)
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.http_packet_times[module_alias] = (now, now)
+        self.assertTrue(renewed(owner, capability, baseline, released))
+        # One missing field alias is not a missing packet route.
+        owner.action_telemetry = {
+            key: row for key, row in live.items() if key != module_alias
+        }
+        self.assertTrue(renewed(owner, capability, baseline, released))
+        owner.action_telemetry = live
+        owner.http_packet_times[controller_extra] = (INITIAL_TIME, now)
+        self.assertFalse(
+            renewed(owner, capability, baseline, released, controller_only=True)
+        )
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.http_packet_times[controller_extra] = (now, now)
         self.assertTrue(renewed(owner, capability, baseline, released))
         owner.has_action_identity.return_value = False
         self.assertFalse(renewed(owner, capability, baseline, released))
@@ -4272,6 +4372,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         namespace = {
             "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
             "DeviceInfo": dict,
             "find_profile": lambda inventory: (parameters.PROFILES[0], controller),
             "physical_identifier": lambda hass, device, *_: (
@@ -4653,7 +4754,10 @@ class ConfigurationPresentationTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "native_physical_matches"
         )
-        namespace = {"DOMAIN": "deltasol"}
+        namespace = {
+            "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
+        }
         exec(  # noqa: S102
             compile(
                 ast.Module(body=[physical_matches, method], type_ignores=[]),
@@ -4894,6 +4998,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         namespace = {
             "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
             "callback": lambda fn: fn,
             "DeviceInfo": dict,
             "find_profile": lambda inventory: (profile, controller),

@@ -25,14 +25,15 @@ from .bx_plus import (
     WEEKLY_OWNERS,
     bx_plus_additional_function_inventory,
     bx_plus_consumed_output_reference,
-    bx_plus_demand_status_read,
     bx_plus_function_alias,
     bx_plus_function_presentation,
+    bx_plus_function_status_definition,
     bx_plus_hardware_layout,
     bx_plus_input_registry,
     bx_plus_installation_preference_conditions,
     bx_plus_output_registry,
     bx_plus_reference_conditions,
+    bx_plus_selector_runtime_read,
     bx_plus_sensor_reference_slot,
     bx_plus_sensor_reference_sources,
     bx_plus_telemetry_binding,
@@ -201,8 +202,10 @@ class ControllerProfile:
         """Index the existing static selection contracts by native owner."""
         roots = {}
         for name, variants in self.function_selection_contracts.items():
-            for root, _, selection in variants:
-                roots.setdefault(root, {}).setdefault(name, []).append(selection)
+            for root, setting, selection in variants:
+                roots.setdefault(root, {}).setdefault(name, []).append(
+                    (setting, selection)
+                )
         return {
             root: {name: tuple(rows) for name, rows in fields.items()}
             for root, fields in roots.items()
@@ -1033,6 +1036,7 @@ class RefreshScope:
     # Subset of due names selected by static age, not operational urgency.
     static_names: frozenset[str] = frozenset()
     hardware_refresh_after: datetime | None = None
+    selector_renew_after: datetime | None = None
 
 
 def hardware_roles_due(names, observations, cached, kind, refresh_after=None):
@@ -1237,8 +1241,37 @@ class RelayDiscovery:
             "pending": self.selector_total - attempted,
         }
 
-    def native_functions(self, catalog):
-        """Project the existing read rotation, never restored hints as live."""
+    def structural_renewal_pending(self, since):
+        """An attempted selector is not necessarily a positively verified value."""
+        return bool(
+            since is not None
+            and self.selector_plan is not None
+            and any(
+                name not in self.selector_hints
+                or name in self.cached_selectors
+                or self.selector_observation_times.get(name) is None
+                or self.selector_observation_times[name] < since
+                for name, _ in self.selector_plan.structural
+            )
+        )
+
+    def inventory_rotation_pending(self, since=None):
+        """Keep unfinished rotation eligible, including a superseded checkpoint."""
+        coverage = self.selector_coverage
+        return bool(
+            coverage["pending"]
+            or coverage.get("cached", 0)
+            or self.inventory_cursor is not None
+            or self.inventory_pending is not None
+            or self.structural_renewal_pending(since)
+            # A progressive snapshot can outlive its generator after an
+            # action supersedes it. Without a failed-object owner, the
+            # existing bounded rotation must finish its incomplete boundary.
+            or (self.incomplete and not self.failed_objects)
+        )
+
+    def native_functions(self, catalog, *, require_dated=False):
+        """Project the same rotation, optionally requiring dated completion evidence."""
         if (
             not isinstance(catalog, Catalog)
             or self.controller is None
@@ -1249,13 +1282,18 @@ class RelayDiscovery:
         reusable = (
             self.selector_plan is not None and self.selector_plan.catalog is catalog
         )
-        key = ("functions",)
+        key = ("functions", require_dated)
         if reusable and key in self._native_read_projection:
             return deepcopy(self._native_read_projection[key])
 
         def observed(definition, *, retained=False):
-            if definition is None or (
-                (definition.name in self.cached_selectors) != retained
+            if (
+                definition is None
+                or (definition.name in self.cached_selectors) != retained
+                or (
+                    require_dated
+                    and self.selector_observation_times.get(definition.name) is None
+                )
             ):
                 return None
             row = self.selector_hints.get(definition.name)
@@ -1267,6 +1305,18 @@ class RelayDiscovery:
             ):
                 return row.value
             return None
+
+        def current_role(definition):
+            # A native control read can be newer than the selector rotation.
+            # Reuse the same exact scalar conflict resolver as predicates;
+            # an invalidated/restored role must still be renewed first.
+            if definition is None or definition.name in self.cached_selectors:
+                return None
+            return self.native_condition_values(
+                catalog,
+                {definition.name: definition.index},
+                after=datetime.min.replace(tzinfo=UTC) if require_dated else None,
+            ).get(definition.name)
 
         functions = native_function_identities(catalog, self.profile, observed)
         for name, function in functions.items():
@@ -1284,9 +1334,9 @@ class RelayDiscovery:
                     is not None
                 )
                 if alias is not None:
-                    mode = observed(catalog.function_activity_field(alias))
+                    mode = current_role(catalog.function_activity_field(alias))
                 elif not dedicated:
-                    mode = observed(fields.get("activity"))
+                    mode = current_role(fields.get("activity"))
             function["activity_mode"] = {
                 0: "disabled",
                 1: "enabled",
@@ -1308,12 +1358,32 @@ class RelayDiscovery:
                         "number": retained_number,
                     }
         if self.profile and self.profile.additional_function_inventory:
+
+            def additional_observation(definition):
+                if definition is not None and definition.name.endswith(
+                    ("_Aktiviert_Modus", "_Sensor1_Nr")
+                ):
+                    return current_role(definition)
+                return observed(definition)
+
             functions.update(
-                self.profile.additional_function_inventory(catalog, observed)
+                self.profile.additional_function_inventory(
+                    catalog, additional_observation
+                )
             )
         if reusable:
             self._native_read_projection[key] = deepcopy(functions)
         return functions
+
+    def current_read_binding(self, uid, cap):
+        """One current native read identity, independent of write authority."""
+        return (
+            self.controller is not None
+            and uid not in self.unverified_bindings
+            and cap.controller == self.controller
+            and cap.changeset == self.changeset
+            and not self._binding_disproved(cap)
+        )
 
     @cached_property
     def native_scalar_observations(self):
@@ -1334,27 +1404,16 @@ class RelayDiscovery:
                     self.selector_observation_times.get(name),
                 )
         for uid, cap in self.configuration.items():
-            if (
-                uid not in self.unverified_bindings
-                and cap.controller == self.controller
-                and cap.changeset == self.changeset
-                and not self._binding_disproved(cap)
-                and type(cap.raw) is int
-            ):
+            if self.current_read_binding(uid, cap) and type(cap.raw) is int:
                 add(
                     cap.setting.name,
                     cap.setting.index,
                     cap.raw,
-                    self.last_observation(uid)[1],
+                    self.observation_times.get(uid),
                 )
         for uid, cap in self.capabilities.items():
-            if (
-                uid not in self.unverified_bindings
-                and cap.controller == self.controller
-                and cap.changeset == self.changeset
-                and not self._binding_disproved(cap)
-            ):
-                stamp = self.last_observation(uid)[1]
+            if self.current_read_binding(uid, cap):
+                stamp = self.observation_times.get(uid)
                 add(cap.name, cap.index, cap.value, stamp)
                 add(
                     cap.group.parameter(cap.number, "ODrehzahl"),
@@ -1362,6 +1421,27 @@ class RelayDiscovery:
                     int(cap.speed_control),
                     stamp,
                 )
+        # The analog role registry already owns these read-only words.
+        # Reuse its exact current evidence rather than a second selector read.
+        if self.profile and self.profile.native_output_registry:
+            registry = self.profile.native_output_registry()
+            for slot, (name, index, _, _) in registry.items():
+                if (
+                    not slot.startswith("analog/")
+                    or ("output", slot) in self.cached_hardware
+                    or slot not in self.output_roles
+                ):
+                    continue
+                row, stamp = self.output_roles[slot]
+                if stamp is not None:
+                    add(
+                        name,
+                        row.index,
+                        row.value
+                        if row.status == "read" and row.index == index
+                        else None,
+                        stamp,
+                    )
         return rows
 
     def native_condition_values(self, catalog, expected, *, after=None):
@@ -1451,6 +1531,21 @@ class RelayDiscovery:
                 result[name] = value
         return result
 
+    @staticmethod
+    def native_predicate_value(catalog, name, value):
+        """An out-of-domain enum/Boolean is unknown, not a disabled option."""
+        if type(value) is not int:
+            return None
+        definition = catalog.by_name.get(name)
+        options = ordinal_options(definition) if definition else {}
+        if (options and value not in options) or (
+            definition is not None
+            and "Boolean" in definition.metadata.get("type_chain", ())
+            and value not in (0, 1)
+        ):
+            return None
+        return value
+
     def native_setting_condition_values(self, catalog, setting, *, requested=False):
         """Reuse the existing scalar and actor owners for read-only predicates."""
         raw = None
@@ -1477,7 +1572,13 @@ class RelayDiscovery:
             )
             for output in outputs:
                 values.update(self.native_output_role_values(output))
-        return values
+        # Preserve raw reference observations separately; only the existing
+        # predicate evaluator receives validated values.
+        return {
+            name: value
+            for name, value in values.items()
+            if self.native_predicate_value(catalog, name, value) is not None
+        }
 
     def native_preference_applicability(self, catalog, definition, contracts):
         """Reuse profile read conditions; RPT menu masks are not predicates.
@@ -1560,10 +1661,7 @@ class RelayDiscovery:
         names = {
             cap.setting.name
             for uid, cap in self.configuration.items()
-            if cap.controller == self.controller
-            and cap.changeset == self.changeset
-            and uid not in self.unverified_bindings
-            and not self._binding_disproved(cap)
+            if self.current_read_binding(uid, cap)
             and (
                 catalog is None
                 or (
@@ -1613,6 +1711,38 @@ class RelayDiscovery:
             self._native_read_projection[key] = frozenset(names)
         return names
 
+    def native_control_review(self, name, variants, rejected):
+        """Explain a missing typed control without creating a writer."""
+        if variants:
+            reason = self.property_reasons.get(name)
+            if (
+                reason is None
+                and self.controller is not None
+                and all(
+                    setting.object_key(self.controller.address) in self.failed_objects
+                    for setting in variants
+                )
+            ):
+                reason = "parameter_unavailable"
+            return {
+                "contract": "bound",
+                "reason": reason or "requirements_not_confirmed",
+            }
+        if name in rejected:
+            return {
+                "contract": "rejected",
+                "reason": "layout_mismatch",
+                "binding_reasons": list(rejected[name]),
+            }
+        return {
+            "contract": "not_bound",
+            "reason": (
+                self.profile.menu_review(name)
+                if self.profile and self.profile.menu_review
+                else "not_confirmed"
+            ),
+        }
+
     def native_readable_preferences(
         self,
         catalog,
@@ -1627,6 +1757,11 @@ class RelayDiscovery:
         if writable is None:
             writable = self.native_observed_setting_names(catalog)
         rows = {}
+        rejected = (
+            self.profile.binding_review(self.changeset, catalog)[1]
+            if self.profile
+            else {}
+        )
         for name, definition in sorted(fields.items()):
             if name in writable:
                 continue
@@ -1788,6 +1923,19 @@ class RelayDiscovery:
                 rows[name]["applicability"] = self.native_preference_applicability(
                     catalog, definition, variants
                 )
+            if (
+                menus
+                and not rows[name].get("technical_only")
+                and rows[name].get("value_kind") not in ("status", "history")
+                and (
+                    definition.metadata.get("rpt_storage")
+                    in ("preferences", "persistent")
+                    or proxy
+                )
+            ):
+                rows[name]["control_review"] = self.native_control_review(
+                    name, variants, rejected
+                )
             if conflict:
                 rows[name]["raw_candidates"] = {name: raw, source: value}
         return rows
@@ -1855,6 +2003,8 @@ class RelayDiscovery:
                 return None, row.status, stamp
             if row.index != index or type(row.value) is not int:
                 return None, "invalid_value", stamp
+            if stamp is None:
+                return None, "timestamp_unconfirmed", None
             return row.value, "read", stamp
 
         groups = {group.key: group.address for group in self.profile.groups}
@@ -2038,6 +2188,35 @@ class RelayDiscovery:
         """Shared snapshot-local presentation, never a second observation store."""
         return {}
 
+    def native_function_preference_fields(self, catalog, slot, function):
+        """One selected-type property scope for read projection and evidence."""
+        fields = {
+            **catalog.function_preference_candidates(slot, function["type"]),
+            **catalog.function_preference_candidates(
+                function.get("native_alias"), None
+            ),
+        }
+        references = self.native_function_reference_fields(catalog, slot, function)
+        identity = {
+            definition.name
+            for definition in catalog.function_inventory_fields.get(slot, {}).values()
+        }
+        if (alias := function.get("native_alias")) and (
+            activity := catalog.function_activity_field(alias)
+        ):
+            identity.add(activity.name)
+        # Dedicated inventory owns its confirmed activity, not a duplicate
+        # read-only property. Unknown activity still needs evidence.
+        if function.get("activity_mode") is not None and (
+            activity := catalog.function_activity_field(slot)
+        ):
+            identity.add(activity.name)
+        return {
+            name: definition
+            for name, definition in fields.items()
+            if name not in references and name not in identity
+        }
+
     def native_readable_function_settings(self, catalog, functions):
         """Native read-only menu values; historical evidence is never current."""
         if (
@@ -2051,6 +2230,7 @@ class RelayDiscovery:
         )
         contracts = None
         writable = None
+        dated_functions = None
         result = {}
         for slot, function in functions.items():
             if function["status"] != "configured" or function.get("identity_conflict"):
@@ -2064,37 +2244,10 @@ class RelayDiscovery:
             if contracts is None:
                 contracts = self.native_preference_contracts(catalog)
                 writable = self.native_observed_setting_names(catalog)
-            fields = {
-                **catalog.function_preference_candidates(slot, function["type"]),
-                **catalog.function_preference_candidates(
-                    function.get("native_alias"), None
-                ),
-            }
-            references = self.native_function_reference_fields(catalog, slot, function)
-            identity = {
-                definition.name
-                for definition in catalog.function_inventory_fields.get(
-                    slot, {}
-                ).values()
-            }
-            if (alias := function.get("native_alias")) and (
-                activity := catalog.function_activity_field(alias)
-            ):
-                identity.add(activity.name)
-            # Additional native functions (for example solar stores) do not
-            # necessarily have an entry in function_inventory_fields.
-            # Their confirmed ActivityMode is already the inventory value.
-            if function.get("activity_mode") is not None and (
-                activity := catalog.function_activity_field(slot)
-            ):
-                identity.add(activity.name)
+            fields = self.native_function_preference_fields(catalog, slot, function)
             rows = self.native_readable_preferences(
                 catalog,
-                {
-                    name: definition
-                    for name, definition in fields.items()
-                    if name not in references and name not in identity
-                },
+                fields,
                 contracts,
                 writable=writable,
                 defer_applicability=True,
@@ -2124,13 +2277,11 @@ class RelayDiscovery:
                     row["value_kind"] = conditional_kind
                     row["applicability"] = "not_confirmed"
                 if conditions is not None:
-                    if self.profile.native_function_presentation:
-                        applicable = self.native_conditions_applicable(
-                            catalog, conditions
-                        )
-                        if applicable is not None:
-                            row["function_applicable"] = applicable
-                    applicable = row.get("function_applicable")
+                    applicable = self.native_conditions_applicable(catalog, conditions)
+                    if applicable is not None:
+                        row["function_applicable"] = applicable
+                    else:
+                        row.pop("function_applicable", None)
                     row["applicability"] = (
                         "applicable"
                         if applicable is True
@@ -2148,6 +2299,38 @@ class RelayDiscovery:
                             if setting.index == definition.index
                         ),
                     )
+            if definition := bx_plus_function_status_definition(catalog, slot):
+                if dated_functions is None:
+                    dated_functions = self.native_functions(catalog, require_dated=True)
+                dated = dated_functions.get(slot, {})
+                identity_confirmed = (
+                    dated.get("status") == "configured"
+                    and dated.get("number") is not None
+                    and not dated.get("identity_conflict")
+                    and dated.get("number") == function.get("number")
+                    and dated.get("type_value") == function.get("type_value")
+                )
+                status_rows = self.native_readable_preferences(
+                    catalog,
+                    {definition.name: definition},
+                    {},
+                    writable=writable,
+                    defer_applicability=True,
+                )
+                if row := status_rows.get(definition.name):
+                    row.update(
+                        label="runtime_status",
+                        value_kind="status",
+                        applicability="applicable"
+                        if identity_confirmed
+                        else "not_confirmed",
+                    )
+                    if row["quality"] == "read":
+                        if not identity_confirmed:
+                            row["quality"] = "not_confirmed"
+                        elif row["observed_at"] is None:
+                            row["quality"] = "timestamp_unconfirmed"
+                    rows[definition.name] = row
             if reusable:
                 self._native_read_projection[("function_settings", slot)] = (
                     deepcopy(function),
@@ -2219,12 +2402,19 @@ class RelayDiscovery:
         if not self.profile or not self.profile.native_function_presentation:
             return {}
         result = self.profile.native_function_presentation(slot, function, name)
-        if catalog is not None and name:
-            applicable = self.native_sensor_role_applicability(
-                catalog, slot, function, name
-            )
-            if applicable is not None:
-                result["function_applicable"] = applicable
+        if (
+            isinstance(catalog, Catalog)
+            and name
+            and self.controller is not None
+            and catalog.matches(self.controller.address, self.changeset)
+        ):
+            conditions = self.native_role_conditions(catalog, slot, function, name)
+            if conditions is not None:
+                # A reviewed predicate with missing evidence is distinct from
+                # a reference without an applicability predicate.
+                result["function_applicable"] = self.native_conditions_applicable(
+                    catalog, conditions
+                )
         return result
 
     def native_controller_relationships(self, catalog, *, functions=None):
@@ -2286,9 +2476,9 @@ class RelayDiscovery:
                 if self.profile.native_function_presentation
                 else {}
             )
-            applicable = self.native_conditions_applicable(catalog, fields[name][2])
-            if applicable is not None:
-                result["function_applicable"] = applicable
+            result["function_applicable"] = self.native_conditions_applicable(
+                catalog, fields[name][2]
+            )
             return result
         return {}
 
@@ -2380,13 +2570,16 @@ class RelayDiscovery:
                         and any(
                             selection.index == definition.index
                             and (
-                                not isinstance(selection, SolarSelection)
-                                or self.native_role_conditions(
+                                self.native_role_conditions(
                                     catalog, slot, function, name
                                 )
                                 is not None
+                                if isinstance(selection, SolarSelection)
+                                else function_selection_type_matches(
+                                    catalog, root, setting, function.get("type_value")
+                                )
                             )
-                            for selection in variants
+                            for setting, selection in variants
                         )
                     ):
                         fields[name] = ("function_reference", definition)
@@ -2405,15 +2598,12 @@ class RelayDiscovery:
         for slot, function in functions.items():
             if function["status"] != "configured":
                 continue
-            if "primary_reference" in function:
-                result.setdefault(slot, set()).add(
-                    (
-                        "sensor_reference",
-                        slot + "_Sensor1_Nr",
-                        function["primary_reference"],
-                    )
-                )
             fields = self.native_function_reference_fields(catalog, slot, function)
+            primary = slot + "_Sensor1_Nr"
+            if "primary_reference" in function and primary not in fields:
+                result.setdefault(slot, set()).add(
+                    ("sensor_reference", primary, function["primary_reference"])
+                )
             values = self.native_condition_values(
                 catalog,
                 {name: definition.index for name, (_, definition) in fields.items()},
@@ -2424,7 +2614,7 @@ class RelayDiscovery:
         return result
 
     def native_reference_quality(self, catalog, observations):
-        """Independent read provenance, not admission or source authority."""
+        """Independent dated read provenance, not admission or source authority."""
         observations = tuple(observations)
         definitions = {
             name: definition
@@ -2435,6 +2625,7 @@ class RelayDiscovery:
             self.native_condition_values(
                 catalog,
                 {name: definition.index for name, definition in definitions.items()},
+                after=datetime.min.replace(tzinfo=UTC),
             )
             if definitions
             else {}
@@ -2571,6 +2762,14 @@ class RelayDiscovery:
                     functions = self.native_functions(catalog)
                 slot = setting.native_slot[0]
                 function = functions.get(slot, {})
+                if (
+                    function.get("status") != "configured"
+                    or function.get("identity_conflict")
+                    or not function_selection_type_matches(
+                        catalog, slot, setting, function.get("type_value")
+                    )
+                ):
+                    continue
                 conditions = self.native_role_conditions(catalog, slot, function, name)
                 if conditions is not None:
                     if self.native_conditions_applicable(catalog, conditions) is True:
@@ -2670,20 +2869,9 @@ class RelayDiscovery:
                     if missing:
                         values = self.native_condition_values(catalog, missing)
                         for name, index in missing.items():
-                            value = values.get(name)
-                            if type(value) is not int:
-                                observed[name, index] = None
-                                continue
-                            definition = catalog.by_name.get(name)
-                            options = ordinal_options(definition) if definition else {}
-                            if (options and value not in options) or (
-                                definition is not None
-                                and "Boolean"
-                                in definition.metadata.get("type_chain", ())
-                                and value not in (0, 1)
-                            ):
-                                value = None
-                            observed[name, index] = value
+                            observed[name, index] = self.native_predicate_value(
+                                catalog, name, values.get(name)
+                            )
                     values = {
                         name: observed[name, index] for name, index in expected.items()
                     }
@@ -2760,16 +2948,30 @@ class RelayDiscovery:
         for slot, function in functions.items():
             if function["status"] != "configured" or function.get("identity_conflict"):
                 continue
-            for kind, name, number in stored.get(slot, ()):
+            observations = stored.get(slot, ())
+            sensor_values = self.native_condition_values(
+                catalog,
+                {
+                    name: definition.index
+                    for kind, name, _ in observations
+                    if kind == "sensor_reference"
+                    and (definition := catalog.by_name.get(name)) is not None
+                },
+            )
+            for kind, name, number in observations:
                 if type(number) is not int or number <= 0:
                     continue
-                if kind == "sensor_reference" and (
-                    (
-                        name == slot + "_Sensor1_Nr"
-                        and function.get("primary_reference") == number
-                    )
-                    or self.native_sensor_role_applicable(
-                        catalog, slot, function, name, number
+                if (
+                    kind == "sensor_reference"
+                    and sensor_values.get(name) == number
+                    and (
+                        (
+                            name == slot + "_Sensor1_Nr"
+                            and function.get("primary_reference") == number
+                        )
+                        or self.native_sensor_role_applicable(
+                            catalog, slot, function, name, number
+                        )
                     )
                 ):
                     result.setdefault(slot, set()).add((kind, name, number))
@@ -2832,9 +3034,35 @@ class RelayDiscovery:
             or not catalog.matches(capability.controller.address, capability.changeset)
         ):
             return active, withdrawn
+        # A sensor relationship established by a control readback is not
+        # permanent. Exact, newer reassignment or detachment replaces only
+        # that relationship, independently of any actor dependencies.
+        expected = capability.setting.expected
+        sensor_values = self.native_condition_values(
+            catalog,
+            {
+                name: expected[name]
+                for kind, name, _ in active
+                if kind == "sensor_reference" and name in expected
+            },
+            after=observed_at,
+        )
+        for kind, name, number in active:
+            if kind != "sensor_reference":
+                continue
+            raw = sensor_values.get(name)
+            if raw != number and (
+                raw == 0
+                or (
+                    self.profile
+                    and self.profile.native_sensor_reference
+                    and self.profile.native_sensor_reference(raw)
+                )
+            ):
+                withdrawn.add((kind, name, number))
         references = tuple(capability.setting.actor_references())
         if not references:
-            return active, withdrawn
+            return active - withdrawn, withdrawn
         context = dict(capability.reference_context)
         outputs = (
             self.profile.native_output_registry()
@@ -2923,18 +3151,21 @@ class RelayDiscovery:
 
     def native_function_relationships(self, catalog, functions):
         """One controller-scoped evidence source for native HA and dashboard."""
+        reusable = (
+            isinstance(catalog, Catalog)
+            and self.selector_plan is not None
+            and self.selector_plan.catalog is catalog
+        )
+        key = ("function_relationship_evidence",)
+        cached = self._native_read_projection.get(key) if reusable else None
+        if cached is not None and cached[0] == functions:
+            return deepcopy(cached[1])
         stored = self.native_reference_observations(catalog, functions)
         verified = self.native_verified_references(catalog, functions, stored)
         by_slot = {}
         for uid, cap in self.configuration.items():
             setting = cap.setting
-            if (
-                cap.controller != self.controller
-                or cap.changeset != self.changeset
-                or uid in self.unverified_bindings
-                or self._binding_disproved(cap)
-                or not setting.native_slot
-            ):
+            if not self.current_read_binding(uid, cap) or not setting.native_slot:
                 continue
             root = setting.native_slot[0]
             function = functions.get(root)
@@ -2942,7 +3173,8 @@ class RelayDiscovery:
                 function["status"] != "configured"
                 or function.get("identity_conflict")
                 or (
-                    setting.installed_by.name == root + "_Type"
+                    setting.installed_by is not None
+                    and setting.installed_by.name == root + "_Type"
                     and (
                         setting.installed_by.index != function.get("type_index")
                         or not setting.installed_by.matches(
@@ -2979,6 +3211,13 @@ class RelayDiscovery:
             }
             if admitted:
                 result[slot] = admitted
+        if reusable:
+            # Permission-free evidence belongs to this exact published
+            # snapshot. Each consumer still resolves its own native/HA links.
+            self._native_read_projection[key] = (
+                deepcopy(functions),
+                deepcopy((result, stored)),
+            )
         return result, stored
 
     def native_output_reference_verified(self, catalog, slot, function, name, number):
@@ -3232,6 +3471,18 @@ class RelayDiscovery:
             "monitoring_disabled",
         )
 
+    def returning_relay_recovery(self, inventory):
+        """Re-admit a previously absent exact physical owner, read-only."""
+        return {
+            uid
+            for uid, (cap, _) in self.retained_relays.items()
+            if uid not in self.capabilities
+            and cap.controller == self.controller
+            and cap.changeset == self.changeset
+            and self.group_status.get(cap.group.key) == "not_observed_or_ambiguous"
+            and cap.matches(inventory)
+        }
+
     def recovery_relay_batch(self, requested, inventory):
         """Keep exact manual priority; bound other recovery to one live device."""
         known = self.known_relays
@@ -3285,7 +3536,7 @@ class RelayDiscovery:
         )
         return names & {setting.name for setting in settings}
 
-    def recovery_inventory_names(self):
+    def recovery_inventory_names(self, resumed_names=()):
         """Schedule missing known settings after operational recovery, not a rescan."""
         return {
             cap.setting.name
@@ -3293,7 +3544,11 @@ class RelayDiscovery:
             if uid not in self.configuration
             and not self.discovery_suspended(cap.setting.name)
             and self.property_reasons.get(cap.setting.name)
-            not in ("inactive", "monitoring_disabled", "layout_mismatch")
+            not in ("inactive", "layout_mismatch")
+            and (
+                self.property_reasons.get(cap.setting.name) != "monitoring_disabled"
+                or cap.setting.name in resumed_names
+            )
         }
 
     def _restoration_candidates(self, names, inventory, catalog):
@@ -3314,9 +3569,7 @@ class RelayDiscovery:
         retained_names = {
             cap.setting.name
             for uid, (cap, _) in self.retained_settings.items()
-            if uid not in self.configuration
-            and cap.setting.name in names
-            and find_device(inventory, cap.device.address) == cap.device
+            if uid not in self.configuration and cap.setting.name in names
         }
         return tuple(
             setting
@@ -3326,10 +3579,10 @@ class RelayDiscovery:
         )
 
     def restoration_read_names(
-        self, *, first_attempt=False, inventory=None, catalog=None
+        self, *, first_attempt=False, inventory=None, catalog=None, resumed_names=()
     ):
         """Keep missing controls P1; admit only structurally eligible reads."""
-        names = self.recovery_inventory_names()
+        names = self.recovery_inventory_names(resumed_names)
         if not first_attempt:
             return names
         if inventory is None:
@@ -3343,9 +3596,13 @@ class RelayDiscovery:
             if setting.object_key(self.controller.address) not in self.failed_objects
         }
 
-    def failed_recovery_scope(self, excluded_names=(), *, inventory=None, catalog=None):
+    def failed_recovery_scope(
+        self, excluded_names=(), *, inventory=None, catalog=None, resumed_names=()
+    ):
         """Admit known adaptable recovery before optional failed objects."""
-        missing = self.restoration_read_names() - set(excluded_names)
+        missing = self.restoration_read_names(resumed_names=resumed_names) - set(
+            excluded_names
+        )
         # Without live inventory this is a historical recovery query only.
         candidates = (
             self._restoration_candidates(missing, inventory, catalog)
@@ -3366,8 +3623,12 @@ class RelayDiscovery:
             name for key in objects for name in by_object.get(key, ())
         )
 
-    def unresolved_control_reads(self, previous, names):
-        """Retain explicit demand until fresh readback or a proven invalid contract."""
+    def unresolved_control_reads(self, previous, names, *, include_deferred=False):
+        """Retain urgent read debt only while the exact owner can receive a grant.
+
+        Action completion also reports debt deferred by owner loss or retry limits.
+        """
+
         if (
             self.controller != previous.controller
             or self.changeset != previous.changeset
@@ -3376,7 +3637,8 @@ class RelayDiscovery:
         observed = {
             cap.setting.name
             for uid, cap in self.configuration.items()
-            if (stamp := self.last_observation(uid)[1]) is not None
+            if self.current_read_binding(uid, cap)
+            and (stamp := self.last_observation(uid)[1]) is not None
             and ((prior := previous.last_observation(uid)[1]) is None or stamp > prior)
         }
         known = {cap.setting.name for cap in previous.known_settings.values()}
@@ -3387,8 +3649,14 @@ class RelayDiscovery:
         return {
             name
             for name in set(names) - observed
-            if not self.discovery_suspended(name)
-            and self.property_reasons.get(name) not in ("inactive", "layout_mismatch")
+            if self.property_reasons.get(name) not in ("inactive", "layout_mismatch")
+            and (
+                include_deferred
+                or (
+                    not self.discovery_suspended(name)
+                    and self.property_reasons.get(name) != "module_not_observed"
+                )
+            )
             and (
                 name in known
                 or self.property_reasons.get(name)
@@ -3458,7 +3726,8 @@ class RelayDiscovery:
 
     def property_quality(self, uid):
         """Describe retained evidence without granting live authority."""
-        if uid in self.configuration or uid in self.capabilities:
+        live = self.configuration.get(uid) or self.capabilities.get(uid)
+        if live is not None and self.current_read_binding(uid, live):
             return "available"
         known, _ = self.last_observation(uid)
         setting = getattr(known, "setting", None)
@@ -3466,7 +3735,10 @@ class RelayDiscovery:
             return "requirements_not_confirmed"
         if setting.name in self.property_reasons:
             return self.property_reasons[setting.name]
-        if setting.object_key(self.controller.address) in self.failed_objects:
+        if (
+            self.controller is not None
+            and setting.object_key(self.controller.address) in self.failed_objects
+        ):
             return "parameter_unavailable"
         return "requirements_not_confirmed"
 
@@ -3910,10 +4182,41 @@ class RelayDiscovery:
             for uid, row in restored.retained_settings.items()
             if uid not in self.known_settings
         }
+        # A late checkpoint may describe a different historical function or
+        # module scope. Once the live plan exists, restore only its evidence.
+        plan = self.selector_plan
+        if (
+            plan is not None
+            and plan.catalog is not None
+            and not plan.matches(self.selector_hints)
+        ):
+            plan = selector_read_plan(
+                plan.base,
+                plan.catalog,
+                self.selector_hints,
+                profile=plan.profile,
+                include_preferences=plan.include_preferences,
+                observed_settings=plan.observed_settings,
+                hardware_groups=plan.hardware_groups,
+            )
+        live_layout = (
+            dict(plan.selectors)
+            if plan is not None and plan.catalog is not None
+            else None
+        )
         selectors = {
             name: row
             for name, row in restored.selector_hints.items()
             if name not in self.selector_hints
+            and (
+                live_layout is None
+                or name in live_layout
+                and (
+                    row.index == live_layout[name]
+                    or row.index is None
+                    and row.status == "not_resolved"
+                )
+            )
         }
         modules = {
             slot: row
@@ -4012,10 +4315,15 @@ class RelayDiscovery:
                 },
             },
             cached_selectors=self.cached_selectors.union(selectors),
-            selector_total=max(self.selector_total, restored.selector_total),
+            selector_plan=plan,
+            selector_total=(
+                len(live_layout.keys() | self.selector_hints.keys())
+                if live_layout is not None
+                else max(self.selector_total, restored.selector_total)
+            ),
             selector_cursor=(
                 self.selector_cursor
-                if self.selector_hints
+                if self.selector_hints or live_layout is not None
                 else restored.selector_cursor
             ),
             retained_relays={**self.retained_relays, **relays},
@@ -4031,11 +4339,12 @@ class RelayDiscovery:
                 uid
                 for uid, cap in self.configuration.items()
                 if is_operating_control(cap.setting)
+                and self.property_reasons.get(cap.setting.name) != "monitoring_disabled"
             ),
         )
         remaining = interval.total_seconds()
         for uid in uids:
-            stamp = self.observation_times.get(uid, self.observed_at)
+            stamp = self.observation_times.get(uid)
             if stamp is None:
                 return 0
             remaining = min(remaining, (stamp + interval - lead - now).total_seconds())
@@ -4051,7 +4360,7 @@ class RelayDiscovery:
                 or self.property_reasons.get(setting.name) == "monitoring_disabled"
             ):
                 continue
-            stamp = self.observation_times.get(uid, self.observed_at)
+            stamp = self.observation_times.get(uid)
             if stamp is None:
                 return 0
             remaining = min(remaining, (stamp + interval - now).total_seconds())
@@ -4067,7 +4376,7 @@ class RelayDiscovery:
             setting = capability.setting
             if setting.name in excluded_names:
                 continue
-            stamp = self.observation_times.get(uid, self.observed_at)
+            stamp = self.observation_times.get(uid)
             urgent = is_operating_control(setting)
             deadline = interval - lead if urgent else static_interval
             if stamp is None or now - stamp >= deadline:
@@ -4092,7 +4401,7 @@ class RelayDiscovery:
             ]
         )
         relays = any(
-            (stamp := self.observation_times.get(uid, self.observed_at)) is None
+            (stamp := self.observation_times.get(uid)) is None
             or now - stamp >= interval - lead
             for uid in self.capabilities
         )
@@ -4246,7 +4555,7 @@ class RelayDiscovery:
             (self.configuration, self.retained_settings),
         ):
             if uid in live:
-                return live[uid], self.observation_times.get(uid, self.observed_at)
+                return live[uid], self.observation_times.get(uid)
             if uid in retained:
                 return retained[uid]
         return None, None
@@ -4318,7 +4627,7 @@ class RelayDiscovery:
                 **{
                     uid: (
                         cap,
-                        previous.observation_times.get(uid, previous.observed_at),
+                        previous.observation_times.get(uid),
                     )
                     for uid, cap in old.items()
                     if uid not in current
@@ -4348,14 +4657,9 @@ class RelayDiscovery:
             if self._binding_disproved(cap) or previous._binding_disproved(cap):
                 withdrawn.add(uid)
         if verified_uid is None:
-            times = {
-                uid: self.observation_times.get(uid, self.observed_at) for uid in live
-            }
+            times = {uid: self.observation_times.get(uid) for uid in live}
         else:
-            times = {
-                uid: previous.observation_times.get(uid, previous.observed_at)
-                for uid in live
-            }
+            times = {uid: previous.observation_times.get(uid) for uid in live}
             if verified_uid in times:
                 times[verified_uid] = datetime.now(UTC)
         return replace(
@@ -4771,6 +5075,19 @@ def selector_observed_value(hints, definition):
     return None
 
 
+def function_selection_type_matches(catalog, root, setting, type_value):
+    """Match profile-derived masks to the exact selected native Type contract."""
+    selector = catalog.function_inventory_fields.get(root, {}).get("type")
+    dependency = setting.installed_by if setting else None
+    return bool(
+        selector is not None
+        and dependency is not None
+        and dependency.name == selector.name
+        and dependency.index == selector.index
+        and dependency.matches({selector.name: type_value})
+    )
+
+
 def native_function_identities(catalog, profile, observed):
     """Resolve native identity and alias once, from caller-qualified evidence.
 
@@ -5014,15 +5331,21 @@ class SelectorReadPlan:
             or not same_roles(current.output_roles, previous.output_roles)
         ):
             return False
+        current_times = current.selector_observation_times
+        previous_times = previous.selector_observation_times
         if (
             current.selector_hints is previous.selector_hints
             and current.cached_selectors == previous.cached_selectors
+            and current_times is previous_times
         ):
             return True
         return all(
             current.selector_hints.get(name) == previous.selector_hints.get(name)
             and (name in current.cached_selectors)
             == (name in previous.cached_selectors)
+            # A first dated confirmation is new relationship evidence even
+            # when the actual selector word did not change.
+            and (current_times.get(name) is None) == (previous_times.get(name) is None)
             for name in self.structural_observation_names
         )
 
@@ -5098,6 +5421,21 @@ def selector_read_plan(
         return SelectorReadPlan(layout, layout, (), (), *context)
     result = {}
     inputs = {}
+    # The exact analog actor role words are already renewed by the bounded
+    # native hardware registry, including unmapped native analog slots.
+    registry = (
+        profile.native_output_registry()
+        if profile and profile.native_output_registry
+        else {}
+    )
+    owned_analog = {
+        name
+        for slot, (name, index, _, _) in registry.items()
+        if slot.startswith("analog/")
+        and name in catalog.zero_hash_names
+        and name in catalog.exact_index_names
+        and catalog.by_name[name].index == index
+    }
 
     def observed(definition):
         if definition is not None:
@@ -5105,17 +5443,19 @@ def selector_read_plan(
         return selector_observed_value(hints, definition)
 
     def with_base():
-        layout = dict(base)
+        layout = {
+            name: index for name, index in base.items() if name not in owned_analog
+        }
         for name, index in result.items():
-            layout.setdefault(name, index)
+            if name not in owned_analog:
+                layout.setdefault(name, index)
         return tuple(layout.items())
 
     roots = {}
     native_types = {}
     additional = {}
-    for slot, function in native_function_identities(
-        catalog, profile, observed
-    ).items():
+    identities = native_function_identities(catalog, profile, observed)
+    for slot, function in identities.items():
         if function["status"] != "configured":
             continue
         roots[slot] = function["type"]
@@ -5194,6 +5534,10 @@ def selector_read_plan(
                             )
                     # No duplicate editor or other-type read mandate.
                     continue
+                if not function_selection_type_matches(
+                    catalog, root, setting, native_types.get(root)
+                ):
+                    continue
                 include_exact(
                     {setting.name: setting.index, selection.name: selection.index}
                 )
@@ -5252,10 +5596,20 @@ def selector_read_plan(
                         include_exact({field: index})
             elif kind == "weekly_reference" and name in owners and number:
                 include_exact(owners[name].expected)
-    references = tuple(result.items())
+    references = tuple(
+        (name, index) for name, index in result.items() if name not in owned_analog
+    )
     structural = with_base()
     structural_inputs = tuple(inputs.items())
     if include_preferences:
+        for slot, function in {**identities, **additional}.items():
+            if (
+                function["status"] == "configured"
+                and function.get("number") is not None
+                and not function.get("identity_conflict")
+                and (definition := bx_plus_function_status_definition(catalog, slot))
+            ):
+                include_exact({definition.name: definition.index})
         # Use the same verified bounded read turn, after structural references.
         # Typed properties have their own existing live configuration read path.
         observed_settings = set(observed_settings)
@@ -5381,7 +5735,9 @@ def pending_selector_batch(
     # Use the same bounded budget as first-pass reads.
     limit = INITIAL_SELECTORS_PER_REFRESH
     preferred = {}
-    if retained and isinstance(catalog, Catalog):
+    if eligible and isinstance(catalog, Catalog):
+        # A newly read installed type also deserves its companion reads when
+        # there is no retained archive. Use the same bounded first-pass turn.
         identities = []
         for fields in catalog.function_inventory_fields.values():
             selector = fields.get("type")
@@ -5445,6 +5801,7 @@ def selector_read_turn(
     cursor,
     *,
     references=None,
+    renew_after=None,
 ):
     """One bounded turn: current structure first, then static read-only values."""
     batch = pending_selector_batch(
@@ -5453,16 +5810,6 @@ def selector_read_turn(
     structural_pending = bool(batch)
     if len(batch) >= INITIAL_SELECTORS_PER_REFRESH:
         return batch, cursor
-    if not structural_pending:
-        if structural:
-            cursor %= len(structural)
-            count = min(SELECTORS_PER_REFRESH, len(structural))
-            batch = dict(
-                structural[(cursor + index) % len(structural)] for index in range(count)
-            )
-            cursor = (cursor + count) % len(structural)
-        else:
-            cursor = 0
     structural_names = {name for name, _ in structural}
     preferences = [
         (name, index) for name, index in selectors if name not in structural_names
@@ -5472,6 +5819,48 @@ def selector_read_turn(
     # Preserve missing-before-retained order without expanding it again.
     pending = {name: index for name, index in preferences if name not in hints}
     pending.update((name, index) for name, index in preferences if name in cached)
+    if not structural_pending:
+        if structural:
+            cursor %= len(structural)
+            count = min(SELECTORS_PER_REFRESH, len(structural))
+            if renew_after is not None:
+                # Do not repeat positively verified structure in this cycle.
+                # During first-pass preferences retain the existing retry
+                # preference for unknown/mismatched structure. Otherwise an
+                # attempted refusal is evidence of an attempt, not a value,
+                # and must not displace an as-yet-unrenewed selector.
+                batch = {}
+                start = cursor
+                for offset in range(len(structural)):
+                    position = (start + offset) % len(structural)
+                    name, index = structural[position]
+                    row = hints[name]
+                    stamp = times.get(name)
+                    if (
+                        stamp is not None
+                        and stamp >= renew_after
+                        and (
+                            not pending
+                            or (
+                                row.status == "read"
+                                and row.index == index
+                                and type(row.value) is int
+                            )
+                        )
+                    ):
+                        continue
+                    batch[name] = index
+                    cursor = (position + 1) % len(structural)
+                    if len(batch) == count:
+                        break
+            else:
+                batch = dict(
+                    structural[(cursor + index) % len(structural)]
+                    for index in range(count)
+                )
+                cursor = (cursor + count) % len(structural)
+        else:
+            cursor = 0
     if pending:
         # Use spare capacity after structural first-pass or ordinary renewal.
         # Packed words and guard rechecks still fit the same physical budget.
@@ -5628,6 +6017,18 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
             ):
                 prefix = slot + "_"
                 invalidated.update(name for name in hints if name.startswith(prefix))
+    # A different solar topology can reassign even surviving collectors,
+    # stores and global solar roles. The unchanged status is not a renewed
+    # native binding. Keep the old observations as history until read again.
+    solar = catalog.by_name.get("Solar_SystemId")
+    if (
+        solar is not None
+        and solar.index == 3416
+        and solar.name in catalog.exact_index_names
+        and solar.index not in catalog.sensitive_indices
+        and solar.name in changed_names
+    ):
+        invalidated.update(name for name in hints if name.startswith("Solar_"))
     # A changed actor ID or role also withdraws its previously read companion
     # registry words, including controller-wide references. Shared records
     # remain in the same bounded rotation.
@@ -5686,7 +6087,7 @@ def scheduled_setting_names(contracts, hints):
     return eligible
 
 
-def inactive_rotation_names(contracts, hints, reasons):
+def inactive_rotation_names(contracts, hints, reasons, *, catalog=None):
     """Exclude only retained, already disproved ordinary property variants.
 
     A negative exact selector is scheduling evidence, never authority.
@@ -5696,19 +6097,42 @@ def inactive_rotation_names(contracts, hints, reasons):
     for setting in contracts:
         if reasons.get(setting.name) == "inactive":
             variants.setdefault(setting.name, []).append(setting)
+
+    def disproved(setting):
+        selector = setting.installed_by
+        if setting.weekly_slot is not None or selector is None:
+            return False
+        row = hints.get(selector.name)
+        if (
+            row is None
+            or row.status != "read"
+            or row.index != selector.index
+            or type(row.value) is not int
+        ):
+            return False
+        if isinstance(selector, Dependency):
+            if (
+                selector.known_values is not None
+                and row.value not in selector.known_values
+            ):
+                return False
+            if catalog is not None:
+                definition = catalog.by_name.get(selector.name)
+                if (
+                    definition is not None
+                    and definition.index == selector.index
+                    and RelayDiscovery.native_predicate_value(
+                        catalog, selector.name, row.value
+                    )
+                    is None
+                ):
+                    return False
+        return not selector.matches({selector.name: row.value})
+
     return {
         name
         for name, candidates in variants.items()
-        if all(
-            setting.weekly_slot is None
-            and (selector := setting.installed_by) is not None
-            and (row := hints.get(selector.name)) is not None
-            and row.status == "read"
-            and row.index == selector.index
-            and type(row.value) is int
-            and not selector.matches({selector.name: row.value})
-            for setting in candidates
-        )
+        if all(disproved(setting) for setting in candidates)
     }
 
 
@@ -5860,9 +6284,12 @@ def inventory_rotation(
     *,
     selector_backlog=False,
     attempted=None,
+    catalog=None,
 ):
     """Select one background batch, without I/O or advancing live state."""
-    inactive = inactive_rotation_names(contracts, hints, previous.property_reasons)
+    inactive = inactive_rotation_names(
+        contracts, hints, previous.property_reasons, catalog=catalog
+    )
     # A full reconciliation may span many read-only selector turns. Once a
     # property has been attempted, do not restart its broad rotation merely
     # because the remaining preference cohort is still being read.
@@ -6269,11 +6696,30 @@ def _read_actor_dependencies(
             values.pop(name, None)
 
 
-def inactive_contracts(settings, values, *, inactive_relays=()):
+def inactive_contracts(settings, values, *, inactive_relays=(), catalog=None):
     """Only classify inactive when every variant has a disproved live contract."""
     variants = {}
     for setting in settings:
         variants.setdefault(setting.name, []).append(setting)
+    if isinstance(catalog, Catalog):
+        # The operational grant already verified exact parameter indices.
+        # Apply the same domain check as the native read-only predicates:
+        # invalid enum and Boolean words do not prove negative applicability.
+        expected = {
+            name: index
+            for candidates in variants.values()
+            for setting in candidates
+            for name, index in setting.expected.items()
+        }
+        values = {
+            name: value
+            for name, value in values.items()
+            if type(value) is not int
+            or (definition := catalog.by_name.get(name)) is None
+            or definition.index != expected.get(name)
+            or name not in catalog.exact_index_names
+            or RelayDiscovery.native_predicate_value(catalog, name, value) is not None
+        }
     return {
         name
         for name, candidates in variants.items()
@@ -6612,7 +7058,13 @@ def _read_settings(
         )
     if reasons is not None:
         inactive = inactive_contracts(
-            contracts, values, inactive_relays=inactive_relays
+            contracts,
+            values,
+            inactive_relays=inactive_relays,
+            catalog=catalog
+            if isinstance(catalog, Catalog)
+            and catalog.matches(profile.address, changeset)
+            else None,
         )
         for name, candidates in variants.items():
             if competing.get(name) in changed_types:
@@ -7364,6 +7816,8 @@ class RelayParameters:
             "failed_sessions": 0,
             "release_attempts": 0,
             "release_failures": 0,
+            "release_deadline_misses": 0,
+            "release_unconfirmed_sessions": 0,
             "release_recoveries": 0,
             "recent_sessions": (),
             "occupied_grant_seconds": 0.0,
@@ -7736,6 +8190,14 @@ class RelayParameters:
                     "release_confirmation": (
                         session.release_confirmation if real_session else None
                     ),
+                    "release_deadline_misses": (
+                        session.release_deadline_misses if real_session else None
+                    ),
+                    "release_unconfirmed": (
+                        session.release_failed
+                        if real_session and "release" in phases
+                        else None
+                    ),
                     "release_recovered": bool(
                         real_session and session.release_recoveries
                     ),
@@ -7764,6 +8226,10 @@ class RelayParameters:
                 if real_session
                 else 0
             ),
+            "release_deadline_misses": previous["release_deadline_misses"]
+            + (session.release_deadline_misses if real_session else 0),
+            "release_unconfirmed_sessions": previous["release_unconfirmed_sessions"]
+            + int(real_session and session.release_failed is True),
             "release_recoveries": previous["release_recoveries"]
             + (session.release_recoveries if real_session else 0),
             "read_resync_attempts": previous["read_resync_attempts"]
@@ -8267,6 +8733,7 @@ class RelayParameters:
                         profile,
                         cursor,
                         references=plan.references,
+                        renew_after=scope.selector_renew_after if scope else None,
                     )
                     # Both planning paths have already positively checked
                     # Schema in this same grant. Retain the live changeset
@@ -8278,20 +8745,23 @@ class RelayParameters:
                         hints=selector_hints,
                         cached=cached_selectors,
                     )
-                    fresh_selectors = _read_operational_observations(
-                        session,
-                        profile,
-                        changeset,
-                        batch,
-                        catalog,
-                        runtime_names={
-                            name
-                            for name, index in batch.items()
-                            if exact_catalog is not None
-                            and bx_plus_demand_status_read(exact_catalog, name, index)
-                        },
-                        **({"packed": packed, "stable": stable} if packed else {}),
-                    )
+                    if batch:
+                        fresh_selectors = _read_operational_observations(
+                            session,
+                            profile,
+                            changeset,
+                            batch,
+                            catalog,
+                            runtime_names={
+                                name
+                                for name, index in batch.items()
+                                if exact_catalog is not None
+                                and bx_plus_selector_runtime_read(
+                                    exact_catalog, name, index
+                                )
+                            },
+                            **({"packed": packed, "stable": stable} if packed else {}),
+                        )
                     cached_selectors = invalidate_native_function_context(
                         catalog,
                         selector_hints,
@@ -8450,7 +8920,7 @@ class RelayParameters:
                     for uid in capabilities.keys() | configuration.keys():
                         times.setdefault(
                             uid,
-                            previous.observation_times.get(uid, previous.observed_at),
+                            previous.observation_times.get(uid),
                         )
                     module_flags = {
                         **{
@@ -8544,6 +9014,30 @@ class RelayParameters:
                         **status,
                         **dict.fromkeys(withdrawn_groups, "not_registered_or_present"),
                     }
+                # Fresh registration can settle a former negative without
+                # verifying a single relay mode. Re-admit read-only recovery
+                # when the exact physical owner is present (now or later).
+                for group in profile.groups:
+                    if (
+                        status.get(group.key) != "not_registered_or_present"
+                        or group.key not in observed_flags
+                    ):
+                        continue
+                    rows = observed_flags[group.key]
+                    flags, _ = _module_flag_evidence(group.flags, rows)
+                    registered = len(flags) == len(group.flags) and all(flags.values())
+                    device = find_device(inventory, group.address)
+                    if not registered and (
+                        device is not None
+                        and device.serial == controller.serial
+                        and device.channel == controller.channel
+                    ):
+                        _, source, _ = _group_registration(
+                            profile, changeset, group, controller, device, rows
+                        )
+                        registered = source is not None
+                    if registered:
+                        status = {**status, group.key: "not_observed_or_ambiguous"}
             if scope.relays or capabilities != previous.capabilities:
                 # A local controller action or withdrawn registration can
                 # invalidate pump properties. Revalidate known dependencies.
@@ -8709,6 +9203,12 @@ class RelayParameters:
                     hints,
                     new_names,
                     selector_backlog=selector_backlog,
+                    catalog=(
+                        catalog
+                        if isinstance(catalog, Catalog)
+                        and catalog.matches(profile.address, changeset)
+                        else None
+                    ),
                     attempted=(
                         inventory_attempted
                         if scope.hardware_refresh_after is not None
@@ -8871,7 +9371,7 @@ class RelayParameters:
                 retry_counts={
                     name: count
                     for name, count in previous.retry_counts.items()
-                    if name not in invalidated
+                    if name not in invalidated and name not in unobserved_names
                 },
                 property_reasons={
                     **{
@@ -8885,8 +9385,8 @@ class RelayParameters:
                         if previous.property_reasons.get(name) != "inactive"
                     },
                     **dict.fromkeys(
-                        unobserved_names & known_names,
-                        "requirements_not_confirmed",
+                        (unobserved_names & known_names) - suspended,
+                        "module_not_observed",
                     ),
                     **dict.fromkeys(detached, "inactive"),
                 },
@@ -8999,6 +9499,10 @@ class RelayParameters:
                         and setting.name not in read_names
                     ),
                     values,
+                    catalog=catalog
+                    if isinstance(catalog, Catalog)
+                    and catalog.matches(profile.address, changeset)
+                    else None,
                 ),
                 "inactive",
             )
@@ -9351,13 +9855,15 @@ class RelayParameters:
                 ).difference(waiting, configuration),
                 # A foreground action can supersede this scan between grants.
                 # Only the final result commits the background rotation cursor.
+                # Publish the remaining names and proposed cursor at every
+                # intermediate boundary, not just explicit budget deferral.
                 inventory_cursor=(
                     previous.inventory_cursor if previous is not None else None
                 ),
                 inventory_attempted=frozenset(cohort_attempted),
                 inventory_pending=(
                     (frozenset(pending_names), snapshot.inventory_cursor)
-                    if deferred and scoped and scope.rotate_inventory
+                    if scoped and scope.rotate_inventory
                     else previous.inventory_pending
                     if previous is not None
                     else None
@@ -9677,6 +10183,11 @@ class RelayParameters:
                             for name, index, _, _ in outputs.values()
                             if expected.get(name) == index
                         )
+                runtime_names.update(
+                    name
+                    for name in zero_hash
+                    if bx_plus_selector_runtime_read(catalog, name, expected[name])
+                )
                 direct = catalog.verified_index_names(
                     profile.address, changeset, expected, runtime_names=runtime_names
                 )

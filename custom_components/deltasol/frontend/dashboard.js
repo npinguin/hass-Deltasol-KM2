@@ -643,6 +643,12 @@ const PUBLIC_COPY={
 const CALIBRATION_COPY={
   "en": {"http_coverage_degraded":"HTTP source coverage deteriorated","http_calibration":"HTTP calibration in progress"},
   "nl": {
+    "Release deadline or confirmation issues": "Busvrijgave: deadline- of bevestigingsproblemen",
+    "Release deadline misses": "Gemiste vrijgavedeadlines",
+    "Unconfirmed releases": "Onbevestigde vrijgaven",
+    "Release recoveries": "Herstelde vrijgaven",
+    "Last session outcome": "Laatste sessieresultaat",
+    "release_deadline_missed": "Vrijgavedeadline gemist",
     "Error rate": "Foutpercentage",
     "Recent error rate": "Recent foutpercentage",
     "Recent attempts": "Recente pogingen",
@@ -684,6 +690,12 @@ const CALIBRATION_COPY={
     "default": "Standaard"
   },
   "fr": {
+    "Release deadline or confirmation issues": "Problèmes de délai ou de confirmation de libération",
+    "Release deadline misses": "Délais de libération dépassés",
+    "Unconfirmed releases": "Libérations non confirmées",
+    "Release recoveries": "Libérations récupérées",
+    "Last session outcome": "Résultat de la dernière session",
+    "release_deadline_missed": "Délai de libération dépassé",
     "Error rate": "Taux d’erreur",
     "Recent error rate": "Taux d’erreur récent",
     "Recent attempts": "Tentatives récentes",
@@ -725,6 +737,12 @@ const CALIBRATION_COPY={
     "default": "Par défaut"
   },
   "de": {
+    "Release deadline or confirmation issues": "Freigabe: Frist- oder Bestätigungsprobleme",
+    "Release deadline misses": "Verpasste Freigabefristen",
+    "Unconfirmed releases": "Unbestätigte Freigaben",
+    "Release recoveries": "Wiederhergestellte Freigaben",
+    "Last session outcome": "Ergebnis der letzten Sitzung",
+    "release_deadline_missed": "Freigabefrist überschritten",
     "Error rate": "Fehlerrate",
     "Recent error rate": "Aktuelle Fehlerrate",
     "Recent attempts": "Letzte Versuche",
@@ -766,6 +784,12 @@ const CALIBRATION_COPY={
     "default": "Standard"
   },
   "it": {
+    "Release deadline or confirmation issues": "Problemi di scadenza o conferma del rilascio",
+    "Release deadline misses": "Scadenze di rilascio superate",
+    "Unconfirmed releases": "Rilasci non confermati",
+    "Release recoveries": "Rilasci recuperati",
+    "Last session outcome": "Esito ultima sessione",
+    "release_deadline_missed": "Scadenza di rilascio superata",
     "Error rate": "Tasso di errore",
     "Recent error rate": "Tasso di errore recente",
     "Recent attempts": "Tentativi recenti",
@@ -857,11 +881,11 @@ const BACKUP_COPY = {
 };
 const RECOVERY_COPY={en:{requested_mode_observed_after_recovery:"Requested mode observed after recovery",different_mode_observed_after_recovery:"Different mode observed after recovery"},nl:{requested_mode_observed_after_recovery:"Gevraagde modus waargenomen na herstel",different_mode_observed_after_recovery:"Andere modus waargenomen na herstel"},fr:{requested_mode_observed_after_recovery:"Mode demandé observé après récupération",different_mode_observed_after_recovery:"Autre mode observé après récupération"},de:{requested_mode_observed_after_recovery:"Angeforderter Modus nach Wiederherstellung beobachtet",different_mode_observed_after_recovery:"Anderer Modus nach Wiederherstellung beobachtet"},it:{requested_mode_observed_after_recovery:"Modalità richiesta osservata dopo il ripristino",different_mode_observed_after_recovery:"Modalità diversa osservata dopo il ripristino"}};
 const NETWORK_COPY = {
-  en:{devices:"Devices & Functions",network:"Network overview",physical_devices:"Physical devices",logical_functions:"Logical functions",gateway:"Communication gateway",physical_owner:"Physical owner",show_inactive:"Show inactive",show_unresolved:"Show unresolved",network_active:"Active",network_inactive:"Inactive",network_unresolved:"Unresolved",technical_information:"Technical information",rename:"Rename",user_name:"User-defined name",serial_number:"Serial number",search_objects:"Search devices & functions",rename_confirmed:"Name saved",rename_failed:"Name could not be saved",owner_unknown:"Owner not confirmed"},
-  nl:{devices:"Apparaten & functies",network:"Netwerkoverzicht",physical_devices:"Fysieke apparaten",logical_functions:"Logische functies",gateway:"Communicatiegateway",physical_owner:"Fysieke eigenaar",show_inactive:"Toon inactieve",show_unresolved:"Toon onbevestigde",network_active:"Actief",network_inactive:"Inactief",network_unresolved:"Onbevestigd",technical_information:"Technische informatie",rename:"Hernoemen",user_name:"Gebruikersnaam",serial_number:"Serienummer",search_objects:"Zoek apparaten & functies",rename_confirmed:"Naam opgeslagen",rename_failed:"Naam kon niet worden opgeslagen",owner_unknown:"Eigenaar niet bevestigd"},
-  fr:{devices:"Appareils et fonctions",network:"Vue du réseau",physical_devices:"Appareils physiques",logical_functions:"Fonctions logiques",gateway:"Passerelle de communication",physical_owner:"Contrôleur propriétaire",show_inactive:"Afficher les inactifs",show_unresolved:"Afficher les non confirmés",network_active:"Actif",network_inactive:"Inactif",network_unresolved:"Non confirmé",technical_information:"Informations techniques",rename:"Renommer",user_name:"Nom personnalisé",serial_number:"Numéro de série",search_objects:"Rechercher appareils et fonctions",rename_confirmed:"Nom enregistré",rename_failed:"Impossible d’enregistrer le nom",owner_unknown:"Propriétaire non confirmé"},
-  de:{devices:"Geräte & Funktionen",network:"Netzwerkübersicht",physical_devices:"Physische Geräte",logical_functions:"Logische Funktionen",gateway:"Kommunikationsgateway",physical_owner:"Zugehöriger Regler",show_inactive:"Inaktive anzeigen",show_unresolved:"Unbestätigte anzeigen",network_active:"Aktiv",network_inactive:"Inaktiv",network_unresolved:"Unbestätigt",technical_information:"Technische Informationen",rename:"Umbenennen",user_name:"Benutzerdefinierter Name",serial_number:"Seriennummer",search_objects:"Geräte und Funktionen suchen",rename_confirmed:"Name gespeichert",rename_failed:"Name konnte nicht gespeichert werden",owner_unknown:"Zugehörigkeit nicht bestätigt"},
-  it:{devices:"Dispositivi e funzioni",network:"Panoramica di rete",physical_devices:"Dispositivi fisici",logical_functions:"Funzioni logiche",gateway:"Gateway di comunicazione",physical_owner:"Regolatore proprietario",show_inactive:"Mostra inattivi",show_unresolved:"Mostra non confermati",network_active:"Attivo",network_inactive:"Inattivo",network_unresolved:"Non confermato",technical_information:"Informazioni tecniche",rename:"Rinomina",user_name:"Nome personalizzato",serial_number:"Numero di serie",search_objects:"Cerca dispositivi e funzioni",rename_confirmed:"Nome salvato",rename_failed:"Impossibile salvare il nome",owner_unknown:"Proprietario non confermato"}
+  en:{devices:"Devices & Functions",network:"Network overview",physical_devices:"Physical devices",logical_functions:"Logical functions",gateway:"Communication gateway",physical_owner:"Physical owner",show_inactive:"Show inactive",show_unresolved:"Show unresolved",network_active:"Active",network_inactive:"Inactive",network_unresolved:"Unresolved",technical_information:"Technical information",rename:"Rename",user_name:"User-defined name",serial_number:"Serial number",search_objects:"Search devices & functions",rename_confirmed:"Name saved",rename_failed:"Name could not be saved",owner_unknown:"Owner not confirmed",activation_not_confirmed:"Configured: activation not confirmed",operation_not_confirmed:"Operation not confirmed"},
+  nl:{devices:"Apparaten & functies",network:"Netwerkoverzicht",physical_devices:"Fysieke apparaten",logical_functions:"Logische functies",gateway:"Communicatiegateway",physical_owner:"Fysieke eigenaar",show_inactive:"Toon inactieve",show_unresolved:"Toon onbevestigde",network_active:"Actief",network_inactive:"Inactief",network_unresolved:"Onbevestigd",technical_information:"Technische informatie",rename:"Hernoemen",user_name:"Gebruikersnaam",serial_number:"Serienummer",search_objects:"Zoek apparaten & functies",rename_confirmed:"Naam opgeslagen",rename_failed:"Naam kon niet worden opgeslagen",owner_unknown:"Eigenaar niet bevestigd",activation_not_confirmed:"Geconfigureerd: activering niet bevestigd",operation_not_confirmed:"Werking niet bevestigd"},
+  fr:{devices:"Appareils et fonctions",network:"Vue du réseau",physical_devices:"Appareils physiques",logical_functions:"Fonctions logiques",gateway:"Passerelle de communication",physical_owner:"Contrôleur propriétaire",show_inactive:"Afficher les inactifs",show_unresolved:"Afficher les non confirmés",network_active:"Actif",network_inactive:"Inactif",network_unresolved:"Non confirmé",technical_information:"Informations techniques",rename:"Renommer",user_name:"Nom personnalisé",serial_number:"Numéro de série",search_objects:"Rechercher appareils et fonctions",rename_confirmed:"Nom enregistré",rename_failed:"Impossible d’enregistrer le nom",owner_unknown:"Propriétaire non confirmé",activation_not_confirmed:"Configuré : activation non confirmée",operation_not_confirmed:"Fonctionnement non confirmé"},
+  de:{devices:"Geräte & Funktionen",network:"Netzwerkübersicht",physical_devices:"Physische Geräte",logical_functions:"Logische Funktionen",gateway:"Kommunikationsgateway",physical_owner:"Zugehöriger Regler",show_inactive:"Inaktive anzeigen",show_unresolved:"Unbestätigte anzeigen",network_active:"Aktiv",network_inactive:"Inaktiv",network_unresolved:"Unbestätigt",technical_information:"Technische Informationen",rename:"Umbenennen",user_name:"Benutzerdefinierter Name",serial_number:"Seriennummer",search_objects:"Geräte und Funktionen suchen",rename_confirmed:"Name gespeichert",rename_failed:"Name konnte nicht gespeichert werden",owner_unknown:"Zugehörigkeit nicht bestätigt",activation_not_confirmed:"Konfiguriert: Aktivierung nicht bestätigt",operation_not_confirmed:"Betrieb nicht bestätigt"},
+  it:{devices:"Dispositivi e funzioni",network:"Panoramica di rete",physical_devices:"Dispositivi fisici",logical_functions:"Funzioni logiche",gateway:"Gateway di comunicazione",physical_owner:"Regolatore proprietario",show_inactive:"Mostra inattivi",show_unresolved:"Mostra non confermati",network_active:"Attivo",network_inactive:"Inattivo",network_unresolved:"Non confermato",technical_information:"Informazioni tecniche",rename:"Rinomina",user_name:"Nome personalizzato",serial_number:"Numero di serie",search_objects:"Cerca dispositivi e funzioni",rename_confirmed:"Nome salvato",rename_failed:"Impossibile salvare il nome",owner_unknown:"Proprietario non confermato",activation_not_confirmed:"Configurato: attivazione non confermata",operation_not_confirmed:"Funzionamento non confermato"}
 };
 const NATIVE_SLOT_COPY={en:{function_reference:"Function selection",native_slot:"slot",weekly_reference:"Weekly program",unassigned_reference:"Unassigned"},nl:{function_reference:"Functieselectie",native_slot:"slot",weekly_reference:"Weekprogramma",unassigned_reference:"Niet toegewezen"},fr:{function_reference:"Sélection de fonctions",native_slot:"emplacement",weekly_reference:"Programme hebdomadaire",unassigned_reference:"Non attribué"},de:{function_reference:"Funktionsauswahl",native_slot:"Platz",weekly_reference:"Wochenprogramm",unassigned_reference:"Nicht zugeordnet"},it:{function_reference:"Selezione funzioni",native_slot:"slot",weekly_reference:"Programma settimanale",unassigned_reference:"Non assegnato"}};
 const NATIVE_FUNCTION_TYPES={
@@ -879,9 +903,16 @@ const PAGE_COPY={
   de:{integration_options:"Integrationsoptionen",communication_options:"Kommunikationsoptionen",dashboard_option:"Dashboard",engineering_option:"Engineering-Zugriff",performance_option:"Regelmäßiger VBus-Leistungstest",keep_connected_option:"Verbindung offen halten",command_only_option:"VBus-Test: nur Befehle",automatic_option:"Automatisch",gateway_telemetry:"Gateway-Telemetrie",parameter_communication:"Parameterkommunikation",dashboard_connection:"Dashboard-Verbindung",native_function_inventory:"Natives Funktionsinventar",native_type:"Nativer Typ",native_instance:"Instanz",native_activity:"Konfigurierte Aktivität",gateway_connection:"Gateway-Verbindung",gateway_type:"Gateway-Typ",gateway_host:"Host",gateway_port:"Port",http_credentials:"HTTP-Zugangsdaten konfiguriert",vbus_credentials:"VBus-Zugangsdaten konfiguriert",hardware_inventory:"Hardware-Inventar",functional_inventory:"Funktionsinventar",mapping_inventory:"Ein- und Ausgangszuordnung",configuration_capture:"Konfigurationserfassung und Vergleich",connection_health:"Verbindungsstatus",recovery_health:"Fehler und Wiederherstellung",advanced_protocol:"Protokolltests",function_name:"Objektname",no_mapping_evidence:"Keine bestätigten Zuordnungen",discovery_heading:"Erkennung",application_preferences:"Anwendungseinstellungen",communication_preferences:"Kommunikationseinstellungen",gateway_identity:"Gateway-Identität",mapping_status:"Auflösung",not_applicable:"Nicht anwendbar",parameter_catalogue:"Nativer Parameterkatalog",slot_free:"Freier Platz",activity_disabled:"Deaktiviert",activity_enabled:"Aktiviert",activity_switch_controlled:"Externer Schalter",mapping_ambiguous:"Mehrdeutig",mapping_linked:"Bestätigte Zuordnung",family_arrangement:"Anlagenfunktionen",family_heating_shared:"Gemeinsame Heizung",family_heating_optional:"Heizungsfunktionen",family_heating_circuit:"Heizkreise",family_heat_meter:"Wärmemengenzähler",family_solar:"Solarfunktionen",family_other:"Weitere native Funktionen und Programme",family_weekly:"Wochenprogramme",performance_calibration:"Leistung und Kalibrierung",stored_reference:"Gespeicherte Referenz; Anwendbarkeit nicht bestätigt",actor_reference:"Native Aktor-ID",output_reference:"Codierte Ausgangsreferenz",program_initialized:"Belegt · initialisiert",program_not_initialized:"Belegt · nicht initialisiert"},
   it:{integration_options:"Opzioni di integrazione",communication_options:"Opzioni di comunicazione",dashboard_option:"Dashboard",engineering_option:"Accesso ingegneria",performance_option:"Test periodico delle prestazioni VBus",keep_connected_option:"Mantenere la connessione",command_only_option:"Test VBus: solo comandi",automatic_option:"Automatico",gateway_telemetry:"Telemetria del gateway",parameter_communication:"Comunicazione parametri",dashboard_connection:"Connessione dashboard",native_function_inventory:"Inventario funzioni native",native_type:"Tipo nativo",native_instance:"Istanza",native_activity:"Attività configurata",gateway_connection:"Connessione gateway",gateway_type:"Tipo di gateway",gateway_host:"Host",gateway_port:"Porta",http_credentials:"Credenziali HTTP configurate",vbus_credentials:"Credenziali VBus configurate",hardware_inventory:"Inventario hardware",functional_inventory:"Inventario funzionale",mapping_inventory:"Assegnazione ingressi e uscite",configuration_capture:"Acquisizione e confronto configurazione",connection_health:"Stato connessioni",recovery_health:"Errori e ripristino",advanced_protocol:"Test di protocollo",function_name:"Nome oggetto",no_mapping_evidence:"Nessuna assegnazione confermata",discovery_heading:"Rilevamento",application_preferences:"Preferenze applicazione",communication_preferences:"Preferenze comunicazione",gateway_identity:"Identità gateway",mapping_status:"Risoluzione",not_applicable:"Non applicabile",parameter_catalogue:"Catalogo parametri nativi",slot_free:"Slot libero",activity_disabled:"Disattivato",activity_enabled:"Attivato",activity_switch_controlled:"Interruttore esterno",mapping_ambiguous:"Ambiguo",mapping_linked:"Collegamento verificato",family_arrangement:"Funzioni impianto",family_heating_shared:"Riscaldamento condiviso",family_heating_optional:"Funzioni riscaldamento",family_heating_circuit:"Circuiti di riscaldamento",family_heat_meter:"Contatori di calore",family_solar:"Funzioni solari",family_other:"Altre funzioni e programmi nativi",family_weekly:"Programmi settimanali",performance_calibration:"Prestazioni e calibrazione",stored_reference:"Riferimento memorizzato; applicabilità non confermata",actor_reference:"ID attuatore nativo",output_reference:"Riferimento uscita codificato",program_initialized:"Allocato · inizializzato",program_not_initialized:"Allocato · non inizializzato"}
 };
-const CLEANUP_COPY={"en":{"registry_cleanup":"Registry maintenance","cleanup_notice":"Review technical command fields and direct automation, script, scene and group references. Hide changes visibility only. Disable stops the native entity; check any dynamic or external consumers before selection.","cleanup_hide":"Hide selected","cleanup_restore":"Restore selected","cleanup_transport_only":"Technical module command","cleanup_protected":"Protected user name or alias","cleanup_existing_choice":"Existing registry choice","cleanup_cleanup_hidden":"Hidden by this cleanup","cleanup_ambiguous":"Ambiguous source","cleanup_review":"Preview registry","cleanup_disable":"Disable selected","cleanup_enable":"Re-enable selected","cleanup_cleanup_disabled":"Disabled by this cleanup","cleanup_references":"Known references","cleanup_select_all":"Select all eligible","cleanup_deselect_all":"Deselect all","reset_preview":"Preview reset & rebuild","reset_apply":"Reset & rebuild","reset_confirm":"Remove reviewed obsolete registrations and reload this integration? Referenced, customized and ambiguous entries are retained. External references may not be detectable. A registry review export is not a full HA backup; use a HA backup for rollback.","reset_export":"Download registry review","reset_protected":"Retained / protected","rpt_read_only":"Read-only RPT settings","rpt_applicability":"Stored value; applicability not confirmed","reset_removed":"Removed registrations","reset_reload_ok":"Reload succeeded","reset_reload_failed":"Reload not confirmed","configured_status":"Configured","configured_enabled":"Configured: enabled","configured_switch_controlled":"Configured: external switch","configured_disabled":"Configured: disabled","canonical_alias":"Redundant native alias","unused_native_function":"Released native function","reset_to_remove":"To remove","reset_devices":"Devices to remove","reset_protected_devices":"Protected devices","rpt_applicability_applicable":"Applicable","rpt_applicability_inactive":"Inactive condition","rpt_applicability_not_confirmed":"Applicability not confirmed","rpt_other_settings":"Inactive or unverified settings","raw_only":"Raw value only","value_conflict":"Conflicting values","reset_readback_observed":"Registry identities verified after reload","reset_inventory_current":"Native inventory reconciled","reset_inventory_discovery_pending":"Native discovery is still pending","reset_inventory_controller_unverified":"Current controller is unverified","reset_inventory_catalogue_unverified":"Exact catalogue is unverified","reset_inventory_ownership_pending":"Native ownership is unresolved","reset_unresolved_owners":"Unresolved native owners","reset_readback_incomplete":"Registry readback incomplete","reset_retained_changed":"Retained identities changed or missing","reset_removed_reappeared":"Removed identities reappeared","reset_references_changed":"Known direct references changed","reset_references_unverified":"Direct reference checks incomplete","reset_expected_native":"Missing native registrations to rebuild","reset_rebuilt_native":"Native registrations rebuilt","reset_pending_native":"Native rebuild pending","reset_status":"Recheck rebuild result","reset_no_result":"No registry rebuild result in the current session"},"nl":{"registry_cleanup":"Registryonderhoud","cleanup_notice":"Controleer technische command fields en directe verwijzingen in automatiseringen, scripts, scènes en groepen. Verbergen wijzigt alleen zichtbaarheid. Uitschakelen stopt de native entiteit; controleer dynamische en externe gebruikers vóór selectie.","cleanup_hide":"Selectie verbergen","cleanup_restore":"Selectie herstellen","cleanup_transport_only":"Technisch modulecommando","cleanup_protected":"Beschermde gebruikersnaam of alias","cleanup_existing_choice":"Bestaande registerkeuze","cleanup_cleanup_hidden":"Verborgen door deze opschoning","cleanup_ambiguous":"Dubbelzinnige bron","cleanup_review":"Register controleren","cleanup_disable":"Selectie uitschakelen","cleanup_enable":"Selectie inschakelen","cleanup_cleanup_disabled":"Uitgeschakeld door deze opschoning","cleanup_references":"Bekende verwijzingen","cleanup_select_all":"Selecteer alle geschikte entiteiten","cleanup_deselect_all":"Deselecteer alles","reset_preview":"Reset & rebuild bekijken","reset_apply":"Reset & rebuild","reset_confirm":"De beoordeelde verouderde registraties verwijderen en deze integratie herladen? Gebruikte, aangepaste en ambigue entries blijven behouden. Externe referenties zijn mogelijk niet detecteerbaar. De export is geen volledige HA-back-up; gebruik daarvoor een HA-back-up.","reset_export":"Registryreview downloaden","reset_protected":"Behouden / beschermd","rpt_read_only":"Read-only RPT-instellingen","rpt_applicability":"Opgeslagen waarde; toepasselijkheid niet bevestigd","reset_removed":"Verwijderde registraties","reset_reload_ok":"Herladen gelukt","reset_reload_failed":"Herladen niet bevestigd","configured_status":"Geconfigureerd","configured_enabled":"Geconfigureerd: aan","configured_switch_controlled":"Geconfigureerd: externe schakelaar","configured_disabled":"Geconfigureerd: uit","canonical_alias":"Overbodige native alias","unused_native_function":"Vrijgegeven native functie","reset_to_remove":"Te verwijderen","reset_devices":"Te verwijderen devices","reset_protected_devices":"Beschermde devices","rpt_applicability_applicable":"Toepasselijk","rpt_applicability_inactive":"Voorwaarde niet actief","rpt_applicability_not_confirmed":"Toepasselijkheid niet bevestigd","rpt_other_settings":"Inactieve of onbevestigde instellingen","raw_only":"Alleen ruwe waarde","value_conflict":"Tegenstrijdige waarden","reset_readback_observed":"Registry-identiteiten gecontroleerd na herladen","reset_inventory_current":"Native inventaris gereconcilieerd","reset_inventory_discovery_pending":"Native Discovery loopt nog","reset_inventory_controller_unverified":"Actuele controller niet bevestigd","reset_inventory_catalogue_unverified":"Exacte catalogus niet bevestigd","reset_inventory_ownership_pending":"Native eigenaarschap niet bevestigd","reset_unresolved_owners":"Onopgeloste native eigenaars","reset_readback_incomplete":"Registry-readback onvolledig","reset_retained_changed":"Behouden identiteiten gewijzigd of ontbrekend","reset_removed_reappeared":"Verwijderde identiteiten opnieuw verschenen","reset_references_changed":"Bekende directe referenties gewijzigd","reset_references_unverified":"Controle directe referenties onvolledig","reset_expected_native":"Ontbrekende native registraties te herstellen","reset_rebuilt_native":"Native registraties hersteld","reset_pending_native":"Native herstel nog niet bevestigd","reset_status":"Hercontrole resultaat","reset_no_result":"Geen registry-herstelresultaat in de huidige sessie"},"fr":{"registry_cleanup":"Maintenance du registre","cleanup_notice":"Vérifiez les commandes techniques et références directes des automatisations, scripts, scènes et groupes. Masquer change la visibilité seule. Désactiver arrête l’entité ; vérifiez les consommateurs externes et dynamiques avant sélection.","cleanup_hide":"Masquer la sélection","cleanup_restore":"Restaurer la sélection","cleanup_transport_only":"Commande technique de module","cleanup_protected":"Nom ou alias protégé","cleanup_existing_choice":"Choix existant du registre","cleanup_cleanup_hidden":"Masqué par ce nettoyage","cleanup_ambiguous":"Source ambiguë","cleanup_review":"Vérifier le registre","cleanup_disable":"Désactiver la sélection","cleanup_enable":"Réactiver la sélection","cleanup_cleanup_disabled":"Désactivé par ce nettoyage","cleanup_references":"Références connues","cleanup_select_all":"Tout sélectionner (éligible)","cleanup_deselect_all":"Tout désélectionner","reset_preview":"Examiner la réinitialisation","reset_apply":"Réinitialiser et reconstruire","reset_confirm":"Supprimer les inscriptions obsolètes examinées et recharger cette intégration ? Les entrées référencées, personnalisées et ambiguës sont conservées. Les références externes peuvent être indétectables. Cet export ne remplace pas une sauvegarde HA.","reset_export":"Télécharger le registre examiné","reset_protected":"Conservées / protégées","rpt_read_only":"Paramètres RPT en lecture seule","rpt_applicability":"Valeur enregistrée ; applicabilité non confirmée","reset_removed":"Inscriptions supprimées","reset_reload_ok":"Rechargement réussi","reset_reload_failed":"Rechargement non confirmé","configured_status":"Configuré","configured_enabled":"Configuré : activé","configured_switch_controlled":"Configuré : interrupteur externe","configured_disabled":"Configuré : désactivé","canonical_alias":"Alias natif redondant","unused_native_function":"Fonction native libérée","reset_to_remove":"À supprimer","reset_devices":"Appareils à supprimer","reset_protected_devices":"Appareils protégés","rpt_applicability_applicable":"Applicable","rpt_applicability_inactive":"Condition inactive","rpt_applicability_not_confirmed":"Applicabilité non confirmée","rpt_other_settings":"Paramètres inactifs ou non confirmés","raw_only":"Valeur brute uniquement","value_conflict":"Valeurs contradictoires","reset_readback_observed":"Identités du registre vérifiées après rechargement","reset_inventory_current":"Inventaire natif réconcilié","reset_inventory_discovery_pending":"Découverte native en cours","reset_inventory_controller_unverified":"Contrôleur actuel non vérifié","reset_inventory_catalogue_unverified":"Catalogue exact non vérifié","reset_inventory_ownership_pending":"Propriété native non résolue","reset_unresolved_owners":"Propriétaires natifs non résolus","reset_readback_incomplete":"Vérification du registre incomplète","reset_retained_changed":"Identités conservées modifiées ou manquantes","reset_removed_reappeared":"Identités supprimées réapparues","reset_references_changed":"Références directes connues modifiées","reset_references_unverified":"Vérification des références directes incomplète","reset_expected_native":"Enregistrements natifs manquants à reconstruire","reset_rebuilt_native":"Enregistrements natifs reconstruits","reset_pending_native":"Reconstruction native en attente","reset_status":"Vérifier la reconstruction","reset_no_result":"Aucun résultat de reconstruction dans la session actuelle"},"de":{"registry_cleanup":"Registry-Wartung","cleanup_notice":"Technische Befehlsfelder und direkte Referenzen von Automationen, Skripten, Szenen und Gruppen prüfen. Ausblenden ändert nur die Sichtbarkeit. Deaktivieren stoppt die Entität; dynamische und externe Verbraucher vor Auswahl prüfen.","cleanup_hide":"Auswahl ausblenden","cleanup_restore":"Auswahl wiederherstellen","cleanup_transport_only":"Technischer Modulbefehl","cleanup_protected":"Geschützter Name oder Alias","cleanup_existing_choice":"Bestehende Registerauswahl","cleanup_cleanup_hidden":"Durch diese Bereinigung ausgeblendet","cleanup_ambiguous":"Mehrdeutige Quelle","cleanup_review":"Register prüfen","cleanup_disable":"Auswahl deaktivieren","cleanup_enable":"Auswahl aktivieren","cleanup_cleanup_disabled":"Durch diese Bereinigung deaktiviert","cleanup_references":"Bekannte Referenzen","cleanup_select_all":"Alle zulässigen auswählen","cleanup_deselect_all":"Auswahl aufheben","reset_preview":"Reset und Neuaufbau prüfen","reset_apply":"Reset und Neuaufbau","reset_confirm":"Geprüfte veraltete Einträge entfernen und diese Integration neu laden? Referenzierte, angepasste und mehrdeutige Einträge bleiben erhalten. Externe Referenzen sind eventuell nicht erkennbar. Der Export ersetzt kein HA-Backup.","reset_export":"Registry-Prüfung herunterladen","reset_protected":"Behalten / geschützt","rpt_read_only":"Schreibgeschützte RPT-Einstellungen","rpt_applicability":"Gespeicherter Wert; Anwendbarkeit nicht bestätigt","reset_removed":"Entfernte Einträge","reset_reload_ok":"Neu geladen","reset_reload_failed":"Neu laden nicht bestätigt","configured_status":"Konfiguriert","configured_enabled":"Konfiguriert: aktiviert","configured_switch_controlled":"Konfiguriert: externer Schalter","configured_disabled":"Konfiguriert: deaktiviert","canonical_alias":"Redundanter nativer Alias","unused_native_function":"Freigegebene native Funktion","reset_to_remove":"Zu entfernen","reset_devices":"Zu entfernende Geräte","reset_protected_devices":"Geschützte Geräte","rpt_applicability_applicable":"Anwendbar","rpt_applicability_inactive":"Inaktive Bedingung","rpt_applicability_not_confirmed":"Anwendbarkeit nicht bestätigt","rpt_other_settings":"Inaktive oder unbestätigte Einstellungen","raw_only":"Nur Rohwert","value_conflict":"Widersprüchliche Werte","reset_readback_observed":"Registry-Identitäten nach Neuladen geprüft","reset_inventory_current":"Natives Inventar abgeglichen","reset_inventory_discovery_pending":"Native Erkennung läuft noch","reset_inventory_controller_unverified":"Aktueller Regler nicht bestätigt","reset_inventory_catalogue_unverified":"Exakter Katalog nicht bestätigt","reset_inventory_ownership_pending":"Native Zuordnung ungeklärt","reset_unresolved_owners":"Ungeklärte native Zuordnungen","reset_readback_incomplete":"Registry-Prüfung unvollständig","reset_retained_changed":"Beibehaltene Identitäten geändert oder fehlend","reset_removed_reappeared":"Entfernte Identitäten erneut vorhanden","reset_references_changed":"Bekannte direkte Referenzen geändert","reset_references_unverified":"Prüfung direkter Referenzen unvollständig","reset_expected_native":"Fehlende native Registrierungen wiederherstellen","reset_rebuilt_native":"Native Registrierungen wiederhergestellt","reset_pending_native":"Native Wiederherstellung ausstehend","reset_status":"Wiederaufbau erneut prüfen","reset_no_result":"Kein Wiederaufbauergebnis in der aktuellen Sitzung"},"it":{"registry_cleanup":"Manutenzione registro","cleanup_notice":"Verificare comandi tecnici e riferimenti diretti di automazioni, script, scene e gruppi. Nascondere cambia solo la visibilità. Disabilitare arresta l’entità; verificare i consumatori dinamici ed esterni prima della selezione.","cleanup_hide":"Nascondi selezione","cleanup_restore":"Ripristina selezione","cleanup_transport_only":"Comando tecnico modulo","cleanup_protected":"Nome o alias protetto","cleanup_existing_choice":"Scelta esistente del registro","cleanup_cleanup_hidden":"Nascosto da questa pulizia","cleanup_ambiguous":"Fonte ambigua","cleanup_review":"Verifica registro","cleanup_disable":"Disabilita selezione","cleanup_enable":"Riabilita selezione","cleanup_cleanup_disabled":"Disabilitato da questa pulizia","cleanup_references":"Riferimenti noti","cleanup_select_all":"Seleziona tutti gli idonei","cleanup_deselect_all":"Deseleziona tutto","reset_preview":"Esamina ripristino e ricostruzione","reset_apply":"Ripristina e ricostruisci","reset_confirm":"Rimuovere le registrazioni obsolete esaminate e ricaricare questa integrazione? Le voci referenziate, personalizzate e ambigue restano. I riferimenti esterni potrebbero non essere rilevabili. L'esportazione non sostituisce un backup HA.","reset_export":"Scarica revisione registro","reset_protected":"Conservate / protette","rpt_read_only":"Impostazioni RPT di sola lettura","rpt_applicability":"Valore memorizzato; applicabilità non confermata","reset_removed":"Registrazioni rimosse","reset_reload_ok":"Ricarica riuscita","reset_reload_failed":"Ricarica non confermata","configured_status":"Configurato","configured_enabled":"Configurato: abilitato","configured_switch_controlled":"Configurato: interruttore esterno","configured_disabled":"Configurato: disabilitato","canonical_alias":"Alias nativo ridondante","unused_native_function":"Funzione nativa rilasciata","reset_to_remove":"Da rimuovere","reset_devices":"Dispositivi da rimuovere","reset_protected_devices":"Dispositivi protetti","rpt_applicability_applicable":"Applicabile","rpt_applicability_inactive":"Condizione inattiva","rpt_applicability_not_confirmed":"Applicabilità non confermata","rpt_other_settings":"Impostazioni inattive o non confermate","raw_only":"Solo valore grezzo","value_conflict":"Valori in conflitto","reset_readback_observed":"Identità del registro verificate dopo la ricarica","reset_inventory_current":"Inventario nativo riconciliato","reset_inventory_discovery_pending":"Rilevamento nativo ancora in corso","reset_inventory_controller_unverified":"Regolatore attuale non verificato","reset_inventory_catalogue_unverified":"Catalogo esatto non verificato","reset_inventory_ownership_pending":"Proprietà nativa non risolta","reset_unresolved_owners":"Proprietari nativi non risolti","reset_readback_incomplete":"Verifica del registro incompleta","reset_retained_changed":"Identità conservate modificate o mancanti","reset_removed_reappeared":"Identità rimosse ricomparse","reset_references_changed":"Riferimenti diretti noti modificati","reset_references_unverified":"Verifica dei riferimenti diretti incompleta","reset_expected_native":"Registrazioni native mancanti da ricostruire","reset_rebuilt_native":"Registrazioni native ricostruite","reset_pending_native":"Ricostruzione nativa in attesa","reset_status":"Recheck rebuild result","reset_no_result":"No registry rebuild result in the current session"}};
-const FUNCTION_GROUP_COPY={"en":{"function_activation":"Configured activation","function_external_switch":"External activation switch","function_thermostat_1":"Thermostat 1","function_thermostat_2":"Thermostat 2","function_thermostat_3":"Thermostat 3","function_thermostat_4":"Thermostat 4","function_thermostat_5":"Thermostat 5","function_thermostat_switch":"Thermostat switch","function_differential":"Differential temperature","function_flow":"Flow condition","function_reference_logic":"Reference relay logic","function_timing":"Timing","function_target":"Target temperature","function_mixer":"Mixer","function_meter_inputs":"Meter inputs","function_sensor_1":"Sensor 1","function_sensor_2":"Sensor 2","function_sensor_3":"Sensor 3","function_sensor_4":"Sensor 4","function_conditions":"Function inputs & conditions","function_heat_source":"Heat source","function_heat_sink":"Heat sink","function_target_sensor":"Target sensor","function_pump":"Circulation pump","function_operating_switch":"Operating mode switch","function_manual_heat_input":"Manual heating input","function_thermostat_a":"Thermostat a","function_thermostat_b":"Thermostat b","function_thermostat_sensor":"Thermostat sensor","function_differential_source":"Differential source","function_differential_sink":"Differential sink","function_assigned_output":"Assigned output","function_reference_relay":"Reference relay","function_solar_flow_sensor":"Solar flow sensor","function_solar_return_sensor":"Solar return sensor","function_holiday_excess_output":"Holiday excess heat output","function_holiday_excess_sensor":"Holiday excess heat sensor","function_maximum_store_selection":"Maximum-store selection","function_screed_circuits":"Screed-drying circuits","function_heat_exchanger_pump":"Heat exchanger circulation pump"},"nl":{"function_activation":"Ingestelde activiteit","function_external_switch":"Externe activeringsschakelaar","function_thermostat_1":"Thermostaat 1","function_thermostat_2":"Thermostaat 2","function_thermostat_3":"Thermostaat 3","function_thermostat_4":"Thermostaat 4","function_thermostat_5":"Thermostaat 5","function_thermostat_switch":"Thermostaatschakelaar","function_differential":"Temperatuurverschil","function_flow":"Debietvoorwaarde","function_reference_logic":"Referentierelaislogica","function_timing":"Tijden","function_target":"Doeltemperatuur","function_mixer":"Mengklep","function_meter_inputs":"Meteringangen","function_sensor_1":"Sensor 1","function_sensor_2":"Sensor 2","function_sensor_3":"Sensor 3","function_sensor_4":"Sensor 4","function_conditions":"Functie-ingangen en voorwaarden","function_heat_source":"Warmtebron","function_heat_sink":"Warmteafnemer","function_target_sensor":"Doelsensor","function_pump":"Circulatiepomp","function_operating_switch":"Bedrijfsmodusschakelaar","function_manual_heat_input":"Ingang handmatige opwarming","function_thermostat_a":"Thermostaat a","function_thermostat_b":"Thermostaat b","function_thermostat_sensor":"Thermostaatsensor","function_differential_source":"Verschilregeling bron","function_differential_sink":"Verschilregeling afnemer","function_assigned_output":"Toegewezen uitgang","function_reference_relay":"Referentierelais","function_solar_flow_sensor":"Solar aanvoersensor","function_solar_return_sensor":"Solar retoursensor","function_holiday_excess_output":"Vakantie-overwarmte uitgang","function_holiday_excess_sensor":"Vakantie-overwarmte sensor","function_maximum_store_selection":"Selectie maximale opslag","function_screed_circuits":"Vloerdroogkringen","function_heat_exchanger_pump":"Warmtewisselaarcirculatiepomp"},"fr":{"function_activation":"Activation configurée","function_external_switch":"Interrupteur d’activation externe","function_thermostat_1":"Thermostat 1","function_thermostat_2":"Thermostat 2","function_thermostat_3":"Thermostat 3","function_thermostat_4":"Thermostat 4","function_thermostat_5":"Thermostat 5","function_thermostat_switch":"Contact du thermostat","function_differential":"Différence de température","function_flow":"Condition de débit","function_reference_logic":"Logique des relais de référence","function_timing":"Temporisations","function_target":"Température cible","function_mixer":"Mélangeur","function_meter_inputs":"Entrées du compteur","function_sensor_1":"Sonde 1","function_sensor_2":"Sonde 2","function_sensor_3":"Sonde 3","function_sensor_4":"Sonde 4","function_conditions":"Entrées et conditions de fonction","function_heat_source":"Source de chaleur","function_heat_sink":"Récepteur de chaleur","function_target_sensor":"Sonde cible","function_pump":"Pompe de circulation","function_operating_switch":"Sélecteur de mode de fonctionnement","function_manual_heat_input":"Entrée de chauffage manuel","function_thermostat_a":"Thermostat a","function_thermostat_b":"Thermostat b","function_thermostat_sensor":"Sonde du thermostat","function_differential_source":"Source différentielle","function_differential_sink":"Récepteur différentiel","function_assigned_output":"Sortie affectée","function_reference_relay":"Relais de référence","function_solar_flow_sensor":"Sonde départ solaire","function_solar_return_sensor":"Sonde retour solaire","function_holiday_excess_output":"Sortie évacuation de chaleur en vacances","function_holiday_excess_sensor":"Sonde évacuation de chaleur en vacances","function_maximum_store_selection":"Sélection des ballons à température maximale","function_screed_circuits":"Circuits de séchage de chape","function_heat_exchanger_pump":"Pompe de circulation de l’échangeur"},"de":{"function_activation":"Konfigurierte Aktivierung","function_external_switch":"Externer Aktivierungsschalter","function_thermostat_1":"Thermostat 1","function_thermostat_2":"Thermostat 2","function_thermostat_3":"Thermostat 3","function_thermostat_4":"Thermostat 4","function_thermostat_5":"Thermostat 5","function_thermostat_switch":"Thermostatschalter","function_differential":"Temperaturdifferenz","function_flow":"Volumenstrombedingung","function_reference_logic":"Bezugsrelaislogik","function_timing":"Zeitbedingungen","function_target":"Zieltemperatur","function_mixer":"Mischer","function_meter_inputs":"Zählereingänge","function_sensor_1":"Sensor 1","function_sensor_2":"Sensor 2","function_sensor_3":"Sensor 3","function_sensor_4":"Sensor 4","function_conditions":"Funktionseingänge und Bedingungen","function_heat_source":"Wärmequelle","function_heat_sink":"Wärmesenke","function_target_sensor":"Zielsensor","function_pump":"Umwälzpumpe","function_operating_switch":"Betriebsartenschalter","function_manual_heat_input":"Eingang manuelle Aufheizung","function_thermostat_a":"Thermostat a","function_thermostat_b":"Thermostat b","function_thermostat_sensor":"Thermostatsensor","function_differential_source":"Differenzquelle","function_differential_sink":"Differenzsenke","function_assigned_output":"Zugewiesener Ausgang","function_reference_relay":"Bezugsrelais","function_solar_flow_sensor":"Solar-Vorlaufsensor","function_solar_return_sensor":"Solar-Rücklaufsensor","function_holiday_excess_output":"Urlaub Überwärmeabfuhr Ausgang","function_holiday_excess_sensor":"Urlaub Überwärmeabfuhr Sensor","function_maximum_store_selection":"Speicherauswahl Maximaltemperatur","function_screed_circuits":"Estrichtrocknungs-Heizkreise","function_heat_exchanger_pump":"Wärmetauscher-Umwälzpumpe"},"it":{"function_activation":"Attivazione configurata","function_external_switch":"Interruttore di attivazione esterno","function_thermostat_1":"Termostato 1","function_thermostat_2":"Termostato 2","function_thermostat_3":"Termostato 3","function_thermostat_4":"Termostato 4","function_thermostat_5":"Termostato 5","function_thermostat_switch":"Interruttore del termostato","function_differential":"Differenza di temperatura","function_flow":"Condizione di portata","function_reference_logic":"Logica relè di riferimento","function_timing":"Temporizzazioni","function_target":"Temperatura obiettivo","function_mixer":"Miscelatore","function_meter_inputs":"Ingressi contatore","function_sensor_1":"Sensore 1","function_sensor_2":"Sensore 2","function_sensor_3":"Sensore 3","function_sensor_4":"Sensore 4","function_conditions":"Ingressi e condizioni della funzione","function_heat_source":"Sorgente termica","function_heat_sink":"Utenza termica","function_target_sensor":"Sensore obiettivo","function_pump":"Pompa di circolazione","function_operating_switch":"Selettore modalità operativa","function_manual_heat_input":"Ingresso riscaldamento manuale","function_thermostat_a":"Termostato a","function_thermostat_b":"Termostato b","function_thermostat_sensor":"Sonda termostato","function_differential_source":"Sorgente differenziale","function_differential_sink":"Pozzo differenziale","function_assigned_output":"Uscita assegnata","function_reference_relay":"Relè di riferimento","function_solar_flow_sensor":"Sonda mandata solare","function_solar_return_sensor":"Sonda ritorno solare","function_holiday_excess_output":"Uscita dissipazione calore vacanze","function_holiday_excess_sensor":"Sonda dissipazione calore vacanze","function_maximum_store_selection":"Selezione accumuli temperatura massima","function_screed_circuits":"Circuiti asciugatura massetto","function_heat_exchanger_pump":"Pompa di circolazione dello scambiatore"}};
-const TEXT_SOURCES=[FUNCTION_GROUP_COPY,CLEANUP_COPY,PAGE_COPY,CONNECTION_COPY,NATIVE_SLOT_COPY,RECOVERY_COPY,BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY,NETWORK_COPY];
+const CLEANUP_COPY={"en":{"registry_cleanup":"Registry maintenance","cleanup_notice":"Review technical command fields and direct automation, script, scene and group references. Hide changes visibility only. Disable stops the native entity; check any dynamic or external consumers before selection.","cleanup_hide":"Hide selected","cleanup_restore":"Restore selected","cleanup_transport_only":"Technical module command","cleanup_protected":"Protected user name or alias","cleanup_existing_choice":"Existing registry choice","cleanup_cleanup_hidden":"Hidden by this cleanup","cleanup_ambiguous":"Ambiguous source","cleanup_review":"Preview registry","cleanup_disable":"Disable selected","cleanup_enable":"Re-enable selected","cleanup_cleanup_disabled":"Disabled by this cleanup","cleanup_references":"Known references","cleanup_select_all":"Select all eligible","cleanup_deselect_all":"Deselect all","reset_preview":"Preview reset & rebuild","reset_apply":"Reset & rebuild","reset_confirm":"Remove reviewed obsolete registrations and reload this integration? Referenced, customized and ambiguous entries are retained. External references may not be detectable. A registry review export is not a full HA backup; use a HA backup for rollback.","reset_export":"Download registry review","reset_protected":"Retained / protected","rpt_read_only":"Read-only RPT settings","rpt_applicability":"Stored value; applicability not confirmed","reset_removed":"Removed registrations","reset_reload_ok":"Reload succeeded","reset_reload_failed":"Reload not confirmed","configured_status":"Configured","configured_enabled":"Configured: enabled","configured_switch_controlled":"Configured: external switch","configured_disabled":"Configured: disabled","canonical_alias":"Redundant native alias","unused_native_function":"Released native function","reset_to_remove":"To remove","reset_devices":"Devices to remove","reset_protected_devices":"Protected devices","rpt_applicability_applicable":"Applicable","rpt_applicability_inactive":"Inactive condition","rpt_applicability_not_confirmed":"Applicability not confirmed","rpt_other_settings":"Unverified or technical settings","raw_only":"Raw value only","value_conflict":"Conflicting values","reset_readback_observed":"Registry identities verified after reload","reset_inventory_current":"Native inventory reconciled","reset_inventory_discovery_pending":"Native discovery is still pending","reset_inventory_controller_unverified":"Current controller is unverified","reset_inventory_catalogue_unverified":"Exact catalogue is unverified","reset_inventory_ownership_pending":"Native ownership is unresolved","reset_unresolved_owners":"Unresolved native owners","reset_readback_incomplete":"Registry readback incomplete","reset_retained_changed":"Retained identities changed or missing","reset_removed_reappeared":"Removed identities reappeared","reset_references_changed":"Known direct references changed","reset_references_unverified":"Direct reference checks incomplete","reset_expected_native":"Missing native registrations to rebuild","reset_rebuilt_native":"Native registrations rebuilt","reset_pending_native":"Native rebuild pending","reset_status":"Recheck rebuild result","reset_no_result":"No registry rebuild result in the current session","not_configured":"Not configured","declared_ports":"Profile-declared ports","outside_profile_ports":"Reported outside profile","current_io_properties":"Current I/O properties","cached_io_properties":"Cached I/O properties","configured_slots":"Configured function slots","activity_confirmed":"Activation confirmed","fully_understood":"Fully understood functions","reference_admitted_reference":"Admitted native references","reference_inapplicable":"Inapplicable references","reference_technical":"Technical references","reference_unassigned":"Unassigned references","reference_unresolved":"Unresolved references","identity_confirmed":"Identity confirmed","scope_confirmed":"Property scope confirmed","Expected references":"Expected references","registry_without_physical_mapping":"Registry without physical mapping","timestamp_unconfirmed":"Timestamp not confirmed"},"nl":{"registry_cleanup":"Registryonderhoud","cleanup_notice":"Controleer technische command fields en directe verwijzingen in automatiseringen, scripts, scènes en groepen. Verbergen wijzigt alleen zichtbaarheid. Uitschakelen stopt de native entiteit; controleer dynamische en externe gebruikers vóór selectie.","cleanup_hide":"Selectie verbergen","cleanup_restore":"Selectie herstellen","cleanup_transport_only":"Technisch modulecommando","cleanup_protected":"Beschermde gebruikersnaam of alias","cleanup_existing_choice":"Bestaande registerkeuze","cleanup_cleanup_hidden":"Verborgen door deze opschoning","cleanup_ambiguous":"Dubbelzinnige bron","cleanup_review":"Register controleren","cleanup_disable":"Selectie uitschakelen","cleanup_enable":"Selectie inschakelen","cleanup_cleanup_disabled":"Uitgeschakeld door deze opschoning","cleanup_references":"Bekende verwijzingen","cleanup_select_all":"Selecteer alle geschikte entiteiten","cleanup_deselect_all":"Deselecteer alles","reset_preview":"Reset & rebuild bekijken","reset_apply":"Reset & rebuild","reset_confirm":"De beoordeelde verouderde registraties verwijderen en deze integratie herladen? Gebruikte, aangepaste en ambigue entries blijven behouden. Externe referenties zijn mogelijk niet detecteerbaar. De export is geen volledige HA-back-up; gebruik daarvoor een HA-back-up.","reset_export":"Registryreview downloaden","reset_protected":"Behouden / beschermd","rpt_read_only":"Read-only RPT-instellingen","rpt_applicability":"Opgeslagen waarde; toepasselijkheid niet bevestigd","reset_removed":"Verwijderde registraties","reset_reload_ok":"Herladen gelukt","reset_reload_failed":"Herladen niet bevestigd","configured_status":"Geconfigureerd","configured_enabled":"Geconfigureerd: aan","configured_switch_controlled":"Geconfigureerd: externe schakelaar","configured_disabled":"Geconfigureerd: uit","canonical_alias":"Overbodige native alias","unused_native_function":"Vrijgegeven native functie","reset_to_remove":"Te verwijderen","reset_devices":"Te verwijderen devices","reset_protected_devices":"Beschermde devices","rpt_applicability_applicable":"Toepasselijk","rpt_applicability_inactive":"Voorwaarde niet actief","rpt_applicability_not_confirmed":"Toepasselijkheid niet bevestigd","rpt_other_settings":"Onbevestigde of technische instellingen","raw_only":"Alleen ruwe waarde","value_conflict":"Tegenstrijdige waarden","reset_readback_observed":"Registry-identiteiten gecontroleerd na herladen","reset_inventory_current":"Native inventaris gereconcilieerd","reset_inventory_discovery_pending":"Native Discovery loopt nog","reset_inventory_controller_unverified":"Actuele controller niet bevestigd","reset_inventory_catalogue_unverified":"Exacte catalogus niet bevestigd","reset_inventory_ownership_pending":"Native eigenaarschap niet bevestigd","reset_unresolved_owners":"Onopgeloste native eigenaars","reset_readback_incomplete":"Registry-readback onvolledig","reset_retained_changed":"Behouden identiteiten gewijzigd of ontbrekend","reset_removed_reappeared":"Verwijderde identiteiten opnieuw verschenen","reset_references_changed":"Bekende directe referenties gewijzigd","reset_references_unverified":"Controle directe referenties onvolledig","reset_expected_native":"Ontbrekende native registraties te herstellen","reset_rebuilt_native":"Native registraties hersteld","reset_pending_native":"Native herstel nog niet bevestigd","reset_status":"Hercontrole resultaat","reset_no_result":"Geen registry-herstelresultaat in de huidige sessie","not_configured":"Niet geconfigureerd","declared_ports":"Poorten volgens profiel","outside_profile_ports":"Gemeld buiten profiel","current_io_properties":"Actuele I/O-eigenschappen","cached_io_properties":"Bewaarde I/O-eigenschappen","configured_slots":"Geconfigureerde functieslots","activity_confirmed":"Activering bevestigd","fully_understood":"Volledig begrepen functies","reference_admitted_reference":"Bevestigde native referenties","reference_inapplicable":"Niet-toepasselijke referenties","reference_technical":"Technische referenties","reference_unassigned":"Niet-toegewezen referenties","reference_unresolved":"Onopgeloste referenties","identity_confirmed":"Identiteit bevestigd","scope_confirmed":"Eigenschappenscope bevestigd","Expected references":"Verwachte referenties","registry_without_physical_mapping":"Register zonder fysieke koppeling","timestamp_unconfirmed":"Tijdstip niet bevestigd"},"fr":{"registry_cleanup":"Maintenance du registre","cleanup_notice":"Vérifiez les commandes techniques et références directes des automatisations, scripts, scènes et groupes. Masquer change la visibilité seule. Désactiver arrête l’entité ; vérifiez les consommateurs externes et dynamiques avant sélection.","cleanup_hide":"Masquer la sélection","cleanup_restore":"Restaurer la sélection","cleanup_transport_only":"Commande technique de module","cleanup_protected":"Nom ou alias protégé","cleanup_existing_choice":"Choix existant du registre","cleanup_cleanup_hidden":"Masqué par ce nettoyage","cleanup_ambiguous":"Source ambiguë","cleanup_review":"Vérifier le registre","cleanup_disable":"Désactiver la sélection","cleanup_enable":"Réactiver la sélection","cleanup_cleanup_disabled":"Désactivé par ce nettoyage","cleanup_references":"Références connues","cleanup_select_all":"Tout sélectionner (éligible)","cleanup_deselect_all":"Tout désélectionner","reset_preview":"Examiner la réinitialisation","reset_apply":"Réinitialiser et reconstruire","reset_confirm":"Supprimer les inscriptions obsolètes examinées et recharger cette intégration ? Les entrées référencées, personnalisées et ambiguës sont conservées. Les références externes peuvent être indétectables. Cet export ne remplace pas une sauvegarde HA.","reset_export":"Télécharger le registre examiné","reset_protected":"Conservées / protégées","rpt_read_only":"Paramètres RPT en lecture seule","rpt_applicability":"Valeur enregistrée ; applicabilité non confirmée","reset_removed":"Inscriptions supprimées","reset_reload_ok":"Rechargement réussi","reset_reload_failed":"Rechargement non confirmé","configured_status":"Configuré","configured_enabled":"Configuré : activé","configured_switch_controlled":"Configuré : interrupteur externe","configured_disabled":"Configuré : désactivé","canonical_alias":"Alias natif redondant","unused_native_function":"Fonction native libérée","reset_to_remove":"À supprimer","reset_devices":"Appareils à supprimer","reset_protected_devices":"Appareils protégés","rpt_applicability_applicable":"Applicable","rpt_applicability_inactive":"Condition inactive","rpt_applicability_not_confirmed":"Applicabilité non confirmée","rpt_other_settings":"Paramètres non confirmés ou techniques","raw_only":"Valeur brute uniquement","value_conflict":"Valeurs contradictoires","reset_readback_observed":"Identités du registre vérifiées après rechargement","reset_inventory_current":"Inventaire natif réconcilié","reset_inventory_discovery_pending":"Découverte native en cours","reset_inventory_controller_unverified":"Contrôleur actuel non vérifié","reset_inventory_catalogue_unverified":"Catalogue exact non vérifié","reset_inventory_ownership_pending":"Propriété native non résolue","reset_unresolved_owners":"Propriétaires natifs non résolus","reset_readback_incomplete":"Vérification du registre incomplète","reset_retained_changed":"Identités conservées modifiées ou manquantes","reset_removed_reappeared":"Identités supprimées réapparues","reset_references_changed":"Références directes connues modifiées","reset_references_unverified":"Vérification des références directes incomplète","reset_expected_native":"Enregistrements natifs manquants à reconstruire","reset_rebuilt_native":"Enregistrements natifs reconstruits","reset_pending_native":"Reconstruction native en attente","reset_status":"Vérifier la reconstruction","reset_no_result":"Aucun résultat de reconstruction dans la session actuelle","not_configured":"Non configuré","declared_ports":"Ports déclarés par le profil","outside_profile_ports":"Signalés hors profil","current_io_properties":"Propriétés E/S actuelles","cached_io_properties":"Propriétés E/S en cache","configured_slots":"Emplacements de fonction configurés","activity_confirmed":"Activation confirmée","fully_understood":"Fonctions entièrement comprises","reference_admitted_reference":"Références natives admises","reference_inapplicable":"Références non applicables","reference_technical":"Références techniques","reference_unassigned":"Références non attribuées","reference_unresolved":"Références non résolues","identity_confirmed":"Identité confirmée","scope_confirmed":"Périmètre des propriétés confirmé","Expected references":"Références attendues","registry_without_physical_mapping":"Registre sans liaison physique","timestamp_unconfirmed":"Horodatage non confirmé"},"de":{"registry_cleanup":"Registry-Wartung","cleanup_notice":"Technische Befehlsfelder und direkte Referenzen von Automationen, Skripten, Szenen und Gruppen prüfen. Ausblenden ändert nur die Sichtbarkeit. Deaktivieren stoppt die Entität; dynamische und externe Verbraucher vor Auswahl prüfen.","cleanup_hide":"Auswahl ausblenden","cleanup_restore":"Auswahl wiederherstellen","cleanup_transport_only":"Technischer Modulbefehl","cleanup_protected":"Geschützter Name oder Alias","cleanup_existing_choice":"Bestehende Registerauswahl","cleanup_cleanup_hidden":"Durch diese Bereinigung ausgeblendet","cleanup_ambiguous":"Mehrdeutige Quelle","cleanup_review":"Register prüfen","cleanup_disable":"Auswahl deaktivieren","cleanup_enable":"Auswahl aktivieren","cleanup_cleanup_disabled":"Durch diese Bereinigung deaktiviert","cleanup_references":"Bekannte Referenzen","cleanup_select_all":"Alle zulässigen auswählen","cleanup_deselect_all":"Auswahl aufheben","reset_preview":"Reset und Neuaufbau prüfen","reset_apply":"Reset und Neuaufbau","reset_confirm":"Geprüfte veraltete Einträge entfernen und diese Integration neu laden? Referenzierte, angepasste und mehrdeutige Einträge bleiben erhalten. Externe Referenzen sind eventuell nicht erkennbar. Der Export ersetzt kein HA-Backup.","reset_export":"Registry-Prüfung herunterladen","reset_protected":"Behalten / geschützt","rpt_read_only":"Schreibgeschützte RPT-Einstellungen","rpt_applicability":"Gespeicherter Wert; Anwendbarkeit nicht bestätigt","reset_removed":"Entfernte Einträge","reset_reload_ok":"Neu geladen","reset_reload_failed":"Neu laden nicht bestätigt","configured_status":"Konfiguriert","configured_enabled":"Konfiguriert: aktiviert","configured_switch_controlled":"Konfiguriert: externer Schalter","configured_disabled":"Konfiguriert: deaktiviert","canonical_alias":"Redundanter nativer Alias","unused_native_function":"Freigegebene native Funktion","reset_to_remove":"Zu entfernen","reset_devices":"Zu entfernende Geräte","reset_protected_devices":"Geschützte Geräte","rpt_applicability_applicable":"Anwendbar","rpt_applicability_inactive":"Inaktive Bedingung","rpt_applicability_not_confirmed":"Anwendbarkeit nicht bestätigt","rpt_other_settings":"Unbestätigte oder technische Einstellungen","raw_only":"Nur Rohwert","value_conflict":"Widersprüchliche Werte","reset_readback_observed":"Registry-Identitäten nach Neuladen geprüft","reset_inventory_current":"Natives Inventar abgeglichen","reset_inventory_discovery_pending":"Native Erkennung läuft noch","reset_inventory_controller_unverified":"Aktueller Regler nicht bestätigt","reset_inventory_catalogue_unverified":"Exakter Katalog nicht bestätigt","reset_inventory_ownership_pending":"Native Zuordnung ungeklärt","reset_unresolved_owners":"Ungeklärte native Zuordnungen","reset_readback_incomplete":"Registry-Prüfung unvollständig","reset_retained_changed":"Beibehaltene Identitäten geändert oder fehlend","reset_removed_reappeared":"Entfernte Identitäten erneut vorhanden","reset_references_changed":"Bekannte direkte Referenzen geändert","reset_references_unverified":"Prüfung direkter Referenzen unvollständig","reset_expected_native":"Fehlende native Registrierungen wiederherstellen","reset_rebuilt_native":"Native Registrierungen wiederhergestellt","reset_pending_native":"Native Wiederherstellung ausstehend","reset_status":"Wiederaufbau erneut prüfen","reset_no_result":"Kein Wiederaufbauergebnis in der aktuellen Sitzung","not_configured":"Nicht konfiguriert","declared_ports":"Profildeklarierte Anschlüsse","outside_profile_ports":"Außerhalb des Profils gemeldet","current_io_properties":"Aktuelle E/A-Eigenschaften","cached_io_properties":"Gespeicherte E/A-Eigenschaften","configured_slots":"Konfigurierte Funktionsplätze","activity_confirmed":"Aktivierung bestätigt","fully_understood":"Vollständig verstandene Funktionen","reference_admitted_reference":"Bestätigte native Referenzen","reference_inapplicable":"Nicht anwendbare Referenzen","reference_technical":"Technische Referenzen","reference_unassigned":"Nicht zugeordnete Referenzen","reference_unresolved":"Ungeklärte Referenzen","identity_confirmed":"Identität bestätigt","scope_confirmed":"Eigenschaftsumfang bestätigt","Expected references":"Erwartete Referenzen","registry_without_physical_mapping":"Register ohne physische Zuordnung","timestamp_unconfirmed":"Zeitstempel unbestätigt"},"it":{"registry_cleanup":"Manutenzione registro","cleanup_notice":"Verificare comandi tecnici e riferimenti diretti di automazioni, script, scene e gruppi. Nascondere cambia solo la visibilità. Disabilitare arresta l’entità; verificare i consumatori dinamici ed esterni prima della selezione.","cleanup_hide":"Nascondi selezione","cleanup_restore":"Ripristina selezione","cleanup_transport_only":"Comando tecnico modulo","cleanup_protected":"Nome o alias protetto","cleanup_existing_choice":"Scelta esistente del registro","cleanup_cleanup_hidden":"Nascosto da questa pulizia","cleanup_ambiguous":"Fonte ambigua","cleanup_review":"Verifica registro","cleanup_disable":"Disabilita selezione","cleanup_enable":"Riabilita selezione","cleanup_cleanup_disabled":"Disabilitato da questa pulizia","cleanup_references":"Riferimenti noti","cleanup_select_all":"Seleziona tutti gli idonei","cleanup_deselect_all":"Deseleziona tutto","reset_preview":"Esamina ripristino e ricostruzione","reset_apply":"Ripristina e ricostruisci","reset_confirm":"Rimuovere le registrazioni obsolete esaminate e ricaricare questa integrazione? Le voci referenziate, personalizzate e ambigue restano. I riferimenti esterni potrebbero non essere rilevabili. L'esportazione non sostituisce un backup HA.","reset_export":"Scarica revisione registro","reset_protected":"Conservate / protette","rpt_read_only":"Impostazioni RPT di sola lettura","rpt_applicability":"Valore memorizzato; applicabilità non confermata","reset_removed":"Registrazioni rimosse","reset_reload_ok":"Ricarica riuscita","reset_reload_failed":"Ricarica non confermata","configured_status":"Configurato","configured_enabled":"Configurato: abilitato","configured_switch_controlled":"Configurato: interruttore esterno","configured_disabled":"Configurato: disabilitato","canonical_alias":"Alias nativo ridondante","unused_native_function":"Funzione nativa rilasciata","reset_to_remove":"Da rimuovere","reset_devices":"Dispositivi da rimuovere","reset_protected_devices":"Dispositivi protetti","rpt_applicability_applicable":"Applicabile","rpt_applicability_inactive":"Condizione inattiva","rpt_applicability_not_confirmed":"Applicabilità non confermata","rpt_other_settings":"Impostazioni non confermate o tecniche","raw_only":"Solo valore grezzo","value_conflict":"Valori in conflitto","reset_readback_observed":"Identità del registro verificate dopo la ricarica","reset_inventory_current":"Inventario nativo riconciliato","reset_inventory_discovery_pending":"Rilevamento nativo ancora in corso","reset_inventory_controller_unverified":"Regolatore attuale non verificato","reset_inventory_catalogue_unverified":"Catalogo esatto non verificato","reset_inventory_ownership_pending":"Proprietà nativa non risolta","reset_unresolved_owners":"Proprietari nativi non risolti","reset_readback_incomplete":"Verifica del registro incompleta","reset_retained_changed":"Identità conservate modificate o mancanti","reset_removed_reappeared":"Identità rimosse ricomparse","reset_references_changed":"Riferimenti diretti noti modificati","reset_references_unverified":"Verifica dei riferimenti diretti incompleta","reset_expected_native":"Registrazioni native mancanti da ricostruire","reset_rebuilt_native":"Registrazioni native ricostruite","reset_pending_native":"Ricostruzione nativa in attesa","reset_status":"Recheck rebuild result","reset_no_result":"No registry rebuild result in the current session","not_configured":"Non configurato","declared_ports":"Porte dichiarate dal profilo","outside_profile_ports":"Segnalate fuori profilo","current_io_properties":"Proprietà I/O correnti","cached_io_properties":"Proprietà I/O in cache","configured_slots":"Slot funzione configurati","activity_confirmed":"Attivazione confermata","fully_understood":"Funzioni completamente comprese","reference_admitted_reference":"Riferimenti nativi ammessi","reference_inapplicable":"Riferimenti non applicabili","reference_technical":"Riferimenti tecnici","reference_unassigned":"Riferimenti non assegnati","reference_unresolved":"Riferimenti non risolti","identity_confirmed":"Identità confermata","scope_confirmed":"Ambito delle proprietà confermato","Expected references":"Riferimenti previsti","registry_without_physical_mapping":"Registro senza associazione fisica","timestamp_unconfirmed":"Data e ora non confermate"}};
+const FUNCTION_GROUP_COPY={"en":{"function_activation":"Configured activation","function_external_switch":"External activation switch","function_thermostat_1":"Thermostat 1","function_thermostat_2":"Thermostat 2","function_thermostat_3":"Thermostat 3","function_thermostat_4":"Thermostat 4","function_thermostat_5":"Thermostat 5","function_thermostat_switch":"Thermostat switch","function_differential":"Differential temperature","function_flow":"Flow condition","function_reference_logic":"Reference relay logic","function_timing":"Timing","function_target":"Target temperature","function_mixer":"Mixer","function_meter_inputs":"Meter inputs","function_sensor_1":"Sensor 1","function_sensor_2":"Sensor 2","function_sensor_3":"Sensor 3","function_sensor_4":"Sensor 4","function_conditions":"Function inputs & conditions","function_heat_source":"Heat source","function_heat_sink":"Heat sink","function_target_sensor":"Target sensor","function_pump":"Circulation pump","function_operating_switch":"Operating mode switch","function_manual_heat_input":"Manual heating input","function_thermostat_a":"Thermostat a","function_thermostat_b":"Thermostat b","function_thermostat_sensor":"Thermostat sensor","function_differential_source":"Differential source","function_differential_sink":"Differential sink","function_assigned_output":"Assigned output","function_reference_relay":"Reference relay","function_solar_flow_sensor":"Solar flow sensor","function_solar_return_sensor":"Solar return sensor","function_holiday_excess_output":"Holiday excess heat output","function_holiday_excess_sensor":"Holiday excess heat sensor","function_maximum_store_selection":"Maximum-store selection","function_screed_circuits":"Screed-drying circuits","function_heat_exchanger_pump":"Heat exchanger circulation pump","meter_measured_flow":"Measured flow enabled","meter_fixed_flow":"Fixed flow rate","meter_medium":"Heat transfer fluid","meter_concentration":"Antifreeze concentration","meter_alternative_display":"Alternative display enabled","meter_display_unit":"Alternative display unit","meter_display_factor":"Alternative display factor","meter_reference_enabled":"Reference relay enabled"},"nl":{"function_activation":"Ingestelde activiteit","function_external_switch":"Externe activeringsschakelaar","function_thermostat_1":"Thermostaat 1","function_thermostat_2":"Thermostaat 2","function_thermostat_3":"Thermostaat 3","function_thermostat_4":"Thermostaat 4","function_thermostat_5":"Thermostaat 5","function_thermostat_switch":"Thermostaatschakelaar","function_differential":"Temperatuurverschil","function_flow":"Debietvoorwaarde","function_reference_logic":"Referentierelaislogica","function_timing":"Tijden","function_target":"Doeltemperatuur","function_mixer":"Mengklep","function_meter_inputs":"Meteringangen","function_sensor_1":"Sensor 1","function_sensor_2":"Sensor 2","function_sensor_3":"Sensor 3","function_sensor_4":"Sensor 4","function_conditions":"Functie-ingangen en voorwaarden","function_heat_source":"Warmtebron","function_heat_sink":"Warmteafnemer","function_target_sensor":"Doelsensor","function_pump":"Circulatiepomp","function_operating_switch":"Bedrijfsmodusschakelaar","function_manual_heat_input":"Ingang handmatige opwarming","function_thermostat_a":"Thermostaat a","function_thermostat_b":"Thermostaat b","function_thermostat_sensor":"Thermostaatsensor","function_differential_source":"Verschilregeling bron","function_differential_sink":"Verschilregeling afnemer","function_assigned_output":"Toegewezen uitgang","function_reference_relay":"Referentierelais","function_solar_flow_sensor":"Solar aanvoersensor","function_solar_return_sensor":"Solar retoursensor","function_holiday_excess_output":"Vakantie-overwarmte uitgang","function_holiday_excess_sensor":"Vakantie-overwarmte sensor","function_maximum_store_selection":"Selectie maximale opslag","function_screed_circuits":"Vloerdroogkringen","function_heat_exchanger_pump":"Warmtewisselaarcirculatiepomp","meter_measured_flow":"Gemeten debiet ingeschakeld","meter_fixed_flow":"Vast debiet","meter_medium":"Warmtedragende vloeistof","meter_concentration":"Antivriesconcentratie","meter_alternative_display":"Alternatieve weergave ingeschakeld","meter_display_unit":"Alternatieve weergave-eenheid","meter_display_factor":"Alternatieve weergavefactor","meter_reference_enabled":"Referentierelais ingeschakeld"},"fr":{"function_activation":"Activation configurée","function_external_switch":"Interrupteur d’activation externe","function_thermostat_1":"Thermostat 1","function_thermostat_2":"Thermostat 2","function_thermostat_3":"Thermostat 3","function_thermostat_4":"Thermostat 4","function_thermostat_5":"Thermostat 5","function_thermostat_switch":"Contact du thermostat","function_differential":"Différence de température","function_flow":"Condition de débit","function_reference_logic":"Logique des relais de référence","function_timing":"Temporisations","function_target":"Température cible","function_mixer":"Mélangeur","function_meter_inputs":"Entrées du compteur","function_sensor_1":"Sonde 1","function_sensor_2":"Sonde 2","function_sensor_3":"Sonde 3","function_sensor_4":"Sonde 4","function_conditions":"Entrées et conditions de fonction","function_heat_source":"Source de chaleur","function_heat_sink":"Récepteur de chaleur","function_target_sensor":"Sonde cible","function_pump":"Pompe de circulation","function_operating_switch":"Sélecteur de mode de fonctionnement","function_manual_heat_input":"Entrée de chauffage manuel","function_thermostat_a":"Thermostat a","function_thermostat_b":"Thermostat b","function_thermostat_sensor":"Sonde du thermostat","function_differential_source":"Source différentielle","function_differential_sink":"Récepteur différentiel","function_assigned_output":"Sortie affectée","function_reference_relay":"Relais de référence","function_solar_flow_sensor":"Sonde départ solaire","function_solar_return_sensor":"Sonde retour solaire","function_holiday_excess_output":"Sortie évacuation de chaleur en vacances","function_holiday_excess_sensor":"Sonde évacuation de chaleur en vacances","function_maximum_store_selection":"Sélection des ballons à température maximale","function_screed_circuits":"Circuits de séchage de chape","function_heat_exchanger_pump":"Pompe de circulation de l’échangeur","meter_measured_flow":"Débit mesuré activé","meter_fixed_flow":"Débit fixe","meter_medium":"Fluide caloporteur","meter_concentration":"Concentration antigel","meter_alternative_display":"Affichage alternatif activé","meter_display_unit":"Unité d’affichage alternative","meter_display_factor":"Facteur d’affichage alternatif","meter_reference_enabled":"Relais de référence activé"},"de":{"function_activation":"Konfigurierte Aktivierung","function_external_switch":"Externer Aktivierungsschalter","function_thermostat_1":"Thermostat 1","function_thermostat_2":"Thermostat 2","function_thermostat_3":"Thermostat 3","function_thermostat_4":"Thermostat 4","function_thermostat_5":"Thermostat 5","function_thermostat_switch":"Thermostatschalter","function_differential":"Temperaturdifferenz","function_flow":"Volumenstrombedingung","function_reference_logic":"Bezugsrelaislogik","function_timing":"Zeitbedingungen","function_target":"Zieltemperatur","function_mixer":"Mischer","function_meter_inputs":"Zählereingänge","function_sensor_1":"Sensor 1","function_sensor_2":"Sensor 2","function_sensor_3":"Sensor 3","function_sensor_4":"Sensor 4","function_conditions":"Funktionseingänge und Bedingungen","function_heat_source":"Wärmequelle","function_heat_sink":"Wärmesenke","function_target_sensor":"Zielsensor","function_pump":"Umwälzpumpe","function_operating_switch":"Betriebsartenschalter","function_manual_heat_input":"Eingang manuelle Aufheizung","function_thermostat_a":"Thermostat a","function_thermostat_b":"Thermostat b","function_thermostat_sensor":"Thermostatsensor","function_differential_source":"Differenzquelle","function_differential_sink":"Differenzsenke","function_assigned_output":"Zugewiesener Ausgang","function_reference_relay":"Bezugsrelais","function_solar_flow_sensor":"Solar-Vorlaufsensor","function_solar_return_sensor":"Solar-Rücklaufsensor","function_holiday_excess_output":"Urlaub Überwärmeabfuhr Ausgang","function_holiday_excess_sensor":"Urlaub Überwärmeabfuhr Sensor","function_maximum_store_selection":"Speicherauswahl Maximaltemperatur","function_screed_circuits":"Estrichtrocknungs-Heizkreise","function_heat_exchanger_pump":"Wärmetauscher-Umwälzpumpe","meter_measured_flow":"Gemessener Volumenstrom aktiviert","meter_fixed_flow":"Fester Volumenstrom","meter_medium":"Wärmeträgermedium","meter_concentration":"Frostschutzkonzentration","meter_alternative_display":"Alternativanzeige aktiviert","meter_display_unit":"Alternative Anzeigeeinheit","meter_display_factor":"Alternativer Anzeigefaktor","meter_reference_enabled":"Bezugsrelais aktiviert"},"it":{"function_activation":"Attivazione configurata","function_external_switch":"Interruttore di attivazione esterno","function_thermostat_1":"Termostato 1","function_thermostat_2":"Termostato 2","function_thermostat_3":"Termostato 3","function_thermostat_4":"Termostato 4","function_thermostat_5":"Termostato 5","function_thermostat_switch":"Interruttore del termostato","function_differential":"Differenza di temperatura","function_flow":"Condizione di portata","function_reference_logic":"Logica relè di riferimento","function_timing":"Temporizzazioni","function_target":"Temperatura obiettivo","function_mixer":"Miscelatore","function_meter_inputs":"Ingressi contatore","function_sensor_1":"Sensore 1","function_sensor_2":"Sensore 2","function_sensor_3":"Sensore 3","function_sensor_4":"Sensore 4","function_conditions":"Ingressi e condizioni della funzione","function_heat_source":"Sorgente termica","function_heat_sink":"Utenza termica","function_target_sensor":"Sensore obiettivo","function_pump":"Pompa di circolazione","function_operating_switch":"Selettore modalità operativa","function_manual_heat_input":"Ingresso riscaldamento manuale","function_thermostat_a":"Termostato a","function_thermostat_b":"Termostato b","function_thermostat_sensor":"Sonda termostato","function_differential_source":"Sorgente differenziale","function_differential_sink":"Pozzo differenziale","function_assigned_output":"Uscita assegnata","function_reference_relay":"Relè di riferimento","function_solar_flow_sensor":"Sonda mandata solare","function_solar_return_sensor":"Sonda ritorno solare","function_holiday_excess_output":"Uscita dissipazione calore vacanze","function_holiday_excess_sensor":"Sonda dissipazione calore vacanze","function_maximum_store_selection":"Selezione accumuli temperatura massima","function_screed_circuits":"Circuiti asciugatura massetto","function_heat_exchanger_pump":"Pompa di circolazione dello scambiatore","meter_measured_flow":"Portata misurata attivata","meter_fixed_flow":"Portata fissa","meter_medium":"Fluido termovettore","meter_concentration":"Concentrazione antigelo","meter_alternative_display":"Visualizzazione alternativa attivata","meter_display_unit":"Unità di visualizzazione alternativa","meter_display_factor":"Fattore di visualizzazione alternativo","meter_reference_enabled":"Relè di riferimento attivato"}};
+const RUNTIME_STATUS_COPY={
+  en:{runtime_status:"Runtime status",runtime_Frei:"Free",runtime_Unbekannt:"Unknown",runtime_HandAus:"Manual off",runtime_HandMin:"Manual minimum",runtime_HandMax:"Manual maximum",runtime_HandEin:"Manual on",runtime_Deaktiviert:"Disabled",runtime_OK:"OK",runtime_Fehler:"Error",runtime_Inaktiv:"Inactive",runtime_Aktiv:"Active"},
+  nl:{runtime_status:"Werkelijke bedrijfsstatus",runtime_Frei:"Vrij",runtime_Unbekannt:"Onbekend",runtime_HandAus:"Handmatig uit",runtime_HandMin:"Handmatig minimum",runtime_HandMax:"Handmatig maximum",runtime_HandEin:"Handmatig aan",runtime_Deaktiviert:"Gedeactiveerd",runtime_OK:"OK",runtime_Fehler:"Fout",runtime_Inaktiv:"Inactief",runtime_Aktiv:"Actief"},
+  fr:{runtime_status:"État de fonctionnement",runtime_Frei:"Libre",runtime_Unbekannt:"Inconnu",runtime_HandAus:"Arrêt manuel",runtime_HandMin:"Minimum manuel",runtime_HandMax:"Maximum manuel",runtime_HandEin:"Marche manuelle",runtime_Deaktiviert:"Désactivé",runtime_OK:"OK",runtime_Fehler:"Erreur",runtime_Inaktiv:"Inactif",runtime_Aktiv:"Actif"},
+  de:{runtime_status:"Betriebsstatus",runtime_Frei:"Frei",runtime_Unbekannt:"Unbekannt",runtime_HandAus:"Hand aus",runtime_HandMin:"Hand minimum",runtime_HandMax:"Hand maximum",runtime_HandEin:"Hand ein",runtime_Deaktiviert:"Deaktiviert",runtime_OK:"OK",runtime_Fehler:"Fehler",runtime_Inaktiv:"Inaktiv",runtime_Aktiv:"Aktiv"},
+  it:{runtime_status:"Stato operativo",runtime_Frei:"Libero",runtime_Unbekannt:"Sconosciuto",runtime_HandAus:"Manuale spento",runtime_HandMin:"Minimo manuale",runtime_HandMax:"Massimo manuale",runtime_HandEin:"Manuale acceso",runtime_Deaktiviert:"Disattivato",runtime_OK:"OK",runtime_Fehler:"Errore",runtime_Inaktiv:"Inattivo",runtime_Aktiv:"Attivo"}
+};
+const TEXT_SOURCES=[RUNTIME_STATUS_COPY,FUNCTION_GROUP_COPY,CLEANUP_COPY,PAGE_COPY,CONNECTION_COPY,NATIVE_SLOT_COPY,RECOVERY_COPY,BACKUP_COPY,MENU_COPY,CALIBRATION_COPY,DIAGNOSTIC_COPY,CHANGE_COPY,OUTPUT_COPY,OBSERVATION_COPY,CONTRACT_COPY,EVIDENCE_COPY,TASK_COPY,RELATION_COPY,LIVE_COPY,OBJECT_COPY,WEEK_COPY,ENGINEERING_COPY,STATUS_COPY,COPY,UX_COPY,PUBLIC_COPY,NETWORK_COPY];
 const TEXT=Object.fromEntries(["en","nl","fr","de","it"].map(lang=>[lang,Object.assign({},...TEXT_SOURCES.map(source=>source[lang]))]));
 const LABELS={
   en:{"anlage wf# activity":"Arrangement function # · Activity","anlage wf# weekly timer enabled":"Arrangement function # · Weekly timer enabled","anlauf mode":"Startup mode","drainback befuellzeit":"Drainback filling time","drainback drainimpuls_dauer":"Drainback drain pulse duration","drainback drainimpuls_verzoegerung":"Drainback drain pulse delay","drainback erholungszeit":"Drainback recovery time","drainback initialisierungszeit":"Drainback initialization time","feststoffkessel modulation rise":"Solid-fuel boiler modulation rise","feststoffkessel sink maximum temperature":"Solid-fuel boiler sink maximum temperature","feststoffkessel source minimum temperature":"Solid-fuel boiler source minimum temperature","feststoffkessel switch-off differential":"Solid-fuel boiler switch-off differential","feststoffkessel switch-on differential":"Solid-fuel boiler switch-on differential","feststoffkessel target differential":"Solid-fuel boiler target differential","feststoffkessel target temperature":"Solid-fuel boiler target temperature","funktionsblock switch-off differential":"Function block switch-off differential","funktionsblock switch-on differential":"Function block switch-on differential","funktionsblock target differential":"Function block target differential","heating pumpe # manual mode":"Heating pump # · Manual mode","heating ventil # manual mode":"Heating valve # · Manual mode","heizung heizkreis# activity":"Heating circuit # · Activity","heizung heizkreis# nachheizung activity":"Heating circuit # · Supplementary heating activity","heizung heizkreis# raumthermostat# temporary activation":"Heating circuit # · Room thermostat # · Temporary activation","heizung heizkreis# raumthermostat# weekly timer enabled":"Heating circuit # · Room thermostat # · Weekly timer enabled","heizung heizkreis# weekly timer enabled":"Heating circuit # · Weekly timer enabled","heizung wf# activity":"Heating function # · Activity","heizung wf# weekly timer enabled":"Heating function # · Weekly timer enabled","nachlauf mode":"Run-on mode","ruecklaufanhebung switch-off differential":"Return temperature boost switch-off differential","ruecklaufanhebung switch-on differential":"Return temperature boost switch-on differential","solar sp# activity":"Solar store # · Activity","solar wf# activity":"Solar function # · Activity","solar wf# bereitschaft activity":"Solar function # · Standby activity","solar wf# bypass activity":"Solar function # · Bypass activity","solar wf# csbypass activity":"Solar function # · CS bypass activity","solar wf# drainback activity":"Solar function # · Drainback activity","solar wf# roehrenkollektor activity":"Solar function # · Tube collector activity","solar wf# zieltemperatur activity":"Solar function # · Target temperature activity","waermeaustausch modulation rise":"Heat exchange modulation rise","waermeaustausch sink maximum temperature":"Heat exchange sink maximum temperature","waermeaustausch source minimum temperature":"Heat exchange source minimum temperature","waermeaustausch switch-off differential":"Heat exchange switch-off differential","waermeaustausch switch-on differential":"Heat exchange switch-on differential","waermeaustausch target differential":"Heat exchange target differential","wmz# activity":"Heat meter # · Activity"},
@@ -896,17 +927,18 @@ const SECTIONS = ["overview","devices","settings","engineering","diagnostics"];
 const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const style = `
 /* Shared application shell and native HA theme */
-:host { display:block; color:var(--primary-text-color); background:var(--primary-background-color); min-height:100%; font:inherit; }
+:host { display:block; container-type:inline-size; color:var(--primary-text-color); background:var(--primary-background-color); min-height:100%; font:inherit; }
 * { box-sizing:border-box; }
 main { max-width:1440px; margin:auto; padding:clamp(12px,3vw,32px); }
 header { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+header select { min-width:0; max-width:100%; }
 h1,h2,h3,p { overflow-wrap:anywhere; }
 h1 { font-size:1.55rem; margin:0; }
 h2 { font-size:1.1rem; margin:0 0 12px; }
 h3 { font-size:1rem; margin:0 0 6px; }
 p { line-height:1.45; }
 nav { display:flex; gap:6px; flex-wrap:wrap; border-bottom:1px solid var(--divider-color); padding:12px 0; margin:10px 0 18px; }
-.brand { width:128px; height:100px; object-fit:contain; flex:none; }
+.brand { width:192px; height:150px; object-fit:contain; flex:none; }
 .brand-fallback { font-weight:700; font-size:1.55rem; }
 .ha-menu { width:44px; height:44px; min-height:44px; flex:none; border-radius:50%; display:grid; place-items:center; padding:0; background:transparent; }
 .ha-menu svg { width:24px; height:24px; pointer-events:none; }
@@ -950,15 +982,18 @@ a { color:var(--primary-color); }
 .network-column h2 { margin:0; }
 .network-card { border:1px solid var(--divider-color); border-left:4px solid var(--owner-accent,var(--divider-color)); border-radius:10px; background:var(--card-background-color); display:flex; align-items:stretch; min-width:0; }
 .network-card.related { border-color:var(--owner-accent,var(--primary-color)); box-shadow:0 0 0 1px var(--owner-accent,var(--primary-color)); }
-.network-select { display:block; border:0; flex:1; background:transparent; padding:12px; text-align:left; min-width:0; }
+.network-select { display:block; border:0; flex:1; background:transparent; padding:8px 10px; text-align:left; min-width:0; }
 .network-open { margin:6px 6px 6px 0; padding:6px 10px; border:0; background:transparent; align-self:end; }
 .identity { display:flex; gap:10px; align-items:flex-start; min-width:0; }
+.identity-icon { --mdc-icon-size:20px; flex:none; color:var(--owner-accent,var(--secondary-text-color)); margin-top:1px; }
 .identity-copy { flex:1; min-width:0; display:grid; gap:3px; overflow-wrap:anywhere; }
 .identity-name { font-size:1.03rem; font-weight:600; }
 .identity-type,.identity-owner,.identity-serial { color:var(--secondary-text-color); font-size:.82rem; }
 .identity-owner { color:var(--owner-accent,var(--secondary-text-color)); }
 .status-dot { flex:none; width:10px; height:10px; border-radius:50%; margin-top:4px; background:var(--disabled-text-color,#9ca3af); }
 .status-dot[data-status="active"] { background:var(--success-color,#16a34a); }
+.status-dot[data-status="configured"] { background:var(--info-color,#2563eb); }
+.identity-status { font-size:.82rem; color:var(--primary-text-color); }
 .status-dot[data-status="inactive"] { background:var(--disabled-text-color,#9ca3af); }
 .status-dot[data-status="unresolved"] { background:var(--warning-color,#d97706); }
 .status-dot[data-status="unavailable"] { background:var(--error-color,#dc2626); }
@@ -969,7 +1004,8 @@ a { color:var(--primary-color); }
 /* One object card and one set of foldable sections */
 .device-list { display:grid; gap:12px; }
 .device-card { border:1px solid var(--divider-color); border-left:4px solid var(--owner-accent,var(--divider-color)); border-radius:12px; background:var(--card-background-color); min-width:0; }
-.device-card>summary,.object-group>summary { cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px; list-style:none; }
+.device-card>summary,.object-group>summary { cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; list-style:none; }
+[data-selected-object] { min-width:0; }
 .device-card>summary::-webkit-details-marker,.object-group>summary::-webkit-details-marker { display:none; }
 .device-card>summary::after,.object-group>summary::after { content:""; width:8px; height:8px; flex:none; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg); margin:0 3px 4px; }
 .device-card[open]>summary::after,.object-group[open]>summary::after { transform:rotate(225deg); margin:4px 3px 0; }
@@ -1012,9 +1048,9 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; }
 .interval input { max-width:135px; }
 table { width:100%; border-collapse:collapse; text-align:left; font-size:.85rem; }
 th,td { padding:8px; border-bottom:1px solid var(--divider-color); overflow-wrap:anywhere; }
-@media(max-width:600px) {
+@container (max-width:600px) {
   main { padding:12px; }
-  .brand { width:100px; height:80px; }
+  .brand { width:150px; height:120px; }
   nav button { font-size:.9rem; padding:8px; }
   .card { padding:12px; }
   .network-columns { grid-template-columns:minmax(0,1fr); }
@@ -1024,7 +1060,9 @@ th,td { padding:8px; border-bottom:1px solid var(--divider-color); overflow-wrap
   .entity-row { grid-template-columns:minmax(0,1fr); }
   .entity-row .actions { justify-content:flex-start; }
   .entity-row .actions select { max-width:100%; }
-  header select { max-width:100%; }
+  .entity-row .actions input[type=number] { max-width:100%; }
+  .function-role-reading .entity-row { flex-basis:min(100%,220px); }
+  .network-open { min-width:0; overflow-wrap:anywhere; }
 }
 `;
 class ResolDashboard extends HTMLElement {
@@ -1058,6 +1096,7 @@ class ResolDashboard extends HTMLElement {
     this.shadowRoot.addEventListener("change", event => this.change(event));
     this.shadowRoot.addEventListener("toggle",event=>{
       if(event.target.matches?.("[data-engineering-discovery],[data-engineering-functions],[data-engineering-mapping]")&&event.target.open&&!event.target.querySelector("[data-inventory-content]"))this.render();
+      if(event.target.matches?.("[data-object-technical]")&&event.target.open&&!event.target.querySelector("[data-technical-content]"))this.render();
     },true);
     this.shadowRoot.addEventListener("input", event => {
       if(event.target.id==="rename-input")this.renameDraft=event.target.value;
@@ -1093,12 +1132,21 @@ class ResolDashboard extends HTMLElement {
     this.stopRegistrySubscription();
     const subscription={connection};
     this.projectionSubscription=subscription;
-    connection.subscribeMessage(installations=>{
+    connection.subscribeMessage(update=>{
       if(this.isConnected&&this._hass?.connected!==false&&this.projectionSubscription===subscription){
         this.projectionRevision=(this.projectionRevision||0)+1;
-        this.applyProjection(installations);
+        if(Array.isArray(update)){
+          subscription.ready=true;
+          this.applyProjection(update);
+        }else if(!subscription.ready||!this.applyProjectionPatch(update)){
+          // An explicit list or a reconnect can replace the patch baseline.
+          // Reuse the native subscription's full initial snapshot, never guess.
+          this.projectionSubscription=null;subscription.unsubscribe?.();
+          this.projectionUnavailable=true;this.editor=null;this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;
+          this.render();this.subscribeProjection();
+        }
       }
-    },{type:"deltasol/dashboard/subscribe"}).then(unsubscribe=>{
+    },{type:"deltasol/dashboard/subscribe",delta:true}).then(unsubscribe=>{
       if(this.isConnected&&this.projectionSubscription===subscription)subscription.unsubscribe=unsubscribe;else unsubscribe();
     }).catch(()=>{
       if(this.projectionSubscription===subscription){
@@ -1162,13 +1210,50 @@ class ResolDashboard extends HTMLElement {
     if(!this.loaded||this.projectionUnavailable)return;
     if(this.tab==="diagnostics"&&this.current()?.engineering&&previous?.connection!==hass.connection)this.protocolRefresh(true);
     const rows=this.rows();
+    // A focused inline control must not retain an obsolete native value,
+    // input domain or enabled state while waiting for a projection event.
+    const inline=this.shadowRoot?.activeElement?.dataset?.input;
+    const inlineChanged=inline&&previous?.states?.[inline]!==hass.states?.[inline];
+    if(inlineChanged)this.render();
     // Compatibility fallback for a connection without native subscriptions.
     if(!this.projectionSubscription&&!this.projectionUnavailable&&this.installations.some(installation=>installation.objects.some(asset=>asset.capabilities.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])))){this.load();return;}
+    if(inlineChanged)return;
     if(this.editingNativeValue()){this.updateObservationLabels();return;}
     if(previous?.language!==hass.language){this.render();return;}
-    if(rows.some(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id])){
-      this.scheduleRender();
+    const changed=rows.filter(row=>previous?.states?.[row.entity_id]!==hass.states?.[row.entity_id]);
+    if(changed.length){
+      if(this.renderedView===this.renderViewKey()&&changed.every(row=>this.numericObservationOnly(row,previous?.states?.[row.entity_id])))this.updateObservationLabels();
+      else this.scheduleRender();
     }
+  }
+  renderViewKey(){return JSON.stringify([this.context,this.tab,this.tab==="devices"?"":this.object]);}
+  numericObservationRow(row){
+    // Outside Devices only ordinary measurements are value-only. Catalogue
+    // parameter links and special health/function roles can affect structure.
+    return row.kind==="sensor"&&row.depth==="status"&&!row.control&&!row.transport_only
+      &&!this.isDiscoveryRow(row)&&row.role!=="function_inventory"
+      &&(this.tab==="devices"||(!row.parameter&&(row.role==null||["measurement","temperature","power","energy","flow","actual_speed"].includes(row.role))));
+  }
+  numericObservationOnly(row,before){
+    const after=this.state(row);
+    // Same native metadata and valid numeric readings: only bound value
+    // text changes. Anything structural retains normal reconciliation.
+    return this.numericObservationRow(row)
+      &&this.valid(row)&&before&&after
+      &&typeof before.state==="string"&&before.state.trim()!==""&&Number.isFinite(Number(before.state))
+      &&typeof after.state==="string"&&after.state.trim()!==""&&Number.isFinite(Number(after.state))
+      &&this.sameObservationMetadata(before.attributes,after.attributes);
+  }
+  sameObservationMetadata(before,after){
+    if(before===after)return true;
+    if(!before||!after)return false;
+    const keys=Object.keys(before);
+    if(keys.length!==Object.keys(after).length)return false;
+    return keys.every(key=>{
+      if(!Object.prototype.hasOwnProperty.call(after,key))return false;
+      if(["observed_at","packet_at","Last Updated"].includes(key)&&typeof before[key]==="string"&&typeof after[key]==="string")return true;
+      return before[key]===after[key]||JSON.stringify(before[key])===JSON.stringify(after[key]);
+    });
   }
   async loadBrand(){
     const hass=this._hass;
@@ -1228,7 +1313,12 @@ class ResolDashboard extends HTMLElement {
   }
   current(){return this.installations.find(item=>item.id===this.context);}
   rows(){return this.current()?.objects.flatMap(asset=>asset.capabilities)||[];}
-  row(id){return this.rows().find(row=>row.entity_id===id);}
+  row(id){
+    for(const asset of this.current()?.objects||[]){
+      const row=asset.capabilities.find(item=>item.entity_id===id);
+      if(row)return row;
+    }
+  }
   async load(){
     if(!this._hass||this.loading||this._hass.connected===false)return;
     this.loading=true;
@@ -1237,13 +1327,64 @@ class ResolDashboard extends HTMLElement {
     const active=()=>this.listRequest===request&&request.connection===this._hass?.connection&&request.user===this._hass?.user?.id&&request.revision===(this.projectionRevision||0);
     try{
       const installations=await this._hass.callWS({type:"deltasol/dashboard/list"});
-      if(active())this.applyProjection(installations);
+      if(active()){
+        if(this.projectionSubscription)this.projectionSubscription.ready=false;
+        this.applyProjection(installations);
+      }
     }catch(error){
       if(active()){
+        if(this.projectionSubscription)this.projectionSubscription.ready=false;
         if(["not_allowed","unauthorized","forbidden"].includes(error?.code))this.applyProjection([]);
         this.projectionUnavailable=true;this.editor=null;this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;this.render();
       }
     }finally{if(this.listRequest===request){this.loading=false;this.listRequest=null;}}
+  }
+  applyProjectionPatch(update){
+    if(!Array.isArray(update?.patch))return false;
+    let installations=this.installations.slice();
+    let valueOnly=true;
+    for(const patch of update.patch){
+      const index=installations.findIndex(item=>item.id===patch.id);
+      if(index<0||!patch.fields||!Array.isArray(patch.objects)||!Array.isArray(patch.rows))return false;
+      const before=installations[index],objects=before.objects.slice();
+      const current=patch.id===this.context;
+      if(current&&(Object.keys(patch.fields).length||patch.objects.length))valueOnly=false;
+      // The server sends full snapshots for installation/object identity changes.
+      for(const asset of patch.objects){
+        const offset=objects.findIndex(item=>item.id===asset.id);
+        if(offset<0)return false;
+        objects[offset]=asset;
+      }
+      for(const item of patch.rows){
+        const offset=objects.findIndex(asset=>asset.id===item.id);
+        if(offset<0||!Array.isArray(item.capabilities))return false;
+        const asset=objects[offset],rows=asset.capabilities.slice();
+        for(const row of item.capabilities){
+          const at=rows.findIndex(prior=>prior.entity_id===row.entity_id);
+          if(at<0||rows.findIndex((prior,i)=>i!==at&&prior.entity_id===row.entity_id)>=0)return false;
+          if(current&&!this.projectionObservationOnly(rows[at],row))valueOnly=false;
+          rows[at]=row;
+        }
+        objects[offset]={...asset,capabilities:rows};
+      }
+      if(patch.fields.name!==undefined&&patch.fields.name!==before.name)valueOnly=false;
+      installations[index]={...before,...patch.fields,objects};
+    }
+    if(valueOnly&&this.loaded&&!this.projectionUnavailable
+      &&this.renderedView===this.renderViewKey()){
+      this.installations=installations;this.updateObservationLabels();
+    }else this.applyProjection(installations);
+    return true;
+  }
+  projectionObservationOnly(before,after){
+    // Exact equality except numeric observation value/time. A source change,
+    // permission change, stale control or different metadata takes full path.
+    const {last_observed_value:oldValue,last_observed_at:oldStamp,...old}=before;
+    const {last_observed_value:newValue,last_observed_at:newStamp,...next}=after;
+    return this.numericObservationRow(after)&&this.valid(after)
+      &&typeof oldValue==="number"&&Number.isFinite(oldValue)
+      &&typeof newValue==="number"&&Number.isFinite(newValue)
+      &&JSON.stringify(old)===JSON.stringify(next);
   }
   applyProjection(installations){
     const before=this.current(),oldContext=this.context,wasUnavailable=this.projectionUnavailable;
@@ -1266,7 +1407,7 @@ class ResolDashboard extends HTMLElement {
       }
     }
     this.loaded=true;
-    if(scopeChanged||reviewChanged||wasUnavailable)this.render();
+    if(scopeChanged||reviewChanged||wasUnavailable||this.shadowRoot?.activeElement?.dataset?.input)this.render();
     else if(!this.editingNativeValue())this.scheduleRender();
     else this.updateObservationLabels();
     if(this.tab==="diagnostics"&&current?.engineering&&!this.protocolState().checked&&!this.protocolState().checking)this.protocolRefresh(true);
@@ -1316,6 +1457,13 @@ class ResolDashboard extends HTMLElement {
       if(row.name)return row.name;
     }
     const label=row.native_label||this.state(row)?.attributes?.friendly_name||row.name||"RESOL";
+    // A native slot number in a default property label is not the current
+    // per-type instance number. Within its proven function owner the
+    // property can be named without repeating that allocation slot.
+    if(row.function_group&&row.native_label){
+      const match=label.match(/^(?:Arrangement function|Function block|Heating function|Heating circuit|Solar function|Solar store|Solar collector|HQM) \d+ (.+)$/i);
+      if(match)return this.nativeLabelTranslation(match[1])||match[1];
+    }
     return this.nativeLabelTranslation(label)||label;
   }
   nativeLabelTranslation(label){
@@ -1376,7 +1524,7 @@ class ResolDashboard extends HTMLElement {
       const reason=row.kind==="sensor"?state.attributes?.["Measurement status"]:null;
       // Preserve the accepted native value through normal renewal gaps.
       // An actual fault or lost source is not a normal measurement.
-      if(["sensor_fault","telemetry_unavailable","previously_observed_unavailable","module_not_observed","unit_mismatch","field_missing","equivalent_source_unavailable"].includes(reason))return reason;
+      if(["sensor_fault","telemetry_unavailable","previously_observed_unavailable","module_not_observed","unit_mismatch","field_missing","equivalent_source_unavailable","input_unconfirmed"].includes(reason))return reason;
       return "available";
     }
     const reason=state?.attributes?.["Measurement status"]||state?.attributes?.observation_quality||row.availability;
@@ -1417,11 +1565,16 @@ class ResolDashboard extends HTMLElement {
     if(hardware.hardware_coverage){
       const coverage=hardware.hardware_coverage;
       content+='<h3>'+escape(this.t("Hardware inventory coverage"))+'</h3>'+line("Observation status",coverage.status);
-      for(const registry of ["modules","outputs","inputs"]){
-        const record=coverage[registry];
+      const scopes=[[coverage,null],[coverage.without_physical_mapping,"registry_without_physical_mapping"]];
+      for(const [scope,label] of scopes){
+        if(!scope)continue;
+        if(label)content+='<h4>'+escape(this.t(label))+'</h4>';
+        for(const registry of ["modules","outputs","inputs"]){
+        const record=scope[registry];
         if(!record)continue;
         content+='<h4>'+escape(this.t(registry))+'</h4>'+fields(record,{expected:"Expected",attempted:"Attempted",read:"read",unresolved:"Unresolved",pending:"Pending"});
         if(registry==="inputs")content+=fields(record,{definitions_expected:"Expected definitions",definitions_verified:"Verified definitions",read_candidates_verified:"Verified read candidates"});
+        }
       }
     }
     if(Object.keys(hardware.module_registry||{}).length){
@@ -1453,6 +1606,19 @@ class ResolDashboard extends HTMLElement {
     }
     for(const [name,group] of Object.entries(hardware.groups||{})){
       content+='<h3>'+escape(name+" / "+group.address)+'</h3>'+fields(group,{source_status:"Source presence",registration_status:"Registration status",relay_slots:"Relay slots"});
+      if(group.port_evidence){
+        content+=fields(group.port_evidence,{profile_declared:"declared_ports",reported_outside_profile:"outside_profile_ports",current_io_properties:"current_io_properties",cached_io_properties:"cached_io_properties"});
+        content+=inventory(group.port_evidence.observation_status);
+      }
+      if(group.registry_coverage){
+        content+='<h4>'+escape(this.t("Hardware inventory coverage"))+'</h4>';
+        for(const registry of ["modules","outputs","inputs"]){
+          const record=group.registry_coverage[registry];
+          if(!record)continue;
+          content+='<div class="muted">'+escape(this.t(registry))+'</div>'+fields(record,{expected:"Expected",attempted:"Attempted",read:"read",unresolved:"Unresolved",pending:"Pending"});
+          if(registry==="inputs")content+=fields(record,{definitions_expected:"Expected definitions",definitions_verified:"Verified definitions",read_candidates_verified:"Verified read candidates"});
+        }
+      }
       if(Object.keys(group.profile_port_limits||{}).length)content+='<h4>'+escape(this.t("Profile port limits"))+'</h4>'+inventory(group.profile_port_limits);
       if(Object.keys(group.ports||{}).length)content+='<h4>'+escape(this.t("Hardware ports"))+'</h4>'+Object.entries(group.ports).map(([name,port])=>line(name,port.observation_status)+line("Declared kind",port.declared_kind)+inventory(port.properties)+(port.native_input_slots?.length?line("Native input registry",port.native_input_slots.join(", ")):port.native_input_slot?line("Native input registry",port.native_input_slot):"")+(port.native_output_slot?line("Native output registry",port.native_output_slot):"")+(port.relay_configuration?fields(port.relay_configuration,{status:"Relay configuration",observed_at:"Last observation",speed_control:"Speed control",registration_source:"Registration source"}):"")).join("");
       if(group.virtual_port_inventory)content+=line("Virtual port inventory",group.virtual_port_inventory);
@@ -1496,7 +1662,7 @@ class ResolDashboard extends HTMLElement {
     return asset.native_name||asset.name||"RESOL";
   }
   category(asset){return asset.category||(asset.object_kind?"logical":"physical");}
-  networkStatus(asset){return ["active","inactive","unresolved","unavailable"].includes(asset.network_status)?asset.network_status:"unresolved";}
+  networkStatus(asset){return ["active","configured","inactive","unresolved","unavailable"].includes(asset.network_status)?asset.network_status:"unresolved";}
   ownerAccent(asset){
     const id=asset.physical_owner||(this.category(asset)==="logical"?"":asset.id);
     if(!id)return "var(--secondary-text-color)";
@@ -1506,20 +1672,38 @@ class ResolDashboard extends HTMLElement {
   }
   assetStatusLabel(asset){
     const status=this.networkStatus(asset),native=asset.native_function;
-    if(native?.status==="configured"&&status!=="unavailable"){
-      return this.t(["enabled","switch_controlled","disabled"].includes(native.activity_mode)?"configured_"+native.activity_mode:"configured_status");
+    if(native?.status==="configured"){
+      const configured=this.t(["enabled","switch_controlled","disabled"].includes(native.activity_mode)?"configured_"+native.activity_mode:"activation_not_confirmed");
+      return configured+(status==="unavailable"?" · "+this.t("unavailable"):"");
     }
+    if(status==="configured"||this.category(asset)==="logical"&&status==="active")return this.t("configured_status");
     return this.t(status==="unavailable"?status:"network_"+status);
   }
   statusDot(status,text=null){
     const label=escape(text||this.t(status==="configured"?"configured_status":status==="unavailable"?status:"network_"+status));
     return '<span class="status-dot" data-status="'+escape(status)+'" role="img" aria-label="'+label+'" title="'+label+'"></span>';
   }
+  identityIcon(asset){
+    const category=this.category(asset),native=asset.native_function;
+    if(category==="gateway")return "mdi:lan-connect";
+    if(category==="physical")return "mdi:chip";
+    if(category==="source")return "mdi:database-outline";
+    if(native?.status!=="configured"||native.identity_conflict)return "mdi:shape-outline";
+    if(native.type==="Feststoffkessel")return "mdi:fire";
+    if(native.type==="Parallelrelais")return "mdi:source-branch";
+    if(native.type==="Funktionsblock")return "mdi:shape";
+    return {heat_meter:"mdi:gauge",solar_collector:"mdi:solar-power",solar_store:"mdi:water-boiler",heating_circuit:"mdi:radiator",weekly:"mdi:calendar-clock"}[native.family]||"mdi:shape-outline";
+  }
   identity(asset){
     const owner=this.current()?.objects.find(item=>item.id===asset.physical_owner);
     const type=this.nativeTitle(asset),name=this.objectTitle(asset);
     const ownerLabel=this.category(asset)==="logical"?'<span class="identity-owner">'+escape(this.t("physical_owner")+": "+(owner?this.nativeTitle(owner)+" · "+this.objectTitle(owner):this.t("owner_unknown")))+'</span>':"";
-    return '<span class="identity"><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+(name!==type?'<span class="identity-name">'+escape(name)+'</span>':"")+ownerLabel+'</span>'+this.statusDot(asset.native_function?.status==="configured"&&this.networkStatus(asset)==="active"?"configured":this.networkStatus(asset),this.assetStatusLabel(asset))+'</span>';
+    const status=this.networkStatus(asset),label=this.assetStatusLabel(asset);
+    const logical=this.category(asset)==="logical";
+    const dot=logical&&status==="active"?"configured":status;
+    const operationRow=logical?this.readOnlyRows(asset).find(([,item])=>item.label==="runtime_status"&&item.quality==="read"&&item.applicability==="applicable"&&item.observed_at&&RUNTIME_STATUS_COPY.en["runtime_"+item.value]):null;
+    const operation=logical&&asset.native_function?.status==="configured"&&asset.native_function.family!=="weekly"?" · "+(operationRow?this.t("runtime_"+operationRow[1].value):this.t("operation_not_confirmed")):"";
+    return '<span class="identity"><ha-icon class="identity-icon" icon="'+escape(this.identityIcon(asset))+'" aria-hidden="true"></ha-icon><span class="identity-copy"><span class="identity-type">'+escape(type)+'</span>'+(asset.native_serial?'<span class="identity-serial">'+escape(this.t("serial_number")+": "+asset.native_serial)+'</span>':"")+(name!==type?'<span class="identity-name">'+escape(name)+'</span>':"")+ownerLabel+'<span class="identity-status">'+escape(label+operation)+'</span></span>'+this.statusDot(dot,label)+'</span>';
   }
   visibleObject(asset){
     if(asset.native_function?.status==="unused")return false;
@@ -1692,13 +1876,17 @@ class ResolDashboard extends HTMLElement {
       const nativeSource=[rel.source_slot,...(rel.source_slots||[]),rel.source_port||(rel.source_output_number!=null?"R"+rel.source_output_number:null)].filter(Boolean).join(" · ");
       const evidence=this.tab==="engineering"&&source?(rel.source_entity?source.capabilities.filter(row=>row.entity_id===rel.source_entity):rel.source_output_number!=null?source.capabilities.filter(row=>row.section==="outputs"&&row.output_number===rel.source_output_number):[]):[];
       const sourceEvidence=evidence.map(row=>this.entityLink(row)).join(" · ");
-      return '<div class="line"><div class="grow"><strong>'+escape(this.t(rel.function_role||rel.kind))+(this.tab==="engineering"||!rel.function_role?' '+escape(reference):'')+'</strong><div class="muted">'+escape([this.tab==="engineering"&&(source||targets.length)?this.t("mapping_linked"):null,description,nativeSource,this.tab==="engineering"&&rel.reference_quality&&rel.reference_quality!=="read"?this.t(rel.reference_quality):null].filter(Boolean).join(" · "))+'</div>'+(this.tab==="engineering"&&rel.parameter?'<small>'+escape(rel.parameter)+'</small>':"")+(sourceEvidence?'<div>'+sourceEvidence+'</div>':"")+'</div>'+([...(source?[source]:[]),...targets].filter(item=>item.id!==asset.id).map(item=>'<button data-source-object="'+escape(item.id)+'">'+escape(targets.length?this.objectTitle(item):this.t("open_source"))+'</button>').join(""))+'</div>'+(linked.length?this.outputRows(linked,outputEditable&&this.object===asset.id):"")+(directOutput?this.detail(directOutput,false):"")+(measurement?this.detail(measurement,false):"");
+      return '<div class="line"><div class="grow"><strong>'+escape(this.t(rel.function_role||rel.kind))+(this.tab==="engineering"||!rel.function_role?' '+escape(reference):'')+'</strong><div class="muted">'+escape([this.tab==="engineering"&&(source||targets.length)?this.t("mapping_linked"):null,description,nativeSource,this.tab==="engineering"&&rel.reference_quality&&rel.reference_quality!=="read"?this.t(rel.reference_quality):null].filter(Boolean).join(" · "))+'</div>'+(this.tab==="engineering"&&rel.parameter?'<small>'+escape(rel.parameter)+'</small>':"")+(sourceEvidence?'<div>'+sourceEvidence+'</div>':"")+'</div>'+([...(source?[source]:[]),...targets].filter(item=>item.id!==asset.id).map(item=>'<button data-source-object="'+escape(item.id)+'">'+escape(targets.length?this.objectTitle(item):this.t("open_source"))+'</button>').join(""))+'</div>'+(linked.length?this.outputRows(linked,outputEditable&&this.ownsOutput(rel)&&this.object===asset.id):"")+(directOutput?this.detail(directOutput,false):"")+(measurement?this.detail(measurement,false):"");
     }).join("");
     return wrapped?'<section class="object-group"><h3>'+escape(this.t("relations"))+'</h3>'+content+'</section>':content;
   }
   objectSection(asset,key,body,open=false,kind=""){
     const disclosure=escape(JSON.stringify(["object-section",asset.id,key]));
-    return '<details class="object-group '+kind+'" data-disclosure="'+disclosure+'" '+(open?"open":"")+'><summary>'+escape(this.t(key))+'</summary><div class="object-group-body">'+(body||'<p class="subtle-note">'+escape(this.t("not_confirmed"))+'</p>')+'</div></details>';
+    const technical=key==="technical_information";
+    return '<details class="object-group '+kind+'" data-disclosure="'+disclosure+'" '+(technical?'data-object-technical="'+escape(asset.id)+'" ':"")+(open?"open":"")+'><summary>'+escape(this.t(key))+'</summary>'+(body===null?"":'<div class="object-group-body"'+(technical?' data-technical-content':"")+'>'+(body||'<p class="subtle-note">'+escape(this.t("not_confirmed"))+'</p>')+'</div>')+'</details>';
+  }
+  ownsOutput(rel){
+    return rel.kind==="relay_assignment"||rel.kind==="analog_assignment";
   }
   operationalRelations(asset){
     // Raw candidate IDs remain available in Native assignments/Engineering.
@@ -1708,6 +1896,7 @@ class ResolDashboard extends HTMLElement {
     const assignedReference=relations.some(rel=>rel.function_role==="function_reference_relay"&&rel.resolution==="linked"&&rel.function_applicable!==false&&!rel.function_technical_only);
     return relations.filter(rel=>{
       if(rel.function_applicable===false||rel.function_technical_only)return false;
+      if(rel.resolution==="unassigned"&&rel.function_applicable!==true)return false;
       if(assignedReference&&rel.function_role==="function_reference_relay"&&rel.resolution==="unassigned")return false;
       if(rel.resolution==="linked"||rel.resolution==="ambiguous")return true;
       if(rel.function_role||rel.function_applicable===true)return true;
@@ -1726,13 +1915,19 @@ class ResolDashboard extends HTMLElement {
       &&state?.state===native.activity_mode
       &&state.attributes?.native_function_slot===asset.native_slot;
   }
-  objectDetail(asset,selected=this.current()?.objects.find(item=>item.id===this.object)){
+  objectDetail(asset,selected=this.current()?.objects.find(item=>item.id===this.object),technicalOpen=true){
     const byPriority=(a,b)=>(b.priority||0)-(a.priority||0)||String(a.name).localeCompare(String(b.name));
     const technicalRows=asset.capabilities.filter(row=>row.depth!=="diagnostics"&&!this.isDiscoveryRow(row)&&(row.depth==="engineering"||row.transport_only||row.role==="module_command"||this.status(row)==="module_not_observed"||this.status(row)==="input_unconfirmed"&&!row.renamed||this.confirmedInventorySummary(asset,row)));
     const technicalIds=new Set(technicalRows.map(row=>row.entity_id));
-    const rows=this.visibleRows(asset,"devices").filter(row=>!technicalIds.has(row.entity_id)&&!this.isDiscoveryRow(row));
-    const outputs=rows.filter(row=>row.section==="outputs"&&row.output_number!=null);
-    const ordinary=rows.filter(row=>!outputs.includes(row)&&!row.transport_only);
+    const visible=this.visibleRows(asset,"devices").filter(row=>!technicalIds.has(row.entity_id)&&!this.isDiscoveryRow(row));
+    // Only positive native inactivity belongs in Not configured. An
+    // unavailable, unverified or conflicting applicable control stays visible.
+    const inactiveRows=[],outputs=[],ordinary=[];
+    for(const row of visible){
+      if(!row.control&&!this.valid(row)&&(this.status(row)==="inactive"||row.function_applicable===false))inactiveRows.push(row);
+      else if(row.section==="outputs"&&row.output_number!=null)outputs.push(row);
+      else if(!row.transport_only)ordinary.push(row);
+    }
     const allRelations=asset.relations||[];
     const relations=this.operationalRelations(asset);
     // Only the controller profile supplies functional roles; the UI groups
@@ -1741,17 +1936,30 @@ class ResolDashboard extends HTMLElement {
     const groupFor=key=>{if(!groups.has(key))groups.set(key,{rows:[],relations:[],readOnly:[]});return groups.get(key);};
     for(const row of ordinary)if(row.function_group&&!row.schedule)groupFor(row.function_group).rows.push(row);
     for(const rel of relations)if(rel.function_group)groupFor(rel.function_group).relations.push(rel);
-    const nativeValues=this.readOnlyRows(asset);
-    const sampled=nativeValues.filter(([,item])=>!item.technical_only&&["status","history"].includes(item.value_kind));
-    const readOnly=nativeValues.filter(row=>!sampled.includes(row));
-    const groupedReadOnly=readOnly.filter(([,item])=>item.applicability==="applicable"&&item.function_group);
-    for(const row of groupedReadOnly)groupFor(row[1].function_group).readOnly.push(row);
-    const remaining=ordinary.filter(row=>!row.function_group||row.schedule);
-    const measurements=remaining.filter(row=>row.depth==="status"&&row.role!=="configured_activity").sort(byPriority);
-    const preferences=remaining.filter(row=>row.depth==="settings"&&!row.schedule&&row.role!=="configured_activity").sort(byPriority);
-    const operation=remaining.filter(row=>!measurements.includes(row)&&!preferences.includes(row)&&!row.schedule).sort(byPriority);
+    const nativeOwners=this.nativePropertyNames(asset);
+    const nativeValues=this.readOnlyRows(asset,nativeOwners);
+    const sampled=[],readOnly=[],inactiveReadOnly=[],diagnosticReadOnly=[];
+    for(const row of nativeValues){
+      const [name,item]=row;
+      if(!item.technical_only&&item.applicability!=="inactive"&&["status","history"].includes(item.value_kind))sampled.push(row);
+      else if(!item.technical_only&&item.applicability==="applicable"&&!nativeOwners.has(name)){
+        if(item.function_group)groupFor(item.function_group).readOnly.push(row);
+        else readOnly.push(row);
+      }
+      else if(!item.technical_only&&item.applicability==="inactive")inactiveReadOnly.push(row);
+      // A competing read remains diagnostic evidence, never another editor.
+      else diagnosticReadOnly.push(row);
+    }
+    const measurements=[],preferences=[],operation=[];
+    for(const row of ordinary){
+      if(row.function_group&&!row.schedule)continue;
+      if(row.depth==="status"&&row.role!=="configured_activity")measurements.push(row);
+      else if(row.depth==="settings"&&!row.schedule&&row.role!=="configured_activity")preferences.push(row);
+      else if(!row.schedule)operation.push(row);
+    }
+    for(const rows of [measurements,preferences,operation])rows.sort(byPriority);
     const inputs=relations.filter(row=>row.kind==="sensor_reference"&&!row.function_group);
-    const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference"&&row.kind!=="weekly_reference"&&!row.function_group);
+    const linkedOutputs=relations.filter(row=>row.kind!=="sensor_reference"&&row.kind!=="weekly_reference"&&!row.function_group).sort((a,b)=>Number(this.ownsOutput(b))-Number(this.ownsOutput(a)));
     const order=["function_activation","function_thermostat_a","function_thermostat_b","function_thermostat_1","function_thermostat_2","function_thermostat_3","function_thermostat_4","function_thermostat_5","function_differential","function_target","function_flow","function_reference_logic","function_timing","function_mixer","function_meter_inputs","function_conditions"];
     // One RPT group per profile-owned role. A group combines its readings,
     // settings and references without reproducing the physical entity owner.
@@ -1773,24 +1981,27 @@ class ResolDashboard extends HTMLElement {
       return body?'<section class="function-condition"><h4>'+escape(this.t(key))+'</h4>'+body+'</section>':"";
     }).join("");
     const linkedMeasurementAvailable=relations.some(rel=>{const row=this.linkedMeasurement(rel);return row&&this.valid(row);})||ordinary.some(row=>row.function_group&&row.depth==="status"&&this.valid(row));
-    const measured=measurements.length?'<div class="function-measurements">'+measurements.map(row=>this.detail(row,false)).join("")+'</div>':linkedMeasurementAvailable||!(asset.object_kind==="circuit"||relations.some(rel=>rel.kind==="sensor_reference"))?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
+    const measured=measurements.length?'<div class="function-measurements">'+this.measurementRows(asset,measurements)+'</div>':linkedMeasurementAvailable||!(asset.object_kind==="circuit"||relations.some(rel=>rel.kind==="sensor_reference"))?"":'<p class="subtle-note">'+escape(this.t("unconfirmed"))+'</p>';
     // A linked output can be shown in its physical card and in several
     // logical cards, but the selected visible object owns its inline editor.
     const reservedOutputs=(selected&&selected.id!==asset.id?this.operationalRelations(selected):[])
-      .filter(rel=>rel.kind!=="sensor_reference"&&rel.kind!=="weekly_reference"&&!rel.function_group&&rel.resolution==="linked"&&rel.source_object===asset.id)
+      .filter(rel=>this.ownsOutput(rel)&&!rel.function_group&&rel.resolution==="linked"&&rel.source_object===asset.id)
       .map(rel=>rel.source_output_number??asset.capabilities.find(row=>row.entity_id===rel.source_entity&&row.role==="actual_speed")?.output_number);
     const operated=operation.map(row=>this.detail(row,row.depth!=="status")).join("")+(outputs.length?this.outputRows(outputs,true,reservedOutputs):"");
     const schedule=ordinary.filter(row=>row.schedule&&(!row.program||!row.day)).map(row=>this.detail(row,true)).join("")+this.weekView(Boolean(this.current()?.settings)&&(this.object===asset.id||asset.object_kind==="weekly_program"),asset.id,selected);
-    const configured=grouped+preferences.map(row=>this.detail(row,true)).join("")+this.readOnlySettings(asset,readOnly.filter(row=>!groupedReadOnly.includes(row)))+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
-    const references=this.relationView(asset,allRelations.filter(rel=>!relations.includes(rel)),false,false);
-    const technical='<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.assetStatusLabel(asset))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+this.technicalDetails(technicalRows,asset);
+    const configured=grouped+preferences.map(row=>this.detail(row,true)).join("")+this.readOnlySettings(asset,readOnly,false)+schedule+(this.editor?.assetId===asset.id?this.editorView():"")+this.changesView(asset.id);
+    const inactive=inactiveRows.map(row=>this.detail(row,false)).join("")+this.readOnlySettings(asset,inactiveReadOnly,false);
+    const admittedRelations=new Set(relations);
+    const references=this.relationView(asset,allRelations.filter(rel=>!admittedRelations.has(rel)),false,false);
+    const technical=technicalOpen?'<div class="line"><span>'+escape(this.nativeTitle(asset))+'</span><span>'+escape(this.assetStatusLabel(asset))+'</span></div>'+(asset.native_serial?'<div class="line"><span>'+escape(this.t("serial_number"))+'</span><span>'+escape(asset.native_serial)+'</span></div>':"")+this.technicalDetails(technicalRows,asset)+this.readOnlySettings(asset,diagnosticReadOnly,true):null;
     const measurementBody=measured+inputRelations+this.readOnlySettings(asset,sampled,false);
     const operationBody=operated+outputRelations;
     return (measurementBody?this.objectSection(asset,"measurements",measurementBody,true):"")
       +(operationBody?this.objectSection(asset,"outputs_operation",operationBody,true):"")
       +(configured?this.objectSection(asset,"configuration",configured,true,"function-configuration"):"")
+      +(inactive?this.objectSection(asset,"not_configured",inactive):"")
       +(references?this.objectSection(asset,"relations",references):"")
-      +this.objectSection(asset,"technical_information",technical);
+      +this.objectSection(asset,"technical_information",technical,technicalOpen&&Boolean(this.shadowRoot));
   }
   renameView(asset){
     if(!asset.rename_allowed||!this.current()?.settings)return "";
@@ -1820,12 +2031,13 @@ class ResolDashboard extends HTMLElement {
     const query=(this.objectQuery||"").toLocaleLowerCase(this.language());
     const assets=(this.current()?.objects||[]).filter(asset=>this.visibleObject(asset)&&(!this.objectCategory||this.objectCategory==="all"||this.category(asset)===this.objectCategory||this.objectCategory==="physical"&&this.category(asset)==="gateway")&&(!query||[this.objectTitle(asset),this.nativeTitle(asset),asset.native_serial].some(value=>String(value||"").toLocaleLowerCase(this.language()).includes(query))));
     const selected=assets.find(asset=>asset.id===this.object)||null;
-    const renderCard=asset=>'<details class="device-card" data-device-card="'+escape(asset.id)+'" data-disclosure="'+escape(JSON.stringify(["object",asset.id]))+'" style="--owner-accent:'+this.ownerAccent(asset)+'" '+(open.has(asset.id)?"open":"")+'><summary data-object-summary="'+escape(asset.id)+'">'+this.identity(asset)+'</summary>'+(open.has(asset.id)?'<div class="object-body">'+this.renameView(asset)+this.objectDetail(asset,selected)+'</div>':"")+'</details>';
+    const technicalOpen=new Set(Array.from(this.shadowRoot?.querySelectorAll("[data-object-technical]")||[]).filter(section=>section.open).map(section=>section.dataset.objectTechnical));
+    const renderCard=asset=>'<details class="device-card" data-device-card="'+escape(asset.id)+'" data-disclosure="'+escape(JSON.stringify(["object",asset.id]))+'" style="--owner-accent:'+this.ownerAccent(asset)+'" '+(open.has(asset.id)?"open":"")+'><summary data-object-summary="'+escape(asset.id)+'">'+this.identity(asset)+'</summary>'+(open.has(asset.id)?'<div class="object-body">'+this.renameView(asset)+this.objectDetail(asset,selected,technicalOpen.has(asset.id))+'</div>':"")+'</details>';
     const grouped=groups.map(([category,label])=>{
-      const rows=assets.filter(asset=>this.category(asset)===category);
+      const rows=assets.filter(asset=>asset!==selected&&this.category(asset)===category);
       return rows.length?'<section data-object-group="'+category+'"><h2>'+escape(this.t(label))+'</h2><div class="device-list">'+rows.map(renderCard).join("")+'</div></section>':"";
     }).join("");
-    return '<h1>'+escape(this.t("devices"))+'</h1>'+this.visibilityFilters()+'<div class="toolbar"><input id="object-search" type="search" aria-label="'+escape(this.t("search_objects"))+'" placeholder="'+escape(this.t("search_objects"))+'" value="'+escape(this.objectQuery||"")+'">'+categories.map(([category,label])=>'<button data-category="'+category+'" class="'+((this.objectCategory||"all")===category?"active":"")+'">'+escape(this.t(label))+'</button>').join("")+'</div><div class="device-list">'+grouped+'</div>';
+    return '<h1>'+escape(this.t("devices"))+'</h1>'+this.visibilityFilters()+'<div class="toolbar"><input id="object-search" type="search" aria-label="'+escape(this.t("search_objects"))+'" placeholder="'+escape(this.t("search_objects"))+'" value="'+escape(this.objectQuery||"")+'">'+categories.map(([category,label])=>'<button data-category="'+category+'" class="'+((this.objectCategory||"all")===category?"active":"")+'">'+escape(this.t(label))+'</button>').join("")+'</div><div class="device-list">'+(selected?'<section data-selected-object="'+escape(selected.id)+'">'+renderCard(selected)+'</section>':"")+grouped+'</div>';
   }
   settingsView(){
     const installation=this.current(),options=installation?.installation_configuration||{};
@@ -1834,8 +2046,14 @@ class ResolDashboard extends HTMLElement {
       return raw==null?this.t("not_confirmed"):typeof raw==="boolean"?this.optionLabel(raw?"On":"Off"):typeof raw==="number"?(raw===0&&["http_minimum","vbus_maximum","http_packet_freshness","vbus_operational_minimum"].includes(key)?this.t("automatic_option"):this.formatNumber(raw)+unit):String(raw);
     };
     const line=(key,label=key,unit="")=>key in options?'<div class="line"><span>'+escape(this.t(label))+'</span><strong>'+escape(value(key,unit))+'</strong></div>':"";
+    const effective=(role,label,path,unit)=>{
+      const row=this.rows().find(item=>item.role===role);
+      if(!row)return "";
+      const raw=this.valid(row)?path.reduce((obj,key)=>obj?.[key],this.state(row)?.attributes):null;
+      return '<div class="line"><span>'+escape(this.t(label))+'</span><strong>'+escape(typeof raw==="number"&&Number.isFinite(raw)?this.formatNumber(raw)+unit:this.t("not_confirmed"))+'</strong></div>';
+    };
     const configure='<a href="/config/integrations/integration/deltasol">'+escape(this.t("configure"))+'</a>';
-    return '<h1>'+escape(this.t("settings"))+'</h1><p class="muted">'+escape(installation?.name||"RESOL")+'</p><div class="grid"><section class="card"><h2>'+this.pageHeading("gateway_connection","mdi:lan-connect")+'</h2>'+line("gateway_type")+line("gateway_host")+line("gateway_port")+line("http_credentials")+line("vbus_credentials")+'<p>'+configure+'</p></section><section class="card"><h2>'+this.pageHeading("communication_preferences","mdi:tune")+'</h2>'+line("http_minimum","Minimum polling (0 = automatic)"," s")+line("http_packet_freshness","HTTP packet freshness limit"," s")+line("vbus_operational_minimum","Configured operating minimum"," s")+line("static_refresh","Static parameter refresh"," s")+line("structural_refresh","Structural discovery interval"," s")+line("performance_recalibration_days","Performance recalibration"," d")+line("vbus_maximum","Maximum communication load"," %")+line("performance_option")+line("keep_connected_option")+line("command_only_option")+'</section><section class="card"><h2>'+this.pageHeading("application_preferences","mdi:view-dashboard-outline")+'</h2>'+line("dashboard_option")+line("engineering_option")+'</section></div><p class="muted">'+escape(this.t("configure_help"))+'</p>';
+    return '<h1>'+escape(this.t("settings"))+'</h1><p class="muted">'+escape(installation?.name||"RESOL")+'</p><div class="grid"><section class="card"><h2>'+this.pageHeading("gateway_connection","mdi:lan-connect")+'</h2>'+line("gateway_type")+line("gateway_host")+line("gateway_port")+line("http_credentials")+line("vbus_credentials")+'<p>'+configure+'</p></section><section class="card"><h2>'+this.pageHeading("communication_preferences","mdi:tune")+'</h2>'+line("http_minimum","Minimum polling (0 = automatic)"," s")+effective("http_communication","Effective polling",["effective_poll_interval_seconds"]," s")+line("http_packet_freshness","HTTP packet freshness limit"," s")+effective("http_communication","Effective packet freshness limit",["effective_packet_age_seconds"]," s")+line("vbus_operational_minimum","Configured operating minimum"," s")+effective("vbus_communication","Operating refresh target",["effective_timing","operational_target_seconds"]," s")+line("static_refresh","Static parameter refresh"," s")+line("structural_refresh","Structural discovery interval"," s")+line("performance_recalibration_days","Performance recalibration"," d")+line("vbus_maximum","Maximum communication load"," %")+effective("vbus_communication","Effective communication load",["effective_timing","communication_load","target_percent"]," %")+line("performance_option")+line("keep_connected_option")+line("command_only_option")+'</section><section class="card"><h2>'+this.pageHeading("application_preferences","mdi:view-dashboard-outline")+'</h2>'+line("dashboard_option")+line("engineering_option")+'</section></div><p class="muted">'+escape(this.t("configure_help"))+'</p>';
   }
   pageHeading(key,icon){
     return '<ha-icon icon="'+escape(icon)+'" aria-hidden="true"></ha-icon> '+escape(this.t(key));
@@ -1857,6 +2075,23 @@ class ResolDashboard extends HTMLElement {
     const hardware=row&&this.state(row)?.attributes?.hardware_discovery;
     const objects=this.current()?.objects||[];
     const functions=Object.entries(hardware?.native_function_inventory?.functions||{});
+    const evidence=hardware?.native_function_inventory?.evidence_summary;
+    const slotEvidence=slot=>{
+      const record=evidence?.by_slot?.[slot];
+      if(!record)return escape(this.t("not_confirmed"));
+      const counts=(rows,prefix)=>Object.entries(rows||{}).map(([key,value])=>'<div>'+escape(this.t(prefix+key))+': '+escape(this.formatNumber(value))+'</div>').join("");
+      const references=counts(record.references,"reference_");
+      const mapping=counts(record.mapping_evidence,"");
+      const applicability=counts(record.read_only_applicability,"rpt_applicability_");
+      const quality=counts(record.applicable_read_only_quality,"");
+      const controlReasons=counts(record.applicable_control_reasons,"");
+      const completion=record.completion_evidence;
+      const review=completion?'<details data-disclosure="'+escape(JSON.stringify(["function-completion",slot]))+'"><summary>'+escape(this.t("fully_understood")+": "+this.t(record.fully_understood?"confirmed":"not_confirmed"))+'</summary>'+
+        [["identity_confirmed",completion.identity_confirmed?"confirmed":"not_confirmed"],["activity",completion.activity],["scope_confirmed",completion.scope_confirmed?"confirmed":"not_confirmed"],["Expected",completion.expected_property_count],["Expected references",completion.expected_reference_count]].map(([label,value])=>'<div>'+escape(this.t(label))+': '+escape(typeof value==="number"?this.formatNumber(value):this.t(value??"not_confirmed"))+'</div>').join("")+
+        Object.entries(completion.unresolved_properties||{}).map(([name,reason])=>'<div>'+escape(name)+': '+escape(this.t(reason))+'</div>').join("")+
+        Object.entries(completion.unresolved_references||{}).map(([name,reason])=>'<div>'+escape(name)+': '+escape(this.t(reason))+'</div>').join("")+'</details>':"";
+      return review+((references||mapping||applicability||quality||controlReasons)?references+(mapping?'<div class="muted">'+escape(this.t("mapping_inventory"))+'</div>'+mapping:"")+(applicability?'<div class="muted">'+escape(this.t("rpt_read_only"))+'</div>'+applicability:"")+(quality?'<div class="muted">'+escape(this.t("status"))+'</div>'+quality:"")+(controlReasons?'<div class="muted">'+escape(this.t("rpt_read_only"))+' · '+escape(this.t("not_confirmed"))+'</div>'+controlReasons:""):review?"":escape(this.t("not_confirmed")));
+    };
     const shown=new Set(),groups=new Map();
     const add=(family,html)=>{
       if(!groups.has(family))groups.set(family,[]);
@@ -1872,15 +2107,17 @@ class ResolDashboard extends HTMLElement {
       const matched=matches.length===1?matches[0]:null;
       if(matched)shown.add(matched.id);
       const asset=fn.status==="unused"?null:matched;
-      add(family(fn),'<tr><td>'+escape(slot)+'</td><td>'+escape(NATIVE_FUNCTION_TYPES[this.language()]?.[fn.type]||(fn.type?this.t(fn.type):this.t("not_confirmed")))+'</td><td>'+escape(fn.number??this.t("not_confirmed"))+'</td><td>'+objectLink(asset)+(owner(asset)?'<div class="muted">'+escape(this.objectTitle(owner(asset)))+'</div>':"")+'</td><td>'+escape(this.t(activity(fn)))+'</td></tr>');
+      add(family(fn),'<tr><td>'+escape(slot)+'</td><td>'+escape(NATIVE_FUNCTION_TYPES[this.language()]?.[fn.type]||(fn.type?this.t(fn.type):this.t("not_confirmed")))+'</td><td>'+escape(fn.number??this.t("not_confirmed"))+'</td><td>'+objectLink(asset)+(owner(asset)?'<div class="muted">'+escape(this.objectTitle(owner(asset)))+'</div>':"")+'</td><td>'+escape(this.t(activity(fn)))+'</td><td>'+slotEvidence(slot)+'</td></tr>');
     }
     for(const asset of objects.filter(item=>this.category(item)==="logical"&&!shown.has(item.id)&&item.native_function==null)){
       const group=asset.object_kind==="weekly_program"?"weekly":["collector","store","solar_function"].includes(asset.object_kind)?"solar":"other";
-      add(group,'<tr><td>'+escape(asset.native_slot||this.t("not_confirmed"))+'</td><td>'+escape(this.nativeTitle(asset))+'</td><td>'+escape(asset.object_number??this.t("not_confirmed"))+'</td><td>'+objectLink(asset)+(owner(asset)?'<div class="muted">'+escape(this.objectTitle(owner(asset)))+'</div>':"")+'</td><td>'+escape(this.t("not_confirmed"))+'</td></tr>');
+      add(group,'<tr><td>'+escape(asset.native_slot||this.t("not_confirmed"))+'</td><td>'+escape(this.nativeTitle(asset))+'</td><td>'+escape(asset.object_number??this.t("not_confirmed"))+'</td><td>'+objectLink(asset)+(owner(asset)?'<div class="muted">'+escape(this.objectTitle(owner(asset)))+'</div>':"")+'</td><td>'+escape(this.t("not_confirmed"))+'</td><td>'+escape(this.t("not_confirmed"))+'</td></tr>');
     }
-    const header=["native_slot","native_type","native_instance","function_name","native_activity"].map(key=>'<th>'+escape(this.t(key))+'</th>').join("");
+    const header=["native_slot","native_type","native_instance","function_name","native_activity","mapping_inventory"].map(key=>'<th>'+escape(this.t(key))+'</th>').join("");
     const count=[...groups.values()].reduce((sum,rows)=>sum+rows.length,0);
-    return shell+'<div data-inventory-content>'+(count?[...groups].map(([group,rows])=>'<details data-disclosure="'+escape(JSON.stringify(["function-family",group]))+'"><summary>'+escape(this.t("family_"+group))+' · '+rows.length+'</summary><div style="overflow:auto"><table><thead><tr>'+header+'</tr></thead><tbody>'+rows.join("")+'</tbody></table></div></details>').join(""):'<p class="muted">'+escape(this.t("not_confirmed"))+'</p>')+'</div></details></section>';
+    const metric=(key,value)=>'<div class="line"><span>'+escape(this.t(key))+'</span><strong>'+escape(value==null?this.t("not_confirmed"):this.formatNumber(value))+'</strong></div>';
+    const metrics=evidence?'<div>'+metric("configured_slots",evidence.configured_slots)+metric("activity_confirmed",evidence.activity_confirmed)+metric("fully_understood",evidence.fully_understood)+Object.entries(evidence.reference_evidence||{}).map(([key,value])=>metric("reference_"+key,value)).join("")+'</div>':"";
+    return shell+'<div data-inventory-content>'+metrics+(count?[...groups].map(([group,rows])=>'<details data-disclosure="'+escape(JSON.stringify(["function-family",group]))+'"><summary>'+escape(this.t("family_"+group))+' · '+rows.length+'</summary><div style="overflow:auto"><table><thead><tr>'+header+'</tr></thead><tbody>'+rows.join("")+'</tbody></table></div></details>').join(""):'<p class="muted">'+escape(this.t("not_confirmed"))+'</p>')+'</div></details></section>';
   }
   mappingInventory(expanded=Boolean(this.shadowRoot?.querySelector("[data-engineering-mapping]")?.open)){
     const shell='<section class="card"><details data-disclosure="mapping-inventory" data-engineering-mapping '+(expanded?"open":"")+'><summary>'+this.pageHeading("mapping_inventory","mdi:source-branch")+'</summary>';
@@ -1890,15 +2127,8 @@ class ResolDashboard extends HTMLElement {
     const rows=selected.map(asset=>'<details data-disclosure="'+escape(JSON.stringify(["mapping-object",asset.id]))+'"><summary>'+escape(this.objectTitle(asset))+' · '+asset.relations.length+'</summary><div class="toolbar"><button data-source-object="'+escape(asset.id)+'">'+escape(this.t("view_object"))+'</button></div>'+this.relationView(asset,asset.relations,false,false)+'</details>');
     return shell+'<div data-inventory-content>'+(rows.length?rows.join(""):'<p class="muted">'+escape(this.t("no_mapping_evidence"))+'</p>')+'</div></details></section>';
   }
-  readOnlyRows(asset){
-    // Native HA publishes one property owner per function or physical device.
-    // Never merge another slot's attributes or choose between competing values.
-    const owners=asset.capabilities.filter(row=>this.valid(row)).map(row=>this.state(row)?.attributes).filter(attributes=>attributes?.rpt_settings&&(attributes.native_function_slot??null)===(asset.native_slot??null));
-    if(owners.length>1)return [["", {label:"mapping_ambiguous",quality:"not_confirmed",applicability:"not_confirmed"}]];
-    if(!owners.length)return [];
-    // Native HA state can arrive before the inventory attributes are
-    // renewed. Only hide a cached copy of the exact available property
-    // on this same visible object; keep conflict and technical evidence.
+  nativePropertyNames(asset){
+    // Exact current native identity, never an entity label or another slot.
     const slots=new Set([asset.native_slot??null,asset.native_function?.native_alias??asset.native_slot??null]);
     const current=new Set();
     for(const row of this.visibleRows(asset,"devices")){
@@ -1907,17 +2137,31 @@ class ResolDashboard extends HTMLElement {
       if(attrs?.command_identity_current===true&&attrs.observation_quality==="available"
         &&slots.has(attrs.native_function_slot??null)&&typeof attrs.parameter==="string")current.add(attrs.parameter);
     }
+    return current;
+  }
+  readOnlyRows(asset,current=this.nativePropertyNames(asset)){
+    // Native HA publishes one property owner per function or physical device.
+    // Never merge another slot's attributes or choose between competing values.
+    const owners=asset.capabilities.filter(row=>this.valid(row)).map(row=>this.state(row)?.attributes).filter(attributes=>attributes?.rpt_settings&&(attributes.native_function_slot??null)===(asset.native_slot??null));
+    if(owners.length>1)return [["", {label:"mapping_ambiguous",quality:"not_confirmed",applicability:"not_confirmed"}]];
+    if(!owners.length)return [];
+    // Only an exact cached copy of a current ordinary property is redundant.
+    // Current independent reads or conflicts remain in diagnostics.
     return Object.entries(owners[0].rpt_settings).filter(([name,item])=>
-      item.quality!=="cached"||item.technical_only||["status","history"].includes(item.value_kind)||!current.has(name));
+      item.quality!=="cached"||item.applicability!=="applicable"||item.technical_only||["status","history"].includes(item.value_kind)||!current.has(name));
   }
   readOnlySettings(asset,rows=this.readOnlyRows(asset),wrapped=true){
     if(!rows.length)return "";
-    const value=item=>item.value==null?(item.raw!=null?this.formatNumber(item.raw)+" · "+this.t(item.quality):this.t(item.quality)):typeof item.value==="boolean"?this.optionLabel(item.value?"On":"Off"):typeof item.value==="number"?this.formatNumber(item.value):String(item.value);
-    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(item.translation_key?this.capabilityLabel(item):this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small style="display:block">'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small>'+ (item.technical_only||["status","history"].includes(item.value_kind)?'<small>'+escape(this.t("last_observed")+": "+(item.observed_at||this.t("not_confirmed")))+'</small>':"")+'</div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
+    const value=item=>item.value==null?(item.raw!=null?this.formatNumber(item.raw)+" · "+this.t(item.quality):this.t(item.quality)):typeof item.value==="boolean"?this.optionLabel(item.value?"On":"Off"):typeof item.value==="number"?this.formatNumber(item.value):item.label==="runtime_status"&&RUNTIME_STATUS_COPY.en["runtime_"+item.value]?this.t("runtime_"+item.value):String(item.value);
+    const review=item=>{
+      const evidence=item.control_review;
+      if(!evidence||(!wrapped&&evidence.contract==="not_bound"))return "";
+      const reason=this.t(evidence.reason);
+      return '<small style="display:block">'+escape(reason===evidence.reason?reason.replaceAll("_"," "):reason)+'</small>'+(wrapped?(evidence.binding_reasons||[]).map(reason=>'<small style="display:block">'+escape(reason)+'</small>').join(""):"");
+    };
+    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(item.translation_key?this.capabilityLabel(item):this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small style="display:block">'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small>'+review(item)+ (item.technical_only||["status","history"].includes(item.value_kind)?'<small>'+escape(this.t("last_observed")+": "+(item.observed_at||this.t("not_confirmed")))+'</small>':"")+'</div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
     if(!wrapped)return rows.map(row=>line(row,row[1].applicability!=="applicable")).join("");
-    const applicable=rows.filter(([,item])=>item.applicability==="applicable");
-    const other=rows.filter(([,item])=>item.applicability!=="applicable");
-    return '<details data-disclosure="'+escape(JSON.stringify(["rpt",asset.id]))+'"><summary>'+escape(this.t("rpt_read_only"))+' ('+rows.length+')</summary>'+applicable.map(row=>line(row)).join("")+(other.length?'<details data-disclosure="'+escape(JSON.stringify(["rpt-unconfirmed",asset.id]))+'"><summary>'+escape(this.t("rpt_other_settings"))+' ('+other.length+')</summary>'+other.map(row=>line(row,true)).join("")+'</details>':"")+'</details>';
+    return '<h4>'+escape(this.t("rpt_other_settings"))+' ('+rows.length+')</h4>'+rows.map(row=>line(row,true)).join("");
   }
   registryResetView(state,busy){
     const plan=state?.reset,result=state?.resetResult;
@@ -1995,6 +2239,18 @@ class ResolDashboard extends HTMLElement {
       case "diagnostics":return '<h1>'+escape(this.t("diagnostics"))+'</h1>'+this.summary()+this.diagnosticsView();
       default:return this.overviewView();
     }
+  }
+  measurementRows(asset,rows){
+    // Group different native measurements of a proven physical terminal,
+    // without merging entities, values, names or permission boundaries.
+    if(this.category(asset)!=="physical")return rows.map(row=>this.detail(row,false)).join("");
+    const ports=new Map(),ordinary=[];
+    for(const row of rows){
+      if(!row.input_port){ordinary.push(row);continue;}
+      if(!ports.has(row.input_port))ports.set(row.input_port,[]);
+      ports.get(row.input_port).push(row);
+    }
+    return [...ports].sort(([a],[b])=>a.localeCompare(b,undefined,{numeric:true})).map(([port,items])=>'<section class="relay-group" data-input-port="'+escape(port)+'"><h3>'+escape(port.split("/").at(-1))+'</h3>'+items.map(row=>this.detail(row,false)).join("")+'</section>').join("")+ordinary.map(row=>this.detail(row,false)).join("");
   }
   outputRows(rows,editable=true,reservedOutputs=[]){
     const groups=new Map();
@@ -2218,7 +2474,7 @@ class ResolDashboard extends HTMLElement {
       }else if(row.role==="vbus_communication"){
         body+=rates(a);
         if(a.post_write_recovery||a.last_failure)recovery.push("<h3>"+escape(this.t("VBus Communication"))+"</h3>"+(a.last_failure?line("Last error",a.last_failure.error)+line("Failure phase",a.last_failure.phase)+line("Failure observed",a.last_failure.observed_at):"")+(a.post_write_recovery?line("Post-write recovery",a.post_write_recovery.status)+dateLine("Last write release",a.post_write_recovery.released_at)+dateLine("Renewal completed",a.post_write_recovery.finished_at):""));
-        let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release failures","release_failures"],["Resync attempts","read_resync_attempts"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
+        let technical=[["Successful sessions","successful_sessions"],["Failed sessions","failed_sessions"],["TCP connections","tcp_connections"],["Reused connections","reused_connections"],["Reads","read_requests"],["Lookups","lookup_requests"],["Release deadline or confirmation issues","release_failures"],["Release deadline misses","release_deadline_misses"],["Unconfirmed releases","release_unconfirmed_sessions"],["Release recoveries","release_recoveries"],["Resync attempts","read_resync_attempts"],["Last session outcome","last_session_outcome"],["Last session","last_session_finished_at"]].map(([label,key,unit])=>metric(a,label,key,unit)).join("");
         technical+='<h3>'+escape(this.t("Session timings"))+'</h3>'+Object.entries(a.phase_timings||{}).map(([phase,t])=>line(phase,t.average_seconds," s")+ '<small>'+escape(this.t("Maximum"))+': '+escape(value(t.maximum_seconds," s"))+' · '+escape(this.t("Last"))+': '+escape(value(t.last_seconds," s"))+'</small>').join("");
         const timing=a.effective_timing||{},load=timing.communication_load||{};
         body+=metric(load,"Communication load","observed_percent"," %");
@@ -2268,8 +2524,10 @@ class ResolDashboard extends HTMLElement {
   }
   updateObservationLabels(){
     if(!this.shadowRoot)return;
+    const nodes=this.shadowRoot.querySelectorAll("[data-observation-value],[data-observed]");
+    if(!nodes.length)return;
     const rows=new Map(this.rows().map(row=>[row.entity_id,row]));
-    for(const node of this.shadowRoot.querySelectorAll("[data-observation-value],[data-observed]")){
+    for(const node of nodes){
       if(node.dataset.observationValue){
         const row=rows.get(node.dataset.observationValue);
         const text=row?this.value(row,node.dataset.technicalValue==="true"):"";
@@ -2299,13 +2557,47 @@ class ResolDashboard extends HTMLElement {
   }
   editingNativeValue(){
     const focused=this.shadowRoot?.activeElement;
-    return Boolean(this.editor||focused?.matches("input,select,textarea")&&!["technical-search","object-search"].includes(focused.id));
+    return Boolean(this.editor||focused?.matches("input,select,textarea")&&!focused.dataset?.input&&!["technical-search","object-search"].includes(focused.id));
+  }
+  inlineControlContract(node){
+    const options=node.tagName==="SELECT"?Array.from(node.options):[];
+    const baseline=node.tagName==="SELECT"?(options.find(option=>option.defaultSelected)||options[0])?.value:node.defaultValue;
+    const owner=node.closest("[data-device-card]")?.dataset.deviceCard||"";
+    return {baseline,signature:JSON.stringify([owner,node.tagName,node.type,baseline,node.min,node.max,node.step,options.map(option=>[option.value,option.disabled,option.defaultSelected])])};
   }
   captureInteraction(root,sameView=true){
     const focused=this.shadowRoot.activeElement;
     const inRoot=focused&&(root===this.shadowRoot||root.contains(focused));
     const navigation=focused?.dataset?.tab!==undefined||["installation","object"].includes(focused?.id);
+    const drafts=[];
+    if(sameView){
+      const controls=Array.from(root.querySelectorAll("[data-input]")).filter(node=>node.dataset?.input&&!node.disabled);
+      const counts=new Map();
+      for(const node of controls)counts.set(node.dataset.input,(counts.get(node.dataset.input)||0)+1);
+      for(const node of controls){
+        if(counts.get(node.dataset.input)!==1)continue;
+        const {baseline,signature}=this.inlineControlContract(node);
+        if(node.value!==baseline)drafts.push({id:node.dataset.input,value:node.value,signature});
+      }
+    }
+    const scroll=sameView?{ancestors:[],inventory:null}:null;
+    if(scroll){
+      if(root===this.shadowRoot){
+        // Home Assistant may scroll a containing element across a shadow root,
+        // rather than the browser window. Capture only the existing host chain.
+        const owners=new Set();
+        for(let node=this;node;node=node.parentElement||node.getRootNode?.()?.host){owners.add(node);}
+        if(this.ownerDocument?.scrollingElement)owners.add(this.ownerDocument.scrollingElement);
+        for(const node of owners){
+          if(Number.isFinite(node.scrollLeft)&&Number.isFinite(node.scrollTop))scroll.ancestors.push([node,[node.scrollLeft,node.scrollTop]]);
+        }
+      }
+      const inventory=root.id==="inventory"?root:root.querySelector?.("#inventory");
+      if(inventory)scroll.inventory=[inventory.scrollLeft,inventory.scrollTop];
+    }
     return {
+      drafts,
+      scroll,
       open:new Set(sameView?Array.from(root.querySelectorAll("[data-disclosure]")).filter(node=>node.open).map(node=>node.dataset.disclosure):[]),
       closed:new Set(sameView?Array.from(root.querySelectorAll("[data-disclosure]")).filter(node=>!node.open).map(node=>node.dataset.disclosure):[]),
       focus:inRoot&&(sameView||navigation)?this.interactionKey(focused):null,
@@ -2317,11 +2609,30 @@ class ResolDashboard extends HTMLElement {
       if(snapshot.open.has(node.dataset.disclosure))node.open=true;
       else if(snapshot.closed?.has(node.dataset.disclosure))node.open=false;
     }
-    if(!snapshot.focus)return;
-    const matches=Array.from(root.querySelectorAll("button,input,select,textarea,summary")).filter(node=>this.interactionKey(node)===snapshot.focus&&!node.disabled);
-    if(matches.length===1){
-      const node=matches[0];node.focus({preventScroll:true});
-      if(snapshot.caret&&node.value===snapshot.caret[0])node.setSelectionRange?.(...snapshot.caret.slice(1));
+    if(snapshot.drafts?.length){
+      const controls=Array.from(root.querySelectorAll("[data-input]")).filter(node=>node.dataset?.input);
+      for(const draft of snapshot.drafts){
+        const matches=controls.filter(node=>node.dataset.input===draft.id);
+        if(matches.length!==1||matches[0].disabled)continue;
+        const node=matches[0];
+        if(this.inlineControlContract(node).signature===draft.signature)node.value=draft.value;
+      }
+    }
+    if(snapshot.focus){
+      const matches=Array.from(root.querySelectorAll("button,input,select,textarea,summary")).filter(node=>this.interactionKey(node)===snapshot.focus&&!node.disabled);
+      if(matches.length===1){
+        const node=matches[0];node.focus({preventScroll:true});
+        if(snapshot.caret&&node.value===snapshot.caret[0])node.setSelectionRange?.(...snapshot.caret.slice(1));
+      }
+    }
+    // Restore after disclosure and focus changes, even when no field is focused.
+    // Explicit navigation has no scroll snapshot and retains its own behavior.
+    if(snapshot.scroll){
+      const restore=(node,[left,top])=>{
+        if(node&&node.isConnected!==false&&(node.scrollLeft!==left||node.scrollTop!==top))node.scrollTo({left,top,behavior:"instant"});
+      };
+      if(snapshot.scroll.inventory)restore(root.id==="inventory"?root:root.querySelector?.("#inventory"),snapshot.scroll.inventory);
+      for(const [node,position] of snapshot.scroll.ancestors)restore(node,position);
     }
   }
   scheduleRender(){
@@ -2339,7 +2650,7 @@ class ResolDashboard extends HTMLElement {
   render(){
     this.renderQueued=false;
     if(!this.shadowRoot)return;
-    const view=JSON.stringify([this.context,this.tab,this.tab==="devices"?"":this.object]);
+    const view=this.renderViewKey();
     const sameView=this.renderedView===view;
     const installation=this.current(),tabs=this.tabs();
     const options=this.installations.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===this.context?"selected":"")+'>'+escape(item.name)+'</option>').join("");
@@ -2527,7 +2838,7 @@ class ResolDashboard extends HTMLElement {
     const pages=Math.max(1,Math.ceil(entries.length/size));
     this.page=Math.min(this.page||0,pages-1);
     const visible=entries.slice(this.page*size,(this.page+1)*size);
-    const interaction=this.captureInteraction(host,this.inventoryReport===this.report&&this.inventoryHost===host);
+    const interaction=this.captureInteraction(host,this.inventoryHost===host&&(this.inventoryReport===this.report||this.inventoryRenderContext===context));
     this.inventoryHost=host;
     this.inventoryReport=this.report;
     this.inventoryRenderContext=this.inventoryContext();
@@ -2598,7 +2909,7 @@ class ResolDashboard extends HTMLElement {
     else if(d.renameObject){const asset=this.current()?.objects.find(item=>item.id===d.renameObject);if(asset?.rename_allowed){this.renameObject=asset.id;this.renameDraft=asset.name||"";this.render();}}
     else if(d.renameCancel!==undefined){this.renameObject="";this.render();}
     else if(d.renameSave){const input=this.shadowRoot.querySelector("#rename-input");if(input)this.renameDevice(d.renameSave,input.value);}
-    else if(d.parameterEntity){const asset=this.current()?.objects.find(item=>item.capabilities.some(row=>row.entity_id===d.parameterEntity));const row=this.row(d.parameterEntity);if(asset&&row){this.openObject(asset.id);const nodes=Array.from(this.shadowRoot.querySelectorAll("[data-inspect]"));const target=nodes.find(node=>node.dataset.inspect===row.entity_id);if(target){for(let parent=target.parentElement;parent;parent=parent.parentElement)if(parent.tagName==="DETAILS")parent.open=true;target.scrollIntoView?.({block:"nearest"});target.focus?.({preventScroll:true});}}}
+    else if(d.parameterEntity){const asset=this.current()?.objects.find(item=>item.capabilities.some(row=>row.entity_id===d.parameterEntity));const row=this.row(d.parameterEntity);if(asset&&row){this.openObject(asset.id);const find=()=>Array.from(this.shadowRoot.querySelectorAll("[data-inspect]")).find(node=>node.dataset.inspect===row.entity_id);let target=find();if(!target){const section=Array.from(this.shadowRoot.querySelectorAll("[data-object-technical]")).find(node=>node.dataset.objectTechnical===asset.id);if(section){section.open=true;this.render();target=find();}}if(target){for(let parent=target.parentElement;parent;parent=parent.parentElement)if(parent.tagName==="DETAILS")parent.open=true;target.scrollIntoView?.({block:"nearest"});target.focus?.({preventScroll:true});}}}
     else if(d.sourceObject)this.openObject(d.sourceObject);
     else if(d.object)this.openObject(d.object);
     else if(d.changeAction){this.changeSetting(this.row(d.changeEntity),d.changeAction);}
