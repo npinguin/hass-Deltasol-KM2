@@ -2267,9 +2267,197 @@ def bx_plus_function_status_definition(catalog, slot):
     return None
 
 
+BX_PLUS_HEATING_REASON_LABELS = (
+    "Frei",
+    "Laufzeit",
+    "Deaktiviert",
+    "Defekt",
+    "Autojustierung",
+    "RthAus",
+    "Schornsteinfeger",
+    "BwVorrang",
+    "Frostschutz",
+    "Party",
+    "Sommer",
+    "FvAus",
+    "HkAus",
+    "Nachtbetrieb",
+    "Tagbetrieb",
+    "Urlaub",
+    "Estrich",
+    "Blockierschutz",
+    "Kuehlung",
+    "Ueberwaermeabfuhr",
+    "Pause",
+    "FeuchteNotAus",
+)
+
+
+def bx_plus_heating_reason_definition(catalog, slot):
+    """Reviewed hashed read-only native reason, not the configured mode."""
+    match = re.fullmatch(r"Heizung_Heizkreis([1-7])", slot)
+    if not match or not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    name = slot + "_Betriebsstatus"
+    row = catalog.by_name.get(name)
+    if (
+        row is not None
+        and row.index == 13687 + 495 * (int(match[1]) - 1)
+        and name in catalog.exact_index_names
+        and row.metadata.get("rpt_storage") == "volatile"
+        and row.metadata.get("allow_parameterization") == "true"
+        and row.metadata.get("struct_ref") == slot
+        and "Heizung_HeizkreisX_Betriebsstatus" in row.metadata.get("type_chain", ())
+        and ordinal_options(row) == dict(enumerate(BX_PLUS_HEATING_REASON_LABELS))
+    ):
+        return row
+    return None
+
+
+def bx_plus_runtime_temperature(catalog, parent):
+    """Four exact runtime proxy families and their independent C/F children."""
+    if not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    match = re.fullmatch(
+        r"(Heizung_Heizkreis([1-7]))_(TVorlaufSoll|Kuehlung_Taupunkt_Wert)", parent
+    )
+    if match:
+        root = match[1]
+        base, label, ranges = (
+            (13811, "effective_flow_target", ((-999.9, 999.9), (-999.9, 999.9)))
+            if match[3] == "TVorlaufSoll"
+            else (14102, "actual_dew_point", ((-40, 40), (-40, 104)))
+        )
+        index = base + 495 * (int(match[2]) - 1)
+    elif match := re.fullmatch(
+        r"(Heizung_RelaisAnforderung([12]))_Status_SollTemperatur", parent
+    ):
+        root, index, label, ranges = (
+            match[1],
+            10731 + 221 * (int(match[2]) - 1),
+            "effective_demand_target",
+            ((10, 90), (50, 194)),
+        )
+    elif parent == "Heizung_Estrichtrocknung_TVorlaufSoll":
+        root, index, label = (
+            "Heizung_Estrichtrocknung",
+            17206,
+            "effective_drying_target",
+        )
+        ranges = ((10, 40), (50, 104))
+    else:
+        return None
+    definition = catalog.by_name.get(parent)
+    if (
+        definition is None
+        or definition.index != index
+        or definition.index in catalog.sensitive_indices
+        or definition.metadata.get("rpt_storage") != "abstract"
+        or definition.metadata.get("struct_ref") != root
+        or "TemperatureProxy" not in definition.metadata.get("type_chain", ())
+        or not any(
+            ref.get("menu") == "Status_" + root
+            for ref in definition.metadata.get("menu_refs", ())
+        )
+    ):
+        return None
+    children = []
+    for ordinal, unit in enumerate(("°C", "°F")):
+        selector, child = catalog.preference_variant(definition, ordinal)
+        if (
+            selector is None
+            or selector.name != "TemperatureHysteresisSelector"
+            or selector.index != 60
+            or child is None
+            or child.index != index + ordinal + 1
+            or child.name not in catalog.zero_hash_names
+            or child.metadata.get("rpt_storage") != "volatile"
+            or child.metadata.get("unit", "").strip() != unit
+            or child.metadata.get("storeFactor") != "0.1"
+            or {
+                v.get("value")
+                for v in child.metadata.get("value_text", ())
+                if v.get("label") == "-"
+            }
+            != {"999.9", "-999.9"}
+        ):
+            return None
+        bounds = (child.metadata.get("minimum"), child.metadata.get("maximum"))
+        try:
+            bounds = tuple(float(v) for v in bounds)
+        except (TypeError, ValueError):
+            return None
+        if ranges is not None and bounds != ranges[ordinal]:
+            return None
+        if not -999.9 <= bounds[0] <= bounds[1] <= 999.9:
+            return None
+        children.append((child, bounds))
+    return label, tuple(children)
+
+
+BX_PLUS_SD_STATUS = {
+    "KeineKarte": (18226, "sd_card_absent"),
+    "KarteVorhanden": (18227, "sd_card_present"),
+    "Schreibfehler": (18228, "sd_card_write_error"),
+    "KarteUnbekannt": (18229, "sd_card_unrecognized"),
+    "KarteUnformatiert": (18230, "sd_card_unformatted"),
+    "KarteVoll": (18231, "sd_card_full"),
+    "KarteSchreibgeschuetzt": (18232, "sd_card_write_protected"),
+    "Restzeit": (18233, "sd_card_remaining_days"),
+}
+
+
+def bx_plus_sd_status_definitions(catalog):
+    """Whitelisted controller storage observations; never eject or reset."""
+    if not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return {}
+    rows = {}
+    for suffix, (index, label) in BX_PLUS_SD_STATUS.items():
+        name = "SDKarte_Status_" + suffix
+        row = catalog.by_name.get(name)
+        if (
+            row is None
+            or row.index != index
+            or name not in catalog.exact_index_names
+            or name not in catalog.zero_hash_names
+            or row.metadata.get("rpt_storage") != "volatile"
+            or row.metadata.get("struct_ref") is not None
+        ):
+            continue
+        chain = row.metadata.get("type_chain", ())
+        if suffix == "Restzeit":
+            if (
+                "Number" not in chain
+                or row.metadata.get("unit", "").strip() != "d"
+                or row.metadata.get("minimum") != "-1"
+                or row.metadata.get("maximum") != "9999"
+                or not any(
+                    v.get("value") == "-1" and v.get("label") == "--"
+                    for v in row.metadata.get("value_text", ())
+                )
+            ):
+                continue
+        elif "Boolean" not in chain or [
+            v.get("label") for v in row.metadata.get("value_text", ())
+        ] != ["Nein", "Ja"]:
+            continue
+        rows[name] = (row, label)
+    return rows
+
+
 def bx_plus_selector_runtime_read(catalog, name, index):
     """Use only the exact pinned zero-hash read cohort, not a generic scan."""
     if BX_PLUS_ZERO_HASH_SELECTOR_INDICES.get(name) != index:
+        if name.startswith("SDKarte_Status_"):
+            row, _ = bx_plus_sd_status_definitions(catalog).get(name, (None, None))
+            return row is not None and row.index == index
+        if name.endswith(("_C", "_F")):
+            runtime = bx_plus_runtime_temperature(catalog, name[:-2])
+            if runtime is not None:
+                return any(
+                    child.name == name and child.index == index
+                    for child, _ in runtime[1]
+                )
         return (
             name.endswith("_Status")
             and (

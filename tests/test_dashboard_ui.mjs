@@ -100,6 +100,28 @@ test("runtime operation is independent of configured activity and requires dated
   }
   status.quality="read";status.observed_at=null;assert.ok(p.identity(asset).includes(p.t("operation_not_confirmed")));
 });
+test("operating reason, effective temperature and SD health preserve native evidence",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  p._hass.language="en";asset.category="logical";asset.native_slot="Heizung_Heizkreis1";asset.native_function={status:"configured",family:"heating_circuit",type:"Intern",number:1,activity_mode:"enabled"};
+  asset.capabilities.push({entity_id:"sensor.function_inventory",depth:"status",role:"configured_activity",kind:"sensor"});
+  const stamp="2026-12-19T11:00:00+00:00";
+  const values={
+    reason:{label:"runtime_reason",value:"Frostschutz",quality:"read",applicability:"applicable",value_kind:"status",observed_at:stamp},
+    target:{label:"effective_flow_target",value:42.5,unit:"°C",quality:"read",applicability:"applicable",value_kind:"status",observed_at:stamp},
+    dew:{label:"actual_dew_point",value:12,unit:"°C",quality:"read",applicability:"applicable",value_kind:"status",observed_at:stamp},
+    days:{label:"sd_card_remaining_days",value:0,unit:"d",quality:"read",applicability:"applicable",value_kind:"status",observed_at:stamp},
+    fault:{label:"sd_card_write_error",value:false,quality:"read",applicability:"applicable",value_kind:"status",observed_at:stamp}
+  };
+  p._hass.states["sensor.function_inventory"]={state:"enabled",attributes:{native_function_slot:asset.native_slot,rpt_settings:values}};
+  let html=p.objectDetail(asset);
+  for(const label of ["Operating reason","Frost protection","Effective flow target","42.5 °C","Dew point","Recording days remaining","0 d","SD card write error",stamp])assert.ok(html.includes(label),label);
+  values.target.quality="cached";values.days.applicability="inactive";values.days.quality="not_confirmed";
+  html=p.objectDetail(asset);assert.ok(html.includes(p.t("cached")));assert.ok(html.includes(p.t("not_confirmed")));
+  for(const lang of ["en","nl","fr","de","it"]){
+    p._hass.language=lang;
+    for(const key of ["runtime_reason","effective_flow_target","actual_dew_point","effective_demand_target","effective_drying_target","sd_card_absent","sd_card_present","sd_card_write_error","sd_card_unrecognized","sd_card_unformatted","sd_card_full","sd_card_write_protected","sd_card_remaining_days","reason_Frostschutz","reason_FeuchteNotAus"]){assert.notEqual(p.t(key),key,lang+" "+key);}
+  }
+});
 test("native RPT read-only settings share function groups and never merge foreign slots",()=>{
   const p=model(true,true),asset=p.current().objects[0];
   p._hass.language="en";p.tab="devices";p.object=asset.id;

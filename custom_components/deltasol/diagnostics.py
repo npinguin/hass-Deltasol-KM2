@@ -297,14 +297,14 @@ def function_evidence_summary(snapshot, catalog, functions, relationships, reada
             if row.get("technical_only")
             else row.get("applicability", "not_confirmed")
             for row in readable.get(slot, {}).values()
-            if row.get("label") != "runtime_status"
+            if row.get("label") not in ("runtime_status", "runtime_reason")
         )
         quality = Counter(
             row.get("quality", "not_confirmed")
             for row in readable.get(slot, {}).values()
             if not row.get("technical_only")
             and row.get("applicability") == "applicable"
-            and row.get("label") != "runtime_status"
+            and row.get("label") not in ("runtime_status", "runtime_reason")
         )
         review = [
             row["control_review"]

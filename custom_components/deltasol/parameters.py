@@ -29,10 +29,13 @@ from .bx_plus import (
     bx_plus_function_presentation,
     bx_plus_function_status_definition,
     bx_plus_hardware_layout,
+    bx_plus_heating_reason_definition,
     bx_plus_input_registry,
     bx_plus_installation_preference_conditions,
     bx_plus_output_registry,
     bx_plus_reference_conditions,
+    bx_plus_runtime_temperature,
+    bx_plus_sd_status_definitions,
     bx_plus_selector_runtime_read,
     bx_plus_sensor_reference_slot,
     bx_plus_sensor_reference_sources,
@@ -1796,8 +1799,10 @@ class RelayDiscovery:
             value = raw
             source = name
             conflict = False
+            runtime_temperature = bx_plus_runtime_temperature(catalog, name)
             child_only = (
                 definition.metadata.get("compound_child_read_candidate") is True
+                or runtime_temperature is not None
             )
             proxy = (
                 definition.metadata.get("compound_parent_read_candidate") is True
@@ -1867,6 +1872,13 @@ class RelayDiscovery:
                         ] = (converted, setting.unit)
                 if len(decoded_variants) == 1:
                     decoded, unit = next(iter(decoded_variants.values()))
+            if runtime_temperature and selector is not None and child is not None:
+                # The checked native child, never the abstract parent, owns the sample.
+                bounds = runtime_temperature[1][selected][1]
+                if decoded is not None and not bounds[0] <= decoded <= bounds[1]:
+                    decoded = None
+                if selector.name in self.cached_selectors:
+                    historical = True
             if conflict:
                 quality = "value_conflict"
             elif value is not None:
@@ -1891,6 +1903,14 @@ class RelayDiscovery:
                 "label": next(iter(labels)) if len(labels) == 1 else name,
                 "write_access": "not_confirmed",
             }
+            if runtime_temperature:
+                rows[name].update(label=runtime_temperature[0], value_kind="status")
+                if quality == "read" and (
+                    stamp is None
+                    or selector is None
+                    or self.selector_observation_times.get(selector.name) is None
+                ):
+                    rows[name]["quality"] = "timestamp_unconfirmed"
             # Status menu values are observed measurements rather than
             # configuration. Keep the existing read-only owner and quality.
             menus = definition.metadata.get("menu_refs", ())
@@ -1967,6 +1987,53 @@ class RelayDiscovery:
             else contracts,
             writable=writable,
         )
+        # Controller SD health uses the existing bounded turn and inventory owner,
+        # not a second poller or a write/repair operation.
+        sd = bx_plus_sd_status_definitions(catalog)
+        if sd:
+            storage_rows = self.native_readable_preferences(
+                catalog,
+                {name: definition for name, (definition, _) in sd.items()},
+                {},
+                writable=writable,
+                defer_applicability=True,
+            )
+            absent = "SDKarte_Status_KeineKarte"
+            present = "SDKarte_Status_KarteVorhanden"
+            remaining = "SDKarte_Status_Restzeit"
+            for name, row in storage_rows.items():
+                row.update(
+                    label=sd[name][1], value_kind="status", applicability="applicable"
+                )
+                if row["quality"] == "read" and row["observed_at"] is None:
+                    row["quality"] = "timestamp_unconfirmed"
+                if (
+                    name == remaining
+                    and row["quality"] == "read"
+                    and not 0 <= row["value"] <= 9999
+                ):
+                    row.update(raw=row["value"], value=None, quality="raw_only")
+            # A contradiction is explicit and never authorizes other status as current.
+            a, p = storage_rows.get(absent, {}), storage_rows.get(present, {})
+            presence = None
+            if a.get("quality") == p.get("quality") == "read":
+                if a["value"] == p["value"]:
+                    for row in (a, p):
+                        row["quality"] = "value_conflict"
+                else:
+                    presence = p["value"]
+            for name, row in storage_rows.items():
+                if name not in (absent, present):
+                    row["applicability"] = (
+                        "applicable"
+                        if presence is True
+                        else "inactive"
+                        if presence is False
+                        else "not_confirmed"
+                    )
+                    if presence is not True and row["quality"] == "read":
+                        row["quality"] = "not_confirmed"
+            rows.update(storage_rows)
         if reusable:
             self._native_read_projection[key] = deepcopy(rows)
         return rows
@@ -2276,8 +2343,17 @@ class RelayDiscovery:
                     row["technical_only"] = True
                     row["value_kind"] = conditional_kind
                     row["applicability"] = "not_confirmed"
+                runtime_temperature = bx_plus_runtime_temperature(catalog, name)
+                if runtime_temperature:
+                    row.update(label=runtime_temperature[0], value_kind="status")
                 if conditions is not None:
-                    applicable = self.native_conditions_applicable(catalog, conditions)
+                    applicable = (
+                        self.native_conditions_applicable(
+                            catalog, conditions, require_dated=True
+                        )
+                        if runtime_temperature
+                        else self.native_conditions_applicable(catalog, conditions)
+                    )
                     if applicable is not None:
                         row["function_applicable"] = applicable
                     else:
@@ -2299,7 +2375,23 @@ class RelayDiscovery:
                             if setting.index == definition.index
                         ),
                     )
-            if definition := bx_plus_function_status_definition(catalog, slot):
+            runtime_definitions = {
+                definition.name: (definition, label)
+                for definition, label in (
+                    (
+                        bx_plus_function_status_definition(catalog, slot),
+                        "runtime_status",
+                    ),
+                    (
+                        bx_plus_heating_reason_definition(catalog, slot),
+                        "runtime_reason",
+                    ),
+                )
+                if definition is not None
+            }
+            if runtime_definitions or any(
+                bx_plus_runtime_temperature(catalog, name) for name in rows
+            ):
                 if dated_functions is None:
                     dated_functions = self.native_functions(catalog, require_dated=True)
                 dated = dated_functions.get(slot, {})
@@ -2312,25 +2404,38 @@ class RelayDiscovery:
                 )
                 status_rows = self.native_readable_preferences(
                     catalog,
-                    {definition.name: definition},
+                    {
+                        name: definition
+                        for name, (definition, _) in runtime_definitions.items()
+                    },
                     {},
                     writable=writable,
                     defer_applicability=True,
                 )
-                if row := status_rows.get(definition.name):
+                for name, row in status_rows.items():
                     row.update(
-                        label="runtime_status",
+                        label=runtime_definitions[name][1],
                         value_kind="status",
                         applicability="applicable"
                         if identity_confirmed
                         else "not_confirmed",
                     )
-                    if row["quality"] == "read":
-                        if not identity_confirmed:
-                            row["quality"] = "not_confirmed"
-                        elif row["observed_at"] is None:
-                            row["quality"] = "timestamp_unconfirmed"
-                    rows[definition.name] = row
+                    if row["quality"] == "read" and row["observed_at"] is None:
+                        row["quality"] = "timestamp_unconfirmed"
+                    rows[name] = row
+                for name, row in rows.items():
+                    if (
+                        name not in runtime_definitions
+                        and not bx_plus_runtime_temperature(catalog, name)
+                    ):
+                        continue
+                    if not identity_confirmed:
+                        row["applicability"] = "not_confirmed"
+                    if (
+                        row["quality"] == "read"
+                        and row["applicability"] != "applicable"
+                    ):
+                        row["quality"] = "not_confirmed"
             if reusable:
                 self._native_read_projection[("function_settings", slot)] = (
                     deepcopy(function),
@@ -2828,7 +2933,7 @@ class RelayDiscovery:
             catalog, self.native_role_conditions(catalog, slot, function, name)
         )
 
-    def native_conditions_applicable(self, catalog, conditions):
+    def native_conditions_applicable(self, catalog, conditions, *, require_dated=False):
         """One current, three-valued evaluation for native read predicates."""
         if conditions is None:
             return None
@@ -2838,7 +2943,9 @@ class RelayDiscovery:
         # alternate/unbound catalogues retain invocation-local evaluation.
         plan = getattr(self, "selector_plan", None)
         observed = (
-            self._native_read_projection.setdefault(("predicate_values",), {})
+            self._native_read_projection.setdefault(
+                ("predicate_values", require_dated), {}
+            )
             if plan is not None and plan.catalog is catalog
             else {}
         )
@@ -2867,7 +2974,13 @@ class RelayDiscovery:
                         if (name, index) not in observed
                     }
                     if missing:
-                        values = self.native_condition_values(catalog, missing)
+                        values = (
+                            self.native_condition_values(
+                                catalog, missing, after=datetime.min.replace(tzinfo=UTC)
+                            )
+                            if require_dated
+                            else self.native_condition_values(catalog, missing)
+                        )
                         for name, index in missing.items():
                             observed[name, index] = self.native_predicate_value(
                                 catalog, name, values.get(name)
@@ -5607,9 +5720,19 @@ def selector_read_plan(
                 function["status"] == "configured"
                 and function.get("number") is not None
                 and not function.get("identity_conflict")
-                and (definition := bx_plus_function_status_definition(catalog, slot))
             ):
-                include_exact({definition.name: definition.index})
+                for definition in (
+                    bx_plus_function_status_definition(catalog, slot),
+                    bx_plus_heating_reason_definition(catalog, slot),
+                ):
+                    if definition is not None:
+                        include_exact({definition.name: definition.index})
+        include_exact(
+            {
+                name: row.index
+                for name, (row, _) in bx_plus_sd_status_definitions(catalog).items()
+            }
+        )
         # Use the same verified bounded read turn, after structural references.
         # Typed properties have their own existing live configuration read path.
         observed_settings = set(observed_settings)
@@ -5663,6 +5786,7 @@ def selector_read_plan(
                 continue
             child_only = (
                 definition.metadata.get("compound_child_read_candidate") is True
+                or bx_plus_runtime_temperature(catalog, name) is not None
             )
             if not child_only:
                 result.setdefault(name, definition.index)

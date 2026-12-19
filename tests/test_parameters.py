@@ -17183,6 +17183,389 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NativeFunctionInventoryTests(unittest.TestCase):
+    def test_res04_operating_reason_effective_targets_and_storage_health(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.CATALOG_SOURCES[0]
+        profile = parameters.PROFILES[0]
+        controller = parameters.DeviceIdentity(
+            0, profile.address, "Controller", "gateway"
+        )
+        stamp = datetime.now(UTC)
+        root = "Heizung_Heizkreis1"
+        reason = root + "_Betriebsstatus"
+        selector = "TemperatureHysteresisSelector"
+        labels = (
+            "Frei",
+            "Laufzeit",
+            "Deaktiviert",
+            "Defekt",
+            "Autojustierung",
+            "RthAus",
+            "Schornsteinfeger",
+            "BwVorrang",
+            "Frostschutz",
+            "Party",
+            "Sommer",
+            "FvAus",
+            "HkAus",
+            "Nachtbetrieb",
+            "Tagbetrieb",
+            "Urlaub",
+            "Estrich",
+            "Blockierschutz",
+            "Kuehlung",
+            "Ueberwaermeabfuhr",
+            "Pause",
+            "FeuchteNotAus",
+        )
+
+        def definition(name, index, storage, kind, **metadata):
+            return catalog.Definition(
+                name,
+                index,
+                storage,
+                kind,
+                {"rpt_storage": storage, "type_chain": [kind], **metadata},
+            )
+
+        definitions = [
+            definition(
+                root + "_Type",
+                13684,
+                "preferences",
+                "Heizung_HeizkreisX_Type",
+                struct_ref=root,
+                value_text=[{"id": "Frei"}, {"id": "Intern"}],
+            ),
+            definition(root + "_Nr", 13685, "preferences", "Number", struct_ref=root),
+            definition(
+                reason,
+                13687,
+                "volatile",
+                "Heizung_HeizkreisX_Betriebsstatus",
+                struct_ref=root,
+                allow_parameterization="true",
+                value_text=[{"id": label} for label in labels],
+            ),
+            definition(
+                selector,
+                60,
+                "preferences",
+                "VtTemperatureHysteresisSelector",
+                value_text=[{"id": "Celsius"}, {"id": "Fahrenheit"}],
+            ),
+        ]
+        targets = (
+            (
+                root,
+                "TVorlaufSoll",
+                13811,
+                "effective_flow_target",
+                ("-999.9", "999.9", "-999.9", "999.9"),
+                425,
+                1085,
+            ),
+            (
+                root,
+                "Kuehlung_Taupunkt_Wert",
+                14102,
+                "actual_dew_point",
+                ("-40", "40", "-40", "104"),
+                120,
+                536,
+            ),
+            (
+                "Heizung_RelaisAnforderung1",
+                "Status_SollTemperatur",
+                10731,
+                "effective_demand_target",
+                ("10", "90", "50", "194"),
+                500,
+                1220,
+            ),
+            (
+                "Heizung_Estrichtrocknung",
+                "TVorlaufSoll",
+                17206,
+                "effective_drying_target",
+                ("10", "40", "50", "104"),
+                300,
+                860,
+            ),
+        )
+        values = {
+            root + "_Type": (13684, 1),
+            root + "_Nr": (13685, 1),
+            reason: (13687, 8),
+            selector: (60, 0),
+        }
+        for slot, suffix, index, label, ranges, c, f in targets:
+            parent = slot + "_" + suffix
+            definitions.append(
+                definition(
+                    parent,
+                    index,
+                    "abstract",
+                    "TemperatureProxy",
+                    struct_ref=slot,
+                    compound_parent_read_candidate=True,
+                    selector_ref=selector,
+                    menu_refs=[{"menu": "Status_" + slot}],
+                )
+            )
+            for ordinal, (unit, ending, raw) in enumerate(
+                (("°C", "C", c), ("°F", "F", f))
+            ):
+                name = parent + "_" + ending
+                child_index = index + 1 + ordinal
+                definitions.append(
+                    definition(
+                        name,
+                        child_index,
+                        "volatile",
+                        "Number",
+                        struct_ref=slot,
+                        compound_ref=parent,
+                        unit=unit,
+                        storeFactor="0.1",
+                        minimum=ranges[2 * ordinal],
+                        maximum=ranges[2 * ordinal + 1],
+                        value_text=[
+                            {"value": "999.9", "label": "-"},
+                            {"value": "-999.9", "label": "-"},
+                        ],
+                    )
+                )
+                values[name] = (child_index, raw)
+            # Speculative abstract raw storage must never override the exact child.
+            values[parent] = (index, 777)
+        sd_prefix = "SDKarte_Status_"
+        sd_names = (
+            "KeineKarte",
+            "KarteVorhanden",
+            "Schreibfehler",
+            "KarteUnbekannt",
+            "KarteUnformatiert",
+            "KarteVoll",
+            "KarteSchreibgeschuetzt",
+        )
+        for index, suffix in enumerate(sd_names, 18226):
+            name = sd_prefix + suffix
+            definitions.append(
+                definition(
+                    name,
+                    index,
+                    "volatile",
+                    "Boolean",
+                    value_text=[{"label": "Nein"}, {"label": "Ja"}],
+                )
+            )
+            values[name] = (index, int(suffix == "KarteVorhanden"))
+        rest = sd_prefix + "Restzeit"
+        definitions.append(
+            definition(
+                rest,
+                18233,
+                "volatile",
+                "Number",
+                unit="d",
+                minimum="-1",
+                maximum="9999",
+                value_text=[{"value": "-1", "label": "--"}],
+            )
+        )
+        values[rest] = (18233, 12)
+        vendor = catalog.Catalog(source.digest, tuple(definitions), source)
+        hints = {
+            name: parameters.ParameterObservation(index, raw, "read")
+            for name, (index, raw) in values.items()
+        }
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_hints=hints,
+            selector_observation_times=dict.fromkeys(hints, stamp),
+        )
+
+        def change(name, raw):
+            return replace(
+                snapshot,
+                selector_hints={**hints, name: replace(hints[name], value=raw)},
+            )
+
+        def reason_row(current):
+            return current.native_readable_function_settings(
+                vendor, current.native_functions(vendor)
+            )[root][reason]
+
+        self.assertEqual(reason_row(snapshot)["value"], "Frostschutz")
+        self.assertEqual(reason_row(snapshot)["quality"], "read")
+        for ordinal, label in enumerate(labels):
+            self.assertEqual(reason_row(change(reason, ordinal))["value"], label)
+        self.assertEqual(reason_row(change(reason, 22))["quality"], "raw_only")
+        self.assertEqual(
+            reason_row(replace(snapshot, cached_selectors=frozenset({reason})))[
+                "quality"
+            ],
+            "cached",
+        )
+        self.assertEqual(
+            reason_row(
+                replace(
+                    snapshot,
+                    selector_observation_times={k: stamp for k in hints if k != reason},
+                )
+            )["quality"],
+            "timestamp_unconfirmed",
+        )
+        self.assertEqual(
+            reason_row(
+                replace(
+                    snapshot,
+                    selector_observation_times={
+                        k: stamp for k in hints if k != root + "_Nr"
+                    },
+                )
+            )["quality"],
+            "not_confirmed",
+        )
+        self.assertIn(
+            reason,
+            dict(
+                parameters.selector_read_plan(
+                    (), vendor, hints, profile=profile
+                ).selectors
+            ),
+        )
+
+        # Each of four independent runtime proxy families and both native units.
+        for slot, suffix, index, label, _, c, f in targets:
+            parent = slot + "_" + suffix
+
+            def measured(current, parent=parent):
+                return current.native_readable_preferences(
+                    vendor,
+                    {parent: vendor.by_name[parent]},
+                    {},
+                    defer_applicability=True,
+                )[parent]
+
+            for selection, unit, expected in ((0, "°C", c / 10), (1, "°F", f / 10)):
+                row = measured(change(selector, selection))
+                self.assertEqual(
+                    (row["value"], row["unit"], row["label"], row["quality"]),
+                    (expected, unit, label, "read"),
+                    parent,
+                )
+                self.assertEqual(
+                    row["source_parameter"], parent + ("_F" if selection else "_C")
+                )
+            self.assertIsNone(measured(change(selector, 3))["value"], parent)
+            self.assertIsNone(measured(change(parent + "_C", 9999))["value"], parent)
+            self.assertIsNone(measured(change(parent + "_C", -9999))["value"], parent)
+            self.assertIsNone(measured(change(parent + "_C", 10000))["value"], parent)
+            self.assertEqual(
+                measured(replace(snapshot, cached_selectors=frozenset({selector})))[
+                    "quality"
+                ],
+                "cached",
+            )
+            self.assertEqual(
+                measured(
+                    replace(
+                        snapshot,
+                        selector_observation_times={
+                            k: stamp for k in hints if k != selector
+                        },
+                    )
+                )["quality"],
+                "timestamp_unconfirmed",
+            )
+            for ending in ("_C", "_F"):
+                name = parent + ending
+                self.assertTrue(
+                    bx_plus.bx_plus_selector_runtime_read(
+                        vendor, name, vendor.by_name[name].index
+                    )
+                )
+                self.assertFalse(
+                    bx_plus.bx_plus_selector_runtime_read(
+                        vendor, name, vendor.by_name[name].index + 2
+                    )
+                )
+        plan = dict(
+            parameters.selector_read_plan((), vendor, hints, profile=profile).selectors
+        )
+        self.assertIn(root + "_TVorlaufSoll_C", plan)
+        self.assertNotIn(root + "_TVorlaufSoll", plan)
+        self.assertNotIn(root + "_TVorlaufSoll_F", plan)
+
+        def health(current):
+            return current.native_readable_controller_settings(vendor)
+
+        for suffix in sd_names[2:]:
+            name = sd_prefix + suffix
+            self.assertIs(health(snapshot)[name]["value"], False, name)
+            self.assertIs(health(change(name, 1))[name]["value"], True, name)
+            self.assertEqual(health(change(name, 3))[name]["quality"], "raw_only", name)
+            self.assertEqual(
+                health(
+                    replace(
+                        snapshot,
+                        selector_observation_times={
+                            k: stamp for k in hints if k != name
+                        },
+                    )
+                )[name]["quality"],
+                "timestamp_unconfirmed",
+                name,
+            )
+        self.assertTrue(
+            {sd_prefix + suffix for suffix in (*sd_names, "Restzeit")} <= plan.keys()
+        )
+        self.assertEqual(health(snapshot)[rest]["value"], 12)
+        self.assertEqual(health(change(rest, 0))[rest]["value"], 0)
+        self.assertIsNone(health(change(rest, -1))[rest]["value"])
+        self.assertIsNone(health(change(rest, 10000))[rest]["value"])
+        contradiction = health(change(sd_prefix + "KeineKarte", 1))
+        self.assertEqual(
+            contradiction[sd_prefix + "KeineKarte"]["quality"], "value_conflict"
+        )
+        self.assertEqual(contradiction[rest]["applicability"], "not_confirmed")
+        absent = replace(
+            snapshot,
+            selector_hints={
+                **hints,
+                sd_prefix + "KeineKarte": replace(
+                    hints[sd_prefix + "KeineKarte"], value=1
+                ),
+                sd_prefix + "KarteVorhanden": replace(
+                    hints[sd_prefix + "KarteVorhanden"], value=0
+                ),
+            },
+        )
+        self.assertEqual(health(absent)[rest]["applicability"], "inactive")
+        self.assertEqual(
+            health(absent)[sd_prefix + "Schreibfehler"]["applicability"], "inactive"
+        )
+        self.assertEqual(
+            health(
+                replace(
+                    snapshot, cached_selectors=frozenset({sd_prefix + "KarteVorhanden"})
+                )
+            )[rest]["applicability"],
+            "not_confirmed",
+        )
+        self.assertFalse(
+            bx_plus.bx_plus_selector_runtime_read(
+                vendor, "SDKarte_Status_KarteEntfernen", 18237
+            )
+        )
+        self.assertFalse(bx_plus.bx_plus_selector_runtime_read(vendor, rest, 18234))
+
     def test_native_function_runtime_status_is_exact_dated_and_read_only(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalog.CATALOG_SOURCES[0]

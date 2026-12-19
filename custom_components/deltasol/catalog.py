@@ -1602,6 +1602,7 @@ ORDINAL_TYPES = frozenset(
         "Sensor_Vt{0}_Type",
         "SensorSchalterWert",
         "WfX_Status",
+        "Heizung_HeizkreisX_Betriebsstatus",
         "SensorEinstrahlung_Vt{0}_Type",
         "SensorGrundfosDigital_Vt{0}_Type",
         "SensorGrundfosDigital_Vt{0}_FlowRange",

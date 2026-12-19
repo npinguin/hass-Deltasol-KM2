@@ -90,7 +90,9 @@ CONFIG_SELECTORS = {
     "Heizung_Wf2_Sensor2_Nr": (11445, 5),
     "Heizung_Wf2_SensorBetriebsartenschalter1_Nr": (11458, 6),
     "Heizung_Wf2_SensorSchalter1_Nr": (11462, 7),
+    "SDKarte_Status_KeineKarte": (18226, 0),
     "SDKarte_Status_KarteVorhanden": (18227, 1),
+    "SDKarte_Status_Restzeit": (18233, 12),
     "SDKarte_Status_Schreibfehler": (18228, 0),
     "SDKarte_Status_KarteUnbekannt": (18229, 0),
     "SDKarte_Status_KarteUnformatiert": (18230, 0),
@@ -125,6 +127,10 @@ CONFIG_SELECTORS = {
     "Anlage_Wf3_Relais1_Nr": (7094, 1),
     "Anlage_Wf3_Relais2_Nr": (7102, 2),
     "Heizung_Heizkreis1_Type": (13684, 1),
+    "Heizung_Heizkreis1_Nr": (13685, 1),
+    "Heizung_Heizkreis1_Betriebsstatus": (13687, 8),
+    "Heizung_Heizkreis1_TVorlaufSoll_C": (13812, 425),
+    "Heizung_Heizkreis1_TVorlaufSoll_F": (13813, 1085),
     "Heizung_Heizkreis1_Heizsystem": (13978, 1),
     "Heizung_Heizkreis1_Sensor1_Nr": (13796, 1),
     "Heizung_Heizkreis1_Relais1_Nr": (13764, 1),
@@ -3516,7 +3522,7 @@ def verify_healthy_http_policy(telemetry, native, minimum):
     return evidence
 
 
-async def await_post_write_renewal(relay, packet_before):
+async def await_post_write_renewal(relay, packet_before, *, require_current=False):
     """Observe actual independent peer and native renewal, not a poll count."""
     telemetry = relay.telemetry
     try:
@@ -3548,6 +3554,32 @@ async def await_post_write_renewal(relay, packet_before):
         ) from error
     await relay.async_refresh()
     assert relay.post_write_status["status"] == "renewed"
+    if require_current and telemetry.stale_http_keys:
+        # The independent VBus verification above can hold the peer long
+        # enough to age the first HTTP packet. Require a second real HTTP
+        # renewal after that read turn, rather than assessing the old packet.
+        after_read = Peer.packet_timestamp
+        try:
+            async with asyncio.timeout(10):
+                while True:
+                    await telemetry.async_refresh()
+                    if (
+                        Peer.packet_timestamp > after_read
+                        and not telemetry.stale_http_keys
+                        and relay.post_write_status["status"] == "renewed"
+                    ):
+                        break
+                    await asyncio.sleep(0.1)
+        except TimeoutError as error:
+            raise AssertionError(
+                "Independent HTTP freshness after VBus verification not established",
+                {
+                    "peer_packet_before": after_read,
+                    "peer_packet_after": Peer.packet_timestamp,
+                    "stale_keys": sorted(telemetry.stale_http_keys),
+                    "post_write_status": relay.post_write_status,
+                },
+            ) from error
 
 
 async def await_http_profile(telemetry, previous=None):
@@ -9288,6 +9320,36 @@ async def representative_refresh(hass, entry, registry, directory, button):
                         status
                     )
 
+                if hasattr(native_parameters, "bx_plus_heating_reason_definition"):
+                    slot = "Heizung_Heizkreis1"
+                    reason = native["read_only_settings"][slot][
+                        slot + "_Betriebsstatus"
+                    ]
+                    assert (
+                        reason["value"] == "Frostschutz" and reason["quality"] == "read"
+                    ), reason
+                    target = native["read_only_settings"][slot][slot + "_TVorlaufSoll"]
+                    assert target["value"] == (108.5 if Peer.settings[60] else 42.5), (
+                        target
+                    )
+                    assert target["quality"] == "read" and target["observed_at"], target
+                    health = hass.states.get(discovery).attributes[
+                        "hardware_discovery"
+                    ]["read_only_controller_settings"]
+                    assert health["SDKarte_Status_KarteVorhanden"]["value"] is True, (
+                        health
+                    )
+                    assert (
+                        health["SDKarte_Status_KarteVorhanden"]["quality"] == "read"
+                    ), health
+                    assert health["SDKarte_Status_Restzeit"]["value"] == 12, health
+                    assert health["SDKarte_Status_Restzeit"]["quality"] == "read", (
+                        health
+                    )
+                    assert health["SDKarte_Status_Schreibfehler"]["value"] is False, (
+                        health
+                    )
+
                 def primary(rows):
                     matches = [
                         row
@@ -14204,7 +14266,9 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert Peer.writes == mutations[0] + 1
                 Peer.module_packet_timestamp = None
                 Peer.post_write_renewal["hold"] = False
-                await await_post_write_renewal(relay, packet_before)
+                await await_post_write_renewal(
+                    relay, packet_before, require_current=True
+                )
                 assert Peer.post_write_renewal["renewed"] > 0
                 assert Peer.packet_timestamp > packet_before
                 assert Peer.writes == mutations[0] + 1
