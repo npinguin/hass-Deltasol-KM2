@@ -5800,8 +5800,25 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._notify_progress(previous_snapshot)
 
         try:
+            # This turn already owns P2 before P3. If independent HTTP or
+            # passive evidence changes while the bus is in use, recheck
+            # eligible measurement demand before another optional grant.
+            # Do not repeat P2 on every P3 grant or start another scheduler.
+            measurement_source = None
+
+            def current_measurement_source():
+                return (
+                    self.telemetry.data,
+                    frozenset(getattr(self.telemetry, "passive_keys", ())),
+                )
+
+            async def measurement_before_inventory():
+                nonlocal measurement_source
+                measurement_source = current_measurement_source()
+                await self._async_refresh_missing_measurements(identity)
 
             def inventory_admission(health=None, *, wait=0):
+                nonlocal measurement_source
                 nonlocal optional_preempted
                 if health is None:
                     health = self.api.parameter_transport_health() or {}
@@ -5827,6 +5844,25 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         )
                         > wait
                     )
+                if allowed and measurement_source is not None:
+                    live, passive = current_measurement_source()
+                    if (
+                        live is not measurement_source[0]
+                        or passive != measurement_source[1]
+                    ):
+                        # Recheck only when source evidence changes. A
+                        # missing, retry-eligible route gets the next P2
+                        # turn before further P3 work, not an extra poll.
+                        allowed = not bool(
+                            self._due_measurement_plans(
+                                identity,
+                                live or {},
+                                self._configuration_catalog(),
+                                http_failed=False,
+                            )[1]
+                        )
+                        if allowed:
+                            measurement_source = (live, passive)
                 if not allowed:
                     optional_preempted = True
                 return allowed
@@ -5853,7 +5889,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if fallback_first:
                 # Routine inventory work must not delay a missing measurement.
                 # Keep the normal scope and foreground recovery unchanged.
-                await self._async_refresh_missing_measurements(identity)
+                await measurement_before_inventory()
                 async with self._lock:
                     guard()
                     self._routine_priority = None
@@ -6042,7 +6078,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     else:
                         optional_scope = None
                 if optional_scope:
-                    await self._async_refresh_missing_measurements(identity)
+                    await measurement_before_inventory()
                     fallback_first = True
                     async with self._lock:
                         guard()

@@ -1358,6 +1358,8 @@ class TelemetryContinuityTests(unittest.TestCase):
                 last_update_success=True,
                 stale_http_keys=set(),
                 unobserved_module_keys=set(),
+                passive_keys=set(),
+                fallback_keys=set(),
             ),
             vbus_coordinator=relay,
         )
@@ -1448,6 +1450,11 @@ class TelemetryContinuityTests(unittest.TestCase):
             lambda: setattr(runtime.coordinator, "structure_revision", 2),
             lambda: runtime.coordinator.stale_http_keys.add("S1"),
             lambda: runtime.coordinator.unobserved_module_keys.add("R1"),
+            lambda: runtime.coordinator.passive_keys.add("S1"),
+            lambda: runtime.coordinator.passive_keys.remove("S1"),
+            lambda: runtime.coordinator.fallback_keys.add("S1"),
+            lambda: runtime.coordinator.fallback_keys.remove("S1"),
+            lambda: setattr(relay, "_hardware_refresh_after", "rotation pending"),
             lambda: setattr(relay, "last_update_success", False),
             lambda: setattr(relay, "_last_reconciled_at", "renewed"),
             lambda: setattr(relay._configuration_catalog, "return_value", object()),
@@ -4074,7 +4081,15 @@ class ConfigurationPresentationTests(unittest.TestCase):
         registry_callbacks = {}
         mapper = Mock(return_value={})
         controller = SimpleNamespace(serial="gateway", channel=0, address=0x7112)
-        profile = SimpleNamespace(groups=())
+        profile = SimpleNamespace(groups=(), native_function_alias=None)
+        configured = {
+            "status": "configured",
+            "family": "heat_meter",
+            "type": "Wmz",
+            "number": 1,
+            "type_value": 1,
+            "type_index": 100,
+        }
         catalog = object()
 
         def snapshot(configuration, functions=None):
@@ -4132,9 +4147,18 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 EVENT_ENTITY_REGISTRY_UPDATED="entity_registry_updated",
             ),
         }
+        entity_source = SENSOR_SOURCE.with_name("configuration_entity.py")
+        eligibility = next(
+            node
+            for node in ast.parse(entity_source.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "native_function_publishable"
+        )
         exec(  # noqa: S102
             compile(
-                ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+                ast.Module(body=[eligibility, method], type_ignores=[]),
+                str(SENSOR_SOURCE),
+                "exec",
             ),
             namespace,
         )
@@ -4183,7 +4207,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         # A changed function can alter every setting's native owner.
         relay.data = snapshot(
             {"existing": changed, "new": added},
-            {"Wmz1": {"status": "configured"}},
+            {"Wmz1": configured},
         )
         callbacks["relay"]()
         self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
@@ -4226,7 +4250,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         native.return_value.update_function.reset_mock()
         relay.data = snapshot(
             {"existing": capability("different contract", 3), "new": added},
-            {"Wmz1": {"status": "configured"}},
+            {"Wmz1": configured},
         )
         callbacks["relay"]()
         mapper.assert_not_called()
@@ -4236,7 +4260,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         configuration = relay.data.configuration
         for mode in ("enabled", "disabled", "switch_controlled", None):
             with self.subTest(activity=mode):
-                function = {"status": "configured", "activity_mode": mode}
+                function = {**configured, "activity_mode": mode}
                 relay.data = snapshot(configuration, {"Wmz1": function})
                 native.return_value.update_function.reset_mock()
                 callbacks["relay"]()
@@ -4244,10 +4268,20 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 native.return_value.update_function.assert_called_once_with(
                     function, {}, []
                 )
-        # Every other function evidence change retains fresh admission.
+        # Unconfigured catalogue slots do not claim a native registry owner.
+        # Exercise 40 successive first observations in the same live inventory;
+        # the configured meter keeps publishing without a full registry plan.
+        mapper.reset_mock()
+        optional = {}
+        for slot in range(40):
+            optional[f"Wf{slot}"] = {"status": "free", "family": "arrangement"}
+            relay.data = snapshot(configuration, {"Wmz1": function, **optional})
+            callbacks["relay"]()
+        mapper.assert_not_called()
+        # Every other *admitted* function evidence change retains fresh admission.
         for key, value in (
-            ("type_value", 1),
-            ("type_index", 100),
+            ("type_value", 2),
+            ("type_index", 101),
             ("number", 2),
             ("native_alias", "Other"),
             ("identity_conflict", True),
@@ -4255,8 +4289,12 @@ class ConfigurationPresentationTests(unittest.TestCase):
             ("status", "unknown"),
         ):
             with self.subTest(identity=key):
-                function = {**function, key: value}
-                relay.data = snapshot(configuration, {"Wmz1": function})
+                # Each case changes an independently confirmed owner, not
+                # the already unpublishable outcome from the preceding case.
+                relay.data = snapshot(configuration, {"Wmz1": configured})
+                callbacks["relay"]()
+                changed_function = {**configured, key: value}
+                relay.data = snapshot(configuration, {"Wmz1": changed_function})
                 mapper.reset_mock()
                 callbacks["relay"]()
                 mapper.assert_called_once()

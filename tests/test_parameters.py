@@ -15019,6 +15019,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "recovery_arrives_during_p2",
             "operating_deadline_during_p2",
             "operating_deadline_during_p3",
+            "http_loss_during_p2",
+            "http_loss_during_p3",
+            "passive_loss_during_p3",
+            "healthy_http_during_p3",
             "p1_publish_before_p2",
             "static_only",
             "mixed_static",
@@ -15103,6 +15107,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     "recovery_arrives_during_p2",
                     "operating_deadline_during_p2",
                     "operating_deadline_during_p3",
+                    "http_loss_during_p2",
+                    "http_loss_during_p3",
+                    "passive_loss_during_p3",
+                    "healthy_http_during_p3",
                     "p1_publish_before_p2",
                     "static_only",
                     "mixed_static",
@@ -15217,6 +15225,79 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIs(await refresh(owner), baseline)
                     read.assert_awaited_once()
                     self.assertEqual(baseline.inventory_cursor, "remaining")
+                    continue
+                if phase in (
+                    "http_loss_during_p2",
+                    "http_loss_during_p3",
+                    "passive_loss_during_p3",
+                    "healthy_http_during_p3",
+                ):
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._last_full_attempt = 0
+                    owner._configuration_hints = Mock(return_value={})
+                    owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
+                    baseline.inventory_cursor = "remaining"
+                    owner.telemetry.data = {"S1": object()}
+                    owner.telemetry.passive_keys = (
+                        {"S1"} if phase.startswith("passive") else set()
+                    )
+                    during_p2 = phase == "http_loss_during_p2"
+                    healthy = phase == "healthy_http_during_p3"
+                    eligible = {"S1": ("temperature_scalar", (("S1", 225),))}
+
+                    def change_source(
+                        phase=phase, owner=owner, healthy=healthy, eligible=eligible
+                    ):
+                        if phase == "passive_loss_during_p3":
+                            owner.telemetry.passive_keys.clear()
+                        else:
+                            owner.telemetry.data = {"S1": object()} if healthy else {}
+                        owner._due_measurement_plans.return_value = (
+                            {},
+                            {} if healthy else eligible,
+                            None,
+                        )
+
+                    async def measure(
+                        *_, during_p2=during_p2, change_source=change_source
+                    ):
+                        if during_p2:
+                            change_source()
+
+                    async def inventory(
+                        *_,
+                        healthy=healthy,
+                        owner=owner,
+                        baseline=baseline,
+                        change_source=change_source,
+                        **kwargs,
+                    ):
+                        self.assertTrue(kwargs["scope"].rotate_inventory)
+                        self.assertTrue(kwargs["admission"]())
+                        change_source()
+                        self.assertEqual(kwargs["admission"](), healthy)
+                        if not healthy:
+                            kwargs["grant_metrics"]["deferred"] = True
+                        # Repeated unchanged evidence must not replan P2.
+                        else:
+                            plans = owner._due_measurement_plans.call_count
+                            self.assertTrue(kwargs["admission"]())
+                            self.assertEqual(
+                                owner._due_measurement_plans.call_count, plans
+                            )
+                        return baseline
+
+                    owner._async_refresh_missing_measurements.side_effect = measure
+                    read = AsyncMock(side_effect=inventory)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), baseline)
+                    self.assertEqual(read.await_count, 0 if during_p2 else 1)
+                    self.assertEqual(baseline.inventory_cursor, "remaining")
+                    self.assertEqual(owner._last_full_attempt, 0)
+                    self.assertFalse(owner._control_recovery)
+                    owner._async_refresh_missing_measurements.assert_awaited_once()
+                    if not healthy:
+                        owner._async_performance_cycle.assert_not_awaited()
                     continue
                 if phase in (
                     "static_only",

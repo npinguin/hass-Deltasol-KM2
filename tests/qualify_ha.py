@@ -2339,6 +2339,7 @@ async def qualify_native_browser(
             page = await response.json()
         async with session.ws_connect(page["webSocketDebuggerUrl"]) as ws:
             counter = 0
+            navigation_requests = None
 
             async def cdp(method, **params):
                 nonlocal counter
@@ -2347,6 +2348,25 @@ async def qualify_native_browser(
                 async with asyncio.timeout(20):
                     while True:
                         result = await ws.receive_json()
+                        if (
+                            navigation_requests is not None
+                            and result.get("method") == "Network.webSocketFrameSent"
+                        ):
+                            # Only the ordinary RESOL command type is needed.
+                            # Never retain authentication tokens or payloads.
+                            try:
+                                message = json.loads(
+                                    result["params"]["response"]["payloadData"]
+                                )
+                                kind = (
+                                    message.get("type", "")
+                                    if isinstance(message, dict)
+                                    else ""
+                                )
+                            except (ValueError, KeyError, TypeError):
+                                kind = ""
+                            if isinstance(kind, str) and kind.startswith("deltasol/"):
+                                navigation_requests.append(kind)
                         if result.get("id") == counter:
                             if "error" in result:
                                 raise AssertionError(
@@ -2552,27 +2572,52 @@ async def qualify_native_browser(
                 if function_readings is not None:
                     # Reuse the installed browser, native authentication and
                     # public object navigation for the warm role journey.
-                    for slot, readings in function_readings.items():
-                        await panel(
-                            "p.shadowRoot.querySelector('[data-tab=overview]').click();"
-                            "return true;"
+                    await cdp("Network.enable")
+                    navigation_requests = []
+                    navigation_before = performance_counters()
+                    navigation_started_at = time.monotonic()
+                    tab_ms, card_ms = [], []
+
+                    async def painted_action(body):
+                        # Measure the actual native click to the next painted
+                        # view, not Python/CDP round trip or render time alone.
+                        measured = await panel(
+                            "return (async()=>{const started=performance.now();"
+                            + body
+                            + "await new Promise(resolve=>requestAnimationFrame("
+                            "()=>requestAnimationFrame(resolve)));"
+                            "return performance.now()-started;})();"
                         )
-                        assert await panel(
-                            "const assets=p.current().objects.filter(a=>"
-                            f"a.native_slot==={json.dumps(slot)});"
-                            "if(assets.length!==1)return false;"
-                            "const asset=assets[0];"
-                            "const filter=asset.network_status==='inactive'"
-                            "?'#show-inactive':asset.network_status==='unresolved'"
-                            "?'#show-unresolved':null;"
-                            "const input=filter&&p.shadowRoot.querySelector(filter);"
-                            "if(input&&!input.checked)input.click();"
-                            "const button=[...p.shadowRoot.querySelectorAll("
-                            "'[data-open-object]')].find(b=>"
-                            "b.dataset.openObject===asset.id);"
-                            "if(!button)return false;button.click();"
-                            "return p.tab==='devices'&&p.object===asset.id;"
-                        ), slot
+                        assert isinstance(measured, (int, float)) and measured > 0, (
+                            measured
+                        )
+                        return measured
+
+                    for slot, readings in function_readings.items():
+                        tab_ms.append(
+                            await painted_action(
+                                "p.shadowRoot.querySelector('[data-tab=overview]').click();"
+                                "if(p.tab!=='overview')return false;"
+                            )
+                        )
+                        card_ms.append(
+                            await painted_action(
+                                "const assets=p.current().objects.filter(a=>"
+                                f"a.native_slot==={json.dumps(slot)});"
+                                "if(assets.length!==1)return false;"
+                                "const asset=assets[0];"
+                                "const filter=asset.network_status==='inactive'"
+                                "?'#show-inactive':asset.network_status==='unresolved'"
+                                "?'#show-unresolved':null;"
+                                "const input=filter&&p.shadowRoot.querySelector(filter);"
+                                "if(input&&!input.checked)input.click();"
+                                "const button=[...p.shadowRoot.querySelectorAll("
+                                "'[data-open-object]')].find(b=>"
+                                "b.dataset.openObject===asset.id);"
+                                "if(!button)return false;button.click();"
+                                "if(p.tab!=='devices'||p.object!==asset.id)return false;"
+                            )
+                        )
                         await ready(
                             "const card=[...p.shadowRoot.querySelectorAll("
                             "'[data-device-card]')].find(c=>c.dataset.deviceCard===p.object);"
@@ -2597,6 +2642,36 @@ async def qualify_native_browser(
                             "r.querySelector('[data-inspect]')?.dataset.inspect===id).length"
                             "===expected.filter(e=>e[0]===id).length);"
                         )
+                    # The normal scheduler continues throughout the journey.
+                    # Record actual wire traffic separately and prove no
+                    # browser-originated RESOL request from ordinary navigation.
+                    # Flush queued CDP events before reading the request list.
+                    await cdp("Runtime.evaluate", expression="true", returnByValue=True)
+                    navigation_wire = performance_delta(
+                        navigation_before, navigation_started_at
+                    )
+                    assert not navigation_requests, navigation_requests
+                    assert tab_ms and len(tab_ms) == len(card_ms)
+                    print(
+                        "NATIVE_ORDINARY_NAVIGATION "
+                        + json.dumps(
+                            {
+                                "tab_ms": tab_ms,
+                                "card_ms": card_ms,
+                                "tab_p95_ms": sorted(tab_ms)[
+                                    (95 * len(tab_ms) - 1) // 100
+                                ],
+                                "card_p95_ms": sorted(card_ms)[
+                                    (95 * len(card_ms) - 1) // 100
+                                ],
+                                "browser_resol_requests": navigation_requests,
+                                "concurrent_wire": navigation_wire,
+                            }
+                        ),
+                        flush=True,
+                    )
+                    navigation_requests = None
+                    await cdp("Network.disable")
                     # Exercise the actual selected function at every panel
                     # width, not just the initial overview shell.
                     for width in (390, 768, 1280):
@@ -10976,6 +11051,7 @@ async def native_monitoring_lifecycle(hass, entry, registry):
             assert state is not None and state.state not in ("unknown", "unavailable")
         Peer.temperature_missing = True
         before = Peer.temperature_reads
+        parent_before = Peer.temperature_parent_reads
         await telemetry.async_refresh()
 
         def restored_measurement():
@@ -10988,9 +11064,28 @@ async def native_monitoring_lifecycle(hass, entry, registry):
             )
 
         def restored_evidence():
+            from datetime import UTC, datetime
+
             state = hass.states.get(sensor)
+            live = telemetry.data or {}
+            catalog = relay._configuration_catalog()
+            plans, due, _ = relay._due_measurement_plans(
+                relay.data.controller, live, catalog, http_failed=False
+            )
+            historical = telemetry.telemetry_observations.get(SENSOR_UID)
             return {
                 "reads": Peer.temperature_reads - before,
+                "parent_reads": Peer.temperature_parent_reads - parent_before,
+                "live_route_present": SENSOR_UID in live,
+                "historical_unit": historical[0].unit if historical else None,
+                "catalogue_current": catalog is not None,
+                "registry_enabled": registry.async_get(sensor).disabled_by is None,
+                "fallback_plan": plans.get(SENSOR_UID),
+                "due_plan": due.get(SENSOR_UID),
+                "p1_deadline_seconds": relay.data.operational_deadline(
+                    datetime.now(UTC), relay._operational_refresh_interval()
+                ),
+                "budget_wait_seconds": relay.api.parameter_load_wait(),
                 "fallback_keys": sorted(telemetry.fallback_keys),
                 "state": state.state if state else None,
                 "source": state.attributes.get("source") if state else None,
@@ -10999,6 +11094,17 @@ async def native_monitoring_lifecycle(hass, entry, registry):
         # Use the same bounded native outcome as the other measurement
         # journeys. A legitimate P1 turn must not be bypassed to force the
         # very first coordinator refresh, but P2 must actually read and publish.
+        # Prove the fixture actually withdrew the exact field and that a
+        # retained source is available to the production eligibility planner.
+        # Diagnose a missing demand before spending the full native deadline.
+        evidence = restored_evidence()
+        assert not evidence["live_route_present"] and evidence["historical_unit"], (
+            evidence
+        )
+        print(
+            "NATIVE_MEASUREMENT reenabled monitoring demand " + json.dumps(evidence),
+            flush=True,
+        )
         await await_native_measurement_outcome(
             relay, "reenabled monitoring", restored_measurement, restored_evidence
         )

@@ -43,6 +43,7 @@ from .configuration_entity import (
     exclusive_entry_devices,
     native_function_device_plan,
     native_function_devices,
+    native_function_publishable,
     native_read_only_owner,
     native_switch_registration_plan,
     obsolete_native_registrations,
@@ -1706,7 +1707,7 @@ def register_native_function_entities(entry, async_add_entities):
     registered = {}
     hardware_entities = {}
     last_snapshot = last_catalog = last_structure = last_current = None
-    last_inventory = last_functions = last_owners = None
+    last_inventory = last_owner_functions = last_owners = None
     registry_dirty = True
 
     @callback
@@ -1717,7 +1718,7 @@ def register_native_function_entities(entry, async_add_entities):
     @callback
     def publish():
         nonlocal last_snapshot, last_catalog, last_structure, last_current
-        nonlocal last_inventory, last_functions, last_owners, registry_dirty
+        nonlocal last_inventory, last_owner_functions, last_owners, registry_dirty
         snapshot = relay.data
         inventory = telemetry.observed_inventory
         profile, controller = find_profile(inventory)
@@ -1743,6 +1744,17 @@ def register_native_function_entities(entry, async_add_entities):
             return
         functions = snapshot.native_functions(catalog) if current else {}
         configuration = snapshot.configuration if current else {}
+        # An unknown/free/unpublishable slot cannot claim a registry owner.
+        # A conflicting identity still changes this set because the canonical
+        # native function projection marks every affected slot as conflicting.
+        # Keep *all* slots for the inventory and unresolved presentation.
+        owner_functions = {
+            slot: {
+                key: value for key, value in function.items() if key != "activity_mode"
+            }
+            for slot, function in functions.items()
+            if native_function_publishable(profile, function)
+        }
         # Ownership is structural. Reuse only the last successful native
         # publication, never command admission, when the exact identity,
         # function and registry evidence is unchanged. Configured activity
@@ -1757,18 +1769,7 @@ def register_native_function_entities(entry, async_add_entities):
             and snapshot.controller == last_snapshot.controller
             and snapshot.profile is last_snapshot.profile
             and snapshot.changeset == last_snapshot.changeset
-            and (
-                functions == last_functions
-                or (
-                    functions.keys() == last_functions.keys()
-                    and all(
-                        function == last_functions[slot]
-                        or (function | {"activity_mode": None})
-                        == (last_functions[slot] | {"activity_mode": None})
-                        for slot, function in functions.items()
-                    )
-                )
-            )
+            and owner_functions == last_owner_functions
         )
         if stable_ownership:
             configuration = {
@@ -1945,7 +1946,11 @@ def register_native_function_entities(entry, async_add_entities):
                 target[entity.unique_id] = entity
         last_snapshot, last_catalog = snapshot, catalog
         last_structure, last_current = structure, current
-        last_inventory, last_functions, last_owners = inventory, functions, owners
+        last_inventory, last_owner_functions, last_owners = (
+            inventory,
+            owner_functions,
+            owners,
+        )
 
     entry.async_on_unload(relay.async_add_listener(publish))
     entry.async_on_unload(telemetry.async_add_listener(publish))
@@ -2216,8 +2221,14 @@ class DiscoveryStatusSensor(DiscoverySensor):
             telemetry.last_update_success,
             frozenset(telemetry.stale_http_keys),
             frozenset(telemetry.unobserved_module_keys),
+            # The report marks an admitted alternative as current even if
+            # the HTTP packet remains stale. Source selection can change
+            # without a new VBus snapshot or any packet structure change.
+            frozenset(getattr(telemetry, "passive_keys", ())),
+            frozenset(getattr(telemetry, "fallback_keys", ())),
             relay.last_update_success if relay else False,
             getattr(relay, "_last_reconciled_at", None),
+            getattr(relay, "_hardware_refresh_after", None),
         )
         previous = self._hardware_context
         if (
