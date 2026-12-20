@@ -9812,6 +9812,40 @@ class DiscoveryTests(unittest.TestCase):
                 {ref.name for ref in setting.weekly_references(1)},
                 {root + "_SchaltuhrNr"},
             )
+        # The complete real menu and the independent archive peer's declared
+        # workload must never trade fewer grants for more planned scalar reads.
+        # The remainder of the native I/O verification still occurs on the wire.
+        for rows, require_reduction in (
+            (tuple(row for row in bound if row.weekly_slot is None), False),
+            (
+                tuple(
+                    row
+                    for row in bound
+                    if row.weekly_slot is None
+                    and row.name in peer.qualification_fixture_names()
+                ),
+                True,
+            ),
+        ):
+            original = list(parameters._native_setting_batches(rows, profile.address))
+            current = list(parameters.setting_batches(rows, profile.address))
+            self.assertEqual(
+                Counter(id(row) for row in rows),
+                Counter(id(row) for batch in current for row in batch),
+            )
+            before = sum(
+                len({name for row in batch for name in row.expected})
+                for batch in original
+            )
+            after = sum(
+                len({name for row in batch for name in row.expected})
+                for batch in current
+            )
+            self.assertLessEqual(len(current), len(original))
+            self.assertLessEqual(after, before)
+            if require_reduction:
+                self.assertLess(len(current), len(original))
+                self.assertLess(after, before)
         self.assertEqual(len(bound), len(profile.settings) + 350)
         self.assertEqual(len([s for s in bound if s.weekly_slot is not None]), 350)
         bound_names = {setting.name for setting in bound}

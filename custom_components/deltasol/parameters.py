@@ -6418,7 +6418,7 @@ def weekly_rotation_slots(previous, owners, hints):
     return linked
 
 
-def setting_batches(settings, controller_address, isolated_objects=()):
+def _native_setting_batches(settings, controller_address, isolated_objects=()):
     """Pack complete property contracts into bounded transport grants."""
     variants = {}
     for setting in settings:
@@ -6513,6 +6513,57 @@ def setting_batches(settings, controller_address, isolated_objects=()):
             batch_keys.clear()
     if batch:
         yield tuple(batch)
+
+
+def setting_batches(settings, controller_address, isolated_objects=()):
+    """Combine whole compatible healthy grants without adding repeated reads."""
+
+    def layout(batch):
+        expected = {}
+        for setting in batch:
+            for name, index in setting.expected.items():
+                if name in expected and expected[name] != index:
+                    return None
+                expected[name] = index
+        return expected
+
+    def pack(healthy):
+        while healthy:
+            batch, expected = healthy.pop(0)
+            for position in range(len(healthy) - 1, -1, -1):
+                candidate, indices = healthy[position]
+                shared = expected.keys() & indices.keys()
+                if (
+                    shared
+                    and len(expected.keys() | indices.keys()) <= SETTINGS_PER_GRANT
+                    and all(expected[name] == indices[name] for name in shared)
+                ):
+                    batch += candidate
+                    expected.update(indices)
+                    healthy.pop(position)
+            yield batch
+
+    healthy = []
+    for batch in _native_setting_batches(
+        settings, controller_address, isolated_objects
+    ):
+        owners = {}
+        for setting in batch:
+            owners.setdefault(setting.name, set()).add(
+                setting.object_key(controller_address)
+            )
+        recovery = any(
+            keys.intersection(isolated_objects)
+            or (len(keys) > 1 and ("device", controller_address) in isolated_objects)
+            for keys in owners.values()
+        )
+        expected = layout(batch)
+        if recovery or expected is None:
+            yield from pack(healthy)
+            yield batch
+        else:
+            healthy.append((batch, expected))
+    yield from pack(healthy)
 
 
 def inventory_rotation(

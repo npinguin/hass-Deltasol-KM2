@@ -166,6 +166,122 @@ class QualificationFixtureTests(unittest.TestCase):
         finally:
             peer.mode, peer.keep_connected, peer.grants, peer.writes = initial
 
+    def test_cross_owner_grants_eliminate_duplicate_wire_reads(self):
+        """Compare identical property scopes on the independent TCP peer."""
+        peer = self.fixture["Peer"]
+        server_type = self.fixture["VBusServer"]
+        handler = self.fixture["VBusHandler"]
+        semantic_hash = self.fixture["semantic_hash"]
+        counters = self.fixture["performance_counters"]
+        transport = importlib.import_module(f"{PACKAGE}.vbus")
+        c = parameters_configuration
+        profile, controller = parameters.find_profile(
+            parameters.device_inventory(telemetry())
+        )
+        shared = tuple(
+            c.Dependency(f"ProbeShared{i}", 25000 + i, (1,)) for i in range(19)
+        )
+        other = tuple(
+            c.Dependency(f"ProbeOther{i}", 25100 + i, (1,)) for i in range(19)
+        )
+        rows = tuple(
+            c.Setting(
+                f"Anlage_Wf{slot}_Probe",
+                25200 + slot,
+                "Probe",
+                "switch",
+                True,
+                dependencies=shared if slot % 2 else other,
+                installed_by=c.Dependency(f"Anlage_Wf{slot}_Type", 25300 + slot, (1,)),
+            )
+            for slot in range(1, 5)
+        )
+        inventory = parameters.device_inventory(telemetry())
+        expected = {name: index for row in rows for name, index in row.expected.items()}
+        hashes = {semantic_hash(name): index for name, index in expected.items()}
+        self.assertEqual(len(hashes), len(expected))
+        initial = (
+            peer.keep_connected,
+            peer.extra_lookups.copy(),
+            peer.extra_values.copy(),
+        )
+        mutations = (peer.writes, peer.saves, peer.bulk_saves)
+        try:
+            peer.keep_connected = True
+            peer.extra_lookups.update(hashes)
+            peer.extra_values.update({index: 1 for index in expected.values()})
+            with server_type(("127.0.0.1", 0), handler) as server:
+                thread = Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with patch.object(transport, "VBUS_PORT", server.server_address[1]):
+
+                        def observe(grants):
+                            owner = parameters.RelayParameters(
+                                "127.0.0.1", "local-test", keep_connected=True
+                            )
+                            baseline = counters()
+                            result = {}
+                            try:
+                                for grant in grants:
+
+                                    def read(session, grant=grant):
+                                        return parameters._read_settings(
+                                            session,
+                                            profile,
+                                            profile.configuration_changeset,
+                                            grant,
+                                            controller,
+                                            inventory,
+                                            reasons={},
+                                        )
+
+                                    result.update(
+                                        owner._read_only_session(profile.address, read)
+                                    )
+                                return (
+                                    {key: value.raw for key, value in result.items()},
+                                    {
+                                        key: value - baseline[key]
+                                        for key, value in counters().items()
+                                    },
+                                )
+                            finally:
+                                owner.close()
+
+                        # Previous packing had four grants: each independent
+                        # owner was considered only after the previous grant
+                        # had been flushed. Compare the same live readback.
+                        previous, before = observe([(row,) for row in rows])
+                        packed = list(parameters.setting_batches(rows, profile.address))
+                        self.assertEqual(
+                            packed, [(rows[0], rows[2]), (rows[1], rows[3])]
+                        )
+                        current, after = observe(packed)
+                        self.assertEqual(previous, current)
+                        self.assertEqual(len(current), len(rows))
+                        self.assertEqual(before["grants"], 4)
+                        self.assertEqual(after["grants"], 2)
+                        self.assertLess(after["lookups"], before["lookups"])
+                        self.assertLess(after["reads"], before["reads"])
+                        self.assertEqual(
+                            list(
+                                parameters.setting_batches(
+                                    rows,
+                                    profile.address,
+                                    (rows[1].object_key(profile.address),),
+                                )
+                            ),
+                            [(rows[0],), (rows[1],), (rows[2],), (rows[3],)],
+                        )
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=3)
+            self.assertEqual((peer.writes, peer.saves, peer.bulk_saves), mutations)
+            self.assertFalse(peer.owner.locked())
+        finally:
+            peer.keep_connected, peer.extra_lookups, peer.extra_values = initial
+
     def test_raw_protocol_console_exact_tcp_sequence_without_discovery(self):
         peer = self.fixture["Peer"]
         server_type = self.fixture["VBusServer"]
