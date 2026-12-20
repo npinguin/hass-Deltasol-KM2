@@ -14704,6 +14704,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "priority_partial",
             "priority_confirmed",
             "restored_controls",
+            "restoration_pending",
             "resumed_monitoring_only",
             "inventory_cursor_pending",
             "hardware_pending",
@@ -15467,14 +15468,18 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     )
                     owner._async_performance_cycle.assert_not_awaited()
                     continue
-                if phase in ("restored_controls", "resumed_monitoring_only"):
+                if phase in (
+                    "restored_controls",
+                    "restoration_pending",
+                    "resumed_monitoring_only",
+                ):
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._last_full_attempt = None
                     owner._configuration_hints = Mock(return_value={})
                     owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
                     restored = (
                         {"target", "disabled"}
-                        if phase == "restored_controls"
+                        if phase in ("restored_controls", "restoration_pending")
                         else set()
                     )
                     snapshot.restoration_read_names.return_value = restored | {
@@ -15489,7 +15494,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     }
                     expected = (restored - {"disabled"}) | {"resumed"}
 
-                    async def restore(*_, owner=owner, expected=expected, **kwargs):
+                    async def restore(
+                        *_, owner=owner, expected=expected, phase=phase, **kwargs
+                    ):
                         scope = kwargs["scope"]
                         self.assertEqual(scope.names, expected)
                         self.assertEqual(scope.monitoring_disabled, {"disabled"})
@@ -15503,8 +15510,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(owner._pending_names)
                         self.assertIsNone(kwargs["background_gap"])
                         owner._async_refresh_missing_measurements.assert_not_awaited()
-                        snapshot.restoration_read_names.return_value = set()
-                        snapshot.property_reasons = {}
+                        if phase == "restoration_pending":
+                            snapshot.restoration_read_names.return_value = {"target"}
+                        else:
+                            snapshot.restoration_read_names.return_value = set()
+                            snapshot.property_reasons = {}
                         return snapshot
 
                     namespace["refresh_relay_modes"] = AsyncMock(side_effect=restore)
@@ -15516,8 +15526,16 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         ].return_value = frozenset()
                     self.assertIsNone(owner._last_full_attempt)
                     owner._async_performance_cycle.assert_not_awaited()
-                    # A following admitted inventory turn must restore P2
-                    # before P3, not force a fallback during P1 restoration.
+                    if phase == "restoration_pending":
+                        owner._async_refresh_missing_measurements.assert_not_awaited()
+                        self.assertTrue(owner.has_priority_control_work())
+                        continue
+                    # Completed P1 restoration can give P2 a normal turn;
+                    # the read itself revalidates the live priority/deadline.
+                    owner._async_refresh_missing_measurements.assert_awaited_once()
+                    owner._async_refresh_missing_measurements.reset_mock()
+                    # A following admitted inventory turn still restores P2
+                    # before P3, without starting another scheduler.
                     owner._last_full_attempt = 0.0
                     snapshot.due_scope.return_value = parameters.RefreshScope()
                     order = []
@@ -18417,6 +18435,19 @@ class NativeFunctionInventoryTests(unittest.TestCase):
 
         self.assertEqual(input_row(input_snapshot)["quality"], "read")
         self.assertEqual(input_row(input_snapshot)["value"], 2)
+        labelled = replace(
+            input_type,
+            metadata={**input_type.metadata, "menu_labels": ["Temperature sensor"]},
+        )
+        self.assertEqual(
+            input_snapshot.native_readable_preferences(
+                hardware_catalog,
+                {input_type.name: labelled},
+                {},
+                input_fields={input_type.name},
+            )[input_type.name]["label"],
+            "Temperature sensor",
+        )
         retained = replace(
             input_snapshot,
             cached_hardware=frozenset({("input", input_type.name)}),

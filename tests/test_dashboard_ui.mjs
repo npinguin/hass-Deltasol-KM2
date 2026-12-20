@@ -2457,3 +2457,29 @@ test("linked actuator shows exact readback even without a relay mode entity",()=
   assert.ok(html.includes("R1"));
   assert.ok(!html.includes("data-input="));
 });
+
+test("projection scope comparison preserves control, permissions and native row ordering",()=>{
+  const p=model(true,true),before=p.current();
+  const copy=()=>JSON.parse(JSON.stringify(before));
+  assert.equal(p.projectionScopeChanged(before,before),false);
+  assert.equal(p.projectionScopeChanged(before,copy()),false);
+  const reordered=copy();reordered.objects.reverse();
+  assert.equal(p.projectionScopeChanged(before,reordered),false);
+  for(const [key,value] of [["control",false],["depth","diagnostics"],["return_auto_only",true],["entity_id","foreign.control"]]){
+    const next=copy(),row=next.objects.flatMap(a=>a.capabilities).find(r=>r.control);
+    row[key]=value;
+    assert.equal(p.projectionScopeChanged(before,next),true,key);
+  }
+  const removed=copy();removed.objects[0].capabilities.pop();
+  assert.equal(p.projectionScopeChanged(before,removed),true);
+  const duplicate=copy();duplicate.objects.push(duplicate.objects[0]);
+  assert.equal(p.projectionScopeChanged(before,duplicate),true);
+});
+test("ordinary native read-only properties use the descriptive title while technical view retains the identity",()=>{
+  const p=model(true,true),asset=p.current().objects[0];
+  const item={label:"Temperature sensor",value:7,quality:"read",applicability:"applicable"};
+  const name="Sensor_Regler_S1_Typ";
+  assert.ok(p.readOnlySettings(asset,[[name,item]],false).includes("Temperature sensor"));
+  assert.ok(!p.readOnlySettings(asset,[[name,item]],false).includes(name));
+  assert.ok(p.readOnlySettings(asset,[[name,item]],true).includes(name));
+});

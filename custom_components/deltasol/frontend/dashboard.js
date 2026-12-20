@@ -1297,7 +1297,7 @@ class ResolDashboard extends HTMLElement {
       if(!this.isConnected||this.brandTheme!==dark)return;
       if(this.brandUrl)URL.revokeObjectURL(this.brandUrl);
       this.brandUrl=URL.createObjectURL(image);
-      if(!this.editor)this.render();
+      if(!this.editor&&this.loaded)this.scheduleRender();
     }catch{/* RESOL text remains visible when HA brand service is unavailable. */}
   }
   async loadNativeLabels(){
@@ -1310,7 +1310,7 @@ class ResolDashboard extends HTMLElement {
       const localize=await hass.loadBackendTranslation("entity",["deltasol"]);
       if(this.nativeLabelsLanguage!==language)return;
       this.nativeLocalize=localize;
-      if(this.isConnected&&!this.editor)this.render();
+      if(this.isConnected&&!this.editor&&this.loaded)this.scheduleRender();
     }catch{/* The registry name remains the fallback. */}
   }
   language(){const code=(this._hass?.language||"en").slice(0,2);return TEXT[code]?code:"en";}
@@ -1426,15 +1426,35 @@ class ResolDashboard extends HTMLElement {
       &&typeof newValue==="number"&&Number.isFinite(newValue)
       &&JSON.stringify(old)===JSON.stringify(next);
   }
+  projectionScopeChanged(before,current){
+    if(before===current)return false;
+    const previous=before?.objects||[],next=current?.objects||[];
+    if(previous===next)return false;
+    if(previous.length!==next.length)return true;
+    const byId=new Map(previous.map(asset=>[asset.id,asset]));
+    // Invalid duplicate identifiers must not be interpreted as unchanged scope.
+    if(byId.size!==previous.length)return true;
+    for(const asset of next){
+      const old=byId.get(asset.id);
+      if(!old)return true;
+      byId.delete(asset.id);
+      if(old===asset||old.capabilities===asset.capabilities)continue;
+      if(old.capabilities.length!==asset.capabilities.length)return true;
+      for(let i=0;i<asset.capabilities.length;i++){
+        const a=old.capabilities[i],b=asset.capabilities[i];
+        if(a!==b&&(a.entity_id!==b.entity_id||a.depth!==b.depth||a.control!==b.control||a.return_auto_only!==b.return_auto_only))return true;
+      }
+    }
+    return byId.size!==0;
+  }
   applyProjection(installations){
     const before=this.current(),oldContext=this.context,wasUnavailable=this.projectionUnavailable;
     this.projectionUnavailable=false;
-    const scope=installation=>JSON.stringify((installation?.objects||[]).map(asset=>[asset.id,asset.capabilities.map(row=>[row.entity_id,row.depth,row.control,row.return_auto_only])]).sort((a,b)=>a[0].localeCompare(b[0])));
     this.installations=installations;
     if(!this.current()){this.context=installations[0]?.id||"";this.object="";}
     const current=this.current(),action=this.actions?.get(this.context);
     if(oldContext!==this.context||action&&!this.row(action.id))this.notice="";
-    const scopeChanged=oldContext!==this.context||before?.engineering!==current?.engineering||before?.settings!==current?.settings||scope(before)!==scope(current);
+    const scopeChanged=oldContext!==this.context||before?.engineering!==current?.engineering||before?.settings!==current?.settings||this.projectionScopeChanged(before,current);
     if(oldContext!==this.context||!current?.engineering){this.report=null;this.engineeringRequest=null;this.backupRequest=null;this.registryCleanup=null;this.query="";this.filter="all";this.page=0;if(!current?.engineering)this.protocolTests?.delete(this.context);}
     if(!this.tabs().includes(this.tab))this.tab="overview";
     if(this.object&&!this.objectsForTab().some(asset=>asset.id===this.object))this.object="";
@@ -2190,6 +2210,11 @@ class ResolDashboard extends HTMLElement {
     return Object.entries(owners[0].rpt_settings).filter(([name,item])=>
       item.quality!=="cached"||item.applicability!=="applicable"||item.technical_only||["status","history"].includes(item.value_kind)||!current.has(name));
   }
+  readOnlyLabel(name,item){
+    if(item.translation_key)return this.capabilityLabel(item);
+    const label=item.label||name,translated=this.t(label);
+    return translated!==label?translated:this.nativeLabelTranslation(label)||label;
+  }
   readOnlySettings(asset,rows=this.readOnlyRows(asset),wrapped=true){
     if(!rows.length)return "";
     const value=item=>item.value==null?(item.raw!=null?this.formatNumber(item.raw)+" · "+this.t(item.quality):this.t(item.quality)):typeof item.value==="boolean"?this.optionLabel(item.value?"On":"Off"):typeof item.value==="number"?this.formatNumber(item.value):item.label==="runtime_status"&&RUNTIME_STATUS_COPY.en["runtime_"+item.value]?this.t("runtime_"+item.value):item.label==="runtime_reason"&&HEATING_REASON_KEYS.includes(item.value)?this.t("reason_"+item.value):String(item.value);
@@ -2199,7 +2224,7 @@ class ResolDashboard extends HTMLElement {
       const reason=this.t(evidence.reason);
       return '<small style="display:block">'+escape(reason===evidence.reason?reason.replaceAll("_"," "):reason)+'</small>'+(wrapped?(evidence.binding_reasons||[]).map(reason=>'<small style="display:block">'+escape(reason)+'</small>').join(""):"");
     };
-    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(item.translation_key?this.capabilityLabel(item):this.t(item.label||name))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small style="display:block">'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small>'+review(item)+ (item.technical_only||["status","history"].includes(item.value_kind)?'<small>'+escape(this.t("last_observed")+": "+(item.observed_at||this.t("not_confirmed")))+'</small>':"")+'</div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
+    const line=([name,item],technical=false)=>'<div class="line"><div class="grow"><span>'+escape(this.readOnlyLabel(name,item))+'</span>'+(technical&&item.label&&item.label!==name?'<small>'+escape(name)+'</small>':"")+'<small style="display:block">'+escape(this.t(technical?"rpt_applicability_"+(item.applicability||"not_confirmed"):"rpt_read_only"))+'</small>'+review(item)+ (item.technical_only||["status","history"].includes(item.value_kind)?'<small>'+escape(this.t("last_observed")+": "+(item.observed_at||this.t("not_confirmed")))+'</small>':"")+'</div><strong>'+escape(value(item)+(item.value!=null&&item.unit?" "+item.unit:""))+(item.quality!=="read"&&item.value!=null?' · '+escape(this.t(item.quality)):"")+'</strong></div>';
     if(!wrapped)return rows.map(row=>line(row,row[1].applicability!=="applicable")).join("");
     return '<h4>'+escape(this.t("rpt_other_settings"))+' ('+rows.length+')</h4>'+rows.map(row=>line(row,true)).join("");
   }

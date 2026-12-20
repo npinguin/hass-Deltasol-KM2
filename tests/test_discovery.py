@@ -5344,10 +5344,14 @@ class DiscoveryTests(unittest.TestCase):
             </type>
           </value>
           <menu id="Example" type="Conditional">
-            <line valueRef="{name}" mask="1" maskVal="1" extraRef="Dependency"/>
+            <line valueRef="{name}" mask="1" maskVal="1" extraRef="Dependency">
+              <text lang="ref">Vorlaufsoll{{temperatur}}</text>
+              <text lang="debug">Unusable internal title</text>
+            </line>
           </menu>
         </root>""".encode()
         definition = catalog.parse_menu(xml, "test").definitions[0]
+        self.assertEqual(definition.metadata["menu_labels"], ["Vorlaufsolltemperatur"])
         self.assertEqual(definition.metadata["quant"], "0,5")
         self.assertEqual(definition.metadata["quant_step"], "2")
         self.assertEqual(definition.metadata["allow_parameterization"], "true")
@@ -7200,6 +7204,28 @@ class DiscoveryTests(unittest.TestCase):
             )
         }
         self.assertTrue(parsed.menu_preference_fields.keys() <= read_fields.keys())
+        # Every field in the independently derived exact menu read surface
+        # has a descriptive title (including the original untitled rows).
+        self.assertEqual(len(read_fields), 4565)
+        self.assertEqual(
+            [
+                name
+                for name, row in read_fields.items()
+                if not row.metadata.get("menu_labels")
+            ],
+            [],
+        )
+        self.assertEqual(
+            parsed.by_name["Wmz7_Impulszaehler_ZaehlerstandJahr"].metadata[
+                "menu_labels"
+            ],
+            ["HQM 7 pulse count — this year"],
+        )
+        self.assertIsNone(
+            catalog.bx_plus_untitled_menu_label(
+                "Wmz7_Impulszaehler_ZaehlerstandJahr", 18187
+            )
+        )
 
         paths = {name: set() for name in read_fields}
 

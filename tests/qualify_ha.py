@@ -10965,7 +10965,31 @@ async def native_monitoring_lifecycle(hass, entry, registry):
         Peer.temperature_missing = True
         before = Peer.temperature_reads
         await telemetry.async_refresh()
-        await relay.async_refresh()
+
+        def restored_measurement():
+            state = hass.states.get(sensor)
+            return (
+                Peer.temperature_reads > before
+                and state is not None
+                and state.state == "43.7"
+                and state.attributes.get("source") == "vbus"
+            )
+
+        def restored_evidence():
+            state = hass.states.get(sensor)
+            return {
+                "reads": Peer.temperature_reads - before,
+                "fallback_keys": sorted(telemetry.fallback_keys),
+                "state": state.state if state else None,
+                "source": state.attributes.get("source") if state else None,
+            }
+
+        # Use the same bounded native outcome as the other measurement
+        # journeys. A legitimate P1 turn must not be bypassed to force the
+        # very first coordinator refresh, but P2 must actually read and publish.
+        await await_native_measurement_outcome(
+            relay, "reenabled monitoring", restored_measurement, restored_evidence
+        )
         assert Peer.temperature_reads > before
         assert float(hass.states.get(sensor).state) == 43.7
         assert hass.states.get(sensor).attributes["source"] == "vbus"

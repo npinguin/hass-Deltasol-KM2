@@ -1973,6 +1973,7 @@ class RelayDiscovery:
             else:
                 quality = observation.status
             labels = {setting.label for setting in variants}
+            menu_labels = definition.metadata.get("menu_labels", ())
             rows[name] = {
                 "value": decoded,
                 "raw": value if decoded is None else None,
@@ -1980,7 +1981,11 @@ class RelayDiscovery:
                 "quality": quality,
                 "observed_at": stamp.isoformat() if stamp else None,
                 "source_parameter": source,
-                "label": next(iter(labels)) if len(labels) == 1 else name,
+                "label": (
+                    next(iter(labels))
+                    if len(labels) == 1
+                    else " / ".join(menu_labels) or name
+                ),
                 "write_access": "not_confirmed",
             }
             if runtime_temperature:

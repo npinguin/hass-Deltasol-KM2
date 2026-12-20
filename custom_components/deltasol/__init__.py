@@ -6067,9 +6067,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._observe_operating_timing(
                         previous, result, timing_scope, grant_metrics
                     )
+                # A completed restoration is not ongoing P1 demand. Publish
+                # its exact readback first, then let the existing P2 admission
+                # recheck current owner, pending controls and remaining deadline.
+                # This avoids losing an entire refresh cycle after re-enabling
+                # monitoring while preserving control priority.
+                restored_for_measurement = bool(
+                    restoring_controls
+                    and not grant_metrics["deferred"]
+                    and not grant_metrics["faulted"]
+                    and not health.get("consecutive_transport_failures", 0)
+                    and not health.get("post_write_recovery", False)
+                )
+                if restored_for_measurement and result is not self.data:
+                    publish_progress(result, reconciled=True)
+                    result = self.data
+                if restored_for_measurement:
+                    restored_for_measurement = not self.has_priority_control_work()
                 optional = (
                     not recovering_controls
-                    and not restoring_controls
+                    and (not restoring_controls or restored_for_measurement)
                     and not optional_preempted
                     and not grant_metrics["deferred"]
                     and not health.get("consecutive_transport_failures", 0)
