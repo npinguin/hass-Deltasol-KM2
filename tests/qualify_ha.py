@@ -9377,9 +9377,21 @@ async def representative_refresh(hass, entry, registry, directory, button):
             expected = set(relay.data.capabilities) | set(relay.data.configuration)
             await await_native_control_recovery(relay, expected)
             # Recovery may intentionally leave a normal revalidation due.
-            # Finish it before measuring an ordinary inventory rotation.
-            await refresh_external_inventory(relay)
+            # Drain that existing demand; do not invalidate a second complete
+            # archive just to prepare the subsequent periodic rotation. The
+            # initial full scan and paired cold/restored scans remain forced.
+            continuation_identity = (relay.data.controller, relay.data.changeset)
+            continuation_mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+            await refresh_external_inventory(relay, continue_inventory=True)
             await hass.async_block_till_done()
+            assert (
+                relay.data.controller,
+                relay.data.changeset,
+            ) == continuation_identity
+            assert expected <= (
+                relay.data.capabilities.keys() | relay.data.configuration.keys()
+            )
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == continuation_mutations
             assert relay.last_update_success
             assert relay._last_full_attempt is not None
             assert not relay._control_recovery and not relay._pending_relay_recovery
@@ -12791,12 +12803,14 @@ class InventoryRefreshTimeout(AssertionError):
     """Retain measured deadline failure, distinct from other assertions."""
 
 
-async def refresh_external_inventory(relay, *changed_indices):
+async def refresh_external_inventory(relay, *changed_indices, continue_inventory=False):
     """Observe real fixture changes through the existing scoped read owner.
 
-    Without indices, keep the full discovery scenario. Indexed calls exercise
-    native semantics with explicit read demand, not autonomous change detection.
+    Without indices, keep the full discovery scenario unless explicitly
+    draining an existing post-action inventory. Indexed calls exercise native
+    semantics with explicit read demand, not autonomous change detection.
     """
+    assert not (changed_indices and continue_inventory)
     before = Peer.sessions
     if changed_indices:
         snapshot = relay.data
@@ -12815,7 +12829,7 @@ async def refresh_external_inventory(relay, *changed_indices):
         names = changed | dependents
         relay._pending_names.update(names)
         relay._pending_weekly_owners.update(owners)
-    else:
+    elif not continue_inventory:
         relay.invalidate_inventory_refresh()
     # Full discovery is bounded independently of scoped recovery. Keep
     # every completion predicate and measure real cost, not the watchdog.
@@ -12838,6 +12852,15 @@ async def refresh_external_inventory(relay, *changed_indices):
                         or relay.data.selector_coverage["pending"] > 0
                         or bool(relay.data.cached_selectors)
                         or relay.data.hardware_pending
+                        or (
+                            continue_inventory
+                            and (
+                                relay._control_recovery
+                                or relay._pending_relay_recovery
+                                or relay._pending_names
+                                or relay._pending_weekly_owners
+                            )
+                        )
                     )
                 if not pending:
                     break
@@ -12848,6 +12871,7 @@ async def refresh_external_inventory(relay, *changed_indices):
             "Inventory refresh timed out",
             {
                 "changed_indices": changed_indices,
+                "continue_inventory": continue_inventory,
                 "elapsed_seconds": time.monotonic() - started,
                 "sessions_since_request": Peer.sessions - before,
                 "live_controls": len(snapshot.configuration),
@@ -12869,9 +12893,17 @@ async def refresh_external_inventory(relay, *changed_indices):
                 "transport": relay.api.parameter_transport_health(),
             },
         ) from error
-    assert Peer.sessions > before, "Expected a real VBus inventory observation"
+    if not continue_inventory:
+        assert Peer.sessions > before, "Expected a real VBus inventory observation"
+    kind = (
+        "scoped"
+        if changed_indices
+        else "continuation"
+        if continue_inventory
+        else "full"
+    )
     print(
-        f"NATIVE_INVENTORY {'scoped' if changed_indices else 'full'} "
+        f"NATIVE_INVENTORY {kind} "
         f"elapsed={time.monotonic() - started:.3f}s "
         f"grants={Peer.sessions - before} controls={len(relay.data.configuration)} "
         f"selectors={relay.data.selector_coverage}",

@@ -21,6 +21,7 @@ from qualify_ha import (
     paired_performance,
     qualification_peer_state,
     recorder_archive_observations,
+    refresh_external_inventory,
     restore_qualification_peer,
 )
 from verify_qualified_package import ROOT, verify
@@ -44,6 +45,98 @@ def predecessor_timeout_evidence():
             "consecutive_transport_failures": 0,
         },
     }
+
+
+class InventoryContinuationTests(unittest.IsolatedAsyncioTestCase):
+    """Developer orchestration checks; the native HA journey is still required."""
+
+    def owner(self):
+        data = SimpleNamespace(
+            inventory_cursor=None,
+            inventory_pending=None,
+            selector_coverage={"pending": 0},
+            cached_selectors=set(),
+            hardware_pending=False,
+            configuration={"control": object()},
+        )
+        return SimpleNamespace(
+            data=data,
+            last_update_success=True,
+            _last_full_attempt=1,
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
+            async_refresh=AsyncMock(),
+            invalidate_inventory_refresh=Mock(),
+        )
+
+    async def test_converged_continuation_does_not_invalidate_or_require_new_grant(
+        self,
+    ):
+        relay = self.owner()
+        await refresh_external_inventory(relay, continue_inventory=True)
+        relay.invalidate_inventory_refresh.assert_not_called()
+        relay.async_refresh.assert_awaited_once()
+
+    async def test_continuation_drains_each_outstanding_inventory_and_control_cohort(
+        self,
+    ):
+        for scope, field, pending in (
+            ("data", "inventory_cursor", "next"),
+            ("data", "inventory_pending", ({"property"}, None)),
+            ("data", "selector_coverage", {"pending": 1}),
+            ("data", "cached_selectors", {"selector"}),
+            ("data", "hardware_pending", True),
+            ("owner", "_last_full_attempt", None),
+            ("owner", "_control_recovery", True),
+            ("owner", "_pending_relay_recovery", {"relay"}),
+            ("owner", "_pending_names", {"property"}),
+            ("owner", "_pending_weekly_owners", {"weekly"}),
+        ):
+            with self.subTest(field=field):
+                relay = self.owner()
+                target = relay.data if scope == "data" else relay
+                settled = getattr(target, field)
+                setattr(target, field, pending)
+
+                async def refresh(
+                    target=target, field=field, settled=settled, relay=relay
+                ):
+                    if relay.async_refresh.await_count == 2:
+                        setattr(target, field, settled)
+                        Peer.sessions += 1
+
+                relay.async_refresh.side_effect = refresh
+                with (
+                    patch.object(Peer, "sessions", 0),
+                    patch("qualify_ha.asyncio.sleep", new_callable=AsyncMock),
+                ):
+                    await refresh_external_inventory(relay, continue_inventory=True)
+                    self.assertEqual(Peer.sessions, 1)
+                relay.invalidate_inventory_refresh.assert_not_called()
+                self.assertEqual(relay.async_refresh.await_count, 2)
+
+    async def test_explicit_full_inventory_still_invalidates_and_requires_wire(self):
+        relay = self.owner()
+        with self.assertRaisesRegex(AssertionError, "real VBus inventory observation"):
+            await refresh_external_inventory(relay)
+        relay.invalidate_inventory_refresh.assert_called_once()
+        relay.async_refresh.assert_awaited_once()
+
+    async def test_scoped_refresh_cannot_be_mislabeled_as_continuation(self):
+        relay = self.owner()
+        with self.assertRaises(AssertionError):
+            await refresh_external_inventory(relay, 10, continue_inventory=True)
+        relay.async_refresh.assert_not_awaited()
+        relay.invalidate_inventory_refresh.assert_not_called()
+
+    async def test_continuation_rejects_failed_refresh(self):
+        relay = self.owner()
+        relay.last_update_success = False
+        with self.assertRaises(AssertionError):
+            await refresh_external_inventory(relay, continue_inventory=True)
+        relay.invalidate_inventory_refresh.assert_not_called()
 
 
 class PackageProofTests(unittest.TestCase):
