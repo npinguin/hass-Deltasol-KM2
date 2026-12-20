@@ -4336,6 +4336,44 @@ async def qualify(directory, phase):
             finally:
                 projection_times.append(time.perf_counter() - started)
 
+        # Exact candidate: compare the subscription's reused projection with
+        # the canonical full native view synchronously on the first real
+        # changed observation per role. This is developer parity evidence,
+        # not a predecessor timing result; track the extra parity cost.
+        observation_update = getattr(
+            dashboard_module, "dashboard_observation_update", None
+        )
+        observation_metrics = {
+            "unchanged_reuse": 0,
+            "changed_reuse": 0,
+            "fallback": 0,
+            "parity_seconds": {},
+            "parity_roles": [],
+        }
+
+        def measured_observation_update(installation, before, after):
+            updated = observation_update(installation, before, after)
+            if updated is None:
+                observation_metrics["fallback"] += 1
+            elif updated is installation:
+                observation_metrics["unchanged_reuse"] += 1
+            else:
+                observation_metrics["changed_reuse"] += 1
+                label = "admin" if installation["settings"] else "resident"
+                if label not in observation_metrics["parity_roles"]:
+                    account = admin if installation["settings"] else resident
+                    started = time.perf_counter()
+                    expected = original_projection(hass, account, installation["id"])
+                    observation_metrics["parity_seconds"][label] = (
+                        time.perf_counter() - started
+                    )
+                    assert expected == [updated], (
+                        label,
+                        "native projection differs from full",
+                    )
+                    observation_metrics["parity_roles"].append(label)
+            return updated
+
         async def receive_event(ws, label):
             message = await ws.receive_json()
             if message.get("type") == "event":
@@ -4438,6 +4476,17 @@ async def qualify(directory, phase):
             dashboard_module, "dashboard_objects", measured_projection
         )
         projection_measurement.start()
+        observation_measurement = (
+            patch.object(
+                dashboard_module,
+                "dashboard_observation_update",
+                measured_observation_update,
+            )
+            if observation_update
+            else None
+        )
+        if observation_measurement:
+            observation_measurement.start()
         try:
             async with (
                 ClientSession() as session,
@@ -4484,6 +4533,8 @@ async def qualify(directory, phase):
                                 break
         finally:
             projection_measurement.stop()
+            if observation_measurement:
+                observation_measurement.stop()
             Peer.temperature = temperature
             await coordinator.async_refresh()
             for token in tokens:
@@ -4492,6 +4543,8 @@ async def qualify(directory, phase):
         assert projection_times
         assert metrics["admin"]["patch_events"] > 0
         assert metrics["resident"]["patch_events"] > 0
+        if observation_update:
+            metrics["observation_projection"] = observation_metrics
         metrics["backend_projection"] = {
             "calls": len(projection_times),
             "total_seconds": sum(projection_times),

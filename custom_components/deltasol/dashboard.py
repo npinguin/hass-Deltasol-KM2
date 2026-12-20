@@ -13,7 +13,7 @@ import gzip
 import json
 import re
 from hashlib import sha256
-from math import isclose
+from math import isclose, isfinite
 from pathlib import Path
 
 import voluptuous as vol
@@ -364,11 +364,9 @@ def inherit_object_section(asset):
             row["section"] = section
 
 
-def weekly_reference_sources(asset, objects, observations):
-    """Reuse the exact controller-local initialized program or readable days."""
-    owner = asset.get("physical_owner")
-    if owner is None:
-        return {}
+def relationship_target_index(objects):
+    """Index the same visible controller-local function and program owners once."""
+    weekly, functions = {}, {}
 
     def ready(program):
         native = program.get("native_function") or {}
@@ -384,20 +382,36 @@ def weekly_reference_sources(asset, objects, observations):
             for row in program["capabilities"]
         )
 
+    for asset in objects:
+        owner = asset.get("physical_owner")
+        if owner is None:
+            continue
+        if asset.get("object_kind") == "weekly_program" and ready(asset):
+            weekly.setdefault((owner, asset["object_number"]), []).append(asset["id"])
+        native = asset.get("native_function") or {}
+        slot = asset.get("native_slot")
+        if (
+            slot is not None
+            and native.get("status") == "configured"
+            and not native.get("identity_conflict")
+        ):
+            functions.setdefault((owner, slot), []).append(asset["id"])
+    return weekly, functions
+
+
+def weekly_reference_sources(asset, objects, observations, *, targets=None):
+    """Reuse the exact controller-local initialized program or readable days."""
+    owner = asset.get("physical_owner")
+    if owner is None:
+        return {}
+    weekly, _ = targets if targets is not None else relationship_target_index(objects)
     result = {}
     for kind, name, number in observations:
         if kind != "weekly_reference":
             continue
-        matches = [
-            program
-            for program in objects
-            if program["physical_owner"] == owner
-            and program["object_kind"] == "weekly_program"
-            and program["object_number"] == number
-            and ready(program)
-        ]
+        matches = weekly.get((owner, number), ())
         if len(matches) == 1:
-            result[(kind, name, number)] = {"source_object": matches[0]["id"]}
+            result[(kind, name, number)] = {"source_object": matches[0]}
     return result
 
 
@@ -429,13 +443,16 @@ def controller_reference_owner_readable(
     )
 
 
-def function_reference_sources(asset, objects, observations, sources):
+def function_reference_sources(asset, objects, observations, sources, *, targets=None):
     """Navigate only to unique visible targets of an exact controller-local mask."""
     owner = asset.get("physical_owner")
     if owner is None and asset.get("category") == "physical":
         owner = asset["id"]
     if owner is None:
         return {}
+    _, functions = (
+        targets if targets is not None else relationship_target_index(objects)
+    )
     result = {}
     for relation in observations:
         if relation[0] != "function_reference":
@@ -444,23 +461,18 @@ def function_reference_sources(asset, objects, observations, sources):
         slots = evidence.get("source_slots", ())
         if not slots:
             continue
-        targets = []
+        linked = []
         for slot in slots:
             matches = [
                 candidate
-                for candidate in objects
-                if candidate.get("native_slot") == slot
-                and candidate.get("physical_owner") == owner
-                and (candidate.get("native_function") or {}).get("status")
-                == "configured"
-                and not candidate["native_function"].get("identity_conflict")
-                and candidate["id"] != asset["id"]
+                for candidate in functions.get((owner, slot), ())
+                if candidate != asset["id"]
             ]
             if len(matches) != 1:
                 break
-            targets.append(matches[0]["id"])
+            linked.append(matches[0])
         else:
-            result[relation] = {**evidence, "source_objects": targets}
+            result[relation] = {**evidence, "source_objects": linked}
     return result
 
 
@@ -911,6 +923,159 @@ def installation_configuration(entry):
     return result
 
 
+def dashboard_entry_context(entry):
+    """The same native installation admission for full and observation updates."""
+    relay = entry.runtime_data.vbus_coordinator
+    snapshot = relay.data if relay else None
+    telemetry = entry.runtime_data.coordinator
+    telemetry_current = telemetry.last_update_success
+    inventory = telemetry.observed_inventory
+    profile, controller = find_profile(inventory)
+    # Previously supported controls still need outage reporting. An
+    # installation with no verified profile has no parameter fault.
+    parameter_access = bool(relay and (profile or snapshot and snapshot.controller))
+    parameter_current = bool(
+        parameter_access
+        and relay.last_update_success
+        and snapshot
+        and snapshot.controller == controller
+    )
+    parameter_starting = bool(
+        parameter_access
+        and relay.initial_refresh
+        and getattr(relay, "last_exception", None) is None
+        and not (telemetry.api.parameter_transport_health() or {}).get(
+            "consecutive_transport_failures", 0
+        )
+    )
+    catalog = relay._configuration_catalog() if relay else None
+    return (
+        relay,
+        snapshot,
+        telemetry,
+        telemetry_current,
+        inventory,
+        profile,
+        controller,
+        parameter_access,
+        parameter_current,
+        parameter_starting,
+        catalog,
+    )
+
+
+def dashboard_entry_health(entry, engineering, context):
+    (
+        _,
+        snapshot,
+        _,
+        telemetry_current,
+        _,
+        profile,
+        _,
+        parameter_access,
+        parameter_current,
+        parameter_starting,
+        catalog,
+    ) = context
+    capture = entry.runtime_data.capture if engineering else None
+    return {
+        "telemetry": bool(entry.runtime_data.coordinator.last_update_success),
+        "parameter_access": parameter_access,
+        "parameter_current": parameter_current,
+        "parameter_starting": parameter_starting,
+        "generic_controller": (
+            telemetry_current
+            and profile is None
+            and not (snapshot and snapshot.controller)
+        ),
+        "parameter_observed_at": (
+            snapshot.observed_at.isoformat()
+            if snapshot and snapshot.observed_at
+            else None
+        ),
+        "catalogue": catalog is not None,
+        "selector_coverage": (snapshot.selector_coverage if snapshot else {}),
+        "selector_wait_reason": (
+            selector_wait_reason(entry.runtime_data) if engineering else None
+        ),
+        "refresh_incomplete": bool(snapshot and snapshot.incomplete),
+        "refresh_failed": bool(snapshot and snapshot.failed_objects),
+        "checkpoint": entry.runtime_data.checkpoint_error,
+        "checkpoint_attention": checkpoint_attention(entry.runtime_data),
+        **(
+            {
+                "capture": {
+                    "status": capture.status,
+                    "scanned": capture.offset,
+                    "total": len(capture.candidates),
+                    "error": ERROR_CODES.get(capture.error, "parameter_error")
+                    if capture.error
+                    else None,
+                    "retry_count": capture.retry_count,
+                    "retry_in_seconds": capture.retry_in_seconds,
+                    "pause_requested": (
+                        capture.status in ("running", "recovering")
+                        and entry.runtime_data.stop_capture
+                    ),
+                }
+            }
+            if capture
+            else {}
+        ),
+    }
+
+
+def native_sensor_observation(state, value=None, stamp=None, unit=None):
+    """Native HA measurement authority, with the established raw fallback."""
+    attrs = getattr(state, "attributes", {})
+    # Native state is the selected observation authority, including
+    # equivalent HTTP routes and VBus fallback. Historical cache
+    # remains a fallback when HA has not published attributes.
+    if attrs.get("observed_at"):
+        observed = attrs["observed_at"]
+        if state.state not in ("unknown", "unavailable"):
+            unit = attrs.get("unit_of_measurement")
+            try:
+                value = float(state.state) if unit else state.state
+            except (TypeError, ValueError):
+                value = state.state
+        elif "last_observed_value" in attrs:
+            value = attrs["last_observed_value"]
+            unit = attrs.get("unit_of_measurement", unit)
+        else:
+            observed = None
+    else:
+        observed = None
+    if "observed_at" in attrs and observed is None:
+        # Explicit native absence must not resurrect a raw
+        # historical packet value as a valid observation.
+        value = stamp = None
+    return value, stamp, unit, observed
+
+
+def dashboard_registry_scope(registered, devices, entry_id, user):
+    """The same registry owner and READ permission for full and native updates."""
+    for row in registered:
+        if (
+            row is None
+            or row.platform != DOMAIN
+            or row.config_entry_id != entry_id
+            or row.disabled_by is not None
+            or row.hidden_by is not None
+            or not row.device_id
+        ):
+            continue
+        device = devices.async_get(row.device_id)
+        if (
+            not device
+            or not device_belongs_to_entry(device, entry_id)
+            or not any(domain == DOMAIN for domain, _ in device.identifiers)
+        ):
+            continue
+        yield row, device, user.permissions.check_entity(row.entity_id, POLICY_READ)
+
+
 def dashboard_objects(hass, user, target_entry=None, target_entity=None):
     """One scoped projection of existing device and entity registry objects."""
     registry = er.async_get(hass)
@@ -922,30 +1087,20 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
         if not enabled(entry):
             continue
         engineering = engineering_enabled(entry, user)
-        relay = entry.runtime_data.vbus_coordinator
-        snapshot = relay.data if relay else None
-        telemetry = entry.runtime_data.coordinator
-        telemetry_current = telemetry.last_update_success
-        inventory = telemetry.observed_inventory
-        profile, controller = find_profile(inventory)
-        # Previously supported controls still need outage reporting. An
-        # installation with no verified profile has no parameter fault.
-        parameter_access = bool(relay and (profile or snapshot and snapshot.controller))
-        parameter_current = bool(
-            parameter_access
-            and relay.last_update_success
-            and snapshot
-            and snapshot.controller == controller
-        )
-        parameter_starting = bool(
-            parameter_access
-            and relay.initial_refresh
-            and getattr(relay, "last_exception", None) is None
-            and not (telemetry.api.parameter_transport_health() or {}).get(
-                "consecutive_transport_failures", 0
-            )
-        )
-        catalog = relay._configuration_catalog() if relay else None
+        context = dashboard_entry_context(entry)
+        (
+            _relay,
+            snapshot,
+            telemetry,
+            telemetry_current,
+            inventory,
+            profile,
+            controller,
+            _parameter_access,
+            parameter_current,
+            parameter_starting,
+            catalog,
+        ) = context
         native_functions = (
             snapshot.native_functions(catalog)
             if parameter_current and target_entity is None
@@ -1045,23 +1200,10 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 ):
                     observations.setdefault(uid, []).append((key, endpoint, None))
         visible_rows = []
-        for row in registered:
-            if (
-                row is None
-                or row.platform != DOMAIN
-                or row.config_entry_id != entry.entry_id
-                or row.disabled_by is not None
-                or row.hidden_by is not None
-                or not row.device_id
-                or not user.permissions.check_entity(row.entity_id, POLICY_READ)
-            ):
-                continue
-            device = devices.async_get(row.device_id)
-            if (
-                not device
-                or not device_belongs_to_entry(device, entry.entry_id)
-                or not any(domain == DOMAIN for domain, _ in device.identifiers)
-            ):
+        for row, device, readable in dashboard_registry_scope(
+            registered, devices, entry.entry_id, user
+        ):
+            if not readable:
                 continue
             state = hass.states.get(row.entity_id)
             known, stamp = (
@@ -1204,29 +1346,9 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                     value = measurement_value(endpoint, unit)
                     if value is None:
                         stamp = None
-                attrs = getattr(state, "attributes", {})
-                # Native state is the selected observation authority, including
-                # equivalent HTTP routes and VBus fallback. Historical cache
-                # remains a fallback when HA has not published attributes.
-                if attrs.get("observed_at"):
-                    observed = attrs["observed_at"]
-                    if state.state not in ("unknown", "unavailable"):
-                        unit = attrs.get("unit_of_measurement")
-                        try:
-                            value = float(state.state) if unit else state.state
-                        except (TypeError, ValueError):
-                            value = state.state
-                    elif "last_observed_value" in attrs:
-                        value = attrs["last_observed_value"]
-                        unit = attrs.get("unit_of_measurement", unit)
-                    else:
-                        observed = None
-                else:
-                    observed = None
-                if "observed_at" in attrs and observed is None:
-                    # Explicit native absence must not resurrect a raw
-                    # historical packet value as a valid observation.
-                    value = stamp = None
+                value, stamp, unit, observed = native_sensor_observation(
+                    state, value, stamp, unit
+                )
             else:
                 observed = None
             depth, control = access
@@ -1802,6 +1924,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
             for row, _, _, _, _, setting, *_ in visible_rows
             if setting
         }
+        relationship_targets = relationship_target_index(objects.values())
         for asset in objects.values():
             function = asset.get("native_function")
             presentation = None
@@ -1842,10 +1965,17 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         if relation in reference_sources
                     },
                     **weekly_reference_sources(
-                        asset, objects.values(), current_assignments
+                        asset,
+                        objects.values(),
+                        current_assignments,
+                        targets=relationship_targets,
                     ),
                     **function_reference_sources(
-                        asset, objects.values(), current_assignments, reference_sources
+                        asset,
+                        objects.values(),
+                        current_assignments,
+                        reference_sources,
+                        targets=relationship_targets,
                     ),
                 },
                 current_stored,
@@ -1856,7 +1986,6 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                 ),
                 presentation=presentation,
             )
-        capture = entry.runtime_data.capture if engineering else None
         if objects:
             installations.append(
                 {
@@ -1873,61 +2002,7 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
                         else {}
                     ),
                     "engineering": engineering,
-                    "health": {
-                        "telemetry": bool(
-                            entry.runtime_data.coordinator.last_update_success
-                        ),
-                        "parameter_access": parameter_access,
-                        "parameter_current": parameter_current,
-                        "parameter_starting": parameter_starting,
-                        "generic_controller": (
-                            telemetry_current
-                            and profile is None
-                            and not (snapshot and snapshot.controller)
-                        ),
-                        "parameter_observed_at": (
-                            snapshot.observed_at.isoformat()
-                            if snapshot and snapshot.observed_at
-                            else None
-                        ),
-                        "catalogue": catalog is not None,
-                        "selector_coverage": (
-                            snapshot.selector_coverage if snapshot else {}
-                        ),
-                        "selector_wait_reason": (
-                            selector_wait_reason(entry.runtime_data)
-                            if engineering
-                            else None
-                        ),
-                        "refresh_incomplete": bool(snapshot and snapshot.incomplete),
-                        "refresh_failed": bool(snapshot and snapshot.failed_objects),
-                        "checkpoint": entry.runtime_data.checkpoint_error,
-                        "checkpoint_attention": checkpoint_attention(
-                            entry.runtime_data
-                        ),
-                        **(
-                            {
-                                "capture": {
-                                    "status": capture.status,
-                                    "scanned": capture.offset,
-                                    "total": len(capture.candidates),
-                                    "error": ERROR_CODES.get(
-                                        capture.error, "parameter_error"
-                                    )
-                                    if capture.error
-                                    else None,
-                                    "retry_count": capture.retry_count,
-                                    "retry_in_seconds": capture.retry_in_seconds,
-                                    "pause_requested": (
-                                        capture.status in ("running", "recovering")
-                                        and entry.runtime_data.stop_capture
-                                    ),
-                                }
-                            }
-                            if capture
-                            else {}
-                        ),
-                    },
+                    "health": dashboard_entry_health(entry, engineering, context),
                     "objects": sorted(
                         objects.values(), key=lambda asset: asset["name"]
                     ),
@@ -1940,6 +2015,251 @@ def dashboard_objects(hass, user, target_entry=None, target_entity=None):
 @websocket_api.async_response
 async def ws_dashboard_list(hass, connection, msg):
     connection.send_result(msg["id"], dashboard_objects(hass, connection.user))
+
+
+def dashboard_observation_baseline(hass, user, entry, installation, prior=None):
+    """Describe inputs of the existing subscription projection, not a new model.
+
+    Recheck the complete native registry and ACL on every candidate renewal.
+    Only the same source/layout, parameter snapshot, health and scope can
+    reuse already sent relationships. A structural event skips this path.
+    """
+    if not enabled(entry) or not installation:
+        return None
+    context = dashboard_entry_context(entry)
+    relay, snapshot, telemetry, current, inventory, _, _, _, _, _, catalog = context
+    engineering = engineering_enabled(entry, user)
+    health = dashboard_entry_health(entry, engineering, context)
+    if (
+        not current
+        or engineering != installation["engineering"]
+        or bool(user.is_admin) != installation["settings"]
+        or (entry.title or "RESOL") != installation["name"]
+        or health != installation["health"]
+        or (
+            user.is_admin
+            and installation_configuration(entry)
+            != installation.get("installation_configuration")
+        )
+    ):
+        return None
+    marker = (
+        entry.runtime_data,
+        relay,
+        snapshot,
+        catalog,
+    )
+    # Parameter snapshots are immutable. Native callbacks invalidating registry,
+    # capture or configuration never enter the observation-only fast path.
+    structure = (
+        telemetry.structure_revision,
+        tuple(inventory),
+        frozenset(telemetry.unobserved_module_keys),
+        (telemetry.api.product_details or {}).get("serial"),
+        entry.runtime_data.configuration_changes.copy(),
+    )
+    if prior and (
+        any(a is not b for a, b in zip(prior["marker"], marker, strict=True))
+        or prior["structure"] != structure
+    ):
+        return None
+
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    scope, states, sensor_uids = [], {}, {}
+    for row, device, readable in dashboard_registry_scope(
+        er.async_entries_for_config_entry(registry, entry.entry_id),
+        devices,
+        entry.entry_id,
+        user,
+    ):
+        control = (
+            readable
+            and not row.entity_id.startswith(("sensor.", "binary_sensor."))
+            and user.permissions.check_entity(row.entity_id, POLICY_CONTROL)
+        )
+        scope.append((row, device, readable, control))
+        if readable:
+            states[row.entity_id] = hass.states.get(row.entity_id)
+            if row.entity_id.startswith("sensor."):
+                sensor_uids[row.unique_id] = row.entity_id
+    if prior and prior["scope"] != scope:
+        return None
+
+    if prior:
+        raw_keys = prior["raw_keys"]
+    else:
+        uncertain = set()
+        for asset in installation["objects"]:
+            for row in asset["capabilities"]:
+                state = states.get(row["entity_id"])
+                # Only a usable, positively dated HA observation supersedes
+                # every raw value and unit in the existing row projection.
+                if row["kind"] == "sensor" and (
+                    not state
+                    or state.state in ("unknown", "unavailable")
+                    or not state.attributes.get("observed_at")
+                ):
+                    uncertain.add(row["entity_id"])
+        raw_keys = {
+            key
+            for key, endpoint in {
+                **telemetry.historical_data,
+                **(telemetry.data or {}),
+            }.items()
+            if any(
+                sensor_uids.get(uid) in uncertain
+                for uid in registered_sensor_ids(
+                    registry,
+                    entry.entry_id,
+                    endpoint.product_details["serial"],
+                    key,
+                    registered_uids=sensor_uids,
+                )
+            )
+        }
+        # The canonical unavailable-temperature decision also consults
+        # exact historical equivalents, including a non-displayed alias.
+        equivalents = telemetry.equivalent_sensor_identity_groups
+        raw_keys.update(
+            alias for key in tuple(raw_keys) for alias in equivalents.get(key, ())
+        )
+    # For rows still depending on raw fallback, even a new timestamp or
+    # unavailable/sentinel observation requires the canonical full projection.
+    raw = {}
+    for key in raw_keys:
+        history = telemetry.telemetry_observations.get(key)
+        endpoint = (telemetry.data or {}).get(key)
+        raw[key] = (
+            (history[0].value, history[0].unit, history[1]) if history else None,
+            (endpoint.value, endpoint.unit) if endpoint else None,
+        )
+    if prior and prior["raw"] != raw:
+        return None
+    return {
+        "marker": marker,
+        "structure": structure,
+        "scope": scope,
+        "states": states,
+        "raw_keys": raw_keys,
+        "raw": raw,
+    }
+
+
+def dashboard_observation_update(installation, before, after):
+    """Reuse the authorized previous projection for exact numeric-only changes."""
+    projected = [
+        row for asset in installation["objects"] for row in asset["capabilities"]
+    ]
+    rows = {row["entity_id"]: row for row in projected}
+    if len(rows) != len(projected):
+        return None
+    replacements = {}
+    if before["states"].keys() != after["states"].keys():
+        return None
+    for entity_id, state in after["states"].items():
+        old = before["states"][entity_id]
+        if state is old or (
+            state is not None
+            and old is not None
+            and state.state == old.state
+            and state.attributes == old.attributes
+        ):
+            continue
+        row = rows.get(entity_id)
+        if not row or state is None or old is None:
+            return None
+        if (
+            row["depth"] == "diagnostics"
+            and row["kind"] == "sensor"
+            and not row["control"]
+            and row["role"]
+            in (
+                "http_communication",
+                "vbus_communication",
+                "vbus_performance",
+                "vbus_performance_test",
+            )
+            and state.state == old.state
+            and all(
+                state.attributes.get(key) == old.attributes.get(key)
+                for key in ("parameter", "native_function_slot", "native_relationships")
+            )
+            and native_sensor_observation(state) == native_sensor_observation(old)
+            and telemetry_evidence(state) == telemetry_evidence(old)
+            and capability_availability(state, None, None, True, True)
+            == capability_availability(old, None, None, True, True)
+        ):
+            # These native communication entities expose their changing
+            # counters directly to HA; the authorized row contains no counter
+            # copy. No structural input to the row has changed.
+            continue
+        if (
+            row["kind"] != "sensor"
+            or row["control"]
+            or row["availability"] != "available"
+            or row["role"] == "function_inventory"
+            or state.attributes.get("native_function_slot")
+            or not old.attributes.get("observed_at")
+            or not state.attributes.get("observed_at")
+            or state.state in ("unknown", "unavailable")
+            or old.state in ("unknown", "unavailable")
+        ):
+            return None
+        # These timestamps/age are observation metadata, not role, ACL,
+        # availability, source, unit or applicability. HA still publishes all
+        # original attributes directly. Everything else reconciles fully.
+        volatile = {"observed_at", "packet_at", "Last Updated", "packet_age_seconds"}
+        if {k: v for k, v in old.attributes.items() if k not in volatile} != {
+            k: v for k, v in state.attributes.items() if k not in volatile
+        }:
+            return None
+        value, _, unit, observed = native_sensor_observation(state)
+        old_value, _, old_unit, old_observed = native_sensor_observation(old)
+        if (
+            not (
+                (
+                    type(value) in (int, float)
+                    and type(old_value) in (int, float)
+                    and isfinite(value)
+                    and isfinite(old_value)
+                )
+                or (
+                    type(value) is str
+                    and value == old_value
+                    and not unit
+                    and not old_unit
+                )
+            )
+            or row["last_observed_value"] != old_value
+            or row["last_observed_at"] != old_observed
+            or row["last_observed_unit"] != old_unit
+            or unit != old_unit
+            or capability_availability(state, None, None, True, True) != "available"
+        ):
+            return None
+        replacements[entity_id] = {
+            **row,
+            "last_observed_value": value,
+            "last_observed_at": observed,
+        }
+    if not replacements:
+        return installation
+    return {
+        **installation,
+        "objects": [
+            {
+                **asset,
+                "capabilities": [
+                    replacements.get(row["entity_id"], row)
+                    for row in asset["capabilities"]
+                ],
+            }
+            if any(row["entity_id"] in replacements for row in asset["capabilities"])
+            else asset
+            for asset in installation["objects"]
+        ],
+    }
 
 
 def dashboard_projection_update(previous, current):
@@ -2017,6 +2337,7 @@ def ws_dashboard_subscribe(hass, connection, msg):
     pending = None
     previous = None
     previous_admin = None
+    baselines = {}
     dirty = None
     closed = False
 
@@ -2045,7 +2366,7 @@ def ws_dashboard_subscribe(hass, connection, msg):
 
     @callback
     def publish():
-        nonlocal pending, previous, previous_admin, dirty
+        nonlocal pending, previous, previous_admin, dirty, baselines
         pending = None
         if closed:
             return
@@ -2053,14 +2374,14 @@ def ws_dashboard_subscribe(hass, connection, msg):
             entry.entry_id: entry for entry in hass.config_entries.async_entries(DOMAIN)
         }
         admin = getattr(connection.user, "is_admin", False)
-        # Residents always recheck all entity ACLs. Admin-only source events
-        # can reuse unchanged installations from this subscription's existing
-        # comparison snapshot. Registry/lifecycle events still rebuild all.
+        # Reuse only the existing subscription's authorized projection.
+        # All entries recheck ACL, including residents and unchanged siblings.
+        # Registry/lifecycle events and any uncertain native input take the
+        # canonical full projection path, not an inferred partial structure.
+        next_baselines = {}
         if (
-            admin
-            and previous_admin
+            previous_admin == admin
             and previous
-            and len(previous) > 1
             and dirty
             and [item["id"] for item in previous]
             == [key for key, entry in entries.items() if enabled(entry)]
@@ -2068,12 +2389,38 @@ def ws_dashboard_subscribe(hass, connection, msg):
             projection = []
             for item in previous:
                 key = item["id"]
-                if key in dirty:
-                    projection.extend(dashboard_objects(hass, connection.user, key))
+                entry = entries[key]
+                prior = baselines.get(key)
+                current = (
+                    dashboard_observation_baseline(
+                        hass, connection.user, entry, item, prior
+                    )
+                    if prior is not None
+                    else None
+                )
+                updated = (
+                    dashboard_observation_update(item, prior, current)
+                    if current is not None
+                    else None
+                )
+                if updated is not None:
+                    projection.append(updated)
+                    next_baselines[key] = current
                 else:
-                    projection.append(item)
+                    scoped = dashboard_objects(hass, connection.user, key)
+                    projection.extend(scoped)
+                    if scoped:
+                        next_baselines[key] = dashboard_observation_baseline(
+                            hass, connection.user, entry, scoped[0]
+                        )
         else:
             projection = dashboard_objects(hass, connection.user)
+            for item in projection:
+                key = item["id"]
+                next_baselines[key] = dashboard_observation_baseline(
+                    hass, connection.user, entries[key], item
+                )
+        baselines = next_baselines
         dirty = set()
         previous_admin = admin
         visible = {item["id"] for item in projection}
@@ -2132,6 +2479,7 @@ def ws_dashboard_subscribe(hass, connection, msg):
             for remove in removers:
                 remove()
         watched.clear()
+        baselines.clear()
 
     connection.subscriptions[msg["id"]] = unsubscribe
     connection.send_result(msg["id"])

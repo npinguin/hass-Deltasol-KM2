@@ -1368,27 +1368,40 @@ class ResolDashboard extends HTMLElement {
   }
   applyProjectionPatch(update){
     if(!Array.isArray(update?.patch))return false;
-    let installations=this.installations.slice();
+    const installations=this.installations.slice();
+    const indexBy=(items,key)=>{
+      const index=new Map();
+      for(let i=0;i<items.length;i++){
+        const id=items[i][key];
+        if(index.has(id))return null;
+        index.set(id,i);
+      }
+      return index;
+    };
+    const installationIndex=indexBy(installations,"id");
+    if(!installationIndex)return false;
     let valueOnly=true;
     for(const patch of update.patch){
-      const index=installations.findIndex(item=>item.id===patch.id);
-      if(index<0||!patch.fields||!Array.isArray(patch.objects)||!Array.isArray(patch.rows))return false;
-      const before=installations[index],objects=before.objects.slice();
+      const index=installationIndex.get(patch.id);
+      if(index===undefined||!patch.fields||!Array.isArray(patch.objects)||!Array.isArray(patch.rows))return false;
+      const before=installations[index],objects=before.objects.slice(),objectIndex=indexBy(objects,"id");
+      if(!objectIndex)return false;
       const current=patch.id===this.context;
       if(current&&(Object.keys(patch.fields).length||patch.objects.length))valueOnly=false;
       // The server sends full snapshots for installation/object identity changes.
       for(const asset of patch.objects){
-        const offset=objects.findIndex(item=>item.id===asset.id);
-        if(offset<0)return false;
+        const offset=objectIndex.get(asset.id);
+        if(offset===undefined)return false;
         objects[offset]=asset;
       }
       for(const item of patch.rows){
-        const offset=objects.findIndex(asset=>asset.id===item.id);
-        if(offset<0||!Array.isArray(item.capabilities))return false;
-        const asset=objects[offset],rows=asset.capabilities.slice();
+        const offset=objectIndex.get(item.id);
+        if(offset===undefined||!Array.isArray(item.capabilities))return false;
+        const asset=objects[offset],rows=asset.capabilities.slice(),rowIndex=indexBy(rows,"entity_id");
+        if(!rowIndex)return false;
         for(const row of item.capabilities){
-          const at=rows.findIndex(prior=>prior.entity_id===row.entity_id);
-          if(at<0||rows.findIndex((prior,i)=>i!==at&&prior.entity_id===row.entity_id)>=0)return false;
+          const at=rowIndex.get(row.entity_id);
+          if(at===undefined)return false;
           if(current&&!this.projectionObservationOnly(rows[at],row))valueOnly=false;
           rows[at]=row;
         }

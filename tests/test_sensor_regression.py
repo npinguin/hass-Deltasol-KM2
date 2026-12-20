@@ -6201,6 +6201,19 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                     set(plan(previous, live | {key: invalid}, set(), controller)),
                     actual,
                 )
+                if prior.unit in ("°C", "°F"):
+                    for sentinel in (888.8, -999.9):
+                        self.assertEqual(
+                            set(
+                                plan(
+                                    previous,
+                                    live | {key: endpoint(prior.unit, sentinel)},
+                                    set(),
+                                    controller,
+                                )
+                            ),
+                            actual,
+                        )
                 conflict = endpoint("W", 1)
                 self.assertEqual(
                     set(plan(previous, live | {key: conflict}, set(), controller)),
@@ -6269,6 +6282,42 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
                 plan(
                     previous,
                     live | {target: endpoint(target_ep.bus_src, "°C", 44, "foreign")},
+                    set(),
+                    controller,
+                ),
+                (),
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live
+                    | {
+                        reason: reason_ep,
+                        target: endpoint(target_ep.bus_src, "°C", 888.8),
+                    },
+                    set(),
+                    controller,
+                ),
+                (target,),
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live
+                    | {target: target_ep, reason: endpoint(reason_ep.bus_src, "", 22)},
+                    set(),
+                    controller,
+                ),
+                (reason,),
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live
+                    | {
+                        target: target_ep,
+                        reason: endpoint(reason_ep.bus_src, "", "Operating"),
+                    },
                     set(),
                     controller,
                 ),

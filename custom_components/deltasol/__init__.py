@@ -1896,7 +1896,19 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
                 or (
                     type(current[key].value) in (int, float)
                     and isfinite(current[key].value)
+                    and not reserved_temperature(current[key])
+                    and (
+                        binding[1] != "operating/status"
+                        or current[key].value in range(22)
+                    )
                     and (not fallback_on_stale or key not in stale)
+                )
+                or (
+                    binding[1] == "operating/status"
+                    and isinstance(current[key].value, str)
+                    and current[key].value.strip()
+                    and current[key].value.casefold() not in ("unknown", "unavailable")
+                    and key not in stale
                 )
             )
             for key in routes

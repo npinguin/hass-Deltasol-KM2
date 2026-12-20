@@ -1949,6 +1949,10 @@ test("native delta patches only observed rows and rechecks authorization changes
   assert.equal(p.applyProjectionPatch({patch:[{id:"one",fields:{},objects:[{...current,capabilities:current.capabilities.filter(row=>row.entity_id!=="select.heating")}],rows:[]}]}),true);
   assert.equal(p.editor,null);assert.ok(renders>0);
   assert.equal(p.applyProjectionPatch({patch:[{id:"missing",fields:{},objects:[],rows:[]}]}),false);
+  const duplicate=model(true,true);const target=duplicate.current().objects[0];
+  target.capabilities.push({...target.capabilities[0]});
+  assert.equal(duplicate.applyProjectionPatch({patch:[{id:"one",fields:{},objects:[],rows:[{id:target.id,capabilities:[target.capabilities[0]]}]}]}),false);
+
 });
 test("ordinary measurement updates avoid page rebuild on every mounted tab",()=>{
   for(const tab of ["overview","devices","settings","engineering","diagnostics"]){
