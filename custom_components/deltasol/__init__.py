@@ -3938,7 +3938,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or previous.changeset != result.changeset
             or ids != self._operating_ids(previous)
             or metrics["faulted"]
-            or metrics["deferred"]
         ):
             # Never complete a cohort using a failed or changed operating scope.
             # Unrelated retained inventory failures are not grant failures.
@@ -3961,15 +3960,24 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if scope.relays:
             selected.update(previous.capabilities)
         renewed.intersection_update(selected)
-        if selected - renewed:
-            # Partial readback is not a completed operating sample.
+        if selected - renewed and not metrics["deferred"]:
+            # An admitted read that fails to renew its selected scope cannot
+            # establish a complete operating sample. A bounded deferral is
+            # different: already verified grants remain real progress.
             self._operating_timing_pending = set(ids)
             self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
             return
         if not renewed:
             return
-        # Count only the completed operating scope. Optional inventory and
-        # measurement grants run separately and are not operating cost.
+        if metrics["deferred"] and not (self._operating_timing_pending - renewed):
+            # A deferred turn must not establish the completed boundary.
+            # Keep prior confirmed slices, but require a completed read turn
+            # to finish the cohort rather than accepting a deferred result.
+            return
+        # Count only the exact, positively renewed operating properties.
+        # A load-budget deferral can split a cohort across refreshes; retain
+        # its confirmed grants without counting any unattempted property.
+        # Optional inventory and measurement grants remain separate.
         occupied = metrics["occupied_seconds"]
         elapsed = metrics["elapsed_seconds"]
         if occupied <= 0 or elapsed <= 0:

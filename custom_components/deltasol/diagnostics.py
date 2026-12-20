@@ -14,6 +14,7 @@ from .catalog import BX_PLUS_CHANGESET, bx_plus_other_hardware_menu
 from .configuration import (
     ActorReferences,
     capability_device_key,
+    is_operating_control,
 )
 from .const import CONF_VBUS_PASSWORD, DOMAIN
 from .discovery import PERFORMANCE_PERIOD, compare_captures, verified_performance_sample
@@ -1440,6 +1441,21 @@ def discovery_refresh_evidence(snapshot, *, current, now):
     else:
         refresh_state = "attempted"
 
+    operating = {
+        uid
+        for uid, cap in snapshot.configuration.items()
+        if is_operating_control(cap.setting)
+    }
+    retained_settings = {
+        uid: stamp
+        for uid, (_, stamp) in snapshot.retained_settings.items()
+        if uid not in snapshot.configuration
+    }
+    retained_relays = {
+        uid: stamp
+        for uid, (_, stamp) in snapshot.retained_relays.items()
+        if uid not in snapshot.capabilities
+    }
     return {
         "snapshot_current": current,
         "refresh_state": refresh_state,
@@ -1465,6 +1481,12 @@ def discovery_refresh_evidence(snapshot, *, current, now):
             ),
             "live_settings": ages(snapshot.configuration, snapshot.observation_times),
             "live_relays": ages(snapshot.capabilities, snapshot.observation_times),
+            "live_operating_settings": ages(operating, snapshot.observation_times),
+            "live_static_settings": ages(
+                snapshot.configuration.keys() - operating, snapshot.observation_times
+            ),
+            "retained_settings": ages(retained_settings, retained_settings),
+            "retained_relays": ages(retained_relays, retained_relays),
         },
     }
 
@@ -1616,12 +1638,54 @@ def vbus_communication_summary(runtime):
                         relay._operational_refresh_interval().total_seconds()
                     ),
                     "coordinator_refresh_seconds": relay.update_interval.total_seconds(),
+                    "operating_cycle": operating_cycle_evidence(relay),
                 }
                 if relay
                 else {}
             ),
         },
         "phase_timings": timings,
+    }
+
+
+def operating_cycle_evidence(relay):
+    """Report only the measured owner's completed and pending routine cohorts."""
+    snapshot = relay.data
+    timing = relay.api.parameter_timing()
+    context = relay._operating_timing_key(snapshot, timing)
+    if context is None or not context[-1] or context != relay._operating_timing_context:
+        return {
+            "status": "not_measured",
+            "expected_properties": len(relay._operating_ids(snapshot))
+            if snapshot
+            else 0,
+            "completed_samples": [],
+        }
+    _, _, _, _, _, ids = context
+    pending = relay._operating_timing_pending & ids
+    samples = relay._operating_timing_cycles
+    current = (
+        relay.last_update_success
+        and relay.telemetry.last_update_success
+        and find_profile(relay.telemetry.observed_inventory)[1] == snapshot.controller
+    )
+    return {
+        "status": (
+            "historical"
+            if not current
+            else "measured"
+            if len(samples) == 2
+            else "provisional"
+        ),
+        "expected_properties": len(ids),
+        "pending_properties": len(pending),
+        "renewed_properties": len(ids - pending),
+        "partial_service_seconds": round(relay._operating_timing_elapsed, 3),
+        "partial_occupied_seconds": round(relay._operating_timing_occupied, 3),
+        "completed_samples": [
+            {"target_seconds": target, "service_seconds": service}
+            for target, service in samples
+        ],
     }
 
 

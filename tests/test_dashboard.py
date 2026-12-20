@@ -3381,6 +3381,103 @@ class DashboardTests(unittest.TestCase):
         coordinator.async_refresh.assert_not_called()
         coordinator.async_request_refresh.assert_not_called()
 
+        # Measure the actual subscription emitter on the same authorized
+        # projection, two independent clients and a single changed reading.
+        # This is JSON payload and notification frequency, not native HA
+        # network latency or field CPU/Recorder evidence.
+        rows = [
+            {
+                "entity_id": f"sensor.field_{index}",
+                "last_observed_value": index,
+                "last_observed_unit": "°C",
+                "last_observed_at": "2026-12-20T12:00:00Z",
+            }
+            for index in range(189)
+        ]
+        entries.append(entry)
+        projection.append(
+            {
+                "id": "one",
+                "health": {"parameter_current": True},
+                "objects": [{"id": "controller", "capabilities": rows}],
+            }
+        )
+        full = SimpleNamespace(
+            user=object(),
+            subscriptions={},
+            send_result=MagicMock(),
+            send_event=MagicMock(),
+        )
+        delta = SimpleNamespace(
+            user=object(),
+            subscriptions={},
+            send_result=MagicMock(),
+            send_event=MagicMock(),
+        )
+        namespace["ws_dashboard_subscribe"](hass, full, {"id": 2})
+        namespace["ws_dashboard_subscribe"](hass, delta, {"id": 3, "delta": True})
+        self.assertEqual(
+            full.send_event.call_args.args[1], delta.send_event.call_args.args[1]
+        )
+        previous_projection = json.loads(json.dumps(projection))
+        updated_rows = list(rows)
+        updated_rows[17] = {
+            **rows[17],
+            "last_observed_value": 43,
+            "last_observed_at": "2026-12-20T12:00:10Z",
+        }
+        projection[0] = {
+            **projection[0],
+            "objects": [{"id": "controller", "capabilities": updated_rows}],
+        }
+        for _ in range(5):
+            for notify in callbacks:
+                notify()
+        self.assertEqual(len(queued), 2)
+        while queued:
+            queued.pop(0)()
+        self.assertEqual(full.send_event.call_count, 2)
+        self.assertEqual(delta.send_event.call_count, 2)
+        full_payload = full.send_event.call_args.args[1]
+        delta_payload = delta.send_event.call_args.args[1]
+        (change,) = delta_payload["patch"]
+        self.assertEqual(change["fields"], {})
+        self.assertEqual(change["objects"], [])
+        self.assertEqual(
+            change["rows"], [{"id": "controller", "capabilities": [updated_rows[17]]}]
+        )
+        previous_projection[0]["objects"][0]["capabilities"][17] = change["rows"][0][
+            "capabilities"
+        ][0]
+        self.assertEqual(previous_projection, full_payload)
+        full_bytes = len(json.dumps(full_payload, separators=(",", ":")).encode())
+        delta_bytes = len(json.dumps(delta_payload, separators=(",", ":")).encode())
+        self.assertLess(delta_bytes, full_bytes / 10)
+        print(
+            "DEVELOPER_DASHBOARD_EMITTER "
+            + json.dumps(
+                {
+                    "full_json_bytes": full_bytes,
+                    "delta_json_bytes": delta_bytes,
+                    "ordinary_updates_per_client": 1,
+                    "source_notifications_per_client": 30,
+                }
+            ),
+            flush=True,
+        )
+        for notify in callbacks:
+            notify()
+        while queued:
+            queued.pop(0)()
+        self.assertEqual(full.send_event.call_count, 2)
+        self.assertEqual(delta.send_event.call_count, 2)
+        full.subscriptions[2]()
+        delta.subscriptions[3]()
+        self.assertFalse(callbacks)
+        self.assertFalse(runtime.capture_listeners)
+        coordinator.async_refresh.assert_not_called()
+        coordinator.async_request_refresh.assert_not_called()
+
     def test_room_setpoint_is_a_daily_control_but_hysteresis_is_not(self):
         access = self.ns["capability_access"]
         user = SimpleNamespace(

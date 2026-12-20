@@ -166,6 +166,289 @@ class QualificationFixtureTests(unittest.TestCase):
         finally:
             peer.mode, peer.keep_connected, peer.grants, peer.writes = initial
 
+    def test_wire_benchmark_remeasures_smaller_stage_after_http_loss(self):
+        """Actual TCP grants and HTTP coverage, with only retry time advanced."""
+        from http.client import HTTPConnection
+        from time import perf_counter
+
+        from test_api_regression import load_api_parser
+
+        peer = self.fixture["Peer"]
+        transport = importlib.import_module(f"{PACKAGE}.vbus")
+        discovery = importlib.import_module(f"{PACKAGE}.discovery")
+        parser = load_api_parser()
+        with (
+            patch.object(peer, "keep_connected", True),
+            patch.object(peer, "mode", 2),
+            patch.object(peer, "temperature_missing", False),
+            self.fixture["ThreadingHTTPServer"](
+                ("127.0.0.1", 0), self.fixture["HttpHandler"]
+            ) as http,
+            self.fixture["VBusServer"](
+                ("127.0.0.1", 0), self.fixture["VBusHandler"]
+            ) as bus,
+            patch.object(transport, "VBUS_PORT", bus.server_address[1]),
+        ):
+            threads = [
+                Thread(target=server.serve_forever, daemon=True)
+                for server in (http, bus)
+            ]
+            for thread in threads:
+                thread.start()
+            connection = HTTPConnection("127.0.0.1", http.server_port, timeout=5)
+            owner = parameters.RelayParameters(
+                "127.0.0.1", "local-test", keep_connected=True
+            )
+
+            def fetch():
+                connection.request(
+                    "POST",
+                    "/cgi-bin/resol-webservice",
+                    json.dumps(
+                        [
+                            {
+                                "method": "dataGetCurrentData",
+                                "params": {"authId": "test-auth"},
+                            }
+                        ]
+                    ),
+                    {"Content-Type": "application/json"},
+                )
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                return parser._DeltasolApi__parse_data(
+                    json.loads(response.read())[0]["result"]
+                )
+
+            try:
+                mutations = (peer.writes, peer.saves, peer.bulk_saves)
+                live = fetch()
+                inventory = parameters.device_inventory(live)
+                _, controller = parameters.find_profile(inventory)
+                snapshot = owner.discover(live, bootstrap=True)
+                eligible = discovery.performance_parameters(snapshot, inventory)
+                self.assertGreaterEqual(len(eligible), 8)
+                benchmark = discovery.VBusPerformanceTest(periodic=False)
+                benchmark.request()
+
+                def grant(test, now, *, degrade=False):
+                    names = test.plan(snapshot, inventory, now)
+                    before = owner.transport_health()
+                    started = perf_counter()
+                    observations = owner.read_configuration_batch(
+                        live, controller, names, snapshot.changeset, probe_gap=0
+                    )
+                    elapsed = perf_counter() - started
+                    after = owner.transport_health()
+                    peer.temperature_missing = degrade
+                    current = fetch()
+                    self.assertEqual(after["sessions"] - before["sessions"], 1)
+                    self.assertTrue(
+                        all(row.status == "read" for row in observations.values())
+                    )
+                    self.assertFalse(peer.owner.locked())
+                    gap = after.get("last_inter_grant_seconds")
+                    timing = (
+                        {"candidate": 0, "actual_gap": gap, "margin_confirmed": True}
+                        if gap is not None and test.samples
+                        else None
+                    )
+                    test.record(
+                        names,
+                        observations,
+                        before,
+                        after,
+                        elapsed,
+                        (len(live), 0),
+                        (len(current), 0),
+                        timing=timing,
+                    )
+                    return len(names)
+
+                self.assertEqual(
+                    [grant(benchmark, datetime.now(UTC)) for _ in range(6)],
+                    [1, 1, 1, 4, 4, 4],
+                )
+                self.assertEqual(grant(benchmark, datetime.now(UTC), degrade=True), 8)
+                self.assertEqual(benchmark.latest["reason"], "http_coverage_degraded")
+                self.assertEqual(benchmark.latest["maximum_verified_batch"], 4)
+                self.assertIsNone(
+                    benchmark.measured_capture_batch(controller, snapshot.changeset)
+                )
+                due = benchmark.next_due()
+                stopped = benchmark.latest
+                recovered = discovery.VBusPerformanceTest(periodic=False)
+                recovered.restore(
+                    benchmark.checkpoint(controller.serial), controller.serial
+                )
+                recovered.reconcile_live_context(snapshot, None, datetime.now(UTC))
+                self.assertEqual(recovered.next_due(), due)
+                self.assertFalse(recovered.due(due - timedelta(seconds=1)))
+                peer.temperature_missing = False
+                self.assertEqual(fetch(), live)
+                self.assertEqual(
+                    [grant(recovered, due) for _ in range(6)], [1, 1, 1, 4, 4, 4]
+                )
+                self.assertEqual(recovered.latest["status"], "complete")
+                self.assertEqual(recovered.previous, stopped)
+                self.assertEqual(
+                    recovered.latest["workload_digest"],
+                    recovered.workload_digest(controller, eligible[:4]),
+                )
+                self.assertNotEqual(
+                    recovered.latest["workload_digest"], stopped["workload_digest"]
+                )
+                self.assertEqual(recovered.latest["maximum_verified_batch"], 4)
+                self.assertTrue(
+                    all(
+                        discovery.verified_performance_sample(row)
+                        for row in recovered.latest["samples"]
+                    )
+                )
+                self.assertEqual(
+                    recovered.measured_capture_batch(controller, snapshot.changeset), 4
+                )
+                timing = recovered.measured_transport_profile(snapshot, 0, 10)
+                self.assertIsNotNone(timing)
+                self.assertGreater(timing["load_fraction"], 0)
+                owner.configure_timing(timing)
+                self.assertEqual(owner.timing()["report"], timing["report"])
+
+                # Renew the entire actual operating cohort on the same
+                # positively measured owner, not a second fabricated workload.
+                from math import ceil
+
+                path = (
+                    Path(__file__).resolve().parents[1]
+                    / "custom_components/deltasol/__init__.py"
+                )
+                method_names = {
+                    "_operating_ids",
+                    "_operating_timing_key",
+                    "_reset_operating_timing",
+                    "_observe_operating_timing",
+                    "_operational_refresh_interval",
+                }
+                methods = [
+                    node
+                    for node in ast.walk(ast.parse(path.read_text()))
+                    if isinstance(node, ast.FunctionDef) and node.name in method_names
+                ]
+                namespace = {
+                    "ceil": ceil,
+                    "is_operating_control": parameters.is_operating_control,
+                    "timedelta": timedelta,
+                    "OPERATIONAL_REFRESH_INTERVAL": timedelta(seconds=5),
+                }
+                exec(  # noqa: S102
+                    compile(
+                        ast.Module(body=methods, type_ignores=[]), str(path), "exec"
+                    ),
+                    namespace,
+                )
+                methods = {
+                    name: staticmethod(namespace[name])
+                    if name == "_operating_ids"
+                    else namespace[name]
+                    for name in method_names
+                }
+                coordinator = type("TimingOwner", (SimpleNamespace,), methods)(
+                    api=SimpleNamespace(parameter_timing=owner.timing),
+                    _operating_timing_pending=set(),
+                    _operating_timing_cycles=[],
+                    operational_minimum_seconds=0,
+                    last_update_success=True,
+                    telemetry=SimpleNamespace(
+                        last_update_success=True, observed_inventory=inventory
+                    ),
+                )
+                coordinator._reset_operating_timing()
+                for cycle in range(2):
+                    ids = coordinator._operating_ids(snapshot)
+                    self.assertTrue(ids)
+                    scope = parameters.RefreshScope(
+                        relays=True,
+                        names=frozenset(
+                            cap.setting.name
+                            for cap in snapshot.configuration.values()
+                            if parameters.is_operating_control(cap.setting)
+                        ),
+                        routine=True,
+                    )
+                    before = owner.transport_health()
+                    started = perf_counter()
+                    renewed = owner.discover(
+                        live, previous=snapshot, scope=scope
+                    ).reconcile(snapshot)
+                    elapsed = perf_counter() - started
+                    after = owner.transport_health()
+                    self.assertEqual(ids, coordinator._operating_ids(renewed))
+                    self.assertTrue(
+                        all(
+                            renewed.observation_times[uid]
+                            > snapshot.observation_times[uid]
+                            for uid in ids
+                        )
+                    )
+                    coordinator._observe_operating_timing(
+                        snapshot,
+                        renewed,
+                        scope,
+                        {
+                            "sessions": after["sessions"] - before["sessions"],
+                            "elapsed_seconds": elapsed,
+                            "occupied_seconds": after["occupied_grant_seconds"]
+                            - before["occupied_grant_seconds"],
+                            "spacing_seconds": 0,  # Already included in measured wall time.
+                            "faulted": bool(
+                                after["failed_sessions"] - before["failed_sessions"]
+                            ),
+                            "deferred": False,
+                        },
+                    )
+                    self.assertEqual(
+                        len(coordinator._operating_timing_cycles), cycle + 1
+                    )
+                    snapshot = renewed
+                coordinator.data = snapshot
+                diagnostics = importlib.import_module(f"{PACKAGE}.diagnostics")
+                evidence = diagnostics.operating_cycle_evidence(coordinator)
+                self.assertEqual(evidence["status"], "measured")
+                self.assertEqual(evidence["expected_properties"], len(ids))
+                self.assertEqual(len(evidence["completed_samples"]), 2)
+                self.assertEqual(
+                    coordinator._operational_refresh_interval().total_seconds(),
+                    max(
+                        sample["target_seconds"]
+                        for sample in evidence["completed_samples"]
+                    ),
+                )
+                self.assertEqual((peer.writes, peer.saves, peer.bulk_saves), mutations)
+                print(
+                    "DEVELOPER_WIRE_RENEWAL "
+                    + json.dumps(
+                        {
+                            "eligible_parameters": len(eligible),
+                            "degraded_stage": 8,
+                            "recovered_stage": 4,
+                            "verified_recovery_samples": len(
+                                recovered.latest["samples"]
+                            ),
+                            "measured_load_fraction": timing["load_fraction"],
+                            "operating_cycle": evidence,
+                            "mutations": 0,
+                        }
+                    ),
+                    flush=True,
+                )
+            finally:
+                owner.close()
+                connection.close()
+                for server in (http, bus):
+                    server.shutdown()
+                for thread in threads:
+                    thread.join(timeout=3)
+
     def test_cross_owner_grants_eliminate_duplicate_wire_reads(self):
         """Compare identical property scopes on the independent TCP peer."""
         peer = self.fixture["Peer"]

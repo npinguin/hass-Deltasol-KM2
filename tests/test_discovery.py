@@ -186,6 +186,142 @@ class CommunicationDiagnosticsTests(unittest.TestCase):
 
 
 class HttpTimingTests(unittest.TestCase):
+    def test_wire_http_timing_exhaustion_and_refined_recovery(self):
+        """Use actual HTTP packets and parser with a controlled acquisition clock."""
+        from http.client import HTTPConnection
+        from threading import Thread
+
+        from qualify_ha import HttpHandler, Peer, ThreadingHTTPServer
+        from test_api_regression import load_api_parser
+        from test_sensor_regression import load_sensor_properties
+
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        parser = load_api_parser()
+        now = datetime(2026, 12, 20, 12, tzinfo=UTC)
+        stamp = int(now.timestamp())
+        with (
+            patch.object(Peer, "all_packet_timestamps", True),
+            patch.object(Peer, "packet_timestamp", stamp),
+            patch.object(Peer, "snapshot_timestamp", stamp),
+            ThreadingHTTPServer(("127.0.0.1", 0), HttpHandler) as server,
+        ):
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+
+            def fetch():
+                connection.request(
+                    "POST",
+                    "/cgi-bin/resol-webservice",
+                    json.dumps(
+                        [
+                            {
+                                "method": "dataGetCurrentData",
+                                "params": {"authId": "test-auth"},
+                            }
+                        ]
+                    ),
+                    {"Content-Type": "application/json"},
+                )
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                current = parser._DeltasolApi__parse_data(
+                    json.loads(response.read())[0]["result"]
+                )
+                return current, {
+                    key: (row.packet_at, row.snapshot_at)
+                    for key, row in current.items()
+                }
+
+            try:
+                _, previous = fetch()
+
+                def poll(spacing, renew):
+                    nonlocal now, previous
+                    now += timedelta(seconds=spacing)
+                    Peer.snapshot_timestamp = int(now.timestamp())
+                    if renew:
+                        Peer.packet_timestamp = Peer.snapshot_timestamp
+                    started = perf_counter()
+                    current, packet_times = fetch()
+                    duration = perf_counter() - started
+                    evidence = namespace["http_renewal_evidence"](
+                        previous,
+                        current,
+                        packet_times,
+                        namespace["unobserved_module_routes"](current),
+                    )
+                    previous = packet_times
+                    age = max(row["packet_age_seconds"] for row in evidence["routes"])
+                    return evidence, duration, age
+
+                evidence, _, _ = poll(1, True)
+                count = evidence["compared_packets"]
+                self.assertEqual(count, 3)
+                self.assertEqual(evidence["renewed_packets"], count)
+                timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+
+                def sample(owner, spacing, renew=True, *, health=False):
+                    evidence, duration, age = poll(spacing, renew)
+                    self.assertEqual(evidence["compared_packets"], count)
+                    self.assertEqual(evidence["renewed_packets"], count if renew else 0)
+                    (owner.check_health if health else owner.observe)(
+                        "gateway", count, evidence, spacing, duration, age, now
+                    )
+
+                self.assertTrue(timing.start("gateway", count, now, duration=0.1))
+                for spacing in (1, 2, 4, 8, 16, 32, 64, 128, 256):
+                    sample(timing, spacing, False)
+                self.assertEqual(timing.status, "probe_budget_exhausted")
+                self.assertIsNone(timing.latest)
+                self.assertEqual(timing.next_due(), now + timedelta(minutes=5))
+                restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                restored.restore(timing.checkpoint(), "gateway")
+                self.assertFalse(restored.due(now))
+                poll(300, True)
+                self.assertTrue(restored.due(now))
+                self.assertTrue(restored.start("gateway", count, now, duration=0.1))
+                for spacing in (256, 256, 295, 295):
+                    sample(restored, spacing)
+                self.assertEqual(restored.interval("gateway"), 295)
+                self.assertTrue(
+                    all(row["passed"] for row in restored.latest["samples"])
+                )
+
+                # A rejected lower trial must keep its exact verified fallback
+                # and the retry must narrow the bounded search rather than loop.
+                working = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                working.start("gateway", count, now, duration=4)
+                for spacing in (5, 10):
+                    sample(working, spacing, False)
+                for spacing in (20, 20, 23, 23):
+                    sample(working, spacing)
+                verified = working.latest
+                for _ in range(2):
+                    sample(working, 23, health=True)
+                working.start("gateway", count, now, duration=0.1)
+                self.assertEqual(working.candidate, 12)
+                sample(working, 12, False)
+                self.assertEqual(working.status, "lower_trial_rejected")
+                self.assertEqual(working.latest, verified)
+                resumed = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                resumed.restore(working.checkpoint(), "gateway")
+                poll(300, True)
+                for _ in range(2):
+                    sample(resumed, 23, health=True)
+                self.assertTrue(resumed.start("gateway", count, now, duration=0.1))
+                self.assertEqual(resumed.candidate, 16)
+                for spacing in (16, 16, 19, 19):
+                    sample(resumed, spacing)
+                self.assertEqual(resumed.interval("gateway"), 19)
+                self.assertEqual(resumed.previous, verified)
+                self.assertIsNone(resumed.next_due())
+            finally:
+                connection.close()
+                server.shutdown()
+                thread.join(timeout=3)
+
     def test_priority_recovery_accepts_only_independent_http_policy(self):
         from qualify_ha import verify_healthy_http_policy
 
@@ -3072,6 +3208,140 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(owner._operating_timing_cycles, [expected])
                 owner._reset_operating_timing.assert_not_called()
 
+    def test_operating_cadence_keeps_verified_slices_across_budget_deferral(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("_observe_operating_timing", "_operating_timing_key")
+        ]
+        namespace = {"ceil": ceil}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        observe = namespace["_observe_operating_timing"]
+        controller = object()
+        ids = {"R1", "R2"}
+        owner = SimpleNamespace(
+            api=SimpleNamespace(
+                parameter_timing=lambda: {
+                    "report": "verified",
+                    "background_gap_seconds": 1,
+                    "communication_load": {"target_percent": 20},
+                }
+            ),
+            _operating_ids=lambda _: ids,
+            _operating_timing_context=(
+                controller,
+                1,
+                "verified",
+                1,
+                20,
+                frozenset(ids),
+            ),
+            _operating_timing_pending=set(ids),
+            _operating_timing_elapsed=0.0,
+            _operating_timing_occupied=0.0,
+            _operating_timing_cycles=[],
+            _reset_operating_timing=MagicMock(),
+        )
+        owner._operating_timing_key = types.MethodType(
+            namespace["_operating_timing_key"], owner
+        )
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        scope = parameters.RefreshScope(routine=True, relays=True)
+        stamps = dict.fromkeys(ids, 1)
+
+        def renew(names=(), *, deferred=False, faulted=False):
+            previous = SimpleNamespace(
+                controller=controller,
+                changeset=1,
+                observation_times=stamps.copy(),
+                configuration={},
+                capabilities=dict.fromkeys(ids),
+            )
+            for name in names:
+                stamps[name] += 1
+            result = SimpleNamespace(
+                controller=controller,
+                changeset=1,
+                observation_times=stamps.copy(),
+            )
+            observe(
+                owner,
+                previous,
+                result,
+                scope,
+                {
+                    "sessions": int(bool(names)),
+                    "elapsed_seconds": 2.0 if names else 0,
+                    "occupied_seconds": 1.0 if names else 0,
+                    "faulted": faulted,
+                    "deferred": deferred,
+                },
+            )
+
+        for cycle in range(2):
+            renew(("R1",), deferred=True)
+            self.assertEqual(owner._operating_timing_pending, {"R2"})
+            self.assertEqual(owner._operating_timing_cycles, [(12, 6)] * cycle)
+            renew(deferred=True)
+            self.assertEqual(owner._operating_timing_pending, {"R2"})
+            self.assertEqual(owner._operating_timing_elapsed, 3)
+            renew(("R2",), deferred=True)
+            self.assertEqual(owner._operating_timing_pending, {"R2"})
+            self.assertEqual(owner._operating_timing_cycles, [(12, 6)] * cycle)
+            renew(("R1", "R2"))
+            self.assertEqual(owner._operating_timing_pending, ids)
+            self.assertEqual(owner._operating_timing_cycles, [(12, 6)] * (cycle + 1))
+
+        renew(("R1",), deferred=True)
+        renew(("R2",), faulted=True, deferred=True)
+        self.assertEqual(owner._operating_timing_pending, ids)
+        self.assertEqual(owner._operating_timing_elapsed, 0)
+        renew(("R1",), deferred=True)
+        renew(("R2",), deferred=False)
+        self.assertEqual(owner._operating_timing_pending, ids)
+        self.assertEqual(owner._operating_timing_elapsed, 0)
+        self.assertEqual(owner._operating_timing_cycles, [(12, 6)] * 2)
+        owner._reset_operating_timing.assert_not_called()
+
+        owner.data = SimpleNamespace(controller=controller, changeset=1)
+        owner.last_update_success = True
+        owner.telemetry = SimpleNamespace(
+            last_update_success=True, observed_inventory={}
+        )
+        with patch.object(diagnostics, "find_profile", return_value=(None, controller)):
+            report = diagnostics.operating_cycle_evidence(owner)
+            self.assertEqual(report["status"], "measured")
+            self.assertEqual(report["expected_properties"], 2)
+            self.assertEqual(
+                report["completed_samples"],
+                [
+                    {"target_seconds": 12, "service_seconds": 6},
+                    {"target_seconds": 12, "service_seconds": 6},
+                ],
+            )
+            renew(("R1",), deferred=True)
+            partial = diagnostics.operating_cycle_evidence(owner)
+            self.assertEqual(partial["pending_properties"], 1)
+            self.assertEqual(partial["renewed_properties"], 1)
+            self.assertEqual(partial["partial_service_seconds"], 3)
+            self.assertEqual(partial["partial_occupied_seconds"], 1)
+            owner.telemetry.last_update_success = False
+            self.assertEqual(
+                diagnostics.operating_cycle_evidence(owner)["status"], "historical"
+            )
+        owner.data.changeset = 2
+        self.assertEqual(
+            diagnostics.operating_cycle_evidence(owner)["status"], "not_measured"
+        )
+
     async def test_optional_probe_repeats_respect_operational_deadline(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -3778,7 +4048,18 @@ class DiscoveryTests(unittest.TestCase):
             {"relay": object()},
             {},
             controller=object(),
-            configuration={"setting": object()},
+            configuration={
+                "setting": SimpleNamespace(
+                    setting=SimpleNamespace(
+                        name="Display_Invertiert", save=True, kind="switch"
+                    )
+                ),
+                "operating": SimpleNamespace(
+                    setting=SimpleNamespace(
+                        name="Solar_Sp1_Tsoll", save=True, kind="number"
+                    )
+                ),
+            },
             selector_total=5,
             selector_hints={
                 "live": vbus.ParameterObservation(1, 7, "read"),
@@ -3792,7 +4073,10 @@ class DiscoveryTests(unittest.TestCase):
                 "cached": now - timedelta(hours=8),
                 "refused": now - timedelta(seconds=1),
             },
-            observation_times={"relay": now - timedelta(seconds=4)},
+            observation_times={
+                "relay": now - timedelta(seconds=4),
+                "operating": now - timedelta(seconds=8),
+            },
             observed_at=now,
             incomplete=True,
             inventory_pending=(frozenset({"pending"}), None),
@@ -3826,7 +4110,32 @@ class DiscoveryTests(unittest.TestCase):
                 "oldest_seconds": 42,
             },
         )
-        self.assertEqual(report["observation_age"]["live_settings"]["dated"], 0)
+        self.assertEqual(report["observation_age"]["live_settings"]["dated"], 1)
+        self.assertEqual(
+            report["observation_age"]["live_operating_settings"]["oldest_seconds"], 8
+        )
+        self.assertEqual(report["observation_age"]["live_static_settings"]["dated"], 0)
+        historical = diagnostics.discovery_refresh_evidence(
+            replace(
+                snapshot,
+                retained_settings={
+                    "old_setting": (
+                        SimpleNamespace(setting=SimpleNamespace(name="old_setting")),
+                        now - timedelta(minutes=10),
+                    )
+                },
+                property_reasons={"old_setting": "inactive"},
+                retained_relays={"old_relay": (object(), now - timedelta(minutes=20))},
+            ),
+            current=True,
+            now=now,
+        )
+        self.assertEqual(
+            historical["observation_age"]["retained_settings"]["oldest_seconds"], 600
+        )
+        self.assertEqual(
+            historical["observation_age"]["retained_relays"]["oldest_seconds"], 1200
+        )
         self.assertEqual(report["observation_age"]["live_relays"]["oldest_seconds"], 4)
         stale = diagnostics.discovery_refresh_evidence(
             replace(snapshot, failed_objects=(("device", 1),)),
