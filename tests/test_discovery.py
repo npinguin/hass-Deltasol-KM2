@@ -8600,6 +8600,316 @@ class DiscoveryTests(unittest.TestCase):
         )
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_heating_circuit_packet_readback_and_capture_cohort(self):
+        from qualify_ha import qualification_fixture_names
+
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "fixture")
+        expected = qualification_fixture_names()
+        capture = discovery.ConfigurationCapture(
+            parsed, controller, catalog.BX_PLUS_CHANGESET
+        )
+        original = capture.base_candidates
+        with patch.object(
+            discovery.ConfigurationCapture,
+            "base_candidates",
+            property(lambda _: tuple(row for row in original if row.name in expected)),
+        ):
+            self.assertEqual({row.name for row in capture.candidates}, expected)
+            self.assertEqual(len(capture.candidates), len(expected))
+        self.assertIn("Heizung_Heizkreis1_TVorlaufSoll", expected)
+        for slot in range(1, 8):
+            address = 0x7120 + slot
+            root = f"Heizung_Heizkreis{slot}"
+            base = 13684 + 495 * (slot - 1)
+            owner = parameters.DeviceIdentity(0, address, "Heating", "fixture")
+            inventory = {controller: [], owner: []}
+            for field, unit, kind, tail, index, value in (
+                ("000_2_0", "°C", "heating_target", "_TVorlaufSoll_C", base + 128, 425),
+                (
+                    "000_2_0",
+                    "°F",
+                    "heating_target",
+                    "_TVorlaufSoll_F",
+                    base + 129,
+                    1085,
+                ),
+                ("002_1_0", "", "heating_reason", "_Betriebsstatus", base + 3, 21),
+            ):
+                with self.subTest(slot=slot, unit=unit, kind=kind):
+                    endpoint = SimpleNamespace(
+                        product_details={"serial": "fixture"},
+                        bus_src="Heating",
+                        unit=unit,
+                    )
+                    key = f"00_0010_{address:04X}_0100__{field}"
+                    args = (
+                        key,
+                        endpoint,
+                        controller,
+                        catalog.BX_PLUS_CHANGESET,
+                        parsed,
+                    )
+                    name = root + tail
+                    guards = ((root + "_Type", base), (root + "_Nr", base + 1))
+                    raw = [1, slot]
+                    if kind == "heating_target":
+                        guards += (("TemperatureHysteresisSelector", 60),)
+                        raw += [int(unit == "°F")]
+                        self.assertTrue(
+                            bx_plus.bx_plus_selector_runtime_read(parsed, name, index)
+                        )
+                    plan = (kind, (*guards, (name, index)))
+                    self.assertEqual(
+                        parameters.telemetry_read_plan(*args, inventory), plan
+                    )
+                    self.assertIsNone(
+                        parameters.telemetry_read_plan(*args, {controller: []})
+                    )
+                    self.assertEqual(
+                        parameters.telemetry_read_guards((plan,)),
+                        {guard: {name} for guard, _ in guards},
+                    )
+                    observations = {
+                        n: vbus.ParameterObservation(i, v, "read")
+                        for (n, i), v in zip(plan[1], (*raw, value), strict=True)
+                    }
+                    decode = parameters.telemetry_read_observation
+                    self.assertEqual(
+                        decode(plan, observations, unit, parsed),
+                        (
+                            name,
+                            index,
+                            value / 10 if kind == "heating_target" else value,
+                            unit,
+                        ),
+                    )
+                    for component in plan[1]:
+                        wrong = observations | {
+                            component[0]: vbus.ParameterObservation(
+                                component[1], None, "read_refused"
+                            )
+                        }
+                        self.assertIsNone(decode(plan, wrong, unit, parsed))
+                    for component, wrong_value in (
+                        (guards[0], 0),
+                        (guards[1], slot + 1),
+                    ):
+                        wrong = observations | {
+                            component[0]: vbus.ParameterObservation(
+                                component[1], wrong_value, "read"
+                            )
+                        }
+                        self.assertIsNone(decode(plan, wrong, unit, parsed))
+                    for invalid in (
+                        (9999, -9999, 8888, True)
+                        if kind == "heating_target"
+                        else (-1, 22, True)
+                    ):
+                        wrong = observations | {
+                            name: vbus.ParameterObservation(index, invalid, "read")
+                        }
+                        self.assertIsNone(decode(plan, wrong, unit, parsed))
+                    if kind == "heating_target":
+                        wrong = observations | {
+                            "TemperatureHysteresisSelector": vbus.ParameterObservation(
+                                60, 1 - int(unit == "°F"), "read"
+                            )
+                        }
+                        self.assertIsNone(decode(plan, wrong, unit, parsed))
+                    else:
+                        for ordinal in range(22):
+                            observed = observations | {
+                                name: vbus.ParameterObservation(index, ordinal, "read")
+                            }
+                            self.assertEqual(
+                                decode(plan, observed, unit, parsed),
+                                (name, index, ordinal, unit),
+                            )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_specialized_input_guards_and_decoding(self):
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "fixture")
+        inventory = {controller: []}
+        # Independent native register/guard table, not derived from the production contract.
+        cases = (
+            (
+                "018_2_0",
+                "W/m²",
+                "SensorEinstrahlung_Regler_S16_Wert",
+                682,
+                321,
+                321,
+                ((683, 4),),
+            ),
+            (
+                "024_4_0",
+                "l/h",
+                "SensorVolumenstrom_Regler_S13_Wert_LpH",
+                582,
+                1234,
+                1234,
+                ((431, 7), (61, 0), (578, 7)),
+            ),
+            (
+                "028_4_0",
+                "L/h",
+                "SensorVolumenstrom_Regler_S19_Wert_LpH",
+                647,
+                345,
+                345,
+                ((749, 1), (61, 0), (643, 10)),
+            ),
+            (
+                "032_4_0",
+                "l/h",
+                "SensorVolumenstrom_Regler_S20_Wert_LpH",
+                660,
+                456,
+                456,
+                ((754, 1), (61, 0), (656, 7)),
+            ),
+            (
+                "036_2_0",
+                "bar",
+                "SensorDruck_Regler_S19_Wert_Bar",
+                711,
+                123,
+                1.23,
+                ((749, 2), (62, 0), (709, 7)),
+            ),
+            (
+                "020_2_0",
+                "°C",
+                "Sensor_Regler_S19_Wert_C",
+                531,
+                432,
+                43.2,
+                ((749, 1), (60, 0), (528, 1)),
+            ),
+            (
+                "020_2_0",
+                "°F",
+                "Sensor_Regler_S19_Wert_F",
+                532,
+                1085,
+                108.5,
+                ((749, 2), (60, 1), (528, 1)),
+            ),
+            (
+                "022_2_0",
+                "°C",
+                "Sensor_Regler_S20_Wert_C",
+                548,
+                321,
+                32.1,
+                ((754, 3), (60, 0), (545, 1)),
+            ),
+            (
+                "022_2_0",
+                "°F",
+                "Sensor_Regler_S20_Wert_F",
+                549,
+                899,
+                89.9,
+                ((754, 1), (60, 1), (545, 1)),
+            ),
+        )
+        for field, unit, name, index, raw, expected, guards in cases:
+            with self.subTest(field=field, unit=unit):
+                endpoint = SimpleNamespace(
+                    product_details={"serial": "fixture"},
+                    bus_src="Controller",
+                    unit=unit,
+                )
+                args = (
+                    f"00_0010_7112_0100__{field}",
+                    endpoint,
+                    controller,
+                    catalog.BX_PLUS_CHANGESET,
+                    parsed,
+                )
+                plan = parameters.telemetry_read_plan(*args, inventory)
+                self.assertIsNotNone(plan)
+                self.assertEqual(plan[0], "specialized_input")
+                self.assertEqual(plan[1][-1], (name, index))
+                self.assertEqual(
+                    tuple(i for _, i in plan[1][:-1]), tuple(i for i, _ in guards)
+                )
+                self.assertIsNone(parameters.telemetry_read_plan(*args, {}))
+                self.assertTrue(
+                    bx_plus.bx_plus_selector_runtime_read(parsed, name, index)
+                )
+                self.assertFalse(
+                    bx_plus.bx_plus_selector_runtime_read(parsed, name, index + 1)
+                )
+                self.assertEqual(
+                    parameters.telemetry_read_guards((plan,)),
+                    {n: {name} for n, _ in plan[1][:-1]},
+                )
+                read = {
+                    n: vbus.ParameterObservation(i, v, "read")
+                    for (n, i), (_, v) in zip(plan[1][:-1], guards, strict=True)
+                }
+                read[name] = vbus.ParameterObservation(index, raw, "read")
+                decode = parameters.telemetry_read_observation
+                self.assertEqual(
+                    decode(plan, read, unit, parsed), (name, index, expected, unit)
+                )
+                for guard, gi in plan[1][:-1]:
+                    for bad in (
+                        vbus.ParameterObservation(gi, 99, "read"),
+                        vbus.ParameterObservation(gi, None, "read_refused"),
+                        vbus.ParameterObservation(gi + 1, read[guard].value, "read"),
+                    ):
+                        self.assertIsNone(
+                            decode(plan, read | {guard: bad}, unit, parsed)
+                        )
+                for bad in (
+                    vbus.ParameterObservation(index, 1000000000, "read"),
+                    vbus.ParameterObservation(index, True, "read"),
+                    vbus.ParameterObservation(index, None, "read_refused"),
+                ):
+                    self.assertIsNone(decode(plan, read | {name: bad}, unit, parsed))
+                if unit in ("°C", "°F"):
+                    self.assertIsNone(
+                        decode(
+                            plan,
+                            read
+                            | {name: vbus.ParameterObservation(index, 8888, "read")},
+                            unit,
+                            parsed,
+                        )
+                    )
+                else:
+                    self.assertIsNone(
+                        decode(
+                            plan,
+                            read | {name: vbus.ParameterObservation(index, -1, "read")},
+                            unit,
+                            parsed,
+                        )
+                    )
+        conflict = SimpleNamespace(
+            product_details={"serial": "fixture"}, bus_src="Controller", unit="bar"
+        )
+        self.assertIsNone(
+            parameters.telemetry_read_plan(
+                "00_0010_7112_0100__038_2_0",
+                conflict,
+                controller,
+                catalog.BX_PLUS_CHANGESET,
+                parsed,
+                inventory,
+            )
+        )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_vendor_archive(self):
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
         self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
@@ -9190,19 +9500,7 @@ class DiscoveryTests(unittest.TestCase):
                 )
         # All review-only references must exist at their exact pinned
         # indices, but may not be selected by the active read planner.
-        for address, field, unit, expected in (
-            (0x7112, "018_2_0", "W/m²", (682,)),
-            (0x7112, "024_4_0", "l/h", (582,)),
-            (0x7112, "028_4_0", "l/h", (647,)),
-            (0x7112, "032_4_0", "l/h", (660,)),
-            (0x7112, "036_2_0", "bar", (711,)),
-            (0x7112, "038_2_0", "bar", (722, 711)),
-            (0x7112, "020_2_0", "°C", (531, 532)),
-            (0x7112, "022_2_0", "°C", (548, 549)),
-            (0x7121, "000_2_0", "°C", (13812, 13813)),
-            (0x7121, "002_1_0", "", (13686,)),
-            (0x7127, "002_1_0", "", (16656,)),
-        ):
+        for address, field, unit, expected in ((0x7112, "038_2_0", "bar", (722, 711)),):
             if 0x7121 <= address <= 0x7127:
                 inventory[
                     parameters.DeviceIdentity(0, address, "Fixture", "fixture")

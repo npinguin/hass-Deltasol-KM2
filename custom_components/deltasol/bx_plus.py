@@ -180,6 +180,8 @@ def bx_plus_telemetry_route_role(binding, source_address):
             return "module_aggregate_temperature"
         if source_address in (0x7E61, 0x7E62):
             return "module_local_temperature"
+    if 0x7121 <= address <= 0x7127 and source_address == address:
+        return "heating_circuit"
     if 0x7131 <= address <= 0x7137:
         return "heat_meter"
     return None
@@ -1125,6 +1127,274 @@ def bx_plus_output_measurement_definition(catalog, name):
     return row
 
 
+# Packet native units and reviewed BX Plus CSV scalar definitions. The
+# guard tuples contain the exact permitted native ordinals and labels.
+BX_PLUS_SPECIALIZED_MEASUREMENTS = {
+    "SensorEinstrahlung_Regler_S16_Wert": (
+        "input/S10/irradiance",
+        ("W/qm", "W/m²"),
+        682,
+        "Irradiation",
+        "W/m²",
+        "1",
+        "0",
+        "1500",
+        (
+            (
+                "SensorEinstrahlung_Regler_S16_Type",
+                683,
+                "SensorEinstrahlung_Vt{0}_Type",
+                dict(enumerate("ABCDEFGHJK")),
+            ),
+        ),
+    ),
+}
+for _number, _port, _index, _status, _mode in (
+    (
+        13,
+        9,
+        582,
+        578,
+        ("Sensor_Regler_S13_Type", 431, "Sensor_Vt{0}_Type", {7: "Impuls"}),
+    ),
+    (
+        19,
+        11,
+        647,
+        643,
+        (
+            "SensorGrundfosDigital_Regler_S19_Type",
+            749,
+            "SensorGrundfosDigital_Vt{0}_Type",
+            {1: "VFD"},
+        ),
+    ),
+    (
+        20,
+        12,
+        660,
+        656,
+        (
+            "SensorGrundfosDigital_Regler_S20_Type",
+            754,
+            "SensorGrundfosDigital_Vt{0}_Type",
+            {1: "VFD"},
+        ),
+    ),
+):
+    _root = f"SensorVolumenstrom_Regler_S{_number}"
+    BX_PLUS_SPECIALIZED_MEASUREMENTS[_root + "_Wert_LpH"] = (
+        f"input/S{_port}/flow",
+        ("l/h", "L/h"),
+        _index,
+        "FlowSensorLiterPerHour",
+        "l/h",
+        "1",
+        "0",
+        "99999",
+        (
+            _mode,
+            ("FlowSelector", 61, "VtFlowSelector", {0: "Liter"}),
+            (_root + "_Status", _status, "WfX_Status", {7: "OK", 10: "Aktiv"}),
+        ),
+    )
+BX_PLUS_SPECIALIZED_MEASUREMENTS["SensorDruck_Regler_S19_Wert_Bar"] = (
+    "input/S11/pressure",
+    ("bar",),
+    711,
+    "PressureSensorBar",
+    "bar",
+    "0.01",
+    "0",
+    "99.99",
+    (
+        (
+            "SensorGrundfosDigital_Regler_S19_Type",
+            749,
+            "SensorGrundfosDigital_Vt{0}_Type",
+            {2: "RPD"},
+        ),
+        ("PressureSelector", 62, "VtPressureSelector", {0: "bar"}),
+        ("SensorDruck_Regler_S19_Status", 709, "WfX_Status", {7: "OK", 10: "Aktiv"}),
+    ),
+)
+for _number, _port, _base, _mode in ((19, 11, 531, 749), (20, 12, 548, 754)):
+    for _suffix, _unit, _offset, _kind in (
+        ("C", "°C", 0, "TemperatureCelsiusSensor"),
+        ("F", "°F", 1, "TemperatureFahrenheitSensor"),
+    ):
+        _root = f"Sensor_Regler_S{_number}"
+        BX_PLUS_SPECIALIZED_MEASUREMENTS[f"{_root}_Wert_{_suffix}"] = (
+            f"input/S{_port}/temperature",
+            (_unit,),
+            _base + _offset,
+            _kind,
+            _unit,
+            "0.1",
+            "-999.9",
+            "999.9",
+            (
+                (
+                    f"SensorGrundfosDigital_Regler_S{_number}_Type",
+                    _mode,
+                    "SensorGrundfosDigital_Vt{0}_Type",
+                    {1: "VFD", 2: "RPD", 3: "RHD"},
+                ),
+                (
+                    "TemperatureHysteresisSelector",
+                    60,
+                    "VtTemperatureHysteresisSelector",
+                    {_offset: "Fahrenheit" if _offset else "Celsius"},
+                ),
+                (_root + "_Moeglich", _base - 3, "Boolean", {1: "Ja"}),
+            ),
+        )
+
+
+def bx_plus_specialized_input_contract(catalog, name):
+    """One exact typed scalar and its independent live native prerequisites."""
+    spec = BX_PLUS_SPECIALIZED_MEASUREMENTS.get(name)
+    if spec is None or not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    _, units, index, kind, unit, factor, minimum, maximum, guards = spec
+
+    def definition(name, index, kind, storage):
+        row = catalog.by_name.get(name)
+        if (
+            row is None
+            or row.index != index
+            or row.excluded is not None
+            or name not in catalog.exact_index_names
+            or index in catalog.sensitive_indices
+            or row.metadata.get("rpt_storage") != storage
+            or kind not in row.metadata.get("type_chain", ())
+            or (storage == "volatile" and name not in catalog.zero_hash_names)
+        ):
+            return None
+        return row
+
+    row = definition(name, index, kind, "volatile")
+    if row is None:
+        return None
+    metadata = row.metadata
+    # The CSV explicitly lists Celsius. Its exact Fahrenheit sibling is
+    # selected by the same native TemperatureProxy, not a second port.
+    menu_row = row
+    if unit == "°F":
+        parent = catalog.by_name.get(name[:-2])
+        menu_row = catalog.by_name.get(name[:-2] + "_C")
+        if (
+            parent is None
+            or parent.index != index - 2
+            or parent.metadata.get("selector_ref") != "TemperatureHysteresisSelector"
+            or parent.metadata.get("rpt_storage") != "abstract"
+            or parent.metadata.get("compound_parent_read_candidate") is not True
+            or parent.metadata.get("struct_ref") != metadata.get("struct_ref")
+            or metadata.get("compound_ref") != parent.name
+            or menu_row is None
+            or menu_row.index != index - 1
+            or menu_row.metadata.get("compound_ref") != parent.name
+            or bx_plus_specialized_input_contract(catalog, menu_row.name) is None
+        ):
+            return None
+    if (
+        metadata.get("unit", "").strip() != unit
+        or metadata.get("storeFactor", "1") != factor
+        or metadata.get("displayFactor", factor) != factor
+        or metadata.get("minimum") != minimum
+        or metadata.get("maximum") != maximum
+        or metadata.get("struct_ref") != name.split("_Wert")[0]
+        or not any(
+            ref.get("menu") == "Datenlogger_CSV_BX_Plus"
+            for ref in menu_row.metadata.get("menu_refs", ())
+        )
+    ):
+        return None
+    for guard, guard_index, guard_kind, allowed in guards:
+        guard_row = definition(
+            guard,
+            guard_index,
+            guard_kind,
+            "volatile" if guard_kind in ("Boolean", "WfX_Status") else "preferences",
+        )
+        if guard_row is None:
+            return None
+        options = ordinal_options(guard_row)
+        if guard_kind == "Boolean":
+            items = guard_row.metadata.get("value_text", ())
+            options = {i: item.get("label") for i, item in enumerate(items)}
+        if any(options.get(value) != label for value, label in allowed.items()):
+            return None
+    return (
+        row,
+        units,
+        tuple(
+            (guard, guard_index, frozenset(allowed))
+            for guard, guard_index, _, allowed in guards
+        ),
+    )
+
+
+def bx_plus_specialized_input_plan(catalog, capability, unit):
+    for name, spec in BX_PLUS_SPECIALIZED_MEASUREMENTS.items():
+        if spec[0] != capability or unit not in spec[1]:
+            continue
+        contract = bx_plus_specialized_input_contract(catalog, name)
+        if contract is not None:
+            row, _, guards = contract
+            return "specialized_input", (
+                *((guard, index) for guard, index, _ in guards),
+                (row.name, row.index),
+            )
+    return None
+
+
+def bx_plus_heating_telemetry_plan(catalog, slot, capability, unit):
+    """Match exact native packet target/reason to a guarded installed circuit."""
+    if not 1 <= slot <= 7 or not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    root = f"Heizung_Heizkreis{slot}"
+    base = 13684 + 495 * (slot - 1)
+    type_row, number = (
+        catalog.by_name.get(root + suffix) for suffix in ("_Type", "_Nr")
+    )
+    if (
+        type_row is None
+        or number is None
+        or type_row.index != base
+        or number.index != base + 1
+        or ordinal_options(type_row) != {0: "Frei", 1: "Intern"}
+        or "Number" not in number.metadata.get("type_chain", ())
+        or any(
+            row.name not in catalog.exact_index_names
+            or row.metadata.get("struct_ref") != root
+            or row.metadata.get("rpt_storage") != "preferences"
+            or row.index in catalog.sensitive_indices
+            for row in (type_row, number)
+        )
+    ):
+        return None
+    guards = ((type_row.name, type_row.index), (number.name, number.index))
+    if capability == "operating/status" and not unit:
+        # VSF explicitly labels the byte Betriebsstatus: it is NOT WfX_Status.
+        row = bx_plus_heating_reason_definition(catalog, root)
+        if row is not None:
+            return "heating_reason", (*guards, (row.name, row.index))
+    if capability == "flow/target_temperature" and unit in ("°C", "°F"):
+        runtime = bx_plus_runtime_temperature(catalog, root + "_TVorlaufSoll")
+        if runtime is not None:
+            child, _ = runtime[1][unit == "°F"]
+            return (
+                "heating_target",
+                (
+                    *guards,
+                    ("TemperatureHysteresisSelector", 60),
+                    (child.name, child.index),
+                ),
+            )
+    return None
+
+
 def bx_plus_telemetry_parameter_candidates(
     key, endpoint, controller, catalog, inventory
 ):
@@ -1165,6 +1435,16 @@ def bx_plus_telemetry_parameter_candidates(
         ):
             return None
         return name, index
+
+    if address == controller.address:
+        plan = bx_plus_specialized_input_plan(catalog, capability, endpoint.unit)
+        if plan is not None:
+            return (plan,)
+    if 0x7121 <= address <= 0x7127:
+        plan = bx_plus_heating_telemetry_plan(
+            catalog, address - 0x7120, capability, endpoint.unit
+        )
+        return (plan,) if plan else ()
 
     if capability.startswith("output/"):
         port = capability.split("/")[1]
@@ -1293,42 +1573,15 @@ def bx_plus_review_candidates(address, capability, catalog):
     routes separate until physical identity and decoding are established.
     """
     refs = []
-    if address == 0x7112:
-        analog = {
-            "input/S10/irradiance": ("SensorEinstrahlung_Regler_S16_Wert", 682),
-            "input/S9/flow": ("SensorVolumenstrom_Regler_S13_Wert_LpH", 582),
-            "input/S11/flow": ("SensorVolumenstrom_Regler_S19_Wert_LpH", 647),
-            "input/S12/flow": ("SensorVolumenstrom_Regler_S20_Wert_LpH", 660),
-            "input/S11/pressure": ("SensorDruck_Regler_S19_Wert_Bar", 711),
-            "input/S12/pressure": ("SensorDruck_Regler_S20_Wert_Bar", 722),
-        }
-        if capability in analog:
-            refs.append(analog[capability])
-        if capability == "input/S12/pressure":
-            # The BX CSV repeats S19 for S12 pressure; the native S20
-            # pressure definition also exists. Preserve the conflict.
-            refs.append(("SensorDruck_Regler_S19_Wert_Bar", 711))
-        if capability in ("input/S11/temperature", "input/S12/temperature"):
-            # Exact BX CSV physical mapping; active fallback still requires
-            # independent digital sensor decoding and measurement evidence.
-            port = int(capability.split("/")[1][1:])
-            number = BX_PLUS_TEMPERATURE_PORTS[port]
-            base = 225 + 17 * (number - 1)
-            for suffix, offset in (("C", 0), ("F", 1)):
-                refs.append((f"Sensor_Regler_S{number}_Wert_{suffix}", base + offset))
-    if 0x7121 <= address <= 0x7127:
-        slot = address - 0x7120
-        prefix = f"Heizung_Heizkreis{slot}"
-        offset = 495 * (slot - 1)
-        if capability == "operating/status":
-            refs.append((f"{prefix}_Status", 13686 + offset))
-        elif capability == "flow/target_temperature":
-            refs.extend(
-                (
-                    (f"{prefix}_TVorlaufSoll_C", 13812 + offset),
-                    (f"{prefix}_TVorlaufSoll_F", 13813 + offset),
-                )
+    if address == 0x7112 and capability == "input/S12/pressure":
+        # The BX CSV repeats S19 for S12 pressure; the native S20 pressure
+        # definition also exists. Preserve the unresolved conflicting routes.
+        refs.extend(
+            (
+                ("SensorDruck_Regler_S20_Wert_Bar", 722),
+                ("SensorDruck_Regler_S19_Wert_Bar", 711),
             )
+        )
     return tuple(
         ("review_only", ((name, index),))
         for name, index in refs
@@ -2559,6 +2812,9 @@ def bx_plus_message_definitions(catalog):
 def bx_plus_selector_runtime_read(catalog, name, index):
     """Use only the exact pinned zero-hash read cohort, not a generic scan."""
     if BX_PLUS_ZERO_HASH_SELECTOR_INDICES.get(name) != index:
+        if name in BX_PLUS_SPECIALIZED_MEASUREMENTS:
+            contract = bx_plus_specialized_input_contract(catalog, name)
+            return contract is not None and contract[0].index == index
         if name.startswith(("Relais_", "Ausgang_")) and name.endswith("_Wert"):
             row = bx_plus_output_measurement_definition(catalog, name)
             return row is not None and row.index == index

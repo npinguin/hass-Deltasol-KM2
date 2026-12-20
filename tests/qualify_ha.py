@@ -634,6 +634,7 @@ class Peer:
     # Opt-in actual output packet fixture; no addressed command equivalents.
     output_fields: ClassVar[dict[str, dict[str, int]]] = {}
     output_missing: ClassVar[set[str]] = set()
+    heating_packet_fields: ClassVar[dict[str, tuple[str, str, float]]] = {}
     em_present = True
     unused_module_commands = False
     observed_module_commands = False
@@ -1859,6 +1860,31 @@ class HttpHandler(BaseHTTPRequestHandler):
                     result["headersets"][0]["packets"][-1]["field_values"].append(
                         {"raw_value": Peer.em_actual_speed}
                     )
+            if Peer.heating_packet_fields:
+                result["headers"].append(
+                    {
+                        "id": "00_0010_7121_0100",
+                        "description": "Heating circuit 1",
+                        "destination_name": "Broadcast",
+                        "source_name": "BX Plus HC1",
+                        "fields": [
+                            {"id": field, "name": label, "unit": unit}
+                            for field, (
+                                label,
+                                unit,
+                                _,
+                            ) in Peer.heating_packet_fields.items()
+                        ],
+                    }
+                )
+                result["headersets"][0]["packets"].append(
+                    {
+                        "field_values": [
+                            {"raw_value": value}
+                            for _, _, value in Peer.heating_packet_fields.values()
+                        ]
+                    }
+                )
             if Peer.output_fields:
                 for header, packet in zip(
                     result["headers"], result["headersets"][0]["packets"], strict=True
@@ -2022,6 +2048,9 @@ def qualification_fixture_names():
         "FlowSelector",
         "PressureSelector",
         "EnergySelector",
+        # The archive appends this verified abstract parent when its exact
+        # C/F children are present; the independent peer need not resolve it.
+        "Heizung_Heizkreis1_TVorlaufSoll",
         *CONFIG_SELECTORS,
         *CONFIG_SETTINGS,
         *COMPOUND_ALIASES,
@@ -10438,6 +10467,78 @@ async def native_actual_output_fallback(hass, entry, registry):
             await telemetry.async_refresh()
 
 
+async def native_heating_packet_fallback(hass, entry, registry):
+    """Native sensor identity through independent circuit packet and register reads."""
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = vbus_owner(runtime)
+    fields = {
+        "000_2_0": ("Flow set temperature", "°C", 41.0),
+        "002_1_0": ("Operating state", "", 7),
+    }
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    entities = {}
+    registered = {}
+    with (
+        patch.dict(Peer.heating_packet_fields, fields, clear=True),
+        patch.dict(Peer.extra_values, {13684: 1, 13685: 1, 13687: 8, 13812: 425}),
+    ):
+        try:
+            assert Peer.settings[60] == 0
+            await telemetry.async_refresh()
+            await hass.async_block_till_done()
+            for field, (_, _, value) in fields.items():
+                uid = f"isolated-gateway_00_0010_7121_0100__{field}"
+                entity = registry.async_get_entity_id("sensor", "deltasol", uid)
+                assert entity
+                entities[field] = entity
+                row = registry.async_get(entity)
+                registered[field] = (row.id, row.device_id)
+                assert float(hass.states.get(entity).state) == value
+            # Keep each sibling independently live; remove the exact target
+            # first, then the native operating reason. No extra HA entities.
+            for field, index, expected in (
+                ("000_2_0", 13812, 42.5),
+                ("002_1_0", 13687, 8),
+            ):
+                Peer.heating_packet_fields.pop(field)
+                await telemetry.async_refresh()
+
+                def observed(field=field, expected=expected, index=index):
+                    state = hass.states.get(entities[field])
+                    return (
+                        state is not None
+                        and state.state not in ("unknown", "unavailable")
+                        and float(state.state) == expected
+                        and state.attributes.get("source") == "vbus"
+                        and state.attributes.get("source_mapping", "").endswith(
+                            f"/{index}"
+                        )
+                    )
+
+                await await_native_measurement_outcome(
+                    relay,
+                    f"heating circuit {field} fallback",
+                    observed,
+                    lambda: {f: str(hass.states.get(e)) for f, e in entities.items()},
+                )
+                Peer.heating_packet_fields[field] = fields[field]
+                await telemetry.async_refresh()
+                state = hass.states.get(entities[field])
+                assert float(state.state) == fields[field][2], state
+                assert state.attributes["source"] == "http", state
+                row = registry.async_get(entities[field])
+                assert (row.id, row.device_id) == registered[field]
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            print(
+                "NATIVE_CONTRACT heating target and Betriebsstatus readback PASS",
+                flush=True,
+            )
+        finally:
+            Peer.heating_packet_fields.clear()
+            await telemetry.async_refresh()
+
+
 async def native_passive_bootstrap(hass, entry, registry, directory):
     """Actual native HA source publication, loss and recovery on two sockets."""
     from homeassistant.config_entries import ConfigEntryState
@@ -16106,6 +16207,8 @@ async def developer_smoke(directory, phase):
                     await native_hqm_fallback(hass, entry, registry)
                 async with asyncio.timeout(60):
                     await native_actual_output_fallback(hass, entry, registry)
+                async with asyncio.timeout(60):
+                    await native_heating_packet_fallback(hass, entry, registry)
                 # Reuse the packaged fallback journey before Ready, including
                 # the retained equivalent module observation after source loss.
                 async with asyncio.timeout(120):

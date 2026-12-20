@@ -2407,7 +2407,16 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         self._unit = endpoint.unit
         # Transport command fields are not measured relay output. Default
         # disable applies only to new registry entries; existing choices stay.
-        if technical_command or not endpoint.unit:
+        # Exact heating-circuit Betriebsstatus is operational evidence, not
+        # an arbitrary unitless engineering word. Preserve existing registry
+        # preferences and continue to disable transport command fields.
+        identity = getattr(coordinator, "capability_identities", {}).get(
+            self.data_key, ""
+        )
+        heating_reason = isinstance(identity, str) and identity.endswith(
+            "/operating/status"
+        )
+        if technical_command or (not endpoint.unit and not heating_reason):
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
             self._attr_entity_registry_enabled_default = False
 

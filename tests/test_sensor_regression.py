@@ -6152,6 +6152,135 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             plan(previous, {**live, alternate: conflict}, set(), controller), ()
         )
 
+    def test_specialized_input_fallback_preserves_fresh_source_and_pressure_conflict(
+        self,
+    ):
+        ns = self.reconcile.__globals__
+
+        def endpoint(unit, value):
+            return SimpleNamespace(
+                name="Controller input",
+                unit=unit,
+                value=value,
+                product_details={"serial": "gateway"},
+                bus_src="Controller",
+                bus_dest="Broadcast",
+            )
+
+        controller_key = "00_0010_7112_0100__000_2_0"
+        live = {controller_key: endpoint("°C", 42)}
+        _, controller = parameters.find_profile(parameters.device_inventory(live))
+        previous = {
+            f"00_0010_7112_0100__{field}": (endpoint(unit, value), INITIAL_TIME)
+            for field, unit, value in (
+                ("018_2_0", "W/m²", 300),
+                ("024_4_0", "l/h", 100),
+                ("028_4_0", "L/h", 200),
+                ("032_4_0", "l/h", 300),
+                ("036_2_0", "bar", 1.25),
+                ("020_2_0", "°C", 40),
+                ("022_2_0", "°F", 100),
+                ("038_2_0", "bar", 2.5),
+            )
+        }
+        plan = ns["telemetry_fallback_candidates"]
+        actual = set(previous) - {"00_0010_7112_0100__038_2_0"}
+        self.assertEqual(set(plan(previous, live, set(), controller)), actual)
+        for key in actual:
+            with self.subTest(key=key):
+                prior = previous[key][0]
+                self.assertEqual(
+                    set(plan(previous, live | {key: prior}, set(), controller)),
+                    actual - {key},
+                )
+                self.assertEqual(
+                    set(plan(previous, live | {key: prior}, {key}, controller)), actual
+                )
+                invalid = endpoint(prior.unit, "invalid")
+                self.assertEqual(
+                    set(plan(previous, live | {key: invalid}, set(), controller)),
+                    actual,
+                )
+                conflict = endpoint("W", 1)
+                self.assertEqual(
+                    set(plan(previous, live | {key: conflict}, set(), controller)),
+                    actual - {key},
+                )
+
+    def test_heating_circuit_fallback_requires_fresh_exact_circuit_and_numeric_reason(
+        self,
+    ):
+        ns = self.reconcile.__globals__
+
+        def endpoint(source, unit, value, serial="gateway"):
+            return SimpleNamespace(
+                name="Heating telemetry",
+                unit=unit,
+                value=value,
+                product_details={"serial": serial},
+                bus_src=source,
+                bus_dest="Broadcast",
+            )
+
+        controller_key = "00_0010_7112_0100__000_2_0"
+        live = {controller_key: endpoint("Controller", "°C", 42)}
+        _, controller = parameters.find_profile(parameters.device_inventory(live))
+        previous = {}
+        for address in range(0x7121, 0x7128):
+            prefix = f"00_0010_{address:04X}_0100__"
+            target = prefix + "000_2_0"
+            reason = prefix + "002_1_0"
+            previous[target] = (endpoint(f"Heating {address}", "°C", 44), INITIAL_TIME)
+            previous[reason] = (endpoint(f"Heating {address}", "", 8), INITIAL_TIME)
+        plan = ns["telemetry_fallback_candidates"]
+        self.assertEqual(plan(previous, live, set(), controller), ())
+        for address in range(0x7121, 0x7128):
+            prefix = f"00_0010_{address:04X}_0100__"
+            target, reason = prefix + "000_2_0", prefix + "002_1_0"
+            target_ep, reason_ep = previous[target][0], previous[reason][0]
+            self.assertEqual(
+                plan(previous, live | {target: target_ep}, set(), controller), (reason,)
+            )
+            self.assertEqual(
+                plan(previous, live | {reason: reason_ep}, set(), controller), (target,)
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live | {target: target_ep, reason: reason_ep},
+                    set(),
+                    controller,
+                ),
+                (),
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live | {target: target_ep, reason: reason_ep},
+                    {target},
+                    controller,
+                ),
+                (target,),
+            )
+            self.assertEqual(
+                plan(previous, live | {target: target_ep}, {target}, controller), ()
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live | {target: endpoint(target_ep.bus_src, "°C", 44, "foreign")},
+                    set(),
+                    controller,
+                ),
+                (),
+            )
+            text_history = previous | {
+                reason: (endpoint(reason_ep.bus_src, "", "Operating"), INITIAL_TIME)
+            }
+            self.assertEqual(
+                plan(text_history, live | {target: target_ep}, set(), controller), ()
+            )
+
     def test_actual_output_fallback_requires_independent_fresh_owner(self):
         ns = self.reconcile.__globals__
 

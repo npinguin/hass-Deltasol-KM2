@@ -30,6 +30,7 @@ from .bx_plus import (
     bx_plus_function_status_definition,
     bx_plus_hardware_layout,
     bx_plus_heating_reason_definition,
+    bx_plus_heating_telemetry_plan,
     bx_plus_input_registry,
     bx_plus_installation_preference_conditions,
     bx_plus_message_definitions,
@@ -41,6 +42,7 @@ from .bx_plus import (
     bx_plus_selector_runtime_read,
     bx_plus_sensor_reference_slot,
     bx_plus_sensor_reference_sources,
+    bx_plus_specialized_input_contract,
     bx_plus_telemetry_binding,
     bx_plus_telemetry_parameter_candidates,
     bx_plus_telemetry_route_role,
@@ -699,9 +701,11 @@ def telemetry_read_plan(
 ):
     """Reuse the exact profile contract for read-only alternative measurements."""
     if endpoint.unit in ("°C", "°F"):
-        return temperature_read_plan(
+        plan = temperature_read_plan(
             key, endpoint, controller, changeset, catalog, inventory, capture
         )
+        if plan is not None:
+            return plan
     candidates = telemetry_parameter_candidates(
         key, endpoint, controller, changeset, catalog, inventory
     )
@@ -710,6 +714,9 @@ def telemetry_read_plan(
         "volume_counter",
         "power_scalar",
         "output_percent",
+        "heating_target",
+        "heating_reason",
+        "specialized_input",
     ):
         return candidates[0]
     return None
@@ -720,6 +727,10 @@ def telemetry_read_guards(plans):
     stable = {}
     for kind, components in plans:
         if kind in ("temperature_scalar", "output_percent"):
+            continue
+        if kind in ("heating_target", "heating_reason", "specialized_input"):
+            for name, _ in components[:-1]:
+                stable.setdefault(name, set()).add(components[-1][0])
             continue
         selector = components[0][0]
         stable.setdefault(selector, set()).update(name for name, _ in components[1:])
@@ -735,6 +746,63 @@ def telemetry_read_observation(plan, observations, native_unit, catalog):
     kind, components = plan
     if kind in ("temperature_scalar", "temperature_proxy"):
         return temperature_read_observation(plan, observations, native_unit)
+    if kind == "specialized_input":
+        if not components:
+            return None
+        name, index = components[-1]
+        contract = bx_plus_specialized_input_contract(catalog, name)
+        if contract is None:
+            return None
+        row, units, guards = contract
+        if (
+            row.index != index
+            or native_unit not in units
+            or components != (*((n, i) for n, i, _ in guards), (name, index))
+            or any(
+                exact_read_value(observations, (n, i)) not in allowed
+                for n, i, allowed in guards
+            )
+        ):
+            return None
+        raw = exact_read_value(observations, (name, index))
+        if native_unit in ("°C", "°F") and not valid_temperature_raw(raw):
+            return None
+        value = decoded_value(row, raw)
+        if type(value) not in (int, float) or not float(
+            row.metadata["minimum"]
+        ) <= value <= float(row.metadata["maximum"]):
+            return None
+        return name, index, value, native_unit
+    if kind in ("heating_target", "heating_reason"):
+        if len(components) != (4 if kind == "heating_target" else 3):
+            return None
+        name, index = components[-1]
+        slot = (components[0][1] - 13684) // 495 + 1
+        expected = bx_plus_heating_telemetry_plan(
+            catalog,
+            slot,
+            "flow/target_temperature"
+            if kind == "heating_target"
+            else "operating/status",
+            native_unit,
+        )
+        if (
+            plan != expected
+            or exact_read_value(observations, components[0]) != 1
+            or exact_read_value(observations, components[1]) != slot
+        ):
+            return None
+        raw = exact_read_value(observations, components[-1])
+        if kind == "heating_reason":
+            row = catalog.by_name[name]
+            if raw not in ordinal_options(row):
+                return None
+            return name, index, raw, native_unit
+        if exact_read_value(observations, components[2]) != (
+            native_unit == "°F"
+        ) or not valid_temperature_raw(raw):
+            return None
+        return name, index, raw / 10, native_unit
     if kind == "output_percent":
         if len(components) != 1 or native_unit != "%":
             return None
