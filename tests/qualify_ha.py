@@ -3978,10 +3978,21 @@ async def persisted_generic_lifecycle(
     return entries
 
 
+UPGRADE_MATRIX_CONTINUATIONS = (
+    "upgrade-native-topology",
+    "upgrade-native-configuration",
+    "upgrade-native-operating",
+    "upgrade-native-weekly",
+)
+
+
 UPGRADE_CONTINUATIONS = (
     "upgrade-native",
+    *UPGRADE_MATRIX_CONTINUATIONS,
     "upgrade-recovery",
+    "upgrade-connection",
     "upgrade-fallback",
+    "upgrade-passive",
     "upgrade-priority-local",
     "upgrade-priority-module",
 )
@@ -4147,33 +4158,83 @@ async def qualify(directory, phase):
     async def dashboard_request(user, command, **payload):
         return await native_dashboard_request(hass, user, command, **payload)
 
-    async def native_matrix():
-        # The previous lifecycle, contention, retry and release tests use
-        # production pacing. For the extensive native semantic matrix below,
-        # accelerate only idle gaps on the independent loopback peer. Every
-        # actual TCP request, reply, save and verification is still executed.
-        accelerate_semantics()
-        print("ISOLATED_HA native semantic matrix started", flush=True)
-        from time import monotonic, process_time
+    matrix_start = time.monotonic()
+    cpu_start = time.process_time()
 
-        matrix_start = monotonic()
-        cpu_start = process_time()
+    def matrix_checkpoint(label):
+        health = entry.runtime_data.coordinator.api.parameter_transport_health()
+        phases = health["phase_timings"]
+        session_total = phases["session"]["total_seconds"]
+        cooldown_total = phases["cooldown_wait"]["total_seconds"]
+        print(
+            f"ISOLATED_HA matrix {label}: "
+            f"{time.monotonic() - matrix_start:.1f}s "
+            f"cpu={time.process_time() - cpu_start:.1f}s "
+            f"session_total={session_total:.1f}s cooldown_total={cooldown_total:.1f}s "
+            f"sessions={Peer.sessions} reads={Peer.reads} "
+            f"lookups={Peer.lookups} writes={Peer.writes} saves={Peer.saves}",
+            flush=True,
+        )
 
-        def matrix_checkpoint(label):
-            health = entry.runtime_data.coordinator.api.parameter_transport_health()
-            phases = health["phase_timings"]
-            session_total = phases["session"]["total_seconds"]
-            cooldown_total = phases["cooldown_wait"]["total_seconds"]
-            print(
-                f"ISOLATED_HA matrix {label}: "
-                f"{monotonic() - matrix_start:.1f}s "
-                f"cpu={process_time() - cpu_start:.1f}s "
-                f"session_total={session_total:.1f}s cooldown_total={cooldown_total:.1f}s "
-                f"sessions={Peer.sessions} reads={Peer.reads} "
-                f"lookups={Peer.lookups} writes={Peer.writes} saves={Peer.saves}",
-                flush=True,
-            )
+    def matrix_entity(name, kind):
+        return registry.async_get_entity_id(
+            kind, "deltasol", f"isolated-gateway_7112_{name}_configuration"
+        )
 
+    async def matrix_observed_state(target, expected=None):
+        """Wait only for an external controller change to be observed."""
+        assert target, expected
+        try:
+            async with asyncio.timeout(30):
+                while True:
+                    state = hass.states.get(target)
+                    if state and state.state not in ("unknown", "unavailable"):
+                        if expected is None or state.state == str(expected):
+                            return state.state
+                        if (
+                            isinstance(expected, (int, float))
+                            and float(state.state) == expected
+                        ):
+                            return state.state
+                    await asyncio.sleep(0.1)
+        except TimeoutError as error:
+            raise AssertionError(
+                f"Native observation {target}: expected {expected}, "
+                f"actual {hass.states.get(target)}"
+            ) from error
+
+    async def matrix_native_action(
+        domain, service, data, *, blocking, context=None, unavailable=False
+    ):
+        """Dispatch once; a successful service must finish its own reads."""
+        target = data["entity_id"]
+        assert target, (domain, service, data)
+        if not unavailable:
+            assert hass.states.get(target).state != "unavailable", target
+        await hass.services.async_call(
+            domain, service, data, blocking=blocking, context=context
+        )
+
+    async def matrix_set_mode(entity_id, option):
+        await matrix_native_action(
+            "select",
+            "select_option",
+            {"entity_id": entity_id, "option": option},
+            blocking=True,
+        )
+
+    async def matrix_number(name, value):
+        target = matrix_entity(name, "number")
+        assert target, name
+        await matrix_native_action(
+            "number",
+            "set_value",
+            {"entity_id": target, "value": value},
+            blocking=True,
+        )
+        assert float(hass.states.get(target).state) == value
+
+    async def matrix_archive():
         # Discover the actual installed-function selectors through TCP, not
         # direct runtime injection. Then operate native Number/Select/Switch
         # entities and check both wire persistence and HA observations.
@@ -4646,8 +4707,8 @@ async def qualify(directory, phase):
         listed = await dashboard_request(admin, "deltasol/dashboard/list")
         assert listed["success"]
         assert listed["result"][0]["id"] == entry.entry_id
-        report_started = monotonic()
-        report_cpu = process_time()
+        report_started = time.monotonic()
+        report_cpu = time.process_time()
         report_task = asyncio.create_task(
             dashboard_request(
                 admin, "deltasol/dashboard/engineering", entry_id=entry.entry_id
@@ -4658,13 +4719,13 @@ async def qualify(directory, phase):
         # an exact executor implementation.
         independent_latencies = []
         while not report_task.done():
-            started = monotonic()
+            started = time.monotonic()
             independent = await dashboard_request(admin, "get_config")
             assert independent["success"]
-            independent_latencies.append(monotonic() - started)
+            independent_latencies.append(time.monotonic() - started)
             await asyncio.sleep(0.05)
         report = await report_task
-        report_elapsed = monotonic() - report_started
+        report_elapsed = time.monotonic() - report_started
         assert independent_latencies
         p95 = sorted(independent_latencies)[
             (len(independent_latencies) * 95 + 99) // 100 - 1
@@ -4675,7 +4736,7 @@ async def qualify(directory, phase):
             f"max_seconds={max(independent_latencies):.3f}",
             flush=True,
         )
-        report_cpu = process_time() - report_cpu
+        report_cpu = time.process_time() - report_cpu
         assert report["success"]
         payload = report["result"]
         assert payload["encoding"] == "gzip+base64"
@@ -4884,11 +4945,6 @@ async def qualify(directory, phase):
             == "reserved_native_weekly_slot"
         )
 
-        def entity(name, kind):
-            return registry.async_get_entity_id(
-                kind, "deltasol", f"isolated-gateway_7112_{name}_configuration"
-            )
-
         # Read-only native commissioning choices must remain visible in the
         # actual discovery snapshot, with their exact reason and no write
         # entity. Existing operational controls are exercised below.
@@ -4930,76 +4986,28 @@ async def qualify(directory, phase):
             assert item["write_access"] != "profile_verified"
             assert item["write_access_reason"] == reason
             assert all(
-                entity(name, kind) is None for kind in ("number", "select", "switch")
+                matrix_entity(name, kind) is None
+                for kind in ("number", "select", "switch")
             )
 
-        async def observed_state(target, expected=None):
-            """Wait only for an external controller change to be observed."""
-            assert target, expected
-            try:
-                async with asyncio.timeout(30):
-                    while True:
-                        state = hass.states.get(target)
-                        if state and state.state not in ("unknown", "unavailable"):
-                            if expected is None or state.state == str(expected):
-                                return state.state
-                            if (
-                                isinstance(expected, (int, float))
-                                and float(state.state) == expected
-                            ):
-                                return state.state
-                        await asyncio.sleep(0.1)
-            except TimeoutError as error:
-                raise AssertionError(
-                    f"Native observation {target}: expected {expected}, "
-                    f"actual {hass.states.get(target)}"
-                ) from error
+        matrix_checkpoint("exact archive and browser PASS")
+        return {"admin": admin.id, "resident": resident.id, "readonly": readonly.id}
 
-        async def native_action(
-            domain, service, data, *, blocking, context=None, unavailable=False
-        ):
-            """Dispatch once; a successful service must finish its own reads."""
-            target = data["entity_id"]
-            assert target, (domain, service, data)
-            if not unavailable:
-                assert hass.states.get(target).state != "unavailable", target
-            await hass.services.async_call(
-                domain, service, data, blocking=blocking, context=context
-            )
-
-        async def set_mode(entity_id, option):
-            await native_action(
-                "select",
-                "select_option",
-                {"entity_id": entity_id, "option": option},
-                blocking=True,
-            )
-
-        async def number(name, value):
-            target = entity(name, "number")
-            assert target, name
-            await native_action(
-                "number",
-                "set_value",
-                {"entity_id": target, "value": value},
-                blocking=True,
-            )
-            assert float(hass.states.get(target).state) == value
-
-        before_mixer = Peer.saves
-        await number("Anlage_Wf1_Mischer_dtIntervall", 5)
-        mixer_device = registry.async_get(
-            entity("Anlage_Wf1_Mischer_dtIntervall", "number")
-        ).device_id
-        assert mixer_device != registry.async_get(sensor).device_id
+    async def matrix_topology():
         from homeassistant.helpers import device_registry as dr
 
+        before_mixer = Peer.saves
+        await matrix_number("Anlage_Wf1_Mischer_dtIntervall", 5)
+        mixer_device = registry.async_get(
+            matrix_entity("Anlage_Wf1_Mischer_dtIntervall", "number")
+        ).device_id
+        assert mixer_device != registry.async_get(sensor).device_id
         mixer = dr.async_get(hass).async_get(mixer_device)
         assert mixer.via_device_id == registry.async_get(sensor).device_id
         # This peer verifies Mixer type but does not supply Anlage_Wf1_Nr.
         # Do not present arrangement slot 1 as a confirmed instance number.
         assert mixer.name == "Mixer (slot 1)", mixer.name
-        await number("Heizung_Heizkreis1_Heizkurve", 1.5)
+        await matrix_number("Heizung_Heizkreis1_Heizkurve", 1.5)
         assert Peer.saves == before_mixer + 2
         await native_hqm_dependencies(hass, registry)
         await native_pump_dependencies(hass, registry)
@@ -5011,52 +5019,52 @@ async def qualify(directory, phase):
         # The local relay has no resolved volatile role. Native speed control
         # and exact Auto/registration/readback still authorize its own bounds.
         before_speed = Peer.saves
-        await number("Relais_Regler_R1_MinDrehzahl", 40)
-        await number("Relais_Regler_R1_MaxDrehzahl", 70)
+        await matrix_number("Relais_Regler_R1_MinDrehzahl", 40)
+        await matrix_number("Relais_Regler_R1_MaxDrehzahl", 70)
         assert Peer.settings[1974] == 40 and Peer.settings[1975] == 70
         assert Peer.saves == before_speed + 2
         before_limits = Peer.saves
-        await set_mode(display, "°C")
+        await matrix_set_mode(display, "°C")
         minimum = "Anlage_Wf2_Feststoffkessel_TMin"
         maximum = "Anlage_Wf2_Feststoffkessel_TMax"
-        minimum_entity = entity(minimum, "number")
+        minimum_entity = matrix_entity(minimum, "number")
         assert float(hass.states.get(minimum_entity).state) == 60
-        await number(minimum, 70)
-        await number(maximum, 90)
+        await matrix_number(minimum, 70)
+        await matrix_number(maximum, 90)
         assert Peer.settings[6926] == 700 and Peer.settings[6923] == 900
-        await set_mode(display, "°F")
-        assert entity(minimum, "number") == minimum_entity
+        await matrix_set_mode(display, "°F")
+        assert matrix_entity(minimum, "number") == minimum_entity
         assert float(hass.states.get(minimum_entity).state) == 158
-        assert float(hass.states.get(entity(maximum, "number")).state) == 194
+        assert float(hass.states.get(matrix_entity(maximum, "number")).state) == 194
         assert Peer.saves == before_limits + 4
 
         # Solar settings require the observed native store, collector and output.
         # Removing a native assignment cannot leave a writable stale control.
         solar_name = "Solar_Sp1_dTein"
-        solar = entity(solar_name, "number")
+        solar = matrix_entity(solar_name, "number")
         assert solar and float(hass.states.get(solar).state) == 12
         before_solar = Peer.saves
-        await number(solar_name, 14)
+        await matrix_number(solar_name, 14)
         assert Peer.settings[3579] == 70 and Peer.saves == before_solar + 1
         await native_solar_assignment_dependencies(hass, registry, entry)
-        assert entity(solar_name, "number") == solar
-        assert float(await observed_state(solar, 14)) == 14
+        assert matrix_entity(solar_name, "number") == solar
+        assert float(await matrix_observed_state(solar, 14)) == 14
 
         # Thermally controlled circulation has its own selected-unit pair.
         # Switching to timer-only removes the temperature controls.
         name = "Heizung_Wf1_Zirkulation_TEin"
-        circulation = entity(name, "number")
+        circulation = matrix_entity(name, "number")
         assert circulation and float(hass.states.get(circulation).state) == 104
         before_circulation = Peer.saves
-        await number(name, 122)
+        await matrix_number(name, 122)
         assert Peer.settings[11408] == 500 and Peer.saves == before_circulation + 1
         Peer.extra_values[11405] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 11405)
         assert hass.states.get(circulation).state == "unavailable"
         Peer.extra_values[11405] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 11405)
-        assert entity(name, "number") == circulation
-        assert float(await observed_state(circulation, 122)) == 122
+        assert matrix_entity(name, "number") == circulation
+        assert float(await matrix_observed_state(circulation, 122)) == 122
         assert Peer.saves == before_circulation + 1
 
         # Native solar sequence settings remain tied to live topology/flags.
@@ -5067,27 +5075,27 @@ async def qualify(directory, phase):
             ("Solar_Pausendrehzahl", 40),
             ("Solar_Pumpenverzoegerung", 25),
         ):
-            await number(name, value)
+            await matrix_number(name, value)
         assert Peer.saves == before_sequence + 4
-        sequence = entity("Solar_Pendelpause", "number")
+        sequence = matrix_entity("Solar_Pendelpause", "number")
         Peer.extra_values[3612] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3612)
         assert hass.states.get(sequence).state == "unavailable"
         Peer.extra_values[3612] = 3
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3612)
-        assert entity("Solar_Pendelpause", "number") == sequence
-        assert float(await observed_state(sequence, 3)) == 3
+        assert matrix_entity("Solar_Pendelpause", "number") == sequence
+        assert float(await matrix_observed_state(sequence, 3)) == 3
         assert Peer.saves == before_sequence + 4
 
         # Return mixing uses the selected-unit parent and live assignments.
         mixing = "Anlage_Wf3_RLBeimischung_dTEin"
-        target = entity(mixing, "number")
+        target = matrix_entity(mixing, "number")
         assert target and float(hass.states.get(target).state) == 10
         before_mixing = Peer.saves
-        await number(mixing, 11)
+        await matrix_number(mixing, 11)
         assert Peer.settings[7261] == 55 and Peer.saves == before_mixing + 1
         try:
-            await number(mixing, 6)
+            await matrix_number(mixing, 6)
         except HomeAssistantError:
             pass
         else:
@@ -5097,39 +5105,39 @@ async def qualify(directory, phase):
         assert hass.states.get(target).state == "unavailable"
         Peer.extra_values[7102] = 2
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 7102)
-        assert entity(mixing, "number") == target
-        assert float(await observed_state(target, 11)) == 11
+        assert matrix_entity(mixing, "number") == target
+        assert float(await matrix_observed_state(target, 11)) == 11
         assert Peer.saves == before_mixing + 1
         for suffix, value in (
             ("dTSoll", -20),
             ("Mischerlaufzeit", 120),
             ("Mischerstellzeit", 5),
         ):
-            await number(f"Anlage_Wf3_RLBeimischung_{suffix}", value)
+            await matrix_number(f"Anlage_Wf3_RLBeimischung_{suffix}", value)
         assert Peer.settings[7267] == -100 and Peer.settings[7273] == 120
         assert Peer.settings[7274] == 5 and Peer.saves == before_mixing + 4
 
         # Dedicated solar functions have their own assignments, not the
         # generic optional Type slot. All actions use native Number services.
         bypass = "Solar_Wf1_Bypass_dTein"
-        target = entity(bypass, "number")
+        target = matrix_entity(bypass, "number")
         assert target and float(hass.states.get(target).state) == 12
         before_bypass = Peer.saves
-        await number(bypass, 14)
+        await matrix_number(bypass, 14)
         Peer.extra_values[3550] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3550)
         assert hass.states.get(target).state == "unavailable"
         Peer.extra_values[3550] = 5
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3550)
-        assert entity(bypass, "number") == target
-        assert float(await observed_state(target, 14)) == 14
+        assert matrix_entity(bypass, "number") == target
+        assert float(await matrix_observed_state(target, 14)) == 14
         for name, value in (
             ("Solar_Wf1_CsBypass_Einstrahlung", 250),
             ("Solar_Wf1_CsBypass_Verzoegerung", 150),
             ("Solar_Wf1_Zieltemperatur_Zieltemperatur", 158),
             ("Solar_Wf1_Zieltemperatur_Anstieg", 6),
         ):
-            await number(name, value)
+            await matrix_number(name, value)
         assert Peer.settings[3908] == 70 and Peer.settings[3991] == 250
         assert Peer.settings[3992] == 150 and Peer.settings[4344] == 700
         assert Peer.settings[4347] == 30 and Peer.saves == before_bypass + 5
@@ -5144,7 +5152,7 @@ async def qualify(directory, phase):
             ("Laufzeit", 40),
             ("Pausezeit", 12),
         ):
-            await number(tube + "_" + suffix, value)
+            await matrix_number(tube + "_" + suffix, value)
         for suffix, value in (
             ("Nachlaufzeit", 4),
             ("Mindestlaufzeit", 5),
@@ -5153,11 +5161,11 @@ async def qualify(directory, phase):
             ("ZieltemperaturSekundaer", 140),
             ("dTAnstieg", 6),
         ):
-            await number(exchanger + "_" + suffix, value)
+            await matrix_number(exchanger + "_" + suffix, value)
         assert Peer.saves == before_solar_families + 10
         for name, value in ((tube + "_tBeginn", 450), (exchanger + "_dTein", 10)):
             try:
-                await number(name, value)
+                await matrix_number(name, value)
             except HomeAssistantError:
                 pass
             else:
@@ -5167,6 +5175,9 @@ async def qualify(directory, phase):
             hass, registry, entry, full_rotation=True
         )
 
+        matrix_checkpoint("native solar topology PASS")
+
+    async def matrix_configuration(admin, resident):
         before_comfort = Peer.saves
         for suffix, value in (
             ("TSommerTag", 86),
@@ -5175,16 +5186,16 @@ async def qualify(directory, phase):
             ("tSommerTagAus", 1275),
             ("Raumthermostat1_dTAbsenkung", 12),
         ):
-            await number("Heizung_Heizkreis1_" + suffix, value)
+            await matrix_number("Heizung_Heizkreis1_" + suffix, value)
         assert Peer.saves == before_comfort + 5
-        day_clock = entity("Heizung_Heizkreis1_tSommerTagEin", "number")
+        day_clock = matrix_entity("Heizung_Heizkreis1_tSommerTagEin", "number")
         Peer.settings[13740] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13740)
         assert hass.states.get(day_clock).state == "unavailable"
         Peer.settings[13740] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13740)
-        assert entity("Heizung_Heizkreis1_tSommerTagEin", "number") == day_clock
-        assert float(await observed_state(day_clock, 555)) == 555
+        assert matrix_entity("Heizung_Heizkreis1_tSommerTagEin", "number") == day_clock
+        assert float(await matrix_observed_state(day_clock, 555)) == 555
 
         before_operating = Peer.saves
         for name, value in (
@@ -5200,7 +5211,7 @@ async def qualify(directory, phase):
             ("Heizung_RelaisPumpe1_Anlauf_dtAnlauf", 75),
             ("Heizung_RelaisPumpe1_Nachlauf_TNachlauf", 140),
         ):
-            await number(name, value)
+            await matrix_number(name, value)
         assert Peer.saves == before_operating + 11
         for name, value in (
             ("Heizung_Heizkreis1_Nachheizung_dTEin", 12),
@@ -5208,28 +5219,31 @@ async def qualify(directory, phase):
             ("Anlage_WTUmwaelzpumpe_RuhemodusDauer", 12.6),
         ):
             try:
-                await number(name, value)
+                await matrix_number(name, value)
             except HomeAssistantError:
                 pass
             else:
                 raise AssertionError("Invalid operating value accepted")
         assert Peer.saves == before_operating + 11
-        early = entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number")
+        early = matrix_entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number")
         Peer.settings[13714] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13714)
         assert hass.states.get(early).state == "unavailable"
         Peer.settings[13714] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13714)
-        assert float(await observed_state(early, 90)) == 90
-        assert entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number") == early
+        assert float(await matrix_observed_state(early, 90)) == 90
+        assert (
+            matrix_entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number")
+            == early
+        )
 
-        pump = entity("Heizung_RelaisPumpe1_Nachlauf_TNachlauf", "number")
+        pump = matrix_entity("Heizung_RelaisPumpe1_Nachlauf_TNachlauf", "number")
         Peer.extra_values[11189] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 11189)
         assert hass.states.get(pump).state == "unavailable"
         Peer.extra_values[11189] = 6
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 11189)
-        assert float(await observed_state(pump, 140)) == 140
+        assert float(await matrix_observed_state(pump, 140)) == 140
 
         before_native = Peer.saves
         for name, value in (
@@ -5239,26 +5253,26 @@ async def qualify(directory, phase):
             ("Heizung_RelaisAnforderung1_Mindestlaufzeit_tMin", 15),
             ("Anlage_Wf5_Funktionsblock_dtMindestausschaltzeit", 75),
         ):
-            await number(name, value)
+            await matrix_number(name, value)
         assert Peer.saves == before_native + 5
         for name, value in (
             ("Heizung_Heizkreis1_Mischer_dTEin", 3.2),
             ("Heizung_RelaisAnforderung1_Mindestlaufzeit_tMin", 16),
         ):
             try:
-                await number(name, value)
+                await matrix_number(name, value)
             except HomeAssistantError:
                 pass
             else:
                 raise AssertionError("Invalid native timing/mixer value accepted")
         assert Peer.saves == before_native + 5
-        mixer = entity("Heizung_Heizkreis1_MischerIntervall", "number")
+        mixer = matrix_entity("Heizung_Heizkreis1_MischerIntervall", "number")
         Peer.extra_values[13780] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13780)
         assert hass.states.get(mixer).state == "unavailable"
         Peer.extra_values[13780] = 3
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13780)
-        assert float(await observed_state(mixer, 6)) == 6
+        assert float(await matrix_observed_state(mixer, 6)) == 6
 
         before_curve = Peer.saves
         root = "Heizung_Heizkreis1_Heizsystem_"
@@ -5271,20 +5285,20 @@ async def qualify(directory, phase):
             ("Gerade_TVorlauf1", 122),
             ("Gerade_TVorlauf2", 158),
         ):
-            await number(root + suffix, value)
+            await matrix_number(root + suffix, value)
         assert Peer.saves == before_curve + 4
         Peer.extra_values[13978] = 4
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13978)
         await hass.async_block_till_done()
-        await number(root + "Raum_TStart", 122)
-        aggregation = entity(root + "Raumeinfluss_Abweichung", "select")
+        await matrix_number(root + "Raum_TStart", 122)
+        aggregation = matrix_entity(root + "Raumeinfluss_Abweichung", "select")
         assert aggregation
-        await set_mode(aggregation, "Maximum")
+        await matrix_set_mode(aggregation, "Maximum")
         assert Peer.saves == before_curve + 6
         Peer.extra_values[13978] = 5
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13978)
         await hass.async_block_till_done()
-        await number(root + "Raumeinfluss_Faktor", 7)
+        await matrix_number(root + "Raumeinfluss_Faktor", 7)
         assert Peer.saves == before_curve + 7
         await native_heating_room_dependencies(hass, registry, entry)
         Peer.extra_values[13978] = 1
@@ -5312,7 +5326,7 @@ async def qualify(directory, phase):
         # below. No separate developer or final-upgrade repetition.
         prior = vbus_owner(entry.runtime_data).data
         cohort = set(prior.capabilities) | set(prior.configuration)
-        mixer = entity("Anlage_Wf1_Mischer_TZiel", "number")
+        mixer = matrix_entity("Anlage_Wf1_Mischer_TZiel", "number")
         assert mixer and hass.states.get(mixer).state not in (
             "unknown",
             "unavailable",
@@ -5345,20 +5359,25 @@ async def qualify(directory, phase):
                 assert row and row.unique_id == uid, (uid, target)
                 state = hass.states.get(target)
                 assert state and state.state not in ("unknown", "unavailable"), target
-            assert entity("Anlage_Wf1_Mischer_TZiel", "number") == mixer
+            assert matrix_entity("Anlage_Wf1_Mischer_TZiel", "number") == mixer
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             print("NATIVE_CONTRACT configuration reload full cohort PASS", flush=True)
 
+        matrix_checkpoint("configuration journal and recovery PASS")
+
+    async def matrix_operating(admin, resident, readonly):
         before_cooling = Peer.saves
-        await number("Anlage_Wf1_Mischer_TZiel", 158)
-        await number("SDKarte_Logging_Intervall", 120)
-        logging_method = entity("SDKarte_Logging_Methode", "select")
-        await set_mode(logging_method, "Cyclic (overwrite oldest)")
-        invert = entity("Display_Invertiert", "switch")
-        await native_action("switch", "turn_on", {"entity_id": invert}, blocking=True)
+        await matrix_number("Anlage_Wf1_Mischer_TZiel", 158)
+        await matrix_number("SDKarte_Logging_Intervall", 120)
+        logging_method = matrix_entity("SDKarte_Logging_Methode", "select")
+        await matrix_set_mode(logging_method, "Cyclic (overwrite oldest)")
+        invert = matrix_entity("Display_Invertiert", "switch")
+        await matrix_native_action(
+            "switch", "turn_on", {"entity_id": invert}, blocking=True
+        )
         cooling = "Heizung_Heizkreis1_Kuehlung_"
-        await number(cooling + "Aussen_TAussen", 86)
-        await number(cooling + "Kuehlsystem_TVorlauf", 50)
+        await matrix_number(cooling + "Aussen_TAussen", 86)
+        await matrix_number(cooling + "Kuehlsystem_TVorlauf", 50)
         assert Peer.saves == before_cooling + 6
         Peer.extra_values[14075] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 14075)
@@ -5369,9 +5388,9 @@ async def qualify(directory, phase):
             ("TAussen2", 86),
             ("TVorlauf2", 68),
         ):
-            await number(cooling + "Kuehlsystem_" + suffix, value)
+            await matrix_number(cooling + "Kuehlsystem_" + suffix, value)
         assert Peer.saves == before_cooling + 10
-        constant = entity(cooling + "Kuehlsystem_TVorlauf", "number")
+        constant = matrix_entity(cooling + "Kuehlsystem_TVorlauf", "number")
         assert hass.states.get(constant).state == "unavailable"
         Peer.extra_values[14075] = 0
         Peer.extra_values[18231] = 1
@@ -5380,18 +5399,18 @@ async def qualify(directory, phase):
         Peer.extra_values[18231] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 18231)
         assert (
-            await observed_state(logging_method, "Cyclic (overwrite oldest)")
+            await matrix_observed_state(logging_method, "Cyclic (overwrite oldest)")
             == "Cyclic (overwrite oldest)"
         )
-        assert float(await observed_state(constant, 50)) == 50
+        assert float(await matrix_observed_state(constant, 50)) == 50
 
         matrix_checkpoint("thermal/cooling PASS")
         before_priority = Peer.saves
-        await number("Solar_Sp1_Vorrang", 2)
-        await number("Anlage_Wf6_Waermeaustausch_HMinMax", 5)
+        await matrix_number("Solar_Sp1_Vorrang", 2)
+        await matrix_number("Anlage_Wf6_Waermeaustausch_HMinMax", 5)
         assert Peer.saves == before_priority + 2
         try:
-            await number("Solar_Sp1_Vorrang", 3)
+            await matrix_number("Solar_Sp1_Vorrang", 3)
         except HomeAssistantError:
             pass
         else:
@@ -5401,7 +5420,7 @@ async def qualify(directory, phase):
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 7835)
         assert (
             hass.states.get(
-                entity("Anlage_Wf6_Waermeaustausch_HMinMax", "number")
+                matrix_entity("Anlage_Wf6_Waermeaustausch_HMinMax", "number")
             ).state
             == "unavailable"
         )
@@ -5410,7 +5429,7 @@ async def qualify(directory, phase):
         assert (
             float(
                 hass.states.get(
-                    entity("Anlage_Wf6_Waermeaustausch_HMinMax", "number")
+                    matrix_entity("Anlage_Wf6_Waermeaustausch_HMinMax", "number")
                 ).state
             )
             == 5
@@ -5424,22 +5443,22 @@ async def qualify(directory, phase):
             ("Vorlauf_dVKorrektur", 0.2),
             ("Vorlauf_dtIntervall", 35),
         ):
-            await number(root + suffix, value)
+            await matrix_number(root + suffix, value)
         assert Peer.saves == before_analogue + 4
-        interval = entity(root + "Vorlauf_dtIntervall", "number")
+        interval = matrix_entity(root + "Vorlauf_dtIntervall", "number")
         Peer.extra_values[10775] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 10775)
         assert hass.states.get(interval).state == "unavailable"
         Peer.extra_values[10775] = 2
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 10775)
-        assert float(await observed_state(interval, 35)) == 35
+        assert float(await matrix_observed_state(interval, 35)) == 35
 
         matrix_checkpoint("priority/analogue PASS")
         before_spread = Peer.saves
         name = "Solar_Spreizladung_dTDifferenz"
-        await number(name, 70)
+        await matrix_number(name, 70)
         assert Peer.saves == before_spread + 1
-        spread = entity(name, "number")
+        spread = matrix_entity(name, "number")
         Peer.extra_values[3439] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3439)
         assert hass.states.get(spread).state == "unavailable"
@@ -5448,7 +5467,7 @@ async def qualify(directory, phase):
         # integration owner's mandatory rejection of an unavailable command.
         before_rejected = (Peer.writes, Peer.saves, Peer.settings[3425])
         try:
-            await native_action(
+            await matrix_native_action(
                 "number",
                 "set_value",
                 {"entity_id": spread, "value": 80},
@@ -5470,7 +5489,7 @@ async def qualify(directory, phase):
         assert Peer.saves == before_spread + 1
         Peer.extra_values[3439] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3439)
-        assert float(await observed_state(spread, 70)) == 70
+        assert float(await matrix_observed_state(spread, 70)) == 70
 
         matrix_checkpoint("spread eligibility PASS")
         # The existing mask is a function number, not the arrangement slot.
@@ -5478,14 +5497,14 @@ async def qualify(directory, phase):
             ("Heizung_Wf2_OFeststoffkesselAus", 11436),
             ("Heizung_Heizkreis1_Nachheizung_OFeststoffkesselAus", 14037),
         ):
-            target = entity(name, "switch")
+            target = matrix_entity(name, "switch")
             before = Peer.saves
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_on", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 1
             assert Peer.saves == before + 1
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_off", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 0
@@ -5557,18 +5576,18 @@ async def qualify(directory, phase):
                 "Heizung_Wf2_ThBwErwaermung_Nachlaufzeit",
             ),
         ):
-            target = entity(flag, "switch")
-            number_id = entity(companion, "number")
+            target = matrix_entity(flag, "switch")
+            number_id = matrix_entity(companion, "number")
             assert target and number_id
             original = hass.states.get(number_id).state
             before = Peer.saves
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_off", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 0 and Peer.saves == before + 1
             assert hass.states.get(target).state == "off"
             assert hass.states.get(number_id).state == "unavailable"
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_on", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 1 and Peer.saves == before + 2
@@ -5577,16 +5596,16 @@ async def qualify(directory, phase):
 
         matrix_checkpoint("persistent flags PASS")
         # Never remove the last proven function-block predicate.
-        first = entity("Anlage_Wf5_Funktionsblock_OThermostat1", "switch")
-        second = entity("Anlage_Wf5_Funktionsblock_OThermostat2", "switch")
-        differential = entity("Anlage_Wf5_Funktionsblock_ODifferenz", "switch")
+        first = matrix_entity("Anlage_Wf5_Funktionsblock_OThermostat1", "switch")
+        second = matrix_entity("Anlage_Wf5_Funktionsblock_OThermostat2", "switch")
+        differential = matrix_entity("Anlage_Wf5_Funktionsblock_ODifferenz", "switch")
         before_thermal = Peer.saves
         for option in (second, differential):
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_off", {"entity_id": option}, blocking=True
             )
         try:
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_off", {"entity_id": first}, blocking=True
             )
         except HomeAssistantError:
@@ -5595,30 +5614,30 @@ async def qualify(directory, phase):
             raise AssertionError("Last function-block predicate removed")
         assert Peer.saves == before_thermal + 2
         for option in (second, differential):
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_on", {"entity_id": option}, blocking=True
             )
         assert Peer.saves == before_thermal + 4
 
-        seasonal = entity("Heizung_Heizkreis1_Heizgrenze", "select")
-        night = entity("Heizung_Heizkreis1_TSommerNacht", "number")
+        seasonal = matrix_entity("Heizung_Heizkreis1_Heizgrenze", "select")
+        night = matrix_entity("Heizung_Heizkreis1_TSommerNacht", "number")
         before_seasonal = Peer.saves
-        await set_mode(seasonal, "Day")
+        await matrix_set_mode(seasonal, "Day")
         assert Peer.settings[13740] == 0
         assert hass.states.get(night).state == "unavailable"
-        await set_mode(seasonal, "Day/Night")
+        await matrix_set_mode(seasonal, "Day/Night")
         assert Peer.settings[13740] == 1
         assert hass.states.get(night).state != "unavailable"
-        await set_mode(seasonal, "Day/Night")
+        await matrix_set_mode(seasonal, "Day/Night")
         assert Peer.saves == before_seasonal + 2
 
-        heating_mode = entity("Heizung_Heizkreis1_Betriebsart", "select")
+        heating_mode = matrix_entity("Heizung_Heizkreis1_Betriebsart", "select")
         assert heating_mode and hass.states.get(heating_mode).state == "Auto"
-        assert not entity("Heizung_Heizkreis2_Betriebsart", "select")
+        assert not matrix_entity("Heizung_Heizkreis2_Betriebsart", "select")
 
         async def reject_mode(target, option):
             try:
-                await set_mode(target, option)
+                await matrix_set_mode(target, option)
             except HomeAssistantError as error:
                 return str(error)
             raise AssertionError("Invalid heating mode accepted")
@@ -5661,27 +5680,29 @@ async def qualify(directory, phase):
             "outcome": "observed",
             "value": "Day",
         }
-        await set_mode(heating_mode, "Day")
+        await matrix_set_mode(heating_mode, "Day")
         assert Peer.saves == before + 1 and Peer.settings[14014] == 1
-        await number("Urlaubsfunktion_Tage", 7)
-        await set_mode(heating_mode, "Holiday")
+        await matrix_number("Urlaubsfunktion_Tage", 7)
+        await matrix_set_mode(heating_mode, "Holiday")
         assert Peer.settings[14014] == 4
-        holiday = entity("Heizung_Heizkreis1_OUrlaub", "switch")
+        holiday = matrix_entity("Heizung_Heizkreis1_OUrlaub", "switch")
         assert holiday
-        await native_action("switch", "turn_on", {"entity_id": holiday}, blocking=True)
+        await matrix_native_action(
+            "switch", "turn_on", {"entity_id": holiday}, blocking=True
+        )
         assert Peer.settings[14176] == 1
         assert Peer.settings[14014] == 4  # not an implicit operating-mode write
         await reject_mode(heating_mode, "Auto")
         assert Peer.saves == before + 4
-        await number("Urlaubsfunktion_Tage", 0)
-        await set_mode(heating_mode, "Day")
+        await matrix_number("Urlaubsfunktion_Tage", 0)
+        await matrix_set_mode(heating_mode, "Day")
         assert Peer.saves == before + 6 and Peer.settings[14014] == 1
         Peer.extra_values[14534] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 14534)
         await hass.async_block_till_done()
-        independent = entity("Heizung_Heizkreis2_Betriebsart", "select")
+        independent = matrix_entity("Heizung_Heizkreis2_Betriebsart", "select")
         assert independent
-        await set_mode(independent, "Night")
+        await matrix_set_mode(independent, "Night")
         previous = hass.states.get(independent)
         assert previous.state == "Night", previous
         mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
@@ -5698,7 +5719,7 @@ async def qualify(directory, phase):
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations, evidence
         controls = await native_configuration_evidence(hass, entry)
         require_inactive_configuration(hass, independent, previous, controls)
-        assert entity("Heizung_Heizkreis1_Betriebsart", "select") == heating_mode
+        assert matrix_entity("Heizung_Heizkreis1_Betriebsart", "select") == heating_mode
         assert hass.states.get(heating_mode).state == "Day"
 
         matrix_checkpoint("heating modes PASS")
@@ -5720,15 +5741,15 @@ async def qualify(directory, phase):
             uid = f"isolated-gateway_7112_{name}_configuration"
             assert Peer.settings[index] == 0, (name, Peer.settings[index])
             snapshot = relay.data
-            initial = entity(name, "switch")
+            initial = matrix_entity(name, "switch")
             initial_state = hass.states.get(initial) if initial else None
             started = time.monotonic()
             try:
                 await await_native_control_recovery(relay, {uid})
                 await hass.async_block_till_done()
-                switch = entity(name, "switch")
+                switch = matrix_entity(name, "switch")
                 assert switch, name
-                assert await observed_state(switch) == "off", name
+                assert await matrix_observed_state(switch) == "off", name
             except AssertionError as error:
                 current = relay.data
                 controls = await native_configuration_evidence(hass, entry)
@@ -5762,31 +5783,31 @@ async def qualify(directory, phase):
                 flush=True,
             )
             before_coordination = Peer.saves
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_on", {"entity_id": switch}, blocking=True
             )
             assert Peer.settings[index] == 1
             assert Peer.saves == before_coordination + 1
 
-        arrangement_activity = entity("Anlage_Wf1_Aktiviert_Modus", "select")
+        arrangement_activity = matrix_entity("Anlage_Wf1_Aktiviert_Modus", "select")
         assert arrangement_activity
-        target = entity("Anlage_Wf1_Mischer_TZiel", "number")
+        target = matrix_entity("Anlage_Wf1_Mischer_TZiel", "number")
         assert target
         before_activity = Peer.saves
         previous_target = Peer.settings[6629]
-        await set_mode(arrangement_activity, "Deactivated")
+        await matrix_set_mode(arrangement_activity, "Deactivated")
         assert Peer.settings[6566] == 0
         assert hass.states.get(target).state == "unavailable"
-        await set_mode(arrangement_activity, "Deactivated")
+        await matrix_set_mode(arrangement_activity, "Deactivated")
         assert Peer.saves == before_activity + 1
-        await set_mode(arrangement_activity, "External switch")
+        await matrix_set_mode(arrangement_activity, "External switch")
         assert Peer.settings[6566] == 2
-        await set_mode(arrangement_activity, "Activated")
+        await matrix_set_mode(arrangement_activity, "Activated")
         assert Peer.settings[6566] == 1
         assert Peer.settings[6629] == previous_target
         assert hass.states.get(target).state != "unavailable"
         assert Peer.saves == before_activity + 3
-        circulation_activity = entity("Heizung_Wf1_Aktiviert_Modus", "select")
+        circulation_activity = matrix_entity("Heizung_Wf1_Aktiviert_Modus", "select")
         assert circulation_activity
         # Change only the independent peer's installed variant. The native HA
         # action edits activity, not allocation, sensor or variant preferences.
@@ -5794,7 +5815,7 @@ async def qualify(directory, phase):
             Peer.extra_values[11405] = variant
             await refresh_external_inventory(vbus_owner(entry.runtime_data), 11405)
             await hass.async_block_till_done()
-            await set_mode(circulation_activity, "Deactivated")
+            await matrix_set_mode(circulation_activity, "Deactivated")
             before = Peer.saves
             if variant in (1, 2, 4):
                 Peer.extra_values[18427] = 0
@@ -5806,9 +5827,9 @@ async def qualify(directory, phase):
                 await reject_mode(circulation_activity, "External switch")
                 assert Peer.saves == before
                 Peer.extra_values[11311] = 3
-            await set_mode(circulation_activity, "External switch")
-            await set_mode(circulation_activity, "Activated")
-            await set_mode(circulation_activity, "Activated")
+            await matrix_set_mode(circulation_activity, "External switch")
+            await matrix_set_mode(circulation_activity, "Activated")
+            await matrix_set_mode(circulation_activity, "Activated")
             assert Peer.saves == before + 2
             assert Peer.settings[11273] == 1
             assert Peer.extra_values[11405] == variant
@@ -5823,30 +5844,30 @@ async def qualify(directory, phase):
             ("Solar_Wf1_CsBypass", 3981, "_Einstrahlung"),
             ("Solar_Wf1_Zieltemperatur", 4335, "_Zieltemperatur"),
         ):
-            activity = entity(root + "_Aktiviert_Modus", "select")
-            target = entity(root + companion, "number")
+            activity = matrix_entity(root + "_Aktiviert_Modus", "select")
+            target = matrix_entity(root + companion, "number")
             assert activity and target
             before = Peer.saves
             previous_value = hass.states.get(target).state
-            await set_mode(activity, "Deactivated")
+            await matrix_set_mode(activity, "Deactivated")
             assert Peer.settings[index] == 0
             assert hass.states.get(target).state == "unavailable"
-            await set_mode(activity, "External switch")
+            await matrix_set_mode(activity, "External switch")
             assert Peer.settings[index] == 2
-            await set_mode(activity, "Activated")
-            await set_mode(activity, "Activated")
+            await matrix_set_mode(activity, "Activated")
+            await matrix_set_mode(activity, "Activated")
             assert Peer.saves == before + 3
             assert hass.states.get(target).state == previous_value
 
         matrix_checkpoint("activity variants PASS")
         delay_root = "Anlage_Wf5_Funktionsblock"
-        delay_flag = entity(delay_root + "_OMindestausschaltzeit", "switch")
-        delay = entity(delay_root + "_dtMindestausschaltzeit", "number")
+        delay_flag = matrix_entity(delay_root + "_OMindestausschaltzeit", "switch")
+        delay = matrix_entity(delay_root + "_dtMindestausschaltzeit", "number")
         assert delay_flag and delay
         before = Peer.saves
         original_duration = Peer.settings[7748]
         for service, raw in (("turn_off", 0), ("turn_on", 1), ("turn_on", 1)):
-            await native_action(
+            await matrix_native_action(
                 "switch", service, {"entity_id": delay_flag}, blocking=True
             )
             assert Peer.settings[7747] == raw
@@ -5862,34 +5883,42 @@ async def qualify(directory, phase):
             ("Anlage_Wf9_Parallelrelais", "ONachlauf", 8629),
             ("Anlage_Wf9_Parallelrelais", "OVerzoegerung", 8631),
         ):
-            flag = entity(root + "_" + suffix, "switch")
+            flag = matrix_entity(root + "_" + suffix, "switch")
             assert flag
             before = Peer.saves
-            await native_action("switch", "turn_on", {"entity_id": flag}, blocking=True)
+            await matrix_native_action(
+                "switch", "turn_on", {"entity_id": flag}, blocking=True
+            )
             assert Peer.settings[index] == 1 and Peer.saves == before + 1
-            await native_action("switch", "turn_on", {"entity_id": flag}, blocking=True)
+            await matrix_native_action(
+                "switch", "turn_on", {"entity_id": flag}, blocking=True
+            )
             assert Peer.saves == before + 1
         await native_arrangement_activity_dependencies(hass, entry, registry)
 
-        parallel_activity = entity("Anlage_Wf9_Aktiviert_Modus", "select")
+        parallel_activity = matrix_entity("Anlage_Wf9_Aktiviert_Modus", "select")
         assert parallel_activity
         before = Peer.saves
-        await set_mode(parallel_activity, "Deactivated")
+        await matrix_set_mode(parallel_activity, "Deactivated")
         assert Peer.settings[8574] == 0
-        await set_mode(parallel_activity, "External switch")
+        await matrix_set_mode(parallel_activity, "External switch")
         assert Peer.settings[8574] == 2
-        await set_mode(parallel_activity, "Activated")
+        await matrix_set_mode(parallel_activity, "Activated")
         assert Peer.settings[8574] == 1 and Peer.saves == before + 3
         assert Peer.extra_values[8600] == 71 and Peer.extra_values[8624] == 257
         assert Peer.settings[8629] == Peer.settings[8631] == 1
 
-        runtime = entity("Heizung_RelaisAnforderung1_OMindestlaufzeit", "switch")
-        duration = entity("Heizung_RelaisAnforderung1_Mindestlaufzeit_tMin", "number")
+        runtime = matrix_entity("Heizung_RelaisAnforderung1_OMindestlaufzeit", "switch")
+        duration = matrix_entity(
+            "Heizung_RelaisAnforderung1_Mindestlaufzeit_tMin", "number"
+        )
         assert runtime and duration
         before = Peer.saves
         original_duration = Peer.settings[10799]
         for action, expected in (("turn_off", 0), ("turn_on", 1)):
-            await native_action("switch", action, {"entity_id": runtime}, blocking=True)
+            await matrix_native_action(
+                "switch", action, {"entity_id": runtime}, blocking=True
+            )
             assert Peer.settings[10798] == expected
             if expected:
                 assert hass.states.get(duration).state != "unavailable"
@@ -5898,18 +5927,20 @@ async def qualify(directory, phase):
             assert Peer.settings[10799] == original_duration
         assert Peer.saves == before + 2
 
-        room_activation = entity(
+        room_activation = matrix_entity(
             "Heizung_Heizkreis1_Raumthermostat1_Aktiviert", "select"
         )
         assert room_activation
         before_room = Peer.saves
-        await set_mode(room_activation, "Deactivated")
+        await matrix_set_mode(room_activation, "Deactivated")
         assert Peer.settings[13820] == 0
         assert Peer.settings[13830] > 0
-        await set_mode(room_activation, "Activated")
+        await matrix_set_mode(room_activation, "Activated")
         assert Peer.settings[13820] == 1
         assert Peer.saves == before_room + 2
-        room_target = entity("Heizung_Heizkreis1_Raumthermostat1_TRaum", "number")
+        room_target = matrix_entity(
+            "Heizung_Heizkreis1_Raumthermostat1_TRaum", "number"
+        )
         assert room_target
         room_state = hass.states.get(room_target)
         original = float(room_state.state)
@@ -5934,100 +5965,107 @@ async def qualify(directory, phase):
             ("Heizung_RelaisPumpe1_Anlauf_Modus", ("Temperature", "Time"), 11178),
             ("Heizung_Heizkreis1_Nachheizung_Modus", ("On/Off", "Thermostat"), 13706),
         ):
-            mode_entity = entity(native, "select")
+            mode_entity = matrix_entity(native, "select")
             assert mode_entity
             before = Peer.saves
             original = Peer.settings[index]
             for choice in choices:
-                await set_mode(mode_entity, choice)
+                await matrix_set_mode(mode_entity, choice)
             assert Peer.settings[index] == original
             assert Peer.saves == before + 2
-        dhw_mode = entity("Heizung_Wf2_ThBwErwaermung_Modus", "select")
-        cooling_mode = entity("Heizung_Heizkreis1_Kuehlung_Modus", "select")
+        dhw_mode = matrix_entity("Heizung_Wf2_ThBwErwaermung_Modus", "select")
+        cooling_mode = matrix_entity("Heizung_Heizkreis1_Kuehlung_Modus", "select")
         assert dhw_mode and cooling_mode
         before_modes = Peer.saves
-        await set_mode(dhw_mode, "Zone")
+        await matrix_set_mode(dhw_mode, "Zone")
         assert Peer.settings[11529] == 1
-        await set_mode(dhw_mode, "Zone")
+        await matrix_set_mode(dhw_mode, "Zone")
         assert Peer.saves == before_modes + 1
-        await set_mode(dhw_mode, "Thermostat")
-        await set_mode(cooling_mode, "Both")
+        await matrix_set_mode(dhw_mode, "Thermostat")
+        await matrix_set_mode(cooling_mode, "Both")
         assert Peer.settings[14066] == 2
-        await set_mode(cooling_mode, "Outdoor")
+        await matrix_set_mode(cooling_mode, "Outdoor")
         assert Peer.saves == before_modes + 4
         for name, index in (
             ("Heizung_Wf2_OBetriebsartenschalterAus", 11438),
             ("Heizung_Wf2_ThBwErwaermung_OManuelleAufheizung", 11538),
             ("Solar_Kol1_Omin", 3533),
         ):
-            option = entity(name, "switch")
+            option = matrix_entity(name, "switch")
             assert option and hass.states.get(option).state == "off"
             before_option = Peer.saves
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_on", {"entity_id": option}, blocking=True
             )
             assert Peer.settings[index] == 1
             assert Peer.saves == before_option + 1
 
-        loading = entity("Solar_Beladungstyp", "select")
-        store_activity = entity("Solar_Sp1_Aktiviert_Modus", "select")
+        loading = matrix_entity("Solar_Beladungstyp", "select")
+        store_activity = matrix_entity("Solar_Sp1_Aktiviert_Modus", "select")
         assert loading and store_activity
         before_solar = Peer.saves
-        await set_mode(loading, "Successive")
+        await matrix_set_mode(loading, "Successive")
         assert Peer.settings[3417] == 1
-        await set_mode(loading, "Pendulum")
+        await matrix_set_mode(loading, "Pendulum")
         assert Peer.settings[3417] == 0
         before_store = {i: Peer.settings[i] for i in (3579, 3582, 3585, 3588, 3591)}
-        await set_mode(store_activity, "Deactivated")
+        await matrix_set_mode(store_activity, "Deactivated")
         assert Peer.settings[3604] == 0
         assert (
-            hass.states.get(entity("Solar_Sp1_dTein", "number")).state == "unavailable"
+            hass.states.get(matrix_entity("Solar_Sp1_dTein", "number")).state
+            == "unavailable"
         )
-        await set_mode(store_activity, "Activated")
+        await matrix_set_mode(store_activity, "Activated")
         assert Peer.settings[3604] == 1
         assert all(Peer.settings[i] == value for i, value in before_store.items())
         assert Peer.saves == before_solar + 4
 
-        pulse = entity("Solar_Losreissimpuls", "number")
+        pulse = matrix_entity("Solar_Losreissimpuls", "number")
         assert pulse
         before_pulse = Peer.saves
-        await native_action(
+        await matrix_native_action(
             "number", "set_value", {"entity_id": pulse, "value": 25}, blocking=True
         )
         assert Peer.settings[3438] == 25 and Peer.saves == before_pulse + 1
         assert float(hass.states.get(pulse).state) == 25
 
-        circuit_activity = entity("Heizung_Heizkreis1_Aktiviert_Modus", "select")
-        analog_manual = entity("Ausgang_Regler_A1_Handbetrieb", "select")
+        circuit_activity = matrix_entity("Heizung_Heizkreis1_Aktiviert_Modus", "select")
+        analog_manual = matrix_entity("Ausgang_Regler_A1_Handbetrieb", "select")
         assert circuit_activity and analog_manual
         before_circuit = Peer.saves
         assignments = {
             i: Peer.extra_values[i] for i in (13764, 13772, 13780, 13796, 13800)
         }
-        await set_mode(circuit_activity, "Deactivated")
+        await matrix_set_mode(circuit_activity, "Deactivated")
         assert Peer.settings[13689] == 0
-        await set_mode(circuit_activity, "External switch")
+        await matrix_set_mode(circuit_activity, "External switch")
         assert Peer.settings[13689] == 2
-        await set_mode(circuit_activity, "Activated")
+        await matrix_set_mode(circuit_activity, "Activated")
         assert Peer.settings[13689] == 1 and Peer.saves == before_circuit + 3
         assert all(Peer.extra_values[i] == value for i, value in assignments.items())
         before_manual = Peer.writes
         before_save = Peer.saves
         await reject_mode(analog_manual, "Min")
-        await set_mode(analog_manual, "On")
-        await set_mode(analog_manual, "Auto")
+        await matrix_set_mode(analog_manual, "On")
+        await matrix_set_mode(analog_manual, "Auto")
         assert Peer.extra_values[2612] == 2
         assert Peer.writes == before_manual + 2 and Peer.saves == before_save
 
         matrix_checkpoint("remaining native options PASS")
-        timer = entity("Anlage_Wf8_OSchaltuhr", "switch")
+
+    async def matrix_weekly(admin, resident):
+        from homeassistant.helpers import device_registry as dr
+
+        timer = matrix_entity("Anlage_Wf8_OSchaltuhr", "switch")
         assert timer and hass.states.get(timer).state == "off"
         assert hass.states.get(timer).attributes["weekly_program_reference"] == 2
         before_timer = Peer.saves
         week_before = {idx: list(Peer.weekly_words[idx]) for idx in range(18432, 18439)}
 
         async def timer_action(action):
-            await native_action("switch", action, {"entity_id": timer}, blocking=True)
+            await matrix_native_action(
+                "switch", action, {"entity_id": timer}, blocking=True
+            )
 
         print("NATIVE_CONTRACT expired weekly enable begin", flush=True)
         Peer.extra_values[18427] = 0
@@ -6047,7 +6085,7 @@ async def qualify(directory, phase):
         relay = vbus_owner(entry.runtime_data)
         before_recovery = (Peer.writes, Peer.saves, Peer.bulk_saves)
         await refresh_external_inventory(relay, 8331, 8377)
-        assert entity("Anlage_Wf8_OSchaltuhr", "switch") == timer
+        assert matrix_entity("Anlage_Wf8_OSchaltuhr", "switch") == timer
         assert hass.states.get(timer).state == "off"
         assert hass.states.get(timer).attributes["weekly_program_reference"] == 2
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before_recovery
@@ -6061,7 +6099,7 @@ async def qualify(directory, phase):
             Peer.weekly_words[idx] == words for idx, words in week_before.items()
         )
 
-        schedule = entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text")
+        schedule = matrix_entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text")
         assert (
             schedule and hass.states.get(schedule).state == "08:00-10:00, 18:00-20:00"
         )
@@ -6096,7 +6134,7 @@ async def qualify(directory, phase):
         # The reviewed HA action itself must reject an unauthorized caller,
         # independently of dashboard visibility and websocket checks.
         try:
-            await native_action(
+            await matrix_native_action(
                 "deltasol",
                 "save_reviewed_weekly_program",
                 {
@@ -6142,7 +6180,7 @@ async def qualify(directory, phase):
         assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
         assert Peer.weekly_words[18419] == [0x50482822, -1, -1]
         assert Peer.bulk_saves == 1
-        await native_action(
+        await matrix_native_action(
             "text",
             "set_value",
             {"entity_id": schedule, "value": "08:30-10:00, 18:00-20:00"},
@@ -6152,7 +6190,7 @@ async def qualify(directory, phase):
 
         async def rejected_schedule(value):
             try:
-                await native_action(
+                await matrix_native_action(
                     "text",
                     "set_value",
                     {"entity_id": schedule, "value": value},
@@ -6167,14 +6205,14 @@ async def qualify(directory, phase):
         # Wsu1 intentionally contains a valid Monday and a refused Tuesday
         # packed word. Wsu2 separately exercises the full seven-day cohort.
         await native_weekly_allocation_withdrawal(hass, registry, entry, 1, ("Mo",))
-        assert entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text") == schedule
+        assert matrix_entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text") == schedule
         assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
         assert Peer.bulk_saves == 1
 
         # Use the real admin panel after the native concurrency/negative cases.
         # Restore both values through the same UI so all downstream lifecycle
         # and rollback assertions continue from the original fixture state.
-        numeric = entity("Anlage_Wf1_Mischer_dtIntervall", "number")
+        numeric = matrix_entity("Anlage_Wf1_Mischer_dtIntervall", "number")
         original = float(hass.states.get(numeric).state)
         raw_before = Peer.settings[6625]
         saves_before = Peer.saves
@@ -6197,7 +6235,6 @@ async def qualify(directory, phase):
         # active capture shutdown/restart lifecycle cases.
         semantic_pacing.close()
         print("ISOLATED_HA native semantic matrix PASS", flush=True)
-        return admin.id
 
     async def native_write_recovery(admin):
         async def undo_schedule(entity_id, token):
@@ -6217,6 +6254,9 @@ async def qualify(directory, phase):
 
         await native_partial_dependency_readback(hass, registry)
 
+        phase_checkpoint("partial weekly and dependency readback PASS")
+
+    async def connection_recovery():
         # The shipped candidate must exercise the optional mode as well as
         # the complete original reconnect-mode matrix above.
         await keep_connected_lifecycle(hass, entry, registry, exercise_overlap=True)
@@ -6249,7 +6289,7 @@ async def qualify(directory, phase):
         )
         stopped = True
 
-    async def save_upgrade_boundary(next_phase, *, admin_id=None):
+    async def save_upgrade_boundary(next_phase, *, admin_id=None, roles=None):
         nonlocal stopped
         runtime = entry.runtime_data
         relay = vbus_owner(runtime)
@@ -6265,14 +6305,30 @@ async def qualify(directory, phase):
             "capture_started_at": runtime.capture.started_at,
             "capture_offset": runtime.capture.offset,
             "admin_id": admin_id,
+            "roles": roles,
         }
+        if next_phase in UPGRADE_MATRIX_CONTINUATIONS:
+            assert roles and len(set(roles.values())) == 3
+            assert runtime.capture.catalog.matches(ADDRESS, CHANGESET)
+            assert runtime.capture.offset == len(qualification_names)
+            assert {d.name for d in runtime.capture.candidates} == qualification_names
         await hass.async_stop(force=True)
         stopped = True
         assert not Peer.owner.locked()
+        if next_phase in (
+            *UPGRADE_MATRIX_CONTINUATIONS,
+            "upgrade-connection",
+            "upgrade-passive",
+        ):
+            verify_durable_native_inventory(directory, boundary)
         write_qualification_boundary(directory, boundary)
         phase_checkpoint(f"persisted boundary {next_phase} PASS")
 
     try:
+        # These new real process boundaries continue the same accelerated
+        # loopback semantic workload; never change production recovery pacing.
+        if phase in UPGRADE_MATRIX_CONTINUATIONS:
+            accelerate_semantics()
         with initial_catalog:
             assert await bootstrap.async_from_config_dict(config, hass) is hass
             await hass.async_start()
@@ -6348,16 +6404,64 @@ async def qualify(directory, phase):
             assert runtime.capture.status == "complete"
             assert runtime.capture.started_at == boundary["capture_started_at"]
             assert runtime.capture.offset == boundary["capture_offset"]
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == tuple(
+                boundary["peer"][key] for key in ("writes", "saves", "bulk_saves")
+            )
             if phase == "upgrade-native":
-                admin_id = await native_matrix()
-                await save_upgrade_boundary("upgrade-recovery", admin_id=admin_id)
+                # Preserve actual wire work and all pre-existing checks, while
+                # moving independent positive-control work to durable phases.
+                accelerate_semantics()
+                phase_checkpoint("browser and archive start")
+                roles = await matrix_archive()
+                await save_upgrade_boundary("upgrade-native-topology", roles=roles)
+            elif phase in UPGRADE_MATRIX_CONTINUATIONS:
+                assert runtime.capture.catalog.matches(ADDRESS, CHANGESET)
+                assert runtime.capture.offset == len(qualification_names)
+                assert {
+                    d.name for d in runtime.capture.candidates
+                } == qualification_names
+                roles = boundary["roles"]
+                assert set(roles) == {"admin", "resident", "readonly"}
+                assert len(set(roles.values())) == 3
+                admin, resident, readonly = [
+                    await hass.auth.async_get_user(roles[role])
+                    for role in ("admin", "resident", "readonly")
+                ]
+                assert admin and admin.is_admin
+                assert resident and not resident.is_admin
+                assert readonly and not readonly.is_admin
+                assert resident.name == "Qualification resident"
+                assert readonly.name == "Qualification reader"
+                assert entry.options["enable_dashboard"]
+                await hass.async_block_till_done()
+                matrix_checkpoint(f"{phase} restored exact archive and live cohort")
+                if phase == "upgrade-native-topology":
+                    await matrix_topology()
+                    await save_upgrade_boundary(
+                        "upgrade-native-configuration", roles=roles
+                    )
+                elif phase == "upgrade-native-configuration":
+                    await matrix_configuration(admin, resident)
+                    await save_upgrade_boundary("upgrade-native-operating", roles=roles)
+                elif phase == "upgrade-native-operating":
+                    await matrix_operating(admin, resident, readonly)
+                    await save_upgrade_boundary("upgrade-native-weekly", roles=roles)
+                else:
+                    assert phase == "upgrade-native-weekly"
+                    await matrix_weekly(admin, resident)
+                    await save_upgrade_boundary("upgrade-recovery", admin_id=admin.id)
             elif phase == "upgrade-recovery":
                 admin = await hass.auth.async_get_user(boundary["admin_id"])
                 assert admin and admin.is_admin
                 await native_write_recovery(admin)
+                await save_upgrade_boundary("upgrade-connection")
+            elif phase == "upgrade-connection":
+                await connection_recovery()
                 await save_upgrade_boundary("upgrade-fallback")
             elif phase == "upgrade-fallback":
                 await fallback_recovery()
+                await save_upgrade_boundary("upgrade-passive")
+            elif phase == "upgrade-passive":
                 await native_passive_bootstrap(hass, entry, registry, directory)
                 await save_upgrade_boundary("upgrade-priority-local")
             elif phase == "upgrade-priority-local":
@@ -17107,32 +17211,7 @@ async def developer_smoke(directory, phase):
                 # Check the real durable inventory after HA shutdown, not a
                 # test-generated checkpoint. The next process must independently
                 # revalidate these observations; history cannot grant authority.
-                path = (
-                    directory
-                    / ".storage"
-                    / f"deltasol.{boundary['entry_id']}.discovery"
-                )
-                native = json.loads(path.read_text(encoding="utf-8"))["data"][
-                    "native_observations"
-                ]
-                _, address, _, serial = native["controller"]
-                saved = {
-                    f"{serial}_{address:04X}_{row['name']}_configuration"
-                    for row in native["inventory"]["settings"]
-                }
-                expected = {
-                    uid for uid in boundary["cohort"] if uid.endswith("_configuration")
-                }
-                assert expected <= saved, {
-                    "missing_from_persisted_inventory": sorted(expected - saved),
-                    "saved_settings": len(saved),
-                    "expected_settings": len(expected),
-                }
-                print(
-                    "DEVELOPER_VBUS durable native inventory PASS "
-                    f"saved={len(saved)} expected={len(expected)}",
-                    flush=True,
-                )
+                verify_durable_native_inventory(directory, boundary)
             write_qualification_boundary(directory, boundary)
 
 
@@ -17195,6 +17274,28 @@ def qualification_peer_state():
     assert not Peer.observed_module_commands
     assert Peer.packet_timestamp is None and Peer.snapshot_timestamp is None
     return {name: getattr(Peer, name) for name in QUALIFICATION_PEER_FIELDS}
+
+
+def verify_durable_native_inventory(directory, boundary):
+    """Read the actual HA-owned native inventory after shutdown."""
+    path = directory / ".storage" / f"deltasol.{boundary['entry_id']}.discovery"
+    native = json.loads(path.read_text(encoding="utf-8"))["data"]["native_observations"]
+    _, address, _, serial = native["controller"]
+    saved = {
+        f"{serial}_{address:04X}_{row['name']}_configuration"
+        for row in native["inventory"]["settings"]
+    }
+    expected = {uid for uid in boundary["cohort"] if uid.endswith("_configuration")}
+    assert expected <= saved, {
+        "missing_from_persisted_inventory": sorted(expected - saved),
+        "saved_settings": len(saved),
+        "expected_settings": len(expected),
+    }
+    print(
+        "DEVELOPER_VBUS durable native inventory PASS "
+        f"saved={len(saved)} expected={len(expected)}",
+        flush=True,
+    )
 
 
 def write_qualification_boundary(directory, boundary):

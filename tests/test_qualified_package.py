@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -19,6 +20,7 @@ from zipfile import ZipFile
 from qualify_ha import (
     DEVELOPER_CONTINUATIONS,
     QUALIFICATION_PEER_FIELDS,
+    UPGRADE_CONTINUATIONS,
     InventoryRefreshTimeout,
     Peer,
     await_relay_response_fault,
@@ -28,6 +30,7 @@ from qualify_ha import (
     recorder_archive_observations,
     refresh_external_inventory,
     restore_qualification_peer,
+    verify_durable_native_inventory,
 )
 from verify_qualified_package import ROOT, verify, verify_developer_proof
 
@@ -204,6 +207,99 @@ class PipelineOrchestrationTests(unittest.TestCase):
             self.assertIn("HA process failed:", result.stdout)
             self.assertNotIn("deadline reached", result.stdout)
             self.assertIn("oom=true", result.stdout)
+
+    def test_exact_packaged_lifecycle_phase_order_and_aggregate_watchdog(self):
+        script = Path(__file__).with_name("qualify_phase.sh")
+        workflow = (
+            script.resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "publish-validated.yml"
+        ).read_text(encoding="utf-8")
+        lifecycle = workflow.split("  qualify-lifecycle:\n", 1)[1].split(
+            "  qualify-predecessor-performance:", 1
+        )[0]
+        phases = ("baseline", "upgrade", *UPGRADE_CONTINUATIONS, "restart", "rollback")
+        self.assertEqual(
+            tuple(re.findall(r"run: bash tests/qualify_phase.sh (\S+)", lifecycle)),
+            ("prepare", *phases),
+        )
+        self.assertIn("for phase in " + " ".join(phases) + "; do", lifecycle)
+        job_budget = int(re.search(r"timeout-minutes: (\d+)", lifecycle)[1]) * 60
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            docker = root / "docker"
+            docker.write_text(
+                "#!/bin/bash\ncase $1 in run|rm) exit 0 ;; *) exit 88 ;; esac\n"
+            )
+            docker.chmod(0o755)
+            package_root = root / "deltasol-qualification"
+            (package_root / "rollback").mkdir(parents=True)
+            for relative, content in (
+                ("deltasol.zip", b"candidate"),
+                ("rollback/deltasol.zip", b"predecessor"),
+            ):
+                with ZipFile(package_root / relative, "w") as archive:
+                    archive.writestr("manifest.json", content)
+            env = {
+                **os.environ,
+                "PATH": f"{root}:{os.environ['PATH']}",
+                "RUNNER_TEMP": str(root),
+                "GITHUB_WORKSPACE": str(script.resolve().parents[1]),
+                "HA_IMAGE": "test-fixture",
+            }
+            total_budget = 0
+            installed = package_root / "config/custom_components/deltasol/manifest.json"
+            for phase in phases:
+                with self.subTest(phase=phase):
+                    result = subprocess.run(
+                        ["bash", str(script), phase],
+                        check=False,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    measurement = re.search(
+                        rf"HA_PROCESS_RESULT scenario={phase} elapsed=\d+s budget=(\d+)s exit=0",
+                        result.stdout,
+                    )
+                    self.assertIsNotNone(measurement, result.stdout)
+                    total_budget += int(measurement[1])
+                    self.assertEqual(
+                        installed.read_bytes(),
+                        b"predecessor"
+                        if phase in ("baseline", "rollback")
+                        else b"candidate",
+                    )
+            # No outer job deadline may preempt the sum of its explicit
+            # process envelopes, termination grace, and preparation/cleanup.
+            self.assertGreaterEqual(job_budget, total_budget + 15 * len(phases) + 300)
+
+    def test_checkpoint_requires_actual_durable_native_cohort(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = root / ".storage"
+            storage.mkdir()
+            boundary = {
+                "entry_id": "entry",
+                "cohort": ["isolated-gateway_7112_Test_configuration"],
+            }
+            path = storage / "deltasol.entry.discovery"
+            data = {
+                "data": {
+                    "native_observations": {
+                        "controller": ["00", 0x7112, "changeset", "isolated-gateway"],
+                        "inventory": {"settings": [{"name": "Test"}]},
+                    }
+                }
+            }
+            path.write_text(json.dumps(data))
+            verify_durable_native_inventory(root, boundary)
+            data["data"]["native_observations"]["inventory"]["settings"] = []
+            path.write_text(json.dumps(data))
+            with self.assertRaises(AssertionError):
+                verify_durable_native_inventory(root, boundary)
 
 
 class RelayFaultJourneyTests(unittest.IsolatedAsyncioTestCase):

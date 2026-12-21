@@ -435,9 +435,9 @@ jobs:
     if: >-
       !cancelled() && needs.qualify-package.result == 'success'
     runs-on: ubuntu-latest
-    # Keep one genuine persisted HA/peer lifecycle on this runner.
-    # The independent comparative workload no longer consumes this budget.
-    timeout-minutes: 65
+    # The aggregate watchdog covers all bounded persisted lifecycle phases,
+    # their 15s termination grace and setup; not an acceptance latency limit.
+    timeout-minutes: 145
     env:
       HA_IMAGE: ${{ needs.qualify-package.outputs.ha_image }}
     steps:
@@ -463,15 +463,33 @@ jobs:
       - name: Upgrade — startup, identity, transport and capture lifecycle
         shell: bash
         run: bash tests/qualify_phase.sh upgrade
-      - name: Upgrade — native semantic and browser contracts
+      - name: Upgrade — native ACL, browser and exact archive
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-native
-      - name: Upgrade — partial readback and both connection modes
+      - name: Upgrade — native numerical control and full solar topology rotation
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-native-topology
+      - name: Upgrade — comfort, configuration journal and native performance report
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-native-configuration
+      - name: Upgrade — native operating modes and activity dependencies
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-native-operating
+      - name: Upgrade — native weekly program and ACL
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-native-weekly
+      - name: Upgrade — uncertain weekly write and partial dependency readback
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-recovery
+      - name: Upgrade — independent connection-mode lifecycle
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-connection
       - name: Upgrade — HTTP and temperature-source fallback
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-fallback
+      - name: Upgrade — passive bootstrap and stream loss/recovery
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-passive
       - name: Upgrade — local R1 priority recovery
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-priority-local
@@ -490,7 +508,7 @@ jobs:
         run: |
           Q="$RUNNER_TEMP/deltasol-qualification"
           bash tests/qualify_phase.sh browser-stop "$Q"
-          for phase in baseline upgrade upgrade-native upgrade-recovery upgrade-fallback upgrade-priority-local upgrade-priority-module restart rollback; do
+          for phase in baseline upgrade upgrade-native upgrade-native-topology upgrade-native-configuration upgrade-native-operating upgrade-native-weekly upgrade-recovery upgrade-connection upgrade-fallback upgrade-passive upgrade-priority-local upgrade-priority-module restart rollback; do
             docker rm -f "deltasol-qualification-$phase" >/dev/null 2>&1 || true
           done
 

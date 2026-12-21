@@ -292,11 +292,21 @@ phase_timeout=480
 case "$phase" in
   baseline|rollback) package="$Q/rollback/deltasol.zip" ;;
   upgrade) package="$Q/deltasol.zip"; phase_timeout=660 ;;
-  upgrade-native) package=""; phase_timeout=720 ;;
-  upgrade-recovery) package=""; phase_timeout=240 ;;
-  upgrade-fallback) package=""; phase_timeout=360 ;;
-  upgrade-priority-local) package=""; phase_timeout=240 ;;
-  upgrade-priority-module) package=""; phase_timeout=300 ;;
+  # Semantic lifecycle has real durable archive/role/peer boundaries, with
+  # all original per-journey limits intact (including both 240s full scans).
+  upgrade-native) package=""; phase_timeout=540 ;;
+  upgrade-native-topology) package=""; phase_timeout=900 ;;
+  upgrade-native-configuration) package=""; phase_timeout=720 ;;
+  upgrade-native-operating) package=""; phase_timeout=900 ;;
+  upgrade-native-weekly) package=""; phase_timeout=450 ;;
+  # Separate uncertain write recovery from actual connection-mode testing;
+  # likewise keep the three temperature recovery waits distinct from streaming.
+  upgrade-recovery) package=""; phase_timeout=300 ;;
+  upgrade-connection) package=""; phase_timeout=360 ;;
+  upgrade-fallback) package=""; phase_timeout=540 ;;
+  upgrade-passive) package=""; phase_timeout=300 ;;
+  upgrade-priority-local) package=""; phase_timeout=360 ;;
+  upgrade-priority-module) package=""; phase_timeout=420 ;;
   restart) package="" ;; # retain the candidate and its persisted state
   *) echo "::error::Unknown qualification phase: $phase"; exit 2 ;;
 esac
