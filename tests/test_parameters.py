@@ -3507,6 +3507,51 @@ class ParameterTests(unittest.TestCase):
         values["Relais_Regler_R1_AktorFunktion"] = 8
         self.assertFalse(setting.accepts(values, 4))
 
+    def test_native_analog_role_remains_a_typed_installation_selector(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        profile = parameters.PROFILES[0]
+        source = catalog.source_for(profile.address, profile.configuration_changeset)
+        roles = tuple(
+            catalog.Definition(
+                name,
+                index,
+                "volatile",
+                "Number",
+                {"type_chain": ("Number",), "rpt_storage": "volatile"},
+            )
+            for slot, (name, index, _, _) in profile.native_output_registry().items()
+            if slot.startswith("analog/")
+        )
+        vendor = catalog.Catalog(source.digest, roles, source)
+        for role in roles:
+            self.assertIn(role.name, vendor.zero_hash_names)
+            self.assertIn(role.name, vendor.exact_index_names)
+            plan = parameters.selector_read_plan(
+                ((role.name, role.index),), vendor, {}, profile=profile
+            )
+            self.assertIn((role.name, role.index), plan.structural)
+
+    def test_explicit_analog_read_verifies_guard_before_selector_bootstrap(self):
+        root = "Ausgang_Regler_A1"
+        name, role = root + "_Handbetrieb", root + "_AktorFunktion"
+        profile = parameters.PROFILES[0]
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({role: (2602, 7), name: (2612, 2)})
+        initial = self.api.discover(telemetry())
+        # The structural cohort has not reached the role and hardware has
+        # not read it yet. The explicit exact property still owns its guard.
+        initial = replace(initial, selector_hints={}, output_roles={}, configuration={})
+        scope = parameters.RefreshScope(names=frozenset({name}))
+        result = self.api.discover(telemetry(), previous=initial, scope=scope)
+        cap = next(
+            cap for cap in result.configuration.values() if cap.setting.name == name
+        )
+        self.assertEqual(cap.raw, 2)
+        self.values[role] = (2602, 1)
+        refused = self.api.discover(telemetry(), previous=result, scope=scope)
+        self.assertNotIn(cap.unique_id, refused.configuration)
+        self.session.write_verified.assert_not_called()
+
     def test_native_analog_manual_uses_volatile_writer(self):
         root = "Ausgang_Regler_A1"
         name = root + "_Handbetrieb"
@@ -11510,6 +11555,43 @@ class ParameterTests(unittest.TestCase):
                 {cap.setting.name: cap.raw for cap in resumed.configuration.values()},
                 {a: 1, b: 1, c: 1},
             )
+
+    def test_resumed_rotation_rechecks_admitted_contract_after_hint_withdrawal(self):
+        config = parameters_configuration
+        guard = config.Dependency("Native_Type", 90, (1,))
+        setting = config.Setting(
+            "Test_Deferred", 100, "Deferred", "switch", True, installed_by=guard
+        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({guard.name: (90, 0), setting.name: (100, 1)})
+        scope = parameters.RefreshScope(rotate_inventory=True, routine=True)
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(telemetry())
+            self.assertFalse(initial.configuration)
+            # A property grant was admitted earlier; an independent read
+            # subsequently replaced its scheduling hint with a negative one.
+            paused = replace(
+                initial, inventory_pending=(frozenset({setting.name}), None)
+            )
+            self.values[guard.name] = (90, 1)
+            self.session.read_parameter_observations.reset_mock()
+            recovered = self.api.discover(telemetry(), previous=paused, scope=scope)
+            self.assertIsNone(recovered.inventory_pending)
+            self.assertEqual(next(iter(recovered.configuration.values())).raw, 1)
+            self.assertTrue(
+                any(
+                    setting.name in call.args[1]
+                    for call in self.session.read_parameter_observations.call_args_list
+                )
+            )
+            disabled = self.api.discover(
+                telemetry(),
+                previous=paused,
+                scope=replace(scope, monitoring_disabled=frozenset({setting.name})),
+            )
+            self.assertFalse(disabled.configuration)
+            self.session.write_verified.assert_not_called()
 
     def test_orphaned_incomplete_boundary_retains_rotation_demand(self):
         snapshot = parameters.RelayDiscovery(None, {}, {})

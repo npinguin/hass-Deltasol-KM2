@@ -9252,6 +9252,10 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert analog["status"] == "read" and analog["raw_role"] == 7, analog
             assert analog["physical_port"] == "output/A", analog
             assert analog["observed_at"], analog
+            # A separate registry observation must not suppress the typed
+            # entity that owns the live manual read and guarded command.
+            analog_manual = entity("Ausgang_Regler_A1_Handbetrieb")
+            assert hass.states.get(analog_manual).state == "Auto"
             for slot, name, index in (
                 ("S17", "SensorGrundfosAnalog_Regler_S17_Type", 737),
                 ("S18", "SensorGrundfosAnalog_Regler_S18_Type", 743),
@@ -9440,6 +9444,20 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await select_option(activity, "Activated")
             assert Peer.settings[6566] == 1
             assert hass.states.get(circulation).state == "Activated"
+            analog_saves = (Peer.saves, Peer.bulk_saves)
+            try:
+                await select_option(analog_manual, "Min")
+            except HomeAssistantError:
+                pass
+            else:
+                raise AssertionError("Fixed analog output accepted Min")
+            await select_option(analog_manual, "On")
+            assert Peer.extra_values[2612] == 4
+            assert hass.states.get(analog_manual).state == "On"
+            await select_option(analog_manual, "Auto")
+            assert Peer.extra_values[2612] == 2
+            assert hass.states.get(analog_manual).state == "Auto"
+            assert (Peer.saves, Peer.bulk_saves) == analog_saves
             print(
                 "DEVELOPER_PERFORMANCE representative native actions PASS", flush=True
             )
@@ -10094,6 +10112,18 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             "renewed": sorted(renewed),
                             "attempted": sorted(settled),
                             "unproven": sorted(requested - settled),
+                            "pending": sorted(relay.data.inventory_pending[0])
+                            if relay.data.inventory_pending
+                            else [],
+                            "cursor": relay.data.inventory_cursor,
+                            "reasons": {
+                                name: relay.data.property_reasons.get(name)
+                                for name in sorted(requested - settled)
+                            },
+                            "operating_target_seconds": relay._operational_refresh_interval().total_seconds(),
+                            "operating_samples": relay._operating_timing_cycles,
+                            "operating_remaining": len(relay._operating_timing_pending),
+                            "priority_pending": relay.has_priority_control_work(),
                             "grants": len(trace),
                         }
                     ),

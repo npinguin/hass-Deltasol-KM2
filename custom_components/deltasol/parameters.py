@@ -23,6 +23,7 @@ from .bx_plus import (
     BX_PLUS_READ_SOLAR_SELECTIONS,
     SETTINGS,
     WEEKLY_OWNERS,
+    AssignedOutputRole,
     bx_plus_additional_function_inventory,
     bx_plus_consumed_output_reference,
     bx_plus_function_alias,
@@ -5654,8 +5655,10 @@ def selector_read_plan(
         return SelectorReadPlan(layout, layout, (), (), *context)
     result = {}
     inputs = {}
-    # The exact analog actor role words are already renewed by the bounded
-    # native hardware registry, including unmapped native analog slots.
+    # The hardware registry owns relationship-only analog actor roles. A
+    # typed configuration's installation selector must remain in the base
+    # plan: the hardware cohort is independent, can be deferred, and is not
+    # a substitute for dependency admission/invalidation of manual controls.
     registry = (
         profile.native_output_registry()
         if profile and profile.native_output_registry
@@ -5665,6 +5668,7 @@ def selector_read_plan(
         name
         for slot, (name, index, _, _) in registry.items()
         if slot.startswith("analog/")
+        and name not in base
         and name in catalog.zero_hash_names
         and name in catalog.exact_index_names
         and catalog.by_name[name].index == index
@@ -9474,6 +9478,42 @@ class RelayParameters:
             contracts = available_contracts
             candidates = scheduled_setting_names(contracts, hints)
             candidates.update(known_names)
+            # Native analog manual admission can rely on a separately dated
+            # hardware observation for planning, never for a command. An
+            # explicitly requested exact property must also verify its guard
+            # when the structural cohort has not reached that role yet.
+            if profile.native_output_registry:
+                output_names = {
+                    name: (slot, index)
+                    for slot, (
+                        name,
+                        index,
+                        _,
+                        _,
+                    ) in profile.native_output_registry().items()
+                }
+                for setting in contracts:
+                    guard = setting.installed_by
+                    if not isinstance(guard, AssignedOutputRole):
+                        continue
+                    if setting.name in scope.names and not scope.routine:
+                        candidates.add(setting.name)
+                    elif guard.name in output_names:
+                        slot, index = output_names[guard.name]
+                        row, stamp = previous.output_roles.get(slot, (None, None))
+                        if (
+                            ("output", slot) not in previous.cached_hardware
+                            and row is not None
+                            and stamp is not None
+                            and row.status == "read"
+                            and row.index == index == guard.index
+                            and (
+                                guard.name not in selector_times
+                                or stamp > selector_times[guard.name]
+                            )
+                            and guard.matches({guard.name: row.value})
+                        ):
+                            candidates.add(setting.name)
             rotation_stable = (
                 scope.rotate_inventory
                 and (scope.relays or bool(fresh))
@@ -9490,7 +9530,14 @@ class RelayParameters:
             inventory_attempted.difference_update(invalidated | new_names)
             if resume is not None:
                 rotating, inventory_cursor = resume
-                names.update(rotating - scope.monitoring_disabled)
+                admitted = rotating - scope.monitoring_disabled
+                names.update(admitted)
+                # A deferred grant already selected these exact contracts.
+                # Intervening P1 reads can replace their scheduling hints;
+                # do not drop the grant before its own live guard is read.
+                # Physical ownership and monitoring still constrain selection,
+                # and the read itself independently verifies each predicate.
+                candidates.update(admitted)
             elif scope.rotate_inventory:
                 rotating, inventory_cursor = inventory_rotation(
                     profile,
