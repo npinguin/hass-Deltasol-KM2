@@ -63,6 +63,33 @@ class QualificationFixtureTests(unittest.TestCase):
         module.additional_relays()
         module.additional_configuration()
 
+    def test_native_race_barrier_recognizes_exact_reader_and_route(self):
+        """Bound catalogue keywords must not hide a real measurement job."""
+        contains = self.fixture["parameter_read_job_contains"]
+        owner = parameters.RelayParameters("127.0.0.1", "local-test")
+        try:
+            reader = owner.read_configuration_batch
+            temperature = "Sensor_Regler_S1_Wert_C"
+            args = (telemetry(), None, {temperature: 225}, 0x2734DABC)
+            mixed = partial(reader, semantic_names={temperature})
+            self.assertTrue(contains(reader, reader, args, temperature))
+            self.assertTrue(contains(mixed, reader, args, temperature))
+            self.assertTrue(
+                contains(partial(reader, *args[:2]), reader, args[2:], temperature)
+            )
+            self.assertFalse(contains(mixed, reader, args[:2], temperature))
+            self.assertFalse(contains(mixed, reader, args[:2] + ({},), temperature))
+            self.assertFalse(
+                contains(
+                    owner.discover,
+                    reader,
+                    args,
+                    temperature,
+                )
+            )
+        finally:
+            owner.close()
+
     def test_mixed_measurement_grant_preserves_exact_semantic_lookup(self):
         """An index-owned output cannot suppress another route's live lookup."""
         peer = self.fixture["Peer"]
@@ -158,15 +185,25 @@ class QualificationFixtureTests(unittest.TestCase):
                                 peer.extra_lookups[lookup] = index
                                 before = peer.temperature_reads
                                 grants = peer.grants
-                                observed = owner.read_configuration_batch(
-                                    data,
-                                    controller,
-                                    names,
-                                    source.changeset,
+                                reader = owner.read_configuration_batch
+                                read = partial(
+                                    reader,
                                     catalog=catalog,
                                     semantic_names={temperature},
                                     probe_gap=0,
                                 )
+                                args = (
+                                    data,
+                                    controller,
+                                    names,
+                                    source.changeset,
+                                )
+                                self.assertTrue(
+                                    self.fixture["parameter_read_job_contains"](
+                                        read, reader, args, temperature
+                                    )
+                                )
+                                observed = read(*args)
                                 self.assertEqual(peer.grants - grants, 1)
                                 self.assertEqual(
                                     peer.temperature_reads - before, expected_reads

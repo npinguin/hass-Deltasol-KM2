@@ -19,6 +19,7 @@ import threading
 import time
 from collections import Counter
 from contextlib import ExitStack, nullcontext
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import MappingProxyType
@@ -10339,6 +10340,14 @@ async def await_native_measurement_outcome(relay, label, predicate, evidence):
     )
 
 
+def parameter_read_job_contains(operation, reader, args, name):
+    """Recognize the same bound reader in plain and mixed-grant executor jobs."""
+    while isinstance(operation, partial):
+        args = (*operation.args, *args)
+        operation = operation.func
+    return operation == reader and len(args) > 2 and name in args[2]
+
+
 async def native_hqm_fallback(hass, entry, registry):
     """Use one native HQM entity through HTTP, guarded VBus and HTTP recovery."""
     runtime = entry.runtime_data
@@ -11882,8 +11891,9 @@ async def native_temperature_fallback(hass, entry, registry):
             target = (
                 owner is None
                 and task in fallback_tasks
-                and operation == original_read
-                and "Sensor_Regler_S1_Wert_C" in args[2]
+                and parameter_read_job_contains(
+                    operation, original_read, args, "Sensor_Regler_S1_Wert_C"
+                )
             )
             if target:
                 owner = task
@@ -11899,6 +11909,15 @@ async def native_temperature_fallback(hass, entry, registry):
                 await asyncio.wait_for(release.wait(), 10)
             return result
 
+        async def drive_refresh(stop):
+            # A normal refresh may legitimately serve earlier priority work.
+            # Drive the existing scheduler, not a private read or forced grant.
+            while not stop.is_set():
+                await relay.async_refresh()
+                assert relay.last_update_success, relay.last_exception
+                if not stop.is_set():
+                    await asyncio.sleep(0.1)
+
         async def overlap_measurement(recover):
             nonlocal owner
             owner = None
@@ -11913,9 +11932,23 @@ async def native_temperature_fallback(hass, entry, registry):
                 ),
                 patch.object(deltasol, "run_parameter_job", held_measurement),
             ):
-                refresh = asyncio.create_task(relay.async_refresh())
+                refresh = asyncio.create_task(drive_refresh(release))
                 try:
-                    await asyncio.wait_for(ready.wait(), 10)
+                    try:
+                        await asyncio.wait_for(ready.wait(), 10)
+                    except TimeoutError as error:
+                        raise AssertionError(
+                            "No intercepted native temperature read",
+                            {
+                                "recover": recover,
+                                "wire_reads": Peer.temperature_reads - before,
+                                "measurement": measurement_evidence(),
+                                "priority_work": relay.has_priority_control_work(),
+                                "pending_names": sorted(relay._pending_names),
+                                "pending_relays": sorted(relay._pending_relay_recovery),
+                                "transport": relay.api.parameter_transport_health(),
+                            },
+                        ) from error
                     assert Peer.temperature_reads > before, evidence
                     if recover:
                         Peer.packet_timestamp = Peer.snapshot_timestamp
@@ -11946,6 +11979,11 @@ async def native_temperature_fallback(hass, entry, registry):
             assert state.state not in ("unknown", "unavailable"), evidence
             assert float(state.state) == expected, evidence
             assert state.attributes["source"] == source, evidence
+            print(
+                f"NATIVE_MEASUREMENT overlapping HTTP recover={recover} "
+                f"wire={evidence['wire_result']} source={source} value={expected} PASS",
+                flush=True,
+            )
 
         # The exact real VBus response must survive an intervening HTTP poll
         # in which this temperature remains missing.
@@ -12003,13 +12041,6 @@ async def native_temperature_fallback(hass, entry, registry):
                     slot_results.append(admitted)
                 yield admitted
 
-        async def drive_refresh():
-            while not resume.is_set():
-                await relay.async_refresh()
-                assert relay.last_update_success, relay.last_exception
-                if not planned.is_set():
-                    await asyncio.sleep(0.1)
-
         for recover in (False, True):
             planned.clear()
             resume.clear()
@@ -12029,7 +12060,7 @@ async def native_temperature_fallback(hass, entry, registry):
                     Peer.snapshot_timestamp += 30
                     await telemetry.async_refresh()
                     assert SENSOR_UID not in telemetry.data
-                    queued = asyncio.create_task(drive_refresh())
+                    queued = asyncio.create_task(drive_refresh(resume))
                     try:
                         await asyncio.wait_for(planned.wait(), 10)
                     except TimeoutError as error:
