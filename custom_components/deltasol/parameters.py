@@ -5655,10 +5655,9 @@ def selector_read_plan(
         return SelectorReadPlan(layout, layout, (), (), *context)
     result = {}
     inputs = {}
-    # The hardware registry owns relationship-only analog actor roles. A
-    # typed configuration's installation selector must remain in the base
-    # plan: the hardware cohort is independent, can be deferred, and is not
-    # a substitute for dependency admission/invalidation of manual controls.
+    # The exact analog actor role words are owned by the bounded native
+    # hardware registry. Typed guards consume its dated observations for
+    # planning and verify the actual role again inside their property grant.
     registry = (
         profile.native_output_registry()
         if profile and profile.native_output_registry
@@ -5668,7 +5667,6 @@ def selector_read_plan(
         name
         for slot, (name, index, _, _) in registry.items()
         if slot.startswith("analog/")
-        and name not in base
         and name in catalog.zero_hash_names
         and name in catalog.exact_index_names
         and catalog.by_name[name].index == index
@@ -9476,12 +9474,34 @@ class RelayParameters:
                 setting.name for setting in available_contracts
             }
             contracts = available_contracts
-            candidates = scheduled_setting_names(contracts, hints)
-            candidates.update(known_names)
-            # Native analog manual admission can rely on a separately dated
-            # hardware observation for planning, never for a command. An
-            # explicitly requested exact property must also verify its guard
-            # when the structural cohort has not reached that role yet.
+            # A resumed property-only turn may be the first turn after
+            # explicit invalidation. Retain the new cycle's hardware demand
+            # even when this particular turn performs no hardware read.
+            hardware = (
+                {"hardware_refresh_after": scope.hardware_refresh_after}
+                if scope.hardware_refresh_after is not None
+                else {}
+            )
+            if (
+                (scope.rotate_inventory or scope.hardware_only)
+                and resume is None
+                and not scope.control_recovery
+            ):
+                hardware = read_hardware_registry(
+                    session,
+                    profile,
+                    changeset,
+                    catalog,
+                    previous,
+                    pending_only=scope.hardware_only,
+                    refresh_after=scope.hardware_refresh_after,
+                )
+            # Reuse the registry's exact analog guard as scheduling evidence.
+            # Its own observation and date remain exclusively in output_roles;
+            # do not insert a duplicate into selector_hints or read it again
+            # as a structural selector. Any property grant verifies its own
+            # live role before it publishes a value or admits a command.
+            explicit_analog = set()
             if profile.native_output_registry:
                 output_names = {
                     name: (slot, index)
@@ -9492,28 +9512,46 @@ class RelayParameters:
                         _,
                     ) in profile.native_output_registry().items()
                 }
+                roles = hardware.get("output_roles", previous.output_roles)
+                cached = hardware.get("cached_hardware", previous.cached_hardware)
                 for setting in contracts:
                     guard = setting.installed_by
                     if not isinstance(guard, AssignedOutputRole):
                         continue
                     if setting.name in scope.names and not scope.routine:
-                        candidates.add(setting.name)
-                    elif guard.name in output_names:
-                        slot, index = output_names[guard.name]
-                        row, stamp = previous.output_roles.get(slot, (None, None))
-                        if (
-                            ("output", slot) not in previous.cached_hardware
-                            and row is not None
-                            and stamp is not None
-                            and row.status == "read"
-                            and row.index == index == guard.index
-                            and (
-                                guard.name not in selector_times
-                                or stamp > selector_times[guard.name]
-                            )
-                            and guard.matches({guard.name: row.value})
-                        ):
-                            candidates.add(setting.name)
+                        explicit_analog.add(setting.name)
+                    if guard.name not in output_names:
+                        continue
+                    slot, index = output_names[guard.name]
+                    observation = roles.get(slot)
+                    if observation is None or ("output", slot) in cached:
+                        continue
+                    row, stamp = observation
+                    if stamp is None or index != guard.index:
+                        continue
+                    positive = row.status == "read" and row.index == index
+                    if positive:
+                        hints[guard.name] = row
+                    else:
+                        hints.pop(guard.name, None)
+                    old = previous.output_roles.get(slot)
+                    if (
+                        old is not None
+                        and old[0] == row
+                        and ("output", slot) not in previous.cached_hardware
+                    ):
+                        continue
+                    if positive and guard.matches({guard.name: row.value}):
+                        new_names.add(setting.name)
+                        names.add(setting.name)
+                    elif old is not None and old[0].status == "read":
+                        # A changed or refused live role withdraws an earlier
+                        # typed observation and schedules its exact guard check.
+                        invalidated.add(setting.name)
+                        names.add(setting.name)
+                        explicit_analog.add(setting.name)
+            candidates = scheduled_setting_names(contracts, hints)
+            candidates.update(known_names | explicit_analog)
             rotation_stable = (
                 scope.rotate_inventory
                 and (scope.relays or bool(fresh))
@@ -9666,28 +9704,6 @@ class RelayParameters:
                     )
                 selector_total = len(
                     dict(selector_plan.selectors).keys() | selector_hints.keys()
-                )
-            # A resumed property-only turn may be the first turn after
-            # explicit invalidation. Retain the new cycle's hardware demand
-            # even when this particular turn performs no hardware read.
-            hardware = (
-                {"hardware_refresh_after": scope.hardware_refresh_after}
-                if scope.hardware_refresh_after is not None
-                else {}
-            )
-            if (
-                (scope.rotate_inventory or scope.hardware_only)
-                and resume is None
-                and not scope.control_recovery
-            ):
-                hardware = read_hardware_registry(
-                    session,
-                    profile,
-                    changeset,
-                    catalog,
-                    previous,
-                    pending_only=scope.hardware_only,
-                    refresh_after=scope.hardware_refresh_after,
                 )
             snapshot = replace(
                 previous,

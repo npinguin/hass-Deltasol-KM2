@@ -3507,7 +3507,7 @@ class ParameterTests(unittest.TestCase):
         values["Relais_Regler_R1_AktorFunktion"] = 8
         self.assertFalse(setting.accepts(values, 4))
 
-    def test_native_analog_role_remains_a_typed_installation_selector(self):
+    def test_native_analog_role_has_one_structural_read_owner(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         profile = parameters.PROFILES[0]
         source = catalog.source_for(profile.address, profile.configuration_changeset)
@@ -3529,7 +3529,50 @@ class ParameterTests(unittest.TestCase):
             plan = parameters.selector_read_plan(
                 ((role.name, role.index),), vendor, {}, profile=profile
             )
-            self.assertIn((role.name, role.index), plan.structural)
+            self.assertNotIn((role.name, role.index), plan.structural)
+
+    def test_native_hardware_role_admits_analog_without_extra_selector(self):
+        root = "Ausgang_Regler_A1"
+        name, role = root + "_Handbetrieb", root + "_AktorFunktion"
+        profile = parameters.PROFILES[0]
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({role: (2602, 7), name: (2612, 2)})
+        initial = self.api.discover(telemetry())
+        initial = replace(
+            initial,
+            selector_hints={},
+            configuration={},
+            output_roles={},
+            output_cursor=6,
+        )
+        scope = parameters.RefreshScope(hardware_only=True, routine=True)
+        result = self.api.discover(telemetry(), previous=initial, scope=scope)
+        cap = next(
+            cap for cap in result.configuration.values() if cap.setting.name == name
+        )
+        self.assertEqual(cap.raw, 2)
+        self.assertNotIn(role, result.selector_hints)
+        self.assertEqual(result.output_roles["analog/A1"][0].value, 7)
+        # Complete the untouched registry cohort before renewing A1. A
+        # stored cursor alone cannot preempt unattempted hardware roles.
+        for _ in range(10):
+            if not result.hardware_pending:
+                break
+            result = self.api.discover(telemetry(), previous=result, scope=scope)
+        self.assertFalse(result.hardware_pending)
+        self.values[role] = (2602, 1)
+        cutoff = datetime.now(UTC)
+        for _ in range(10):
+            result = self.api.discover(
+                telemetry(),
+                previous=result,
+                scope=replace(scope, hardware_refresh_after=cutoff),
+            )
+            if result.output_roles["analog/A1"][0].value == 1:
+                break
+        self.assertEqual(result.output_roles["analog/A1"][0].value, 1)
+        self.assertNotIn(cap.unique_id, result.configuration)
+        self.session.write_verified.assert_not_called()
 
     def test_explicit_analog_read_verifies_guard_before_selector_bootstrap(self):
         root = "Ausgang_Regler_A1"
