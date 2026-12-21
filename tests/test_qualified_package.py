@@ -1,5 +1,6 @@
 """Regression for exact source-to-HACS artifact verification."""
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -18,6 +19,7 @@ from qualify_ha import (
     QUALIFICATION_PEER_FIELDS,
     InventoryRefreshTimeout,
     Peer,
+    await_relay_response_fault,
     inventory_refresh_pending,
     paired_performance,
     qualification_peer_state,
@@ -25,7 +27,7 @@ from qualify_ha import (
     refresh_external_inventory,
     restore_qualification_peer,
 )
-from verify_qualified_package import ROOT, verify
+from verify_qualified_package import ROOT, verify, verify_developer_proof
 
 
 def predecessor_timeout_evidence():
@@ -46,6 +48,94 @@ def predecessor_timeout_evidence():
             "consecutive_transport_failures": 0,
         },
     }
+
+
+class DeveloperAcceptanceTests(unittest.TestCase):
+    def test_exact_developer_receipt_rejects_stale_incomplete_or_wrong_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "deltasol.zip"
+            package.write_bytes(b"exact tested bytes")
+            path = root / "proof.json"
+            args = (
+                "owner/repo",
+                "head",
+                "base",
+                "tree",
+                "59",
+                "123",
+                "2",
+                "full",
+                "full_packaged_lifecycle",
+            )
+            proof = {
+                "kind": "developer_acceptance",
+                "level": "full_packaged_lifecycle",
+                "mode": "full",
+                "repository": "owner/repo",
+                "head": "head",
+                "base": "base",
+                "tree": "tree",
+                "pr": 59,
+                "run_id": 123,
+                "attempt": 2,
+                "sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
+                "archive_comparison": "complete",
+            }
+            path.write_text(json.dumps(proof), encoding="utf-8")
+            verify_developer_proof(package, path, *args)
+            for key, wrong in (
+                ("kind", "developer_source_only"),
+                ("level", "basic_source_regression"),
+                ("mode", "existing"),
+                ("repository", "another/repo"),
+                ("head", "old-head"),
+                ("base", "old-base"),
+                ("tree", "old-tree"),
+                ("pr", 60),
+                ("run_id", 122),
+                ("attempt", 1),
+                ("sha256", "0" * 64),
+                ("archive_comparison", "partial"),
+            ):
+                with self.subTest(key=key):
+                    path.write_text(json.dumps({**proof, key: wrong}), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, key):
+                        verify_developer_proof(package, path, *args)
+            path.write_text(json.dumps(proof), encoding="utf-8")
+            package.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "sha256"):
+                verify_developer_proof(package, path, *args)
+
+
+class RelayFaultJourneyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unrelated_refresh_does_not_count_as_fault_consumption(self):
+        health = {"read_resync_successes": 4}
+        relay = SimpleNamespace(
+            api=SimpleNamespace(parameter_transport_health=lambda: health),
+            async_refresh=AsyncMock(),
+        )
+
+        async def autonomous_target(_delay):
+            self.assertTrue(Peer.silence_relay_response)
+            Peer.silence_relay_response = False
+            health["read_resync_successes"] += 1
+
+        with (
+            patch.object(Peer, "silence_relay_response", False),
+            patch("qualify_ha.make_relay_observations_due") as due,
+            patch("qualify_ha.asyncio.sleep", side_effect=autonomous_target),
+            patch(
+                "qualify_ha.await_native_control_recovery", new_callable=AsyncMock
+            ) as recovered,
+        ):
+            await await_relay_response_fault(
+                relay, "silence_relay_response", expected_resync=5
+            )
+            due.assert_called_once_with(relay)
+            relay.async_refresh.assert_awaited_once()
+            recovered.assert_awaited_once_with(relay)
+            self.assertFalse(Peer.silence_relay_response)
 
 
 class InventoryContinuationTests(unittest.IsolatedAsyncioTestCase):

@@ -1090,6 +1090,15 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     index = 0
                 response = datagram(source, ADDRESS, 0x1101, index, value)
             elif command == 0x0300:
+                if index == RELAY and (Peer.silence_relay_response or resync_pending):
+                    Peer.reads += 1
+                    Peer.silence_relay_response = False
+                    resync_pending = True
+                    continue
+                if index == RELAY and Peer.drop_relay_response:
+                    Peer.reads += 1
+                    Peer.drop_relay_response = False
+                    return
                 if index == 225:
                     Peer.temperature_reads += 1
                 if index == 224:
@@ -7086,11 +7095,13 @@ async def qualify(directory, phase):
             health = entry.runtime_data.coordinator.api.parameter_transport_health()
             before = health["read_resync_successes"]
             sessions = Peer.sessions
-            make_relay_observations_due(vbus_owner(entry.runtime_data))
-            Peer.silence_relay_response = True
             await observed(
                 "fresh connection response recovery after confirmed release",
-                vbus_owner(entry.runtime_data).async_refresh(),
+                await_relay_response_fault(
+                    vbus_owner(entry.runtime_data),
+                    "silence_relay_response",
+                    expected_resync=before + 1,
+                ),
             )
             assert not Peer.silence_relay_response
             assert vbus_owner(entry.runtime_data).last_update_success
@@ -7100,9 +7111,10 @@ async def qualify(directory, phase):
             assert Peer.writes == 0
             relay = vbus_owner(entry.runtime_data)
             expected = operational_ids(relay.data)
-            make_relay_observations_due(relay)
-            Peer.drop_relay_response = True
-            await observed("reconnect response recovery", relay.async_refresh())
+            await observed(
+                "reconnect response recovery",
+                await_relay_response_fault(relay, "drop_relay_response"),
+            )
             await await_native_control_recovery(relay, expected)
             assert not Peer.drop_relay_response
             assert vbus_owner(entry.runtime_data).last_update_success
@@ -13242,6 +13254,31 @@ def make_relay_observations_due(relay):
     )
 
 
+async def await_relay_response_fault(relay, fault, *, expected_resync=None):
+    """Require the actual target request, then observe normal recovery."""
+    assert fault in ("silence_relay_response", "drop_relay_response")
+    assert not getattr(Peer, fault)
+    make_relay_observations_due(relay)
+    setattr(Peer, fault, True)
+    await relay.async_refresh()
+    async with asyncio.timeout(90):
+        while getattr(Peer, fault) or (
+            expected_resync is not None
+            and relay.api.parameter_transport_health()["read_resync_successes"]
+            < expected_resync
+        ):
+            # A queued settings/restoration turn can precede the due relay.
+            # Do not fake the target observation or force an extra grant.
+            await asyncio.sleep(0.1)
+        await await_native_control_recovery(relay)
+    assert not getattr(Peer, fault)
+    if expected_resync is not None:
+        assert relay.api.parameter_transport_health()["read_resync_successes"] == (
+            expected_resync
+        )
+    print(f"NATIVE_CONTRACT actual target relay fault {fault} consumed", flush=True)
+
+
 async def await_native_control_recovery(
     relay, expected=(), *, timeout=90, require_idle=False
 ):
@@ -16956,9 +16993,11 @@ async def developer_smoke(directory, phase):
                 relay = vbus_owner(runtime)
                 async with asyncio.timeout(60):
                     before = runtime.coordinator.api.parameter_transport_health()
-                    make_relay_observations_due(relay)
-                    Peer.silence_relay_response = True
-                    await relay.async_refresh()
+                    await await_relay_response_fault(
+                        relay,
+                        "silence_relay_response",
+                        expected_resync=before["read_resync_successes"] + 1,
+                    )
                     assert not Peer.silence_relay_response
                     assert relay.last_update_success
                     after = runtime.coordinator.api.parameter_transport_health()
@@ -16972,9 +17011,7 @@ async def developer_smoke(directory, phase):
                     expected = operational_ids(relay.data) | {
                         "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
                     }
-                    make_relay_observations_due(relay)
-                    Peer.drop_relay_response = True
-                    await relay.async_refresh()
+                    await await_relay_response_fault(relay, "drop_relay_response")
                     await await_native_control_recovery(relay, expected)
                     assert not Peer.drop_relay_response
                     assert relay.last_update_success
