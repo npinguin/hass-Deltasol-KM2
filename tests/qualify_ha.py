@@ -8996,13 +8996,8 @@ def assert_native_function_completion(native):
     )
 
 
-async def representative_refresh(hass, entry, registry, directory, button):
-    """Fail early on real archive refresh amplification, before the release gate."""
-    from homeassistant.exceptions import HomeAssistantError
-
-    from custom_components import deltasol
-
-    normal_read_gap = deltasol.DISCOVERY_BATCH_GAP_SECONDS
+async def representative_archive_refresh(hass, entry, registry, directory, button):
+    """Measure and verify one complete exact-catalogue native discovery."""
     archive = directory / "deltasol" / "BXPLUS_2.08.zip"
     archive.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile("/reference/BXPLUS_2.08.zip", archive)
@@ -9013,14 +9008,6 @@ async def representative_refresh(hass, entry, registry, directory, button):
         assert result, name
         return result
 
-    async def select_option(target, option):
-        await hass.services.async_call(
-            "select",
-            "select_option",
-            {"entity_id": target, "option": option},
-            blocking=True,
-        )
-
     # Only idle peer pacing is accelerated. Every native operation, layout
     # check, physical protocol frame, readback and assertion stays real.
     with (
@@ -9028,12 +9015,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
         patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
         patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
     ):
-        # This is the unique archive/restoration and rotation regression.
-        # Bound setup/discovery, dependency journeys and final rotation
-        # separately in the same HA process. Keep the outer 600s watchdog,
-        # independent full/scoped inventory bounds and all assertions intact.
-        # Equal-window cadence comparisons belong to the exact package job.
-        async with asyncio.timeout(300) as archive_watchdog:
+        # The existing 300s setup/discovery and 240s inventory limits remain.
+        # Return only after real capture, full convergence and native assertions.
+        async with asyncio.timeout(300):
             phase_started = time.monotonic()
             assert await hass.config_entries.async_reload(entry.entry_id), (
                 entry.state,
@@ -9386,7 +9370,60 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
 
             print("DEVELOPER_ARCHIVE_PHASE setup/discovery PASS", flush=True)
-            archive_watchdog.reschedule(asyncio.get_running_loop().time() + 300)
+            return full_sessions
+
+
+async def representative_archive_actions(
+    hass, entry, registry, full_sessions, normal_read_gap
+):
+    """Continue the same observed live archive with dependencies and rotation."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components import deltasol
+
+    assert type(full_sessions) is int and full_sessions > 0
+    runtime = entry.runtime_data
+    relay = vbus_owner(runtime)
+    assert relay.last_update_success
+    assert runtime.capture and runtime.capture.status == "complete"
+    assert runtime.capture.catalog.matches(ADDRESS, CHANGESET)
+    assert len(relay.data.configuration) >= 184
+    discovery = registry.async_get_entity_id(
+        "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_status"
+    )
+    assert discovery and hass.states.get(discovery)
+
+    def entity(name):
+        uid = f"isolated-gateway_7112_{name}_configuration"
+        result = registry.async_get_entity_id("select", "deltasol", uid)
+        assert result, name
+        return result
+
+    async def select_option(target, option):
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": target, "option": option},
+            blocking=True,
+        )
+
+    activity = entity("Anlage_Wf1_Aktiviert_Modus")
+    heating = entity("Heizung_Heizkreis1_Betriebsart")
+    circulation = entity("Heizung_Wf1_Aktiviert_Modus")
+    analog_manual = entity("Ausgang_Regler_A1_Handbetrieb")
+    assert hass.states.get(activity).state == "Activated"
+    assert hass.states.get(heating).state == "Auto"
+    assert hass.states.get(circulation).state == "Activated"
+    assert hass.states.get(analog_manual).state == "Auto"
+    # Preserve the measured full scan, the existing independent dependency
+    # and rotation deadlines, and production cooldown inside the tested journeys.
+    with (
+        qualification_capture_filter(),
+        patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
+        patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
+    ):
+        async with asyncio.timeout(300) as archive_watchdog:
+            phase_started = time.monotonic()
 
             # Archive-specific restoration and production-pacing checks.
             # The general partial-readback journey runs on the packaged upgrade.
@@ -15721,6 +15758,21 @@ async def native_automatic_vbus_profile(hass, entry, registry):
     )
 
 
+# One definition for actual persisted developer continuations and full archive
+# restoration. The initial small catalogue transition remains separate.
+SMALL_ARCHIVE_CONTINUATIONS = (
+    "smoke-actions-stored",
+    "smoke-recovery-stored",
+    "smoke-archive-stored",
+)
+FULL_ARCHIVE_CONTINUATIONS = (
+    "smoke-arrangement-stored",
+    "smoke-monitoring-stored",
+    "smoke-fallback-stored",
+)
+DEVELOPER_CONTINUATIONS = (*SMALL_ARCHIVE_CONTINUATIONS, *FULL_ARCHIVE_CONTINUATIONS)
+
+
 async def developer_smoke(directory, phase):
     """Short real-HA startup/auth/panel check; not artifact qualification."""
     from datetime import UTC, datetime, timedelta
@@ -15779,10 +15831,7 @@ async def developer_smoke(directory, phase):
     # initial trial and must reuse stable storage with no YAML on restart.
     if phase not in (
         "smoke-restart-stored",
-        "smoke-actions-stored",
-        "smoke-recovery-stored",
-        "smoke-archive-stored",
-        "smoke-monitoring-stored",
+        *DEVELOPER_CONTINUATIONS,
         "smoke-performance-restored",
         "smoke-restoration-stored",
         "smoke-communication",
@@ -15794,8 +15843,7 @@ async def developer_smoke(directory, phase):
             "custom_components.deltasol.load_catalog",
             return_value=small_capture_catalog(),
         )
-        if phase
-        in ("smoke-actions-stored", "smoke-recovery-stored", "smoke-archive-stored")
+        if phase in SMALL_ARCHIVE_CONTINUATIONS
         else nullcontext()
     )
     from custom_components import deltasol
@@ -16029,7 +16077,7 @@ async def developer_smoke(directory, phase):
             performance
             or restoration_prepare
             or early_restore
-            or phase == "smoke-monitoring-stored"
+            or phase in FULL_ARCHIVE_CONTINUATIONS
         ):
             pacing.enter_context(qualification_capture_filter())
             pacing.enter_context(
@@ -16045,10 +16093,7 @@ async def developer_smoke(directory, phase):
             await hass.async_start()
             await hass.async_block_till_done()
             if phase in (
-                "smoke-actions-stored",
-                "smoke-recovery-stored",
-                "smoke-archive-stored",
-                "smoke-monitoring-stored",
+                *DEVELOPER_CONTINUATIONS,
                 "smoke-restoration-stored",
             ):
                 (entry,) = hass.config_entries.async_entries("deltasol")
@@ -16391,12 +16436,7 @@ async def developer_smoke(directory, phase):
             )
             return
 
-        if phase in (
-            "smoke-actions-stored",
-            "smoke-recovery-stored",
-            "smoke-archive-stored",
-            "smoke-monitoring-stored",
-        ):
+        if phase in DEVELOPER_CONTINUATIONS:
             identity = json.loads(
                 (directory / "developer-smoke-identity.json").read_text(
                     encoding="utf-8"
@@ -16458,6 +16498,18 @@ async def developer_smoke(directory, phase):
                 )
             else:
                 assert capture.offset == prior["capture_offset"]
+            if phase in (
+                "smoke-arrangement-stored",
+                "smoke-fallback-stored",
+            ):
+                assert capture.catalog.matches(ADDRESS, CHANGESET)
+                assert {
+                    d.name for d in capture.candidates
+                } == qualification_fixture_names()
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == tuple(
+                    prior["peer"][key] for key in ("writes", "saves", "bulk_saves")
+                )
+                print(f"NATIVE_CONTRACT exact archive restart {phase} PASS", flush=True)
             # Drain native entity registration after the positively verified
             # cohort returns; do not force a poll or relax the action checks.
             await hass.async_block_till_done()
@@ -16563,7 +16615,15 @@ async def developer_smoke(directory, phase):
                 await developer_recovery()
                 boundary = developer_capture_boundary("smoke-archive-stored")
             elif phase == "smoke-archive-stored":
-                await representative_refresh(hass, entry, registry, directory, button)
+                full_sessions = await representative_archive_refresh(
+                    hass, entry, registry, directory, button
+                )
+                await representative_archive_actions(
+                    hass, entry, registry, full_sessions, normal_read_gap
+                )
+                boundary = developer_capture_boundary("smoke-arrangement-stored")
+            elif phase == "smoke-arrangement-stored":
+                pacing.close()
                 # Reuse the packaged semantic journey after the measured
                 # discovery/rotation workload; do not change its sample.
                 with (
@@ -16584,8 +16644,8 @@ async def developer_smoke(directory, phase):
                 # Exercise the packaged activation-only EM1 branch, not merely
                 # the ordinary positively registered module. Observe the actual
                 # failed presence lookup and new live relay capability first.
-                # representative_refresh reloads the config entry; the
-                # pre-archive runtime has been unloaded and cannot grant reads.
+                # Reacquire the actual current owner after the independent
+                # persisted archive and arrangement activity journey.
                 runtime = entry.runtime_data
                 relay = vbus_owner(runtime)
                 assert not runtime.closing and not relay.closing
@@ -16646,11 +16706,17 @@ async def developer_smoke(directory, phase):
                     "capture_offset": marker["offset"],
                     "active_capture": True,
                 }
-            else:
+            elif phase == "smoke-monitoring-stored":
                 async with asyncio.timeout(100):
                     await native_monitoring_lifecycle(hass, entry, registry)
                 async with asyncio.timeout(120):
                     await native_registry_rebuild_lifecycle(hass, entry, registry)
+                await await_native_control_recovery(
+                    vbus_owner(entry.runtime_data), prior["cohort"]
+                )
+                boundary = developer_capture_boundary("smoke-fallback-stored")
+            else:
+                assert phase == "smoke-fallback-stored"
                 async with asyncio.timeout(60):
                     await native_hqm_fallback(hass, entry, registry)
                 async with asyncio.timeout(60):
@@ -17036,7 +17102,7 @@ async def developer_smoke(directory, phase):
         if boundary is not None:
             if boundary["next_phase"] in (
                 "smoke-restoration-stored",
-                "smoke-monitoring-stored",
+                *FULL_ARCHIVE_CONTINUATIONS,
             ):
                 # Check the real durable inventory after HA shutdown, not a
                 # test-generated checkpoint. The next process must independently
@@ -17195,10 +17261,7 @@ def main():
         }
     if phase in (
         *UPGRADE_CONTINUATIONS,
-        "smoke-actions-stored",
-        "smoke-recovery-stored",
-        "smoke-archive-stored",
-        "smoke-monitoring-stored",
+        *DEVELOPER_CONTINUATIONS,
         "smoke-restoration-stored",
         "smoke-communication",
     ):

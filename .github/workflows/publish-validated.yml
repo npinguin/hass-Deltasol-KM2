@@ -94,7 +94,7 @@ jobs:
             if [[ "$result" == absent || "$result" == skipped ]]; then
               # A canceled/superseded draft may never reach the seal. If any
               # actual developer source/native/gate job ran, it is not Ready.
-              jq -e 'any(.jobs[]; (.name == "Source lint and frontend contracts" or (.name | startswith("Regression and native HA (Python")) or .name == "Assemble exact qualification inputs and verify native restart and communication first") and .conclusion != "skipped" and .status != "queued")' <<<"$jobs" && {
+              jq -e 'any(.jobs[]; (.name == "Source lint and frontend contracts" or (.name | startswith("Regression and native HA (Python")) or .name == "Assemble exact qualification inputs and verify native restart and communication first" or .name == "Build and verify exact candidate and predecessor inputs") and .conclusion != "skipped" and .status != "queued")' <<<"$jobs" && {
                 echo "::error::Newer developer run $id did not complete acceptance."
                 exit 1
               }
@@ -286,9 +286,15 @@ jobs:
       - name: Current HA — stop browser after native archive coverage
         if: matrix.python-version == '3.14'
         run: bash tests/qualify_phase.sh browser-stop "$RUNNER_TEMP/deltasol-developer-smoke"
-      - name: Current HA — monitoring and HQM native restoration
+      - name: Current HA — persisted archive, arrangement activity and priority recovery
+        if: matrix.python-version == '3.14'
+        run: bash tests/qualify_phase.sh developer-run smoke-arrangement-stored
+      - name: Current HA — active capture restoration, monitoring and registry
         if: matrix.python-version == '3.14'
         run: bash tests/qualify_phase.sh developer-run smoke-monitoring-stored
+      - name: Current HA — persisted source fallback and passive bootstrap
+        if: matrix.python-version == '3.14'
+        run: bash tests/qualify_phase.sh developer-run smoke-fallback-stored
       - name: Legacy HA — startup and gateway compatibility
         if: matrix.python-version == '3.13'
         run: bash tests/qualify_phase.sh developer-run smoke
@@ -324,16 +330,14 @@ jobs:
           category: integration
 
   qualify-package:
-    name: Assemble exact qualification inputs and verify native restart and communication first
+    name: Build and verify exact candidate and predecessor inputs
     if: >-
       !cancelled() && needs.reuse.result == 'success' &&
       needs.reuse.outputs.verified != 'true' &&
       needs.source-lint.result == 'success' &&
       needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success' &&
-      (needs.test-and-lint.result == 'success' ||
-      needs.reuse.outputs.native_verified == 'true') &&
       github.event_name == 'pull_request' && github.event.pull_request.draft
-    needs: [reuse, source-lint, validate-hassfest, validate-hacs, test-and-lint]
+    needs: [reuse, source-lint, validate-hassfest, validate-hacs]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -387,10 +391,6 @@ jobs:
           git rev-parse HEAD^{tree} > "$Q/source-tree"
           echo "artifact_name=qualification-inputs-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "ha_image=$HA_IMAGE" >> "$GITHUB_OUTPUT"
-      - name: Verify full native restart then actual automatic and untimed communication
-        run: |
-          bash tests/qualify_phase.sh prepare
-          bash tests/qualify_phase.sh communication
       # Only integration ZIPs and provenance; never redistribute the vendor archive.
       - uses: actions/upload-artifact@v4
         with:
@@ -403,16 +403,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # These acceptance lanes are independent, not sequential blockers.
+  # All consume the identical exact build; the final developer gate joins them.
+  qualify-communication:
+    name: Exact packaged native restart and automatic/untimed communication
+    needs: [qualify-package]
+    if: >-
+      !cancelled() && needs.qualify-package.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    env:
+      HA_IMAGE: ${{ needs.qualify-package.outputs.ha_image }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.qualify-package.outputs.artifact_name }}
+          path: ${{ runner.temp }}/deltasol-qualification
+      - name: Verify exact build and exercise native restart and communication
+        run: |
+          bash tests/qualify_phase.sh prepare
+          bash tests/qualify_phase.sh communication
+
   # Development Acceptance covers all native semantic and persisted lifecycle
   # journeys. The release phase only verifies the completed developer receipt.
   qualify-lifecycle:
     name: Exact packaged install, upgrade, restart and rollback
-    needs: [reuse, qualify-package, test-and-lint]
-    # Verified developer reuse deliberately skips upstream jobs.
+    needs: [qualify-package]
     if: >-
-      !cancelled() && needs.qualify-package.result == 'success' &&
-      (needs.test-and-lint.result == 'success' ||
-      needs.reuse.outputs.native_verified == 'true')
+      !cancelled() && needs.qualify-package.result == 'success'
     runs-on: ubuntu-latest
     # Keep one genuine persisted HA/peer lifecycle on this runner.
     # The independent comparative workload no longer consumes this budget.
@@ -475,11 +496,9 @@ jobs:
 
   qualify-predecessor-performance:
     name: Exact predecessor comparative performance
-    needs: [reuse, qualify-package, test-and-lint]
+    needs: [qualify-package]
     if: >-
-      !cancelled() && needs.qualify-package.result == 'success' &&
-      (needs.test-and-lint.result == 'success' ||
-      needs.reuse.outputs.native_verified == 'true')
+      !cancelled() && needs.qualify-package.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 18
     outputs:
@@ -641,7 +660,7 @@ jobs:
 
   qualify-ha:
     name: Complete developer acceptance and exact artifact evidence
-    needs: [reuse, qualify-package, test-and-lint, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
+    needs: [reuse, qualify-package, test-and-lint, qualify-communication, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
     if: >-
       !cancelled() && needs.reuse.result == 'success' && needs.reuse.outputs.verified != 'true' &&
       github.event_name == 'pull_request' && github.event.pull_request.draft
@@ -653,16 +672,23 @@ jobs:
           PACKAGE: ${{ needs.qualify-package.result }}
           NATIVE: ${{ needs.test-and-lint.result }}
           NATIVE_REUSED: ${{ needs.reuse.outputs.native_verified }}
+          COMMUNICATION: ${{ needs.qualify-communication.result }}
           LIFECYCLE: ${{ needs.qualify-lifecycle.result }}
           PREDECESSOR: ${{ needs.qualify-predecessor-performance.result }}
           CANDIDATE: ${{ needs.qualify-performance.result }}
         run: |
           set -euo pipefail
-          test "$PACKAGE" = success
-          test "$NATIVE" = success || test "$NATIVE_REUSED" = true
-          test "$LIFECYCLE" = success
-          test "$PREDECESSOR" = success
-          test "$CANDIDATE" = success
+          status=0
+          if [[ "$NATIVE_REUSED" == true ]]; then NATIVE=success; fi
+          printf '## Developer acceptance — all independent results\n\n| Gate | Result |\n|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
+          for gate in PACKAGE NATIVE COMMUNICATION LIFECYCLE PREDECESSOR CANDIDATE; do
+            printf '| %s | %s |\n' "$gate" "${!gate}" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "${!gate}" != success ]]; then
+              echo "::error::Developer acceptance $gate: ${!gate}"
+              status=1
+            fi
+          done
+          exit "$status"
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0

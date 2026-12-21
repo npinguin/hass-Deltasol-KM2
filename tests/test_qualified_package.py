@@ -11,11 +11,13 @@ import warnings
 from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
+from textwrap import dedent
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from zipfile import ZipFile
 
 from qualify_ha import (
+    DEVELOPER_CONTINUATIONS,
     QUALIFICATION_PEER_FIELDS,
     InventoryRefreshTimeout,
     Peer,
@@ -106,6 +108,102 @@ class DeveloperAcceptanceTests(unittest.TestCase):
             package.write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "sha256"):
                 verify_developer_proof(package, path, *args)
+
+
+class PipelineOrchestrationTests(unittest.TestCase):
+    def test_independent_gate_join_reports_all_and_fails_each_missing_lane(self):
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "publish-validated.yml"
+        ).read_text(encoding="utf-8")
+        script = dedent(
+            workflow.split(
+                "      - name: Require every exact qualification gate to pass", 1
+            )[1]
+            .split("        run: |\n", 1)[1]
+            .split("      - uses:", 1)[0]
+        )
+        gates = (
+            "PACKAGE",
+            "NATIVE",
+            "COMMUNICATION",
+            "LIFECYCLE",
+            "PREDECESSOR",
+            "CANDIDATE",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            for failed in (None, *gates):
+                with self.subTest(failed=failed):
+                    summary.write_text("")
+                    env = {
+                        **os.environ,
+                        **{
+                            gate: "failure" if gate == failed else "success"
+                            for gate in gates
+                        },
+                        "NATIVE_REUSED": "false",
+                        "GITHUB_STEP_SUMMARY": str(summary),
+                    }
+                    result = subprocess.run(
+                        ["bash", "-c", script],
+                        check=False,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, int(failed is not None))
+                    for gate in gates:
+                        self.assertIn(f"| {gate} |", summary.read_text())
+                    if failed:
+                        self.assertIn(f"{failed}: failure", result.stdout)
+
+    def test_all_stored_developer_phases_have_bounded_runner_and_failure_evidence(self):
+        script = Path(__file__).with_name("qualify_phase.sh")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            docker = root / "docker"
+            docker.write_text(
+                "#!/bin/bash\n"
+                "case $1 in\n"
+                "  run) exit ${FAKE_EXIT:-0} ;;\n"
+                "  inspect) echo 'HA_CONTAINER_STATE status=exited exit=137 oom=true' ;;\n"
+                "  rm) exit 0 ;;\n"
+                "  *) exit 88 ;;\n"
+                "esac\n"
+            )
+            docker.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{root}:{os.environ['PATH']}",
+                "RUNNER_TEMP": str(root),
+                "GITHUB_WORKSPACE": str(script.resolve().parents[1]),
+                "HA_IMAGE": "test-fixture",
+            }
+            for phase in DEVELOPER_CONTINUATIONS:
+                with self.subTest(phase=phase):
+                    result = subprocess.run(
+                        ["bash", str(script), "developer-run", phase],
+                        check=False,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"HA_PROCESS_RESULT scenario={phase}", result.stdout)
+            result = subprocess.run(
+                ["bash", str(script), "developer-run", "smoke-arrangement-stored"],
+                check=False,
+                env={**env, "FAKE_EXIT": "137"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 137)
+            self.assertIn("HA process failed:", result.stdout)
+            self.assertNotIn("deadline reached", result.stdout)
+            self.assertIn("oom=true", result.stdout)
 
 
 class RelayFaultJourneyTests(unittest.IsolatedAsyncioTestCase):

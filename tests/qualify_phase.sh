@@ -4,6 +4,34 @@
 set -euo pipefail
 
 phase="${1:?qualification phase required}"
+
+# The isolated HA process is a runner envelope, not a functional latency
+# assertion. Keep the actual scenario deadlines in qualify_ha.py and report
+# timeout/OOM/process failures distinctly before removing the container.
+run_ha_container() {
+  local container="$1" budget="$2" config="$3" scenario="$4"
+  local started=$SECONDS code=0 elapsed
+  timeout --kill-after=15s "$budget" docker run --name "$container" \
+    --network host --entrypoint python3 \
+    -e PYTHONDONTWRITEBYTECODE=1 \
+    -v "$config:/qualification" \
+    -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
+    -v "${RPT_INPUT:-$RUNNER_TEMP/BXPLUS_2.08.zip}:/reference/BXPLUS_2.08.zip:ro" \
+    -v "${VSF_INPUT:-$RUNNER_TEMP/vbus_specification.vsf}:/reference/vbus_specification.vsf:ro" \
+    "$HA_IMAGE" /qualify.py /qualification "$scenario" || code=$?
+  elapsed=$((SECONDS - started))
+  if [[ "$code" != 0 ]]; then
+    if [[ "$code" == 124 || ( "$code" == 137 && "$elapsed" -ge "$budget" ) ]]; then
+      echo "::error::HA process deadline reached: $scenario elapsed=${elapsed}s budget=${budget}s exit=$code"
+    else
+      echo "::error::HA process failed: $scenario elapsed=${elapsed}s budget=${budget}s exit=$code"
+    fi
+    docker inspect --format 'HA_CONTAINER_STATE status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}}' "$container" || true
+  fi
+  docker rm -f "$container" >/dev/null 2>&1 || true
+  echo "HA_PROCESS_RESULT scenario=$scenario elapsed=${elapsed}s budget=${budget}s exit=$code"
+  return "$code"
+}
 if [[ "$phase" == regression ]]; then
   # Each source module runs once in its own bounded interpreter. A stalled
   # test prints the actual case and Python stacks rather than consuming HA time.
@@ -85,7 +113,7 @@ if [[ "$phase" == developer-prepare || "$phase" == developer-run || "$phase" == 
       ;;
     developer-cleanup)
       bash "$0" browser-stop "$Q"
-      for scenario in smoke smoke-browser smoke-restart smoke-restart-stored smoke-actions-stored smoke-recovery-stored smoke-archive-stored smoke-monitoring-stored; do
+      for scenario in smoke smoke-browser smoke-restart smoke-restart-stored smoke-actions-stored smoke-recovery-stored smoke-archive-stored smoke-arrangement-stored smoke-monitoring-stored smoke-fallback-stored; do
         docker rm -f "deltasol-smoke-$scenario" >/dev/null 2>&1 || true
       done
       ;;
@@ -97,24 +125,23 @@ if [[ "$phase" == developer-prepare || "$phase" == developer-run || "$phase" == 
         smoke-restart-stored) budget=360 ;;
         smoke-actions-stored) budget=240 ;;
         smoke-recovery-stored) budget=300 ;;
-        # Run 48675645447 finished the assertions at 367s; allow bounded
-        # container/setup/teardown overhead without changing journey deadlines.
-        smoke-archive-stored) budget=600 ;;
-        smoke-monitoring-stored) budget=300 ;;
+        # Three separately bounded 300s live archive journeys must preserve
+        # one owner; envelope = those existing deadlines + process overhead.
+        smoke-archive-stored) budget=990 ;;
+        # Real stored archive continuation: distinct arrangement/priority
+        # recovery/active shutdown. Retain the native 150/30/90s checks.
+        smoke-arrangement-stored) budget=600 ;;
+        # Active checkpoint recovery and registry work are distinct from source
+        # fallback. Both retain their internal 100/120/60/90s bounds.
+        smoke-monitoring-stored) budget=450 ;;
+        smoke-fallback-stored) budget=540 ;;
         *) echo "::error::Unknown developer scenario: $scenario"; exit 2 ;;
       esac
       container="deltasol-smoke-$scenario"
       trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
       started=$SECONDS
       echo "DEVELOPER_PHASE $scenario (limit ${budget}s)"
-      timeout --kill-after=15s "$budget" docker run --rm --name "$container" \
-        --network host --entrypoint python3 \
-        -e PYTHONDONTWRITEBYTECODE=1 \
-        -v "$Q/config:/qualification" \
-        -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
-        -v "$RUNNER_TEMP/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
-        -v "$RUNNER_TEMP/vbus_specification.vsf:/reference/vbus_specification.vsf:ro" \
-        "$HA_IMAGE" /qualify.py /qualification "$scenario"
+      run_ha_container "$container" "$budget" "$Q/config" "$scenario"
       echo "DEVELOPER_PHASE $scenario completed in $((SECONDS - started))s"
       ;;
   esac
@@ -221,13 +248,8 @@ if [[ "$phase" == communication ]]; then
     echo "QUALIFICATION_COMMUNICATION $scenario (limit ${budget}s)"
     started=$SECONDS
     verify_installed_package "$Q/deltasol.zip" "$config"
-    timeout --kill-after=15s "$budget" docker run --rm --name "$container" \
-      --network host --entrypoint python3 \
-      -e PYTHONDONTWRITEBYTECODE=1 \
-      -v "$P:/qualification" \
-      -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
-      -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
-      "$HA_IMAGE" /qualify.py /qualification "$scenario"
+    RPT_INPUT="$Q/BXPLUS_2.08.zip" VSF_INPUT="$Q/vbus_specification.vsf" \
+      run_ha_container "$container" "$budget" "$P" "$scenario"
     echo "QUALIFICATION_COMMUNICATION $scenario completed in $((SECONDS - started))s"
   done
   exit 0
@@ -260,13 +282,8 @@ if [[ "$phase" == performance ]]; then
   trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
   started=$SECONDS
   echo "QUALIFICATION_PERFORMANCE_PHASE $variant/$scenario (limit ${budget}s)"
-  timeout --kill-after=15s "$budget" docker run --rm --name "$container" \
-    --network host --entrypoint python3 \
-    -e PYTHONDONTWRITEBYTECODE=1 \
-    -v "$P:/qualification" \
-    -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
-    -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
-    "$HA_IMAGE" /qualify.py /qualification "smoke-performance-$scenario"
+  RPT_INPUT="$Q/BXPLUS_2.08.zip" VSF_INPUT="$Q/vbus_specification.vsf" \
+    run_ha_container "$container" "$budget" "$P" "smoke-performance-$scenario"
   echo "QUALIFICATION_PERFORMANCE_PHASE $variant/$scenario completed in $((SECONDS - started))s"
   exit 0
 fi
@@ -298,12 +315,6 @@ container="deltasol-qualification-$phase"
 trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
 started=$SECONDS
 echo "QUALIFICATION_PHASE $phase (limit ${phase_timeout}s)"
-timeout --kill-after=15s "$phase_timeout" docker run --rm --name "$container" \
-  --network host --entrypoint python3 \
-  -e PYTHONDONTWRITEBYTECODE=1 \
-  -v "$Q/config:/qualification" \
-  -v "$GITHUB_WORKSPACE/tests/qualify_ha.py:/qualify.py:ro" \
-  -v "$Q/BXPLUS_2.08.zip:/reference/BXPLUS_2.08.zip:ro" \
-  -v "$Q/vbus_specification.vsf:/reference/vbus_specification.vsf:ro" \
-  "$HA_IMAGE" /qualify.py /qualification "$phase"
+RPT_INPUT="$Q/BXPLUS_2.08.zip" VSF_INPUT="$Q/vbus_specification.vsf" \
+  run_ha_container "$container" "$phase_timeout" "$Q/config" "$phase"
 echo "QUALIFICATION_PHASE $phase completed in $((SECONDS - started))s"
