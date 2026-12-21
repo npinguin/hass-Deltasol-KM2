@@ -7911,7 +7911,7 @@ async def refresh_relay_modes(
     arguments = (telemetry.data, configuration_hints, catalog, previous)
     if scope is not None:
         arguments += (scope,)
-    bootstrap = initial and previous is not None and scope is None
+    bootstrap = initial and scope is None
     batches = telemetry.api.relay_discovery_batches(
         *arguments,
         **({"progressive": True} if progress else {}),
@@ -9786,6 +9786,11 @@ class RelayParameters:
             return snapshot, settings, hints, completed
 
         def read(session):
+            # Cold bootstrap is the first part of the same inventory cohort.
+            # A restored or replaced owner still requires its own live cycle.
+            cold_boundary = (
+                datetime.now(UTC) if bootstrap and previous is None else None
+            )
             changeset = session.read(profile.address, 0)
             if not changeset:
                 raise VBusError("Controller changeset is unknown")
@@ -9876,7 +9881,12 @@ class RelayParameters:
                 else None
             )
             hardware = read_hardware_registry(
-                session, profile, changeset, catalog, prior_roles
+                session,
+                profile,
+                changeset,
+                catalog,
+                prior_roles,
+                refresh_after=cold_boundary,
             )
             resume_rotation = (
                 prior_roles is not None

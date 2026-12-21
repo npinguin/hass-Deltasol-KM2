@@ -14,7 +14,7 @@ from functools import partial
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 PACKAGE = "_deltasol_parameter_tests"
 package = types.ModuleType(PACKAGE)
@@ -11529,6 +11529,70 @@ class ParameterTests(unittest.TestCase):
                             snapshot.last_observation(uid), before.last_observation(uid)
                         )
 
+    def test_cold_bootstrap_and_first_rotation_share_completed_attempts(self):
+        setting = parameters_configuration.Setting
+        settings = tuple(
+            setting(f"Test_{name}", 100 + index, name, "switch", True)
+            for index, name in enumerate(("A", "B", "C"))
+        )
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({row.name: (row.index, 0) for row in settings})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+        ):
+            cold = self.api.discover(telemetry(), bootstrap=True)
+            boundary = cold.hardware_refresh_after
+            self.assertIsNotNone(boundary)
+            self.assertEqual(cold.inventory_attempted, {row.name for row in settings})
+            self.assertTrue(
+                all(
+                    cold.observation_times[uid] >= boundary
+                    for uid in cold.configuration
+                )
+            )
+            self.session.read_parameter_observations.reset_mock()
+            same = self.api.discover(
+                telemetry(),
+                previous=cold,
+                scope=parameters.RefreshScope(
+                    rotate_inventory=True,
+                    routine=True,
+                    hardware_refresh_after=boundary,
+                    selector_renew_after=boundary,
+                ),
+            ).reconcile(cold)
+            self.assertEqual(same.configuration, cold.configuration)
+            self.assertEqual(same.observation_times, cold.observation_times)
+            self.assertFalse(
+                any(
+                    row.name in args.args[1]
+                    for args in self.session.read_parameter_observations.call_args_list
+                    for row in settings
+                )
+            )
+            # A later cycle is independent. Same setting identities must be renewed, not skipped.
+            later = datetime.now(UTC)
+            self.values.update({row.name: (row.index, 1) for row in settings})
+            scope = parameters.RefreshScope(
+                rotate_inventory=True,
+                routine=True,
+                hardware_refresh_after=later,
+                selector_renew_after=later,
+            )
+            for _ in settings:
+                before = same
+                same = self.api.discover(
+                    telemetry(), previous=before, scope=scope
+                ).reconcile(before)
+            self.assertEqual(same.configuration.keys(), cold.configuration.keys())
+            self.assertTrue(all(cap.raw == 1 for cap in same.configuration.values()))
+            self.assertTrue(
+                all(same.observation_times[uid] >= later for uid in same.configuration)
+            )
+            self.session.write_verified.assert_not_called()
+
     def test_superseded_rotation_resumes_only_unfinished_grants(self):
         setting = parameters_configuration.Setting
         settings = tuple(
@@ -14820,7 +14884,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         async def execute(function, *args):
             return function(*args)
 
-        def batches(*args):
+        def batches(*args, bootstrap=False):
             return (yield lambda: operation(*args))
 
         return SimpleNamespace(
@@ -14982,6 +15046,136 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     sleep.assert_awaited_once_with(2)
                 owner._check_open.assert_not_called()
+                self.assertFalse(owner._lock.locked())
+
+    async def test_completed_operating_turn_admits_one_measurement_without_hiding_action(
+        self,
+    ):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_refresh_missing_measurements"
+        )
+        plan = ("temperature_scalar", (("Sensor_Regler_S1_Wert_C", 225),))
+        for condition in (
+            "ordinary",
+            "completed",
+            "new_action",
+            "new_owner",
+            "fault",
+            "load_wait",
+        ):
+            with self.subTest(condition=condition):
+                identity = object()
+                snapshot = SimpleNamespace(
+                    controller=identity,
+                    changeset=1,
+                    operational_deadline=Mock(return_value=0),
+                )
+                prior = SimpleNamespace(unit="°C")
+                publish = Mock()
+                telemetry = SimpleNamespace(
+                    last_update_success=True,
+                    http_revision=1,
+                    data={},
+                    fallback_keys=set(),
+                    observed_inventory=identity,
+                    telemetry_observations={"T": (prior, object())},
+                    withdraw_parameter_fallbacks=Mock(),
+                    publish_parameter_fallbacks=publish,
+                )
+                read = AsyncMock(return_value={"Sensor_Regler_S1_Wert_C": 437})
+                namespace = {
+                    "datetime": datetime,
+                    "UTC": UTC,
+                    "parameter_read_slot": parameters.parameter_read_slot,
+                    "VBusError": parameters.VBusError,
+                    "find_profile": lambda inventory: (None, inventory),
+                    "run_parameter_job": read,
+                    "telemetry_read_guards": lambda plans: {},
+                    "telemetry_read_observation": lambda plan, rows, unit, catalog: (
+                        "Sensor_Regler_S1_Wert_C",
+                        225,
+                        43.7,
+                        unit,
+                    ),
+                }
+                exec(  # noqa: S102
+                    compile(
+                        ast.Module(body=[method], type_ignores=[]), str(path), "exec"
+                    ),
+                    namespace,
+                )
+                owner = SimpleNamespace(
+                    runtime=SimpleNamespace(closing=False),
+                    data=snapshot,
+                    telemetry=telemetry,
+                    _lock=asyncio.Lock(),
+                    hass=object(),
+                    api=SimpleNamespace(
+                        parameter_cooldown_remaining=Mock(side_effect=[2, 0]),
+                        parameter_load_wait=Mock(
+                            return_value=1 if condition == "load_wait" else 0
+                        ),
+                        parameter_transport_health=Mock(return_value={}),
+                        read_configuration_batch=Mock(),
+                    ),
+                    has_priority_control_work=Mock(return_value=False),
+                    _configuration_catalog=Mock(return_value=None),
+                    _due_measurement_plans=Mock(
+                        return_value=({"T": plan}, {"T": plan}, None)
+                    ),
+                    _measurement_plans=Mock(return_value={"T": plan}),
+                    _background_read_gap=Mock(return_value=2),
+                    _operational_refresh_interval=Mock(
+                        return_value=timedelta(seconds=5)
+                    ),
+                    _check_open=Mock(),
+                )
+
+                async def wait_for_bus(_delay, owner=owner, condition=condition):
+                    self.assertFalse(owner._lock.locked())
+                    if condition == "new_action":
+                        owner.has_priority_control_work.return_value = True
+                    elif condition == "new_owner":
+                        owner.data = None
+                    elif condition == "fault":
+                        owner.api.parameter_transport_health.return_value = {
+                            "consecutive_transport_failures": 1
+                        }
+
+                with patch.object(asyncio, "sleep", side_effect=wait_for_bus) as sleep:
+                    entered = await namespace["_async_refresh_missing_measurements"](
+                        owner,
+                        identity,
+                        baseline=snapshot,
+                        completed_operating=condition != "ordinary",
+                    )
+                self.assertEqual(entered, condition == "completed")
+                if condition == "completed":
+                    sleep.assert_awaited_once_with(2)
+                    read.assert_awaited_once()
+                    self.assertEqual(
+                        read.call_args.args[4], {"Sensor_Regler_S1_Wert_C": 225}
+                    )
+                    publish.assert_called_once_with(
+                        {"T": plan},
+                        {"T": ("Sensor_Regler_S1_Wert_C", 225, 43.7, "°C")},
+                        identity,
+                        1,
+                    )
+                    self.assertEqual(
+                        owner.api.parameter_cooldown_remaining.call_args_list,
+                        [call(2), call(2)],
+                    )
+                else:
+                    read.assert_not_awaited()
+                    publish.assert_not_called()
                 self.assertFalse(owner._lock.locked())
 
     async def test_refresh_uses_completed_action_health(self):
@@ -15149,6 +15343,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "passive_loss_during_p3",
             "healthy_http_during_p3",
             "p1_publish_before_p2",
+            "p1_completed_due_p2",
+            "p2_deferred_unchanged_source",
             "static_only",
             "mixed_static",
             "mixed_static_rotation",
@@ -15237,6 +15433,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     "passive_loss_during_p3",
                     "healthy_http_during_p3",
                     "p1_publish_before_p2",
+                    "p1_completed_due_p2",
+                    "p2_deferred_unchanged_source",
                     "static_only",
                     "mixed_static",
                     "mixed_static_rotation",
@@ -15520,7 +15718,33 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(owner._last_full_attempt, 100)
                     self.assertIsNotNone(owner._last_reconciled_at)
                     continue
-                if phase == "p1_publish_before_p2":
+                if phase == "p2_deferred_unchanged_source":
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._last_full_attempt = 0
+                    owner._configuration_hints = Mock(return_value={})
+                    baseline.inventory_cursor = "remaining"
+                    owner._due_measurement_plans.return_value = (
+                        {"T": 1},
+                        {"T": 1},
+                        None,
+                    )
+                    owner._async_refresh_missing_measurements.return_value = False
+                    read = AsyncMock(return_value=baseline)
+                    namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), baseline)
+                    # No source change and a positive deadline: P3 still cannot
+                    # take the bus while P2 has not entered its grant.
+                    read.assert_not_awaited()
+                    owner._async_refresh_missing_measurements.assert_awaited_once()
+                    self.assertEqual(baseline.inventory_cursor, "remaining")
+                    # Next existing turn: actual read attempt gives P3 its turn.
+                    owner._async_refresh_missing_measurements.return_value = True
+                    owner._async_refresh_missing_measurements.reset_mock()
+                    self.assertIs(await refresh(owner), baseline)
+                    read.assert_awaited_once()
+                    owner._async_refresh_missing_measurements.assert_awaited_once()
+                    continue
+                if phase in ("p1_publish_before_p2", "p1_completed_due_p2"):
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._configuration_hints = Mock(return_value={})
                     baseline.due_scope.return_value = parameters.RefreshScope(
@@ -15530,12 +15754,35 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     updated.reconcile = Mock(return_value=updated)
                     owner.data = baseline
 
-                    async def measure(_identity, owner=owner, updated=updated):
+                    actual_grant = phase == "p1_completed_due_p2"
+
+                    async def measure(
+                        _identity,
+                        owner=owner,
+                        updated=updated,
+                        actual_grant=actual_grant,
+                        **kwargs,
+                    ):
                         self.assertIs(owner.data, updated)
                         owner.async_update_listeners.assert_called_once()
+                        if actual_grant:
+                            self.assertEqual(
+                                kwargs,
+                                {"baseline": updated, "completed_operating": True},
+                            )
+                        else:
+                            self.assertEqual(kwargs, {})
+
+                    async def complete_control(
+                        *_, actual_grant=actual_grant, updated=updated, **kwargs
+                    ):
+                        if actual_grant:
+                            kwargs["grant_metrics"]["sessions"] = 1
+                            updated.operational_deadline.return_value = 0
+                        return updated
 
                     owner._async_refresh_missing_measurements.side_effect = measure
-                    read = AsyncMock(return_value=updated)
+                    read = AsyncMock(side_effect=complete_control)
                     namespace["refresh_relay_modes"] = read
                     self.assertIs(await refresh(owner), updated)
                     self.assertEqual(read.await_count, 1)
@@ -16346,12 +16593,19 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             )
                             return snapshot
 
-                        async def measurement(_identity, owner=owner, order=order):
+                        async def measurement(
+                            _identity, owner=owner, order=order, **kwargs
+                        ):
+                            self.assertEqual(
+                                kwargs,
+                                {"baseline": owner.data, "completed_operating": True},
+                            )
                             order.append("P2")
                             self.assertTrue(owner.has_priority_control_work())
                             self.assertFalse(
                                 owner.has_priority_control_work(allow_measurements=True)
                             )
+                            return True
 
                         def observe_timing(
                             _previous, _result, scope, metrics, order=order

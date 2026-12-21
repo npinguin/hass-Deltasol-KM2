@@ -4748,15 +4748,21 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         return plans, due, context
 
     async def _async_refresh_missing_measurements(
-        self, identity, *, http_failed=False, attempted=None, baseline=None
+        self,
+        identity,
+        *,
+        http_failed=False,
+        attempted=None,
+        baseline=None,
+        completed_operating=False,
     ):
-        """Use one read-only grant for missing or invalid mapped HTTP fields."""
+        """Return whether the existing owner entered a read-only measurement grant."""
         if getattr(self.runtime, "command_only", False):
-            return
+            return False
         telemetry = self.telemetry
 
         def control_pending():
-            if attempted is None:
+            if attempted is None and not completed_operating:
                 return self.has_priority_control_work(allow_measurements=True)
             health = self.api.parameter_transport_health() or {}
             return (
@@ -4775,7 +4781,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or self.data.controller != identity
             or (not http_failed and control_pending())
         ):
-            return
+            return False
         revision = telemetry.http_revision
         if http_failed:
             owner, layout, catalog = self.runtime.catalogue_identity or (
@@ -4784,7 +4790,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 None,
             )
             if owner != identity or layout != self.data.changeset:
-                return
+                return False
             live = {}
         else:
             catalog = self._configuration_catalog()
@@ -4796,7 +4802,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             telemetry.fallback_keys.difference(plans)
         )
         if not missing:
-            return
+            return False
         changeset = self.data.changeset
         prior_observations = {
             key: telemetry.telemetry_observations[key] for key in missing
@@ -4832,14 +4838,22 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if control_pending():
                 return False
             # Ordinary P2 cannot consume the remaining P1 interval in a
-            # transport wait. Keep the explicit scoped-recovery fair turn.
-            return attempted is not None or (
-                self.data.operational_deadline(
-                    datetime.now(UTC), self._operational_refresh_interval()
+            # transport wait. A completed healthy bounded P1 cohort gives
+            # one P2 read its fair turn, even if another ordinary operating
+            # cohort has aged. Explicit recovery/action demand still wins.
+            # Keep the existing transport gap and load admission.
+            return (
+                attempted is not None
+                or completed_operating
+                or (
+                    self.data.operational_deadline(
+                        datetime.now(UTC), self._operational_refresh_interval()
+                    )
+                    > wait
                 )
-                > wait
             )
 
+        entered = False
         try:
             async with parameter_read_slot(
                 self._lock,
@@ -4850,7 +4864,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 admission=admit_measurement,
             ) as admitted:
                 if not admitted:
-                    return
+                    return False
                 self._check_open()
                 if (
                     self.runtime.closing
@@ -4861,14 +4875,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     or (http_failed and telemetry.http_revision != revision)
                     or (not http_failed and control_pending())
                 ):
-                    return
+                    return False
                 if not http_failed:
                     # An unrelated HTTP poll while waiting for the bus does not
                     # supersede this exact demand. Recovered routes do.
                     live = telemetry.data or {}
                     missing = still_missing(missing, live)
                     if not missing:
-                        return
+                        return False
                 # One bounded read grant; never read superseded components.
                 names = dict(
                     component
@@ -4876,6 +4890,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     for component in components
                 )
                 stable = telemetry_read_guards(missing.values())
+                entered = True
                 if http_failed:
                     observed = await run_parameter_job(
                         self.hass,
@@ -4922,11 +4937,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or self.data.controller != identity
             or self.data.changeset != changeset
         ):
-            return
+            return entered
         if not http_failed:
             missing = still_missing(missing, telemetry.data or {})
         if not missing:
-            return
+            return entered
         results = {}
         for key, plan in missing.items():
             prior, stamp = telemetry.telemetry_observations[key]
@@ -4942,6 +4957,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 continue
             results[key] = decoded
         telemetry.publish_parameter_fallbacks(missing, results, identity, changeset)
+        return entered
 
     def _calibration_block_reason(self, snapshot):
         """One eligibility policy for commissioning, reservation and execution."""
@@ -5810,6 +5826,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # eligible measurement demand before another optional grant.
             # Do not repeat P2 on every P3 grant or start another scheduler.
             measurement_source = None
+            measurement_served = False
 
             def current_measurement_source():
                 return (
@@ -5817,13 +5834,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     frozenset(getattr(self.telemetry, "passive_keys", ())),
                 )
 
-            async def measurement_before_inventory():
-                nonlocal measurement_source
+            async def measurement_before_inventory(*, completed_operating=False):
+                nonlocal measurement_source, measurement_served
                 measurement_source = current_measurement_source()
-                await self._async_refresh_missing_measurements(identity)
+                if completed_operating:
+                    measurement_served = await self._async_refresh_missing_measurements(
+                        identity, baseline=self.data, completed_operating=True
+                    )
+                else:
+                    measurement_served = await self._async_refresh_missing_measurements(
+                        identity
+                    )
 
             def inventory_admission(health=None, *, wait=0):
-                nonlocal measurement_source
+                nonlocal measurement_source, measurement_served
                 nonlocal optional_preempted
                 if health is None:
                     health = self.api.parameter_transport_health() or {}
@@ -5852,12 +5876,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if allowed and measurement_source is not None:
                     live, passive = current_measurement_source()
                     if (
-                        live is not measurement_source[0]
+                        not measurement_served
+                        or live is not measurement_source[0]
                         or passive != measurement_source[1]
                     ):
-                        # Recheck only when source evidence changes. A
-                        # missing, retry-eligible route gets the next P2
-                        # turn before further P3 work, not an extra poll.
+                        # An unserved measurement stays P2 even if the HTTP
+                        # source is unchanged. A genuine read attempt can
+                        # yield to P3 until its source changes or next turn.
                         allowed = not bool(
                             self._due_measurement_plans(
                                 identity,
@@ -5868,6 +5893,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         )
                         if allowed:
                             measurement_source = (live, passive)
+                            measurement_served = True
                 if not allowed:
                     optional_preempted = True
                 return allowed
@@ -6067,6 +6093,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             )
                 if fair_scope:
                     result = await read_scope(fair_scope, expected_snapshot)
+            completed_operating = bool(
+                timing_scope is not None
+                and grant_metrics["sessions"]
+                and not grant_metrics["deferred"]
+                and not grant_metrics["faulted"]
+            )
             if optional_scope and not grant_metrics["deferred"]:
                 async with self._lock:
                     guard()
@@ -6083,7 +6115,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     else:
                         optional_scope = None
                 if optional_scope:
-                    await measurement_before_inventory()
+                    await measurement_before_inventory(
+                        completed_operating=completed_operating
+                    )
                     fallback_first = True
                     async with self._lock:
                         guard()
@@ -6187,7 +6221,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     if not fallback_first:
                         self._routine_priority = "measurement"
                         try:
-                            await self._async_refresh_missing_measurements(identity)
+                            await measurement_before_inventory(
+                                completed_operating=completed_operating
+                            )
                         finally:
                             self._routine_priority = None
                     # Startup may still own the same benchmark while due
@@ -6200,7 +6236,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             async with self._lock:
                 guard()
                 if scope is None:
-                    self._hardware_refresh_after = None
+                    self._hardware_refresh_after = (
+                        getattr(result, "hardware_refresh_after", None)
+                        if self.initial_refresh
+                        and previous is None
+                        and inventory_revision == self._inventory_revision
+                        else None
+                    )
                     # Initial readiness is bounded; it is not a full discovery.
                     # On restart, the next ordinary refresh must revalidate the
                     # retained inventory before switching to due-only polling.

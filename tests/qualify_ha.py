@@ -11112,6 +11112,20 @@ async def native_monitoring_lifecycle(hass, entry, registry):
                 and state.attributes.get("source") == "vbus"
             )
 
+        measurement_attempts = {"opportunities": 0, "entered": 0, "after_operating": 0}
+        original_measurement = relay._async_refresh_missing_measurements
+
+        async def observed_measurement(*args, **kwargs):
+            # Instrument only the native method's outcome; never change
+            # admission, pacing, source data or the actual controller read.
+            measurement_attempts["opportunities"] += 1
+            measurement_attempts["after_operating"] += bool(
+                kwargs.get("completed_operating")
+            )
+            entered = await original_measurement(*args, **kwargs)
+            measurement_attempts["entered"] += entered is True
+            return entered
+
         def restored_evidence():
             from datetime import UTC, datetime
 
@@ -11135,6 +11149,13 @@ async def native_monitoring_lifecycle(hass, entry, registry):
                     datetime.now(UTC), relay._operational_refresh_interval()
                 ),
                 "budget_wait_seconds": relay.api.parameter_load_wait(),
+                "background_gap_seconds": relay._background_read_gap(),
+                "cooldown_wait_seconds": relay.api.parameter_cooldown_remaining(
+                    relay._background_read_gap()
+                ),
+                "measurement_attempts": dict(measurement_attempts),
+                "routine_priority": relay._routine_priority,
+                "capture_waiting": relay._capture_waiting,
                 "fallback_keys": sorted(telemetry.fallback_keys),
                 "state": state.state if state else None,
                 "source": state.attributes.get("source") if state else None,
@@ -11154,9 +11175,12 @@ async def native_monitoring_lifecycle(hass, entry, registry):
             "NATIVE_MEASUREMENT reenabled monitoring demand " + json.dumps(evidence),
             flush=True,
         )
-        await await_native_measurement_outcome(
-            relay, "reenabled monitoring", restored_measurement, restored_evidence
-        )
+        with patch.object(
+            relay, "_async_refresh_missing_measurements", observed_measurement
+        ):
+            await await_native_measurement_outcome(
+                relay, "reenabled monitoring", restored_measurement, restored_evidence
+            )
         assert Peer.temperature_reads > before
         assert float(hass.states.get(sensor).state) == 43.7
         assert hass.states.get(sensor).attributes["source"] == "vbus"
