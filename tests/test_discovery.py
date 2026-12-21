@@ -11171,12 +11171,21 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             "controller",
         )
         known = {cap.unique_id: cap, manual.unique_id: manual}
+        analog_setting = next(
+            setting
+            for setting in profile.settings
+            if setting.name == "Ausgang_Regler_A1_Handbetrieb"
+        )
+        analog = parameters.ConfigurationCapability(
+            analog_setting, controller, controller, profile.configuration_changeset, 2
+        )
         live = parameters.RelayDiscovery(
             profile,
             known,
             {},
             controller=controller,
             changeset=profile.configuration_changeset,
+            configuration={analog.unique_id: analog},
         )
         stored = {
             "native_observations": {
@@ -11231,6 +11240,20 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             relay.data.known_relays[manual.unique_id].current_option, "Min"
         )
         relay.async_update_listeners.assert_called_once()
+        self.assertEqual(relay.data.known_settings, {analog.unique_id: analog})
+        self.assertFalse(relay.data.configuration)
+        # A capture-only catalogue is not valid parameter metadata. It must
+        # behave like a missing archive for static historical recovery.
+        relay.data = None
+        ns["_async_catalog"] = AsyncMock(
+            return_value=catalog.Catalog("capture-only", ())
+        )
+        self.assertTrue(await ns["_async_restore_observations"](hass, runtime))
+        self.assertIsNone(runtime.catalogue_identity)
+        self.assertFalse(relay.data.configuration)
+        self.assertEqual(relay.data.known_settings, {analog.unique_id: analog})
+        self.assertEqual(relay.data.restoration_read_names(), {analog_setting.name})
+        self.assertIn(analog.unique_id, relay.data.unverified_bindings)
         # A successfully loaded exact catalogue survives into the next live
         # refresh without a second parse; restored values remain historical.
         relay.data = None

@@ -937,6 +937,11 @@ async def _async_restore_observations(hass, runtime, *, telemetry_only=False):
             try:
                 source = source_for(controller.address, changeset)
                 catalog = await _async_catalog(hass, source, runtime=runtime)
+                # A capture-only or incompatible catalogue cannot bind native
+                # history. Retain the verified static-profile fallback and
+                # leave exact catalogue rebind pending, without live authority.
+                if not catalog.matches(controller.address, changeset):
+                    catalog = None
             except (CatalogError, OSError, ValueError):
                 # Static verified profile contracts remain usable as historical
                 # metadata even when the optional local archive is missing.
