@@ -444,6 +444,7 @@ class DeltasolApi:
         probe_gap=None,
         *,
         catalog=None,
+        semantic_names=(),
     ):
         """Share the same parameter transport and lock as relay operations."""
         if not self.supports_parameter_access:
@@ -457,6 +458,7 @@ class DeltasolApi:
             **({"stable": stable} if stable else {}),
             **({"probe_gap": probe_gap} if probe_gap is not None else {}),
             **({"catalog": catalog} if catalog is not None else {}),
+            **({"semantic_names": semantic_names} if semantic_names else {}),
         )
 
     def read_temperatures_during_http_failure(

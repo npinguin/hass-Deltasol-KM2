@@ -63,6 +63,152 @@ class QualificationFixtureTests(unittest.TestCase):
         module.additional_relays()
         module.additional_configuration()
 
+    def test_mixed_measurement_grant_preserves_exact_semantic_lookup(self):
+        """An index-owned output cannot suppress another route's live lookup."""
+        peer = self.fixture["Peer"]
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        transport = importlib.import_module(f"{PACKAGE}.vbus")
+        source = catalogue.source_for(0x7112, 0x2734DABC)
+        temperature, output, unknown = (
+            "Sensor_Regler_S1_Wert_C",
+            "Relais_Regler_R1_Wert",
+            "UnreviewedRuntime",
+        )
+        definitions = (
+            catalogue.Definition(
+                temperature,
+                225,
+                "volatile",
+                "TemperatureCelsiusSensor",
+                {
+                    "rpt_storage": "volatile",
+                    "type_chain": ("TemperatureCelsiusSensor",),
+                    "struct_ref": "Sensor_Regler_S1",
+                    "compound_ref": "Sensor_Regler_S1_Wert",
+                    "storeFactor": "0.1",
+                },
+            ),
+            catalogue.Definition(
+                output,
+                1972,
+                "volatile",
+                f"Vt{output}",
+                {
+                    "rpt_storage": "volatile",
+                    "type_chain": (
+                        f"Vt{output}",
+                        "Relais_Vt{0}_Wert",
+                        "Percent",
+                        "Number",
+                    ),
+                    "struct_ref": "Relais_Regler_R1",
+                    "unit": "%",
+                    "minimum": "0",
+                    "maximum": "100",
+                    "menu_refs": ({"menu": "Datenlogger_CSV_BX_Plus"},),
+                },
+            ),
+            catalogue.Definition(
+                unknown, 1234, "volatile", "Boolean", {"rpt_storage": "volatile"}
+            ),
+        )
+        catalog = catalogue.Catalog(source.digest, definitions, source)
+        data = telemetry()
+        _, controller = parameters.find_profile(parameters.device_inventory(data))
+        names = {temperature: 225, output: 1972, unknown: 1234}
+        mutations = (peer.writes, peer.saves, peer.bulk_saves)
+        parent_before = peer.temperature_parent_reads
+        lookup = self.fixture["semantic_hash"](temperature)
+        with (
+            self.fixture["VBusServer"](
+                ("127.0.0.1", 0), self.fixture["VBusHandler"]
+            ) as server,
+            patch.object(peer, "keep_connected", True),
+            patch.dict(peer.extra_values, {1972: 41}),
+            patch.dict(peer.extra_lookups, {lookup: 225}),
+        ):
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(transport, "VBUS_PORT", server.server_address[1]):
+                    owner = parameters.RelayParameters("127.0.0.1", "local-test")
+                    try:
+                        # Capture remains conservative even on this exact layout.
+                        before = peer.temperature_reads
+                        capture = owner.read_configuration_batch(
+                            data,
+                            controller,
+                            names,
+                            source.changeset,
+                            catalog=catalog,
+                            probe_gap=0,
+                        )
+                        self.assertEqual(capture[temperature].status, "not_resolved")
+                        self.assertEqual(peer.temperature_reads, before)
+                        for index, refused, status, expected_reads in (
+                            (225, False, "read", 1),
+                            (0, False, "not_resolved", 0),
+                            (226, False, "layout_mismatch", 0),
+                            (225, True, "read_refused", 1),
+                        ):
+                            with (
+                                self.subTest(status=status),
+                                patch.object(peer, "temperature_refused", refused),
+                            ):
+                                peer.extra_lookups[lookup] = index
+                                before = peer.temperature_reads
+                                grants = peer.grants
+                                observed = owner.read_configuration_batch(
+                                    data,
+                                    controller,
+                                    names,
+                                    source.changeset,
+                                    catalog=catalog,
+                                    semantic_names={temperature},
+                                    probe_gap=0,
+                                )
+                                self.assertEqual(peer.grants - grants, 1)
+                                self.assertEqual(
+                                    peer.temperature_reads - before, expected_reads
+                                )
+                                self.assertEqual(observed[temperature].status, status)
+                                self.assertEqual(observed[output].value, 41)
+                                self.assertEqual(
+                                    observed[unknown].status, "not_resolved"
+                                )
+                                decoded = parameters.telemetry_read_observation(
+                                    ("temperature_scalar", ((temperature, 225),)),
+                                    observed,
+                                    "°C",
+                                    catalog,
+                                )
+                                self.assertEqual(
+                                    decoded,
+                                    (temperature, 225, 43.7, "°C")
+                                    if status == "read"
+                                    else None,
+                                )
+                        grants = peer.grants
+                        for invalid in ({"foreign"}, {temperature}):
+                            with self.assertRaises(parameters.VBusError):
+                                owner.read_configuration_batch(
+                                    data,
+                                    controller,
+                                    names,
+                                    source.changeset,
+                                    catalog=catalog if "foreign" in invalid else None,
+                                    semantic_names=invalid,
+                                    probe_gap=0,
+                                )
+                        self.assertEqual(peer.grants, grants)
+                    finally:
+                        owner.close()
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+        self.assertEqual(peer.temperature_parent_reads, parent_before)
+        self.assertEqual((peer.writes, peer.saves, peer.bulk_saves), mutations)
+
     def test_protocol_console_real_tcp_grants_and_selected_wire_trace(self):
         peer = self.fixture["Peer"]
         server_type = self.fixture["VBusServer"]
@@ -15065,6 +15211,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         for condition in (
             "ordinary",
             "completed",
+            "mixed",
             "new_action",
             "new_owner",
             "fault",
@@ -15077,21 +15224,32 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     changeset=1,
                     operational_deadline=Mock(return_value=0),
                 )
-                prior = SimpleNamespace(unit="°C")
                 publish = Mock()
+                plans = {"T": plan}
+                outcomes = {"T": ("Sensor_Regler_S1_Wert_C", 225, 43.7, "°C")}
+                catalogue = object() if condition == "mixed" else None
+                if condition == "mixed":
+                    plans["R"] = ("output_percent", (("Relais_Regler_R1_Wert", 1972),))
+                    outcomes["R"] = ("Relais_Regler_R1_Wert", 1972, 41, "%")
                 telemetry = SimpleNamespace(
                     last_update_success=True,
                     http_revision=1,
                     data={},
                     fallback_keys=set(),
                     observed_inventory=identity,
-                    telemetry_observations={"T": (prior, object())},
+                    telemetry_observations={
+                        key: (SimpleNamespace(unit=outcome[3]), object())
+                        for key, outcome in outcomes.items()
+                    },
                     withdraw_parameter_fallbacks=Mock(),
                     publish_parameter_fallbacks=publish,
                 )
-                read = AsyncMock(return_value={"Sensor_Regler_S1_Wert_C": 437})
+                read = AsyncMock(
+                    return_value={outcome[0]: outcome for outcome in outcomes.values()}
+                )
                 namespace = {
                     "datetime": datetime,
+                    "partial": partial,
                     "UTC": UTC,
                     "parameter_read_slot": parameters.parameter_read_slot,
                     "VBusError": parameters.VBusError,
@@ -15099,10 +15257,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     "run_parameter_job": read,
                     "telemetry_read_guards": lambda plans: {},
                     "telemetry_read_observation": lambda plan, rows, unit, catalog: (
-                        "Sensor_Regler_S1_Wert_C",
-                        225,
-                        43.7,
-                        unit,
+                        rows[plan[1][-1][0]]
                     ),
                 }
                 exec(  # noqa: S102
@@ -15126,11 +15281,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         read_configuration_batch=Mock(),
                     ),
                     has_priority_control_work=Mock(return_value=False),
-                    _configuration_catalog=Mock(return_value=None),
-                    _due_measurement_plans=Mock(
-                        return_value=({"T": plan}, {"T": plan}, None)
-                    ),
-                    _measurement_plans=Mock(return_value={"T": plan}),
+                    _configuration_catalog=Mock(return_value=catalogue),
+                    _due_measurement_plans=Mock(return_value=(plans, plans, None)),
+                    _measurement_plans=Mock(return_value=plans),
                     _background_read_gap=Mock(return_value=2),
                     _operational_refresh_interval=Mock(
                         return_value=timedelta(seconds=5)
@@ -15156,16 +15309,33 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         baseline=snapshot,
                         completed_operating=condition != "ordinary",
                     )
-                self.assertEqual(entered, condition == "completed")
-                if condition == "completed":
+                self.assertEqual(entered, condition in ("completed", "mixed"))
+                if condition in ("completed", "mixed"):
                     sleep.assert_awaited_once_with(2)
                     read.assert_awaited_once()
                     self.assertEqual(
-                        read.call_args.args[4], {"Sensor_Regler_S1_Wert_C": 225}
+                        read.call_args.args[4],
+                        dict(
+                            component
+                            for _, components in plans.values()
+                            for component in components
+                        ),
                     )
+                    if condition == "mixed":
+                        self.assertEqual(
+                            read.call_args.args[1].keywords,
+                            {
+                                "catalog": catalogue,
+                                "semantic_names": {"Sensor_Regler_S1_Wert_C"},
+                            },
+                        )
+                    else:
+                        self.assertIs(
+                            read.call_args.args[1], owner.api.read_configuration_batch
+                        )
                     publish.assert_called_once_with(
-                        {"T": plan},
-                        {"T": ("Sensor_Regler_S1_Wert_C", 225, 43.7, "°C")},
+                        plans,
+                        outcomes,
                         identity,
                         1,
                     )

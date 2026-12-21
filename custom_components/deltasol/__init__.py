@@ -4904,17 +4904,24 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     )
                 else:
                     read = self.api.read_configuration_batch
-                    if any(
-                        kind
-                        in (
-                            "output_percent",
-                            "heating_target",
-                            "heating_reason",
-                            "specialized_input",
+                    catalogue_kinds = (
+                        "output_percent",
+                        "heating_target",
+                        "heating_reason",
+                        "specialized_input",
+                    )
+                    if any(kind in catalogue_kinds for kind, _ in missing.values()):
+                        # Catalogue-index measurements must not change the
+                        # lookup contract of a sibling legacy measurement.
+                        semantic_names = {
+                            name
+                            for kind, components in missing.values()
+                            if kind not in catalogue_kinds
+                            for name, _ in components
+                        }
+                        read = partial(
+                            read, catalog=catalog, semantic_names=semantic_names
                         )
-                        for kind, _ in missing.values()
-                    ):
-                        read = partial(read, catalog=catalog)
                     observed = await run_parameter_job(
                         self.hass,
                         read,

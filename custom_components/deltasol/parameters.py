@@ -10513,8 +10513,9 @@ class RelayParameters:
         probe_gap=None,
         *,
         catalog=None,
+        semantic_names=(),
     ):
-        """One bounded read batch using the existing session and identity gates."""
+        """One bounded read batch; preserve explicit semantic lookup contracts."""
         inventory = device_inventory(telemetry)
         profile, actual = find_profile(inventory)
         if profile is None and not any(
@@ -10533,6 +10534,13 @@ class RelayParameters:
                     raise VBusError("Conflicting configuration parameter layout")
                 expected[name] = index
 
+        semantic_names = frozenset(semantic_names)
+        if semantic_names and (
+            catalog is None
+            or not catalog.matches(profile.address, changeset)
+            or not semantic_names.issubset(names)
+        ):
+            raise VBusError("Unverified semantic measurement layout")
         direct = ()
         unresolved = set()
         if catalog is not None:
@@ -10559,8 +10567,14 @@ class RelayParameters:
                     for name in zero_hash
                     if bx_plus_selector_runtime_read(catalog, name, expected[name])
                 )
-                direct = catalog.verified_index_names(
-                    profile.address, changeset, expected, runtime_names=runtime_names
+                direct = (
+                    catalog.verified_index_names(
+                        profile.address,
+                        changeset,
+                        expected,
+                        runtime_names=runtime_names,
+                    )
+                    - semantic_names
                 )
                 # Keep the existing guard/packed semantics even when a caller
                 # explicitly asks for a dependency with no native hash.
@@ -10569,7 +10583,10 @@ class RelayParameters:
                     guarded.update(dependents)
                 for flags in (packed or {}).values():
                     guarded.update(flags)
-                unresolved = zero_hash - direct - guarded
+                # Capture's zero-hash suppression must not erase a separately
+                # admitted measurement's explicit exact-name lookup. This is
+                # not an index-read exception; it still needs live resolution.
+                unresolved = zero_hash - direct - guarded - semantic_names
             except CatalogError as error:
                 raise VBusError(str(error)) from error
         requested = {
