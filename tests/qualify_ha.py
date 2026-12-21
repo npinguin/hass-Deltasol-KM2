@@ -7806,7 +7806,12 @@ async def native_arrangement_activity_dependencies(hass, entry, registry):
         assert mutations() == (before[0], before[1] + 1, before[2])
     logic = entity(root + "_Bezugsrelais_Modus", "select")
     assert Peer.settings[7740] == 0
+    # RESOL's BX Plus reference logic defines NOR as inverse OR and NAND
+    # as inverse AND. The controller owns evaluation; HA owns the exact
+    # setting, readback and dependency guard, never a second relay evaluator.
     await action(logic, "NOR", 7740, 2, 1)
+    await action(logic, "NOR", 7740, 2, 0)
+    assert Peer.extra_values[7596] == 4 and Peer.extra_values[7741] == 257
     # Live command preflight must reject a self-reference even before periodic
     # discovery has seen the external change. Never apply or replay a write.
     assert Peer.extra_values[7741] == 257
@@ -8906,6 +8911,79 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
         await telemetry.async_refresh()
 
 
+def assert_native_function_completion(native):
+    """DIA-04: verify the native report against the independent wire fixture."""
+    functions = native["functions"]
+    summary = native["evidence_summary"]
+    rows = summary["by_slot"]
+    # These are the eight arrangement types configured by this peer, not a
+    # claim about the physical site or eight already understood functions.
+    for number, expected_type in enumerate((2, 6, 11, 9, 9, 5, 8, 3), 1):
+        slot = f"Anlage_Wf{number}"
+        function = functions[slot]
+        assert function["status"] == "configured", function
+        assert function["type_value"] == expected_type, function
+        row = rows[slot]
+        evidence = row["completion_evidence"]
+        assert evidence["activity"] == "confirmed", (slot, evidence)
+        assert evidence["scope_confirmed"], (slot, evidence)
+        assert evidence["expected_property_count"] > 0, (slot, evidence)
+        assert evidence["expected_reference_count"] > 0, (slot, evidence)
+        assert not row["fully_understood"], (slot, evidence)
+        assert (
+            not evidence["identity_confirmed"]
+            or evidence["unresolved_properties"]
+            or evidence["unresolved_references"]
+        ), (slot, evidence)
+
+    # The peer supplies a valid type-6 identity and measured control, but
+    # deliberately leaves its weekly reference unassigned. Wf4 has a known
+    # type yet refuses the reference-enable lookup; absence is not inactive.
+    solid_fuel = rows["Anlage_Wf2"]["completion_evidence"]
+    assert solid_fuel["identity_confirmed"], solid_fuel
+    assert "Anlage_Wf2_Feststoffkessel_dTEin" in solid_fuel["verified_controls"]
+    assert solid_fuel["unresolved_references"]["Anlage_Wf2_SchaltuhrNr"] == "unassigned"
+    block = rows["Anlage_Wf4"]["completion_evidence"]
+    assert not block["identity_confirmed"], block  # Peer supplies no instance number.
+    assert (
+        block["unresolved_properties"]["Anlage_Wf4_Funktionsblock_OBezugsrelais"]
+        == "read_refused"
+    )
+    assert (
+        block["unresolved_properties"]["Anlage_Wf4_Funktionsblock_dTEin"]
+        == "applicability_not_confirmed"
+    )
+
+    # The same peer supplies this complete solar store. A report that always
+    # counts zero must also fail against the actual native discovery entity.
+    solar = rows["Solar_Sp1"]
+    assert solar["fully_understood"], solar
+    assert solar["completion_evidence"]["expected_property_count"] == 10, solar
+    assert solar["completion_evidence"]["expected_reference_count"] == 2, solar
+    assert len(solar["completion_evidence"]["verified_controls"]) == 10, solar
+    assert not solar["completion_evidence"]["unresolved_properties"], solar
+    assert not solar["completion_evidence"]["unresolved_references"], solar
+
+    configured = {
+        slot
+        for slot, function in functions.items()
+        if function["family"] != "weekly"
+        and function["status"] == "configured"
+        and not function.get("identity_conflict")
+    }
+    assert set(rows) == configured
+    assert summary["configured_slots"] == len(configured)
+    assert summary["fully_understood"] == sum(
+        row["fully_understood"] for row in rows.values()
+    )
+    assert summary["completion_semantics"] == "verified_configuration_and_mapping"
+    print(
+        "NATIVE_CONTRACT DIA-04 eight configured arrangement slots PASS "
+        f"configured={len(configured)} fully_understood={summary['fully_understood']}",
+        flush=True,
+    )
+
+
 async def representative_refresh(hass, entry, registry, directory, button):
     """Fail early on real archive refresh amplification, before the release gate."""
     from homeassistant.exceptions import HomeAssistantError
@@ -9215,6 +9293,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
             assert discovery, "Missing native hardware discovery entity"
             hardware = hass.states.get(discovery).attributes["hardware_discovery"]
+            assert_native_function_completion(hardware["native_function_inventory"])
             coverage = hardware["hardware_coverage"]
             # Exact archive: 312 registry descriptors plus 45 switch states.
             # Native-only inversion words do not establish physical ports.
