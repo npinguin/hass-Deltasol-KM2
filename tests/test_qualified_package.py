@@ -18,6 +18,7 @@ from qualify_ha import (
     QUALIFICATION_PEER_FIELDS,
     InventoryRefreshTimeout,
     Peer,
+    inventory_refresh_pending,
     paired_performance,
     qualification_peer_state,
     recorder_archive_observations,
@@ -116,6 +117,24 @@ class InventoryContinuationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(Peer.sessions, 1)
                 relay.invalidate_inventory_refresh.assert_not_called()
                 self.assertEqual(relay.async_refresh.await_count, 2)
+
+    async def test_continuation_obeys_live_structural_boundary(self):
+        relay = self.owner()
+        # Every visible cursor/coverage field is settled, but the native
+        # planner still owes dated structural renewal for this exact cycle.
+        relay._hardware_refresh_after = object()
+        relay.data.inventory_rotation_pending = Mock(side_effect=[True, False])
+        with patch("qualify_ha.asyncio.sleep", new_callable=AsyncMock):
+            await refresh_external_inventory(relay, continue_inventory=True)
+        self.assertEqual(relay.async_refresh.await_count, 2)
+        relay.data.inventory_rotation_pending.assert_called_with(
+            relay._hardware_refresh_after
+        )
+        relay.invalidate_inventory_refresh.assert_not_called()
+        # A later HTTP route transition can interrupt another cycle.
+        # The same predicate must detect the new debt without a forced scan.
+        relay.data.inventory_rotation_pending = Mock(return_value=True)
+        self.assertTrue(inventory_refresh_pending(relay, include_controls=True))
 
     async def test_explicit_full_inventory_still_invalidates_and_requires_wire(self):
         relay = self.owner()

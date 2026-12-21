@@ -9967,7 +9967,26 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     "NATIVE_CONTRACT RES-02/03 native relationship parity PASS",
                     flush=True,
                 )
+            # The relationship journey adds and removes real HTTP routes
+            # while the ordinary scheduler runs. A source change can leave
+            # a legitimate deferred inventory turn after the earlier drain.
+            # Settle that existing work, not a second forced full scan,
+            # before measuring a NEW production-paced periodic rotation.
+            if inventory_refresh_pending(relay, include_controls=True):
+                boundary = (relay.data.controller, relay.data.changeset)
+                controls = (
+                    relay.data.configuration.keys() | relay.data.capabilities.keys()
+                )
+                mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+                await refresh_external_inventory(relay, continue_inventory=True)
+                assert relay.last_update_success
+                assert (relay.data.controller, relay.data.changeset) == boundary
+                assert controls <= (
+                    relay.data.configuration.keys() | relay.data.capabilities.keys()
+                )
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             # Begin from the genuine converged snapshot, not an edited cursor.
+            assert not inventory_refresh_pending(relay, include_controls=True)
             assert relay.data.inventory_cursor is None
             assert relay.data.inventory_pending is None
             assert not relay.data.hardware_pending
@@ -12939,6 +12958,33 @@ class InventoryRefreshTimeout(AssertionError):
     """Retain measured deadline failure, distinct from other assertions."""
 
 
+def inventory_refresh_pending(relay, *, include_controls=False):
+    """Use the production inventory boundary, retaining predecessor support."""
+    snapshot = relay.data
+    rotation = getattr(snapshot, "inventory_rotation_pending", None)
+    return bool(
+        relay._last_full_attempt is None
+        or snapshot.inventory_cursor is not None
+        or getattr(snapshot, "inventory_pending", None) is not None
+        or snapshot.selector_coverage["pending"] > 0
+        or snapshot.cached_selectors
+        or snapshot.hardware_pending
+        or (
+            rotation is not None
+            and rotation(getattr(relay, "_hardware_refresh_after", None))
+        )
+        or (
+            include_controls
+            and (
+                relay._control_recovery
+                or relay._pending_relay_recovery
+                or relay._pending_names
+                or relay._pending_weekly_owners
+            )
+        )
+    )
+
+
 async def refresh_external_inventory(relay, *changed_indices, continue_inventory=False):
     """Observe real fixture changes through the existing scoped read owner.
 
@@ -12981,22 +13027,8 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
                         or owners & relay._pending_weekly_owners
                     )
                 else:
-                    pending = (
-                        relay._last_full_attempt is None
-                        or relay.data.inventory_cursor is not None
-                        or getattr(relay.data, "inventory_pending", None) is not None
-                        or relay.data.selector_coverage["pending"] > 0
-                        or bool(relay.data.cached_selectors)
-                        or relay.data.hardware_pending
-                        or (
-                            continue_inventory
-                            and (
-                                relay._control_recovery
-                                or relay._pending_relay_recovery
-                                or relay._pending_names
-                                or relay._pending_weekly_owners
-                            )
-                        )
+                    pending = inventory_refresh_pending(
+                        relay, include_controls=continue_inventory
                     )
                 if not pending:
                     break
