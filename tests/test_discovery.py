@@ -3421,7 +3421,10 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 test = discovery.VBusPerformanceTest()
                 test.request()
 
-                async def step(observed, expected_snapshot, test=test, fixture=fixture):
+                async def step(
+                    observed, expected_snapshot, test=test, fixture=fixture, **kwargs
+                ):
+                    self.assertIsNone(kwargs["measurement_pending"])
                     names = test.plan(observed, fixture.inventory, fixture.now)
                     fixture.observe(test, names)
 

@@ -15460,7 +15460,15 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         baseline=snapshot,
                         completed_operating=condition != "ordinary",
                     )
-                self.assertEqual(entered, condition in ("completed", "mixed"))
+                self.assertEqual(bool(entered), condition in ("completed", "mixed"))
+                if entered:
+                    self.assertEqual(
+                        entered,
+                        {
+                            key: (None, plan, telemetry.telemetry_observations[key])
+                            for key, plan in plans.items()
+                        },
+                    )
                 if condition in ("completed", "mixed"):
                     sleep.assert_awaited_once_with(2)
                     read.assert_awaited_once()
@@ -15716,7 +15724,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _capture_waiting=False,
                     _capture_handoff=False,
                     _capture_granted_since_turn=False,
-                    _probe_first=True,
+                    _background_next=0,
                     _post_write=None,
                     _post_write_ready=Mock(return_value=True),
                     _capture_turn=asyncio.Event(),
@@ -15748,7 +15756,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 )
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
-                owner._async_refresh_missing_measurements = AsyncMock()
+                owner._async_refresh_missing_measurements = AsyncMock(return_value={})
                 if phase == "capture_handoff":
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._capture_waiting = True
@@ -15996,10 +16004,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             self.assertNotIn("admission", kwargs)
                             order.append("P1")
                         else:
-                            self.assertEqual(
-                                selected.names, set() if resume else {"static"}
-                            )
-                            self.assertEqual(selected.rotate_inventory, rotate)
+                            self.assertEqual(selected.names, {"static"})
+                            self.assertFalse(selected.rotate_inventory)
                             if resume:
                                 self.assertEqual(
                                     baseline.inventory_pending,
@@ -16027,6 +16033,32 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     if rotate:
                         self.assertEqual(baseline.inventory_cursor, "remaining")
                         self.assertEqual(owner._last_full_attempt, 0)
+                        # The next optional property turn resumes the independent
+                        # structural cohort, even while static demand remains.
+                        async def read_inventory(*_, **kwargs):
+                            selected = kwargs["scope"]
+                            if selected.names == {"operating"}:
+                                self.assertFalse(selected.rotate_inventory)
+                            else:
+                                self.assertTrue(selected.rotate_inventory)
+                                self.assertFalse(selected.names)
+                                self.assertTrue(kwargs["admission"]())
+                            return baseline
+
+                        if resume:
+                            self.assertEqual(
+                                baseline.inventory_pending,
+                                (frozenset({"deferred"}), "next"),
+                            )
+                        namespace["refresh_relay_modes"] = AsyncMock(
+                            side_effect=read_inventory
+                        )
+                        self.assertIs(await refresh(owner), baseline)
+                        self.assertTrue(
+                            namespace["refresh_relay_modes"]
+                            .call_args.kwargs["scope"]
+                            .rotate_inventory
+                        )
                     continue
                 if phase == "orphaned_incomplete":
                     health.return_value = {"consecutive_transport_failures": 0}
@@ -16072,9 +16104,44 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._async_refresh_missing_measurements.assert_awaited_once()
                     self.assertEqual(baseline.inventory_cursor, "remaining")
                     # Next existing turn: actual read attempt gives P3 its turn.
-                    owner._async_refresh_missing_measurements.return_value = True
+                    # A different HTTP dictionary is not unserved demand.
+                    async def measure(*_, owner=owner):
+                        owner.telemetry.data = {"unrelated": object()}
+                        return {"T": (None, 1, None)}
+
+                    owner._async_refresh_missing_measurements.side_effect = measure
                     owner._async_refresh_missing_measurements.reset_mock()
                     self.assertIs(await refresh(owner), baseline)
+                    read.assert_awaited_once()
+                    owner._async_refresh_missing_measurements.assert_awaited_once()
+                    # Both P3 callers must consult the same served-demand
+                    # receipt rather than independently blocking on the P2 plan.
+                    read.reset_mock()
+                    owner._async_refresh_missing_measurements.reset_mock()
+                    owner.runtime.performance_test.due.return_value = True
+
+                    async def probe(*_, owner=owner, **kwargs):
+                        pending = kwargs["measurement_pending"]
+                        self.assertFalse(pending())
+                        # Same exact P2 demand after another unrelated HTTP poll
+                        # remains served for both calibration and inventory.
+                        owner.telemetry.data = {"another": object()}
+                        self.assertFalse(pending())
+                        # New semantic demand immediately preempts the next grant.
+                        owner.telemetry.data = {"changed": object()}
+                        owner._due_measurement_plans.return_value = (
+                            {"T": 2}, {"T": 2}, None
+                        )
+                        self.assertTrue(pending())
+                        owner.telemetry.data = {"restored": object()}
+                        owner._due_measurement_plans.return_value = (
+                            {"T": 1}, {"T": 1}, None
+                        )
+                        self.assertFalse(pending())
+
+                    owner._async_performance_cycle.side_effect = probe
+                    self.assertIs(await refresh(owner), baseline)
+                    owner._async_performance_cycle.assert_awaited_once()
                     read.assert_awaited_once()
                     owner._async_refresh_missing_measurements.assert_awaited_once()
                     continue
@@ -16848,7 +16915,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         async def measure(*_, order=order):
                             order.append("P2")
 
-                        async def probe(*_, order=order, preempted=preempted):
+                        async def probe(*_, order=order, preempted=preempted, **kwargs):
                             order.append("calibration")
                             if preempted:
                                 snapshot.operational_deadline.side_effect = None
@@ -16939,7 +17006,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             self.assertFalse(
                                 owner.has_priority_control_work(allow_measurements=True)
                             )
-                            return True
+                            return {"T": (None, 1, None)}
 
                         def observe_timing(
                             _previous, _result, scope, metrics, order=order
