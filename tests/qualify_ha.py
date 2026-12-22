@@ -16114,6 +16114,15 @@ async def developer_smoke(directory, phase):
     pacing = ExitStack()
     boundary = None
     stopped = False
+    restoration_trace = []
+    if early_restore:
+        # External controller changes while HA is stopped. The persisted
+        # registry and observations remain untouched; only real protocol
+        # reads can publish the new ordinary preference value.
+        assert Peer.settings[18260] == 0
+        Peer.settings[18260] = 1
+        assert Peer.cadence_trace is None
+        Peer.cadence_trace = restoration_trace
 
     def developer_capture_boundary(next_phase):
         runtime = entry.runtime_data
@@ -16530,6 +16539,19 @@ async def developer_smoke(directory, phase):
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
             boundary = developer_capture_boundary("smoke-restoration-stored")
             boundary["sensor"] = sensor
+            priority_identity = {}
+            for name, kind, expected in (
+                ("Heizung_Heizkreis1_Betriebsart", "select", "Auto"),
+                ("Display_Invertiert", "switch", "off"),
+            ):
+                uid = f"isolated-gateway_7112_{name}_configuration"
+                entity_id = registry.async_get_entity_id(kind, "deltasol", uid)
+                assert entity_id and hass.states.get(entity_id).state == expected
+                priority_identity[uid] = [
+                    entity_id,
+                    registry.async_get(entity_id).device_id,
+                ]
+            boundary["priority_identity"] = priority_identity
             print(
                 "NATIVE_CONTRACT restart fixture inventory ready "
                 f"controls={len(boundary['cohort'])}",
@@ -16558,6 +16580,43 @@ async def developer_smoke(directory, phase):
             assert capture.started_at == prior["capture_started_at"]
             assert capture.offset == prior["capture_offset"]
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
+            # Independent priority oracle: genuine released peer reads, and
+            # HA's public state/registry after the real persisted restart.
+            # Do not compute expected order from runtime scopes or flags.
+            await hass.async_block_till_done()
+            for name, kind, expected in (
+                ("Heizung_Heizkreis1_Betriebsart", "select", "Auto"),
+                ("Display_Invertiert", "switch", "on"),
+            ):
+                uid = f"isolated-gateway_7112_{name}_configuration"
+                entity_id, device_id = prior["priority_identity"][uid]
+                assert registry.async_get_entity_id(kind, "deltasol", uid) == entity_id
+                assert registry.async_get(entity_id).device_id == device_id
+                assert hass.states.get(entity_id).state == expected
+
+            def first_released_read(index):
+                return next(
+                    grant["grant"]
+                    for grant in restoration_trace
+                    if grant["end"] is not None
+                    and any(
+                        address == index and not refused
+                        for address, _, refused in grant["read_responses"]
+                    )
+                )
+
+            operating_grant = first_released_read(14014)
+            ordinary_grant = first_released_read(18260)
+            assert operating_grant < ordinary_grant, (
+                operating_grant,
+                ordinary_grant,
+            )
+            print(
+                "NATIVE_CONTRACT retained operating before ordinary preference PASS "
+                f"operating_grant={operating_grant} ordinary_grant={ordinary_grant}",
+                flush=True,
+            )
+            Peer.cadence_trace = None
             print(
                 "NATIVE_CONTRACT full native restart restoration PASS "
                 f"controls={len(prior['cohort'])} "
@@ -17375,6 +17434,8 @@ async def developer_smoke(directory, phase):
                 await hass.async_stop(force=True)
         finally:
             pacing.close()
+            if early_restore:
+                Peer.cadence_trace = None
         # The body returns from individual journeys; persist only after a real
         # successful HA shutdown, never after an assertion or aborted process.
         if boundary is not None:

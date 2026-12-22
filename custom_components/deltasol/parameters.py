@@ -3750,25 +3750,14 @@ class RelayDiscovery:
         }
 
     def recovery_setting_names(self):
-        """Revalidate operating controls and their known controller context."""
+        """Revalidate operating controls and their exact known dependencies."""
         settings = tuple(cap.setting for cap in self.known_settings.values())
-        operating = tuple(
-            setting for setting in settings if is_operating_control(setting)
-        )
-        names = {name for setting in operating for name in setting.expected}
-        # Independent controller preferences also precede optional inventory.
-        # This includes the unit selectors and daylight saving setting without
-        # assuming a BX-specific name or treating retained values as live.
-        names.update(
-            setting.name
+        return {
+            name
             for setting in settings
-            if setting.save
-            and setting.owner_address in (None, self.controller.address)
-            and setting.owner_relay is None
-            and setting.weekly_slot is None
-            and len(setting.expected) == 1
-        )
-        return names & {setting.name for setting in settings}
+            if is_operating_control(setting)
+            for name in setting.expected
+        } & {setting.name for setting in settings}
 
     def recovery_inventory_names(self, resumed_names=()):
         """Schedule missing known settings after operational recovery, not a rescan."""
@@ -3813,30 +3802,41 @@ class RelayDiscovery:
         )
 
     def restoration_read_names(
-        self, *, first_attempt=False, inventory=None, catalog=None, resumed_names=()
+        self,
+        *,
+        first_attempt=False,
+        inventory=None,
+        catalog=None,
+        resumed_names=(),
+        priority=None,
     ):
-        """Keep missing controls P1; admit only structurally eligible reads."""
+        """Report eligible retained demand, optionally by fixed request intent."""
         names = self.recovery_inventory_names(resumed_names)
-        if not first_attempt:
-            return names
+        if names and priority is not None:
+            necessary = self.recovery_setting_names() | set(resumed_names)
+            names = names & necessary if priority == "P1" else names - necessary
         if inventory is None:
-            return names - self.property_reasons.keys()
+            return names - self.property_reasons.keys() if first_attempt else names
         # A retained name can have a different current contract/owner. Do not
-        # occupy a priority turn if none of its current candidates can receive
-        # a grant. Actual failures belong to the bounded object rotation.
+        # occupy a turn if none of its current candidates can receive a grant.
+        # First attempts exclude failed objects; eligible retry demand follows
+        # its original class through the bounded failed-object rotation.
         return {
             setting.name
             for setting in self._restoration_candidates(names, inventory, catalog)
-            if setting.object_key(self.controller.address) not in self.failed_objects
+            if not first_attempt
+            or setting.object_key(self.controller.address) not in self.failed_objects
         }
 
     def failed_recovery_scope(
         self, excluded_names=(), *, inventory=None, catalog=None, resumed_names=()
     ):
-        """Admit known adaptable recovery before optional failed objects."""
-        missing = self.restoration_read_names(resumed_names=resumed_names) - set(
-            excluded_names
-        )
+        """Separate optional failed objects from exact necessary retry names."""
+        if not self.failed_objects:
+            return frozenset(), frozenset()
+        missing = self.restoration_read_names(
+            resumed_names=resumed_names, priority="P1"
+        ) - set(excluded_names)
         # Without live inventory this is a historical recovery query only.
         candidates = (
             self._restoration_candidates(missing, inventory, catalog)
@@ -3851,10 +3851,17 @@ class RelayDiscovery:
         for setting in candidates:
             key = setting.object_key(self.controller.address)
             by_object.setdefault(key, set()).add(setting.name)
-        priority = tuple(key for key in self.failed_objects if key in by_object)
-        objects = (priority or self.failed_objects)[:FAILED_OBJECTS_PER_REFRESH]
+        necessary_objects = tuple(
+            key for key in self.failed_objects if key in by_object
+        )[:FAILED_OBJECTS_PER_REFRESH]
+        # An entire failed object is optional inventory, even if it contains
+        # an essential property. Read only the necessary names in P1. Do not
+        # immediately repeat the same failed object in the same routine turn.
+        objects = tuple(
+            key for key in self.failed_objects if key not in necessary_objects
+        )[:FAILED_OBJECTS_PER_REFRESH]
         return frozenset(objects), frozenset(
-            name for key in objects for name in by_object.get(key, ())
+            name for key in necessary_objects for name in by_object[key]
         )
 
     def unresolved_control_reads(self, previous, names, *, include_deferred=False):
@@ -4601,7 +4608,14 @@ class RelayDiscovery:
         return max(0, remaining)
 
     def due_scope(
-        self, now, interval, static_interval, *, lead=NO_REFRESH_LEAD, excluded_names=()
+        self,
+        now,
+        interval,
+        static_interval,
+        *,
+        lead=NO_REFRESH_LEAD,
+        excluded_names=(),
+        restored_static=(),
     ):
         """Schedule observed properties by age, reserving capacity for static reads."""
         operational = {}
@@ -4619,6 +4633,16 @@ class RelayDiscovery:
                 candidates[setting.name] = min(
                     age_key, candidates.get(setting.name, float("inf"))
                 )
+        # Retained static reads need renewed authority irrespective of age.
+        # Share the same oldest-first bounded P3 cohort with ordinary renewal.
+        restored = set(restored_static) - set(excluded_names)
+        for uid, (capability, stamp) in (
+            self.retained_settings.items() if restored else ()
+        ):
+            name = capability.setting.name
+            if name in restored:
+                age_key = stamp.timestamp() if stamp else float("-inf")
+                static[name] = min(age_key, static.get(name, float("inf")))
         # Select the oldest distinct operating names first. An overdue
         # backlog must not grow the routine refresh without bound.
         names = set(

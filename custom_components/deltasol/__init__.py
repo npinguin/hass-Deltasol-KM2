@@ -3815,9 +3815,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         ).difference(relays)
                     )
                     or self.data.restoration_read_names(
-                        first_attempt=True,
                         inventory=self.telemetry.observed_inventory,
                         catalog=self._configuration_catalog(),
+                        priority="P1",
                     ).difference(names)
                 )
             )
@@ -4068,6 +4068,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 ),
             ),
         )
+        if result.restoration_read_names(
+            first_attempt=True,
+            inventory=self.telemetry.observed_inventory,
+            catalog=self._configuration_catalog(),
+            priority="P3",
+        ):
+            interval = min(interval, MIN_SCAN_INTERVAL)
         if result.hardware_pending or result.inventory_rotation_pending(
             getattr(self, "_hardware_refresh_after", None)
         ):
@@ -5057,7 +5064,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         # block calibration; do not make a new scan the prerequisite.
         if (snapshot.incomplete or snapshot.failed_objects) and (
             not snapshot.failed_objects
-            or snapshot.restoration_read_names()
+            or snapshot.restoration_read_names(priority="P1")
             or snapshot.known_relays.keys() - snapshot.capabilities.keys()
         ):
             return "unresolved_controls"
@@ -5695,11 +5702,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     inventory=self.telemetry.observed_inventory,
                     catalog=self._configuration_catalog(),
                     resumed_names=resumed,
+                    priority="P1",
                 ):
-                    # Known, previously live controls are recovery work, not
-                    # optional alphabetic inventory rotation. The existing
+                    # Necessary operating context and explicitly re-enabled
+                    # properties are recovery work, not static rotation. The existing
                     # scoped planner still verifies every live contract.
                     restoring_controls = True
+                    self._routine_priority = "control"
                     scope = RefreshScope(
                         names=frozenset(restored_names - disabled),
                         monitoring_disabled=disabled,
@@ -5733,9 +5742,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         ),
                         lead=lead,
                         excluded_names=disabled,
+                        restored_static=previous.restoration_read_names(
+                            first_attempt=True,
+                            inventory=self.telemetry.observed_inventory,
+                            catalog=self._configuration_catalog(),
+                            resumed_names=resumed,
+                            priority="P3",
+                        ),
                     )
-                    # Keep previously verified failed controls in P1, ahead
-                    # of optional failed discovery, with one bounded object turn.
+                    # Retry only necessary names in P1. The existing bounded
+                    # failed-object rotation belongs to P3.
                     objects, retry_names = previous.failed_recovery_scope(
                         disabled,
                         inventory=self.telemetry.observed_inventory,
@@ -5788,15 +5804,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
             # Static age alone is not operational urgency. Keep the bounded
             # oldest static cohort in the existing P3 rotation, deduplicated against
-            # the selected inventory properties. Explicit restoration/retry
-            # still takes precedence, regardless of the property's kind.
+            # the selected inventory properties. Ordinary static restoration
+            # and failed objects have the same P3 priority as static renewal.
             fallback_first = False
             if scope and scope.routine:
                 static_names = due.static_names - retry_names
                 # A deferred P3 batch owns the next eligible inventory turn.
                 # Do not let newly aged static properties grow its pending
                 # cohort indefinitely. Their original timestamps keep them
-                # due; explicit restoration/retry remains in P1.
+                # due; only necessary restoration/retry remains in P1.
                 if scope.rotate_inventory and previous.inventory_pending is not None:
                     scope = replace(scope, names=scope.names - static_names)
                     static_names = frozenset()
@@ -5806,10 +5822,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     static_names
                     or scope.rotate_inventory
                     or scope.hardware_only
-                    or (scope.objects and not retry_names)
+                    or scope.objects
                 ):
                     optional_scope = RefreshScope(
-                        objects=scope.objects if not retry_names else frozenset(),
+                        objects=scope.objects,
                         names=static_names,
                         relays=scope.relays and not due.relays,
                         rotate_inventory=scope.rotate_inventory,
@@ -5820,7 +5836,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         routine=True,
                     )
                     scope = RefreshScope(
-                        objects=scope.objects if retry_names else frozenset(),
+                        objects=frozenset(),
                         names=priority_names,
                         relays=due.relays,
                         monitoring_disabled=scope.monitoring_disabled,
@@ -6466,6 +6482,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 first_attempt=True,
                                 inventory=self.telemetry.observed_inventory,
                                 catalog=self._configuration_catalog(),
+                                priority="P1",
                             )
                         )
                         else self._next_refresh_interval(result)

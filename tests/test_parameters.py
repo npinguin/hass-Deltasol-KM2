@@ -1822,7 +1822,7 @@ class ParameterTests(unittest.TestCase):
         previous.property_reasons.clear()
         self.assertEqual(rotation(previous, (owner, other), hints), {1, 2})
 
-    def test_recovery_scope_includes_known_controller_context(self):
+    def test_recovery_scope_includes_only_operating_context(self):
         profile = parameters.PROFILES[0]
         base = {
             setting.name: setting
@@ -1866,7 +1866,8 @@ class ParameterTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            snapshot.recovery_setting_names(), set(base) | {operating.name}
+            snapshot.recovery_setting_names(),
+            {"TemperatureHysteresisSelector", operating.name},
         )
         self.assertFalse(snapshot.configuration)
         self.assertFalse(snapshot.capabilities)
@@ -1896,10 +1897,14 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(set(snapshot.configuration), {"Live"})
         self.assertEqual(set(snapshot.retained_settings), set(names))
 
-    def test_failed_restoration_is_admitted_before_optional_recovery(self):
+    def test_failed_operating_restoration_names_separate_from_optional_objects(self):
         setting = parameters_configuration.Setting
-        first = setting("KnownA", 100, "A", "switch", True, owner_address=0x7112)
-        second = replace(first, name="KnownB", index=200, owner_address=0x7131)
+        first = setting(
+            "KnownA_Betriebsart", 100, "A", "switch", True, owner_address=0x7112
+        )
+        second = replace(
+            first, name="KnownB_Betriebsart", index=200, owner_address=0x7131
+        )
         keys = (first.object_key(0x7112), second.object_key(0x7112))
         optional = ("device", 0x7132)
         snapshot = parameters.RelayDiscovery(
@@ -1920,15 +1925,15 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(snapshot.restoration_read_names(first_attempt=True))
         self.assertEqual(snapshot.restoration_read_names(), {first.name, second.name})
         self.assertEqual(
-            snapshot.failed_recovery_scope(), (frozenset({keys[0]}), {first.name})
+            snapshot.failed_recovery_scope(), (frozenset({optional}), {first.name})
         )
         rotated = replace(snapshot, failed_objects=(optional, keys[1], keys[0]))
         self.assertEqual(
-            rotated.failed_recovery_scope(), (frozenset({keys[1]}), {second.name})
+            rotated.failed_recovery_scope(), (frozenset({optional}), {second.name})
         )
         self.assertEqual(
             snapshot.failed_recovery_scope({first.name}),
-            (frozenset({keys[1]}), {second.name}),
+            (frozenset({optional}), {second.name}),
         )
         invalid = replace(
             snapshot,
@@ -1941,9 +1946,45 @@ class ParameterTests(unittest.TestCase):
         self.assertFalse(invalid.restoration_read_names())
         self.assertEqual(invalid.failed_recovery_scope(), ({optional}, frozenset()))
 
+    def test_retry_does_not_promote_ordinary_retained_properties(self):
+        setting = parameters_configuration.Setting
+        static = setting("Preference", 101, "Preference", "switch", True)
+        mode = setting("Heating_Betriebsart", 102, "Mode", "select", True)
+        other = replace(static, name="OtherPreference", owner_address=0x7131)
+        controller = SimpleNamespace(address=0x7112)
+        key = mode.object_key(controller.address)
+        other_key = other.object_key(controller.address)
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=controller,
+            retained_settings={
+                row.name: (SimpleNamespace(setting=row), None)
+                for row in (static, mode, other)
+            },
+            property_reasons=dict.fromkeys(
+                (static.name, mode.name, other.name), "read_refused"
+            ),
+            failed_objects=(key, other_key),
+        )
+        self.assertEqual(
+            snapshot.restoration_read_names(), {static.name, mode.name, other.name}
+        )
+        # The same failed owner contains a static and an operating control.
+        # Neither the static preference nor the entire object is P1.
+        objects, retry = snapshot.failed_recovery_scope()
+        self.assertEqual(retry, {mode.name})
+        self.assertEqual(objects, {other_key})
+        only_static = replace(
+            snapshot,
+            retained_settings={static.name: snapshot.retained_settings[static.name]},
+        )
+        self.assertEqual(only_static.failed_recovery_scope(), ({key}, set()))
+
     def test_restoration_requires_current_candidate_physical_owner(self):
         old = parameters_configuration.Setting(
-            "Known", 100, "Known", "switch", True, owner_address=0x7112
+            "Known_Betriebsart", 100, "Known", "switch", True, owner_address=0x7112
         )
         current = replace(old, owner_address=0x7131)
         data = telemetry()
@@ -1979,6 +2020,19 @@ class ParameterTests(unittest.TestCase):
                 ),
                 {old.name},
             )
+            self.assertEqual(
+                snapshot.restoration_read_names(
+                    first_attempt=True,
+                    inventory=parameters.device_inventory(present),
+                    priority="P1",
+                ),
+                {old.name},
+            )
+            self.assertFalse(
+                snapshot.restoration_read_names(
+                    first_attempt=True, inventory=inventory, priority="P1"
+                )
+            )
             # The current grant's owner, not the historical binding, decides
             # whether this is first-attempt P1 or bounded failed-object work.
             present_inventory = parameters.device_inventory(present)
@@ -1992,6 +2046,15 @@ class ParameterTests(unittest.TestCase):
                     first_attempt=True, inventory=present_inventory
                 )
             )
+            self.assertEqual(
+                failed.restoration_read_names(
+                    inventory=present_inventory, priority="P1"
+                ),
+                {old.name},
+            )
+            self.assertFalse(
+                failed.restoration_read_names(inventory=inventory, priority="P1")
+            )
             # Even with an older optional failure queued first, the actual
             # failed current owner receives the existing bounded P1 retry.
             optional = ("device", 0x7132)
@@ -2000,7 +2063,7 @@ class ParameterTests(unittest.TestCase):
             failed = replace(failed, failed_objects=(optional, current_key))
             self.assertEqual(
                 failed.failed_recovery_scope(inventory=present_inventory),
-                ({current_key}, {old.name}),
+                ({optional}, {old.name}),
             )
             self.assertEqual(
                 failed.failed_recovery_scope({old.name}, inventory=present_inventory),
@@ -2077,7 +2140,7 @@ class ParameterTests(unittest.TestCase):
                 retry.failed_recovery_scope(
                     inventory=observed, resumed_names={old.name}
                 ),
-                ({current.object_key(0x7112)}, {old.name}),
+                (set(), {old.name}),
             )
             self.assertEqual(
                 snapshot.property_reasons, {old.name: "monitoring_disabled"}
@@ -2447,6 +2510,46 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertFalse(second.names & (renewed | excluded))
         self.assertEqual(snapshot.observation_times[names[0]], stamps[names[0]])
+
+    def test_retained_static_shares_bounded_oldest_ordinary_cohort(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        static_interval = timedelta(minutes=1)
+        names = [f"Preference{i:02}" for i in range(20)]
+        stamps = {
+            name: now - static_interval - timedelta(seconds=i)
+            for i, name in enumerate(names)
+        }
+        caps = {
+            name: SimpleNamespace(
+                setting=parameters.Setting(name, i + 100, name, "switch", True)
+            )
+            for i, name in enumerate(names)
+        }
+        retained = set(names[::2])
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            configuration={name: caps[name] for name in set(names) - retained},
+            observation_times={name: stamps[name] for name in set(names) - retained},
+            retained_settings={name: (caps[name], stamps[name]) for name in retained},
+        )
+        self.assertFalse(snapshot.restoration_read_names(priority="P1"))
+        self.assertEqual(snapshot.restoration_read_names(priority="P3"), retained)
+        demand = snapshot.restoration_read_names(first_attempt=True, priority="P3")
+        due = snapshot.due_scope(
+            now,
+            interval,
+            static_interval,
+            restored_static=demand,
+        )
+        limit = parameters.ROUTINE_NAMES_PER_GRANT
+        self.assertEqual(due.names, set(names[-limit:]))
+        self.assertEqual(due.static_names, due.names)
+        self.assertEqual(snapshot.restoration_read_names(), retained)
+        self.assertTrue(due.names & retained)
+        self.assertTrue(due.names - retained)
 
     def test_due_scope_does_not_renew_unread_properties(self):
         now = datetime.now(UTC)
@@ -5657,8 +5760,8 @@ class ParameterTests(unittest.TestCase):
         self.session.write_packed_verified.assert_not_called()
 
         # Restart retains the day words but intentionally not live owner
-        # authority. A named restoration read must find the real link before
-        # any optional selector rotation, with no supplied capture hints.
+        # authority. A named restoration read must find the real link
+        # without supplied capture hints; background recovery is P3.
         restored = parameters.RelayDiscovery.restore_inventory(
             json.loads(json.dumps(prior.inventory_checkpoint())),
             prior.profile,
@@ -5742,7 +5845,7 @@ class ParameterTests(unittest.TestCase):
         self.assertIn(day, refused.restoration_read_names())
         objects, retry = refused.failed_recovery_scope()
         self.assertEqual(objects, {("weekly", 1)})
-        self.assertIn(day, retry)
+        self.assertFalse(retry)
         self.assertEqual(
             refused.last_observation(cap.unique_id),
             restored.last_observation(cap.unique_id),
@@ -12393,7 +12496,8 @@ class ParameterTests(unittest.TestCase):
             )
             self.assertEqual(failed.restoration_read_names(), {first.name})
             objects, names = failed.failed_recovery_scope()
-            self.assertEqual(names, {first.name})
+            self.assertEqual(objects, {first.object_key(profile.address)})
+            self.assertFalse(names)
             scope = parameters.RefreshScope(objects=objects, names=names)
             again = self.api.discover(
                 telemetry(), previous=failed, scope=scope
@@ -12829,30 +12933,39 @@ class ParameterTests(unittest.TestCase):
                 telemetry(), catalog=catalog, previous=historical, bootstrap=True
             ).reconcile(historical)
             self.assertEqual(ready.capabilities.keys(), prior.capabilities.keys())
-            self.assertEqual(
-                set(ready.configuration), {names[seed.name], names[operating.name]}
-            )
+            self.assertEqual(set(ready.configuration), {names[operating.name]})
             self.assertTrue(all(cap.raw == 1 for cap in ready.configuration.values()))
             self.assertEqual(
                 ready.last_observation(names[static.name]),
                 historical.last_observation(names[static.name]),
             )
             calls = self.session.read_parameter_observations.call_args_list
+            self.assertFalse(any(seed.name in call.args[1] for call in calls))
             self.assertFalse(any(static.name in call.args[1] for call in calls))
             self.assertFalse(any(unseen.name in call.args[1] for call in calls))
             demand = ready.restoration_read_names(
                 first_attempt=True,
                 inventory=parameters.device_inventory(telemetry()),
                 catalog=catalog,
+                priority="P3",
             )
-            self.assertEqual(demand, {static.name})
+            self.assertEqual(demand, {static.name, seed.name})
+            self.assertFalse(
+                ready.restoration_read_names(
+                    first_attempt=True,
+                    inventory=parameters.device_inventory(telemetry()),
+                    catalog=catalog,
+                    priority="P1",
+                )
+            )
             restored = self.api.discover(
                 telemetry(),
                 catalog=catalog,
                 previous=ready,
-                scope=parameters.RefreshScope(names=frozenset(demand)),
+                scope=parameters.RefreshScope(names=frozenset(demand), routine=True),
             ).reconcile(ready)
             self.assertEqual(restored.configuration[names[static.name]].raw, 1)
+            self.assertEqual(restored.configuration[names[seed.name]].raw, 1)
             self.assertGreater(
                 restored.last_observation(names[static.name])[1],
                 historical.last_observation(names[static.name])[1],

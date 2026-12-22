@@ -2533,7 +2533,19 @@ class VBusPerformanceTests(unittest.TestCase):
             owner._calibration_block_reason(replace(optional, failed_objects=())),
             "unresolved_controls",
         )
-        missing_control = SimpleNamespace(setting=SimpleNamespace(name="known"))
+        static = SimpleNamespace(
+            setting=parameters.Setting("Preference", 100, "Preference", "switch", True)
+        )
+        self.assertIsNone(
+            owner._calibration_block_reason(
+                replace(optional, retained_settings={"static": (static, self.now)})
+            )
+        )
+        missing_control = SimpleNamespace(
+            setting=parameters.Setting(
+                "Heating_Betriebsart", 101, "Mode", "select", True
+            )
+        )
         self.assertEqual(
             owner._calibration_block_reason(
                 replace(
@@ -3003,7 +3015,10 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             runtime=SimpleNamespace(
                 performance_test=discovery.VBusPerformanceTest(periodic=False)
             ),
-            telemetry=SimpleNamespace(update_interval=timedelta(seconds=5)),
+            telemetry=SimpleNamespace(
+                update_interval=timedelta(seconds=5), observed_inventory=()
+            ),
+            _configuration_catalog=MagicMock(return_value=None),
             _last_full_attempt=50,
             _operating_timing_cycles=[],
             _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
@@ -3029,6 +3044,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             hardware_pending=False,
             operational_deadline=MagicMock(return_value=30),
             static_deadline=MagicMock(return_value=60),
+            restoration_read_names=MagicMock(return_value=set()),
         )
         interval = namespace["_next_refresh_interval"]
         self.assertEqual(interval(owner, result), timedelta(seconds=30))
@@ -3038,6 +3054,12 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(interval(owner, result), timedelta(seconds=10))
         owner.structural_refresh_interval = timedelta(seconds=900)
         self.assertEqual(interval(owner, result), timedelta(seconds=30))
+        result.restoration_read_names.return_value = {"Preference"}
+        self.assertEqual(interval(owner, result), timedelta(seconds=5))
+        self.assertEqual(
+            result.restoration_read_names.call_args.kwargs["priority"], "P3"
+        )
+        result.restoration_read_names.return_value = set()
         owner.static_refresh_interval = timedelta(seconds=30)
         result.operational_deadline.return_value = 120
         result.static_deadline.return_value = 30
