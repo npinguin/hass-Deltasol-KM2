@@ -2367,6 +2367,7 @@ class VBusPerformanceTests(unittest.TestCase):
                     namespace["_capture_reserved"], owner
                 )
                 owner._capture_waiting = False
+                owner._capture_handoff = False
                 asyncio.run(
                     namespace["_async_performance_step"](owner, snapshot, snapshot)
                 )
@@ -2463,6 +2464,7 @@ class VBusPerformanceTests(unittest.TestCase):
             _optional_read_block_reason = namespace["_optional_read_block_reason"]
             _capture_reserved = namespace["_capture_reserved"]
             _capture_waiting = False
+            _capture_handoff = False
 
         owner = Owner(
             runtime=SimpleNamespace(
@@ -3519,6 +3521,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     namespace["_capture_reserved"], owner
                 )
                 owner._capture_waiting = False
+                owner._capture_handoff = False
                 owner.has_priority_control_work = MagicMock(return_value=False)
                 owner.api.parameter_transport_health = MagicMock(return_value={})
 

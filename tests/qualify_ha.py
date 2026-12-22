@@ -9105,6 +9105,88 @@ def assert_native_function_completion(native):
     )
 
 
+async def observe_capture_completion(hass, entry, registry, *, phase, button=None):
+    """Black-box capture liveness: public native state and independent peer frames.
+
+    This observer neither advances the scheduler nor calculates its priorities.
+    The calling journey retains its original timeout/watchdog and exact coverage
+    assertions. Log intermediate evidence even if the outer watchdog terminates.
+    """
+    status_id = registry.async_get_entity_id(
+        "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_status"
+    )
+    progress_id = registry.async_get_entity_id(
+        "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_progress"
+    )
+    assert status_id and progress_id
+    previous = hass.states.get(status_id)
+    assert previous is not None, phase
+    initial_count = 0 if button else previous.attributes.get("scanned_count", 0)
+    control_id = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+    control = hass.states.get(control_id) if control_id else None
+    observation = control.attributes.get("last_observed_at") if control else None
+    renewals = 0
+    trace = []
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    started = time.monotonic()
+    last_report = started - 5
+    assert Peer.cadence_trace is None
+    Peer.cadence_trace = trace
+    count = initial_count
+    try:
+        if button:
+            await hass.services.async_call(
+                "button", "press", {"entity_id": button}, blocking=True
+            )
+        while True:
+            status = hass.states.get(status_id)
+            progress = hass.states.get(progress_id)
+            assert status and progress
+            count = status.attributes.get("scanned_count", 0)
+            control = hass.states.get(control_id) if control_id else None
+            current = control.attributes.get("last_observed_at") if control else None
+            if observation and current and current > observation:
+                renewals += 1
+            observation = current or observation
+            assert count >= initial_count, (phase, status.state, count, initial_count)
+            if status.state == "complete" and float(progress.state) == 100:
+                assert count == len(qualification_fixture_names()), (phase, count)
+                break
+            assert status.state not in (
+                "incomplete",
+                "paused",
+                "awaiting_controller",
+            ), (phase, status.state, status.attributes.get("last_error"))
+            if time.monotonic() - last_report >= 5:
+                completed = [row for row in trace if row["end"] is not None]
+                print(
+                    "NATIVE_CAPTURE progress "
+                    f"phase={phase} elapsed={time.monotonic() - started:.1f}s "
+                    f"status={status.state} scanned={count} "
+                    f"progress={progress.state} released={len(completed)} "
+                    f"reads={sum(len(row['read_responses']) for row in completed)} "
+                    f"control_renewals={renewals} "
+                    f"error={status.attributes.get('last_error')}",
+                    flush=True,
+                )
+                last_report = time.monotonic()
+            await asyncio.sleep(0.2)
+        if button and count > initial_count:
+            # Progress must be backed by released physical reads, not a local
+            # offset or an implementation-specific scheduling counter.
+            assert any(row["end"] and row["read_responses"] for row in trace), phase
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print(
+            f"NATIVE_CAPTURE {phase} PASS scanned={count} "
+            f"released={sum(row['end'] is not None for row in trace)} "
+            f"control_renewals={renewals} "
+            f"elapsed={time.monotonic() - started:.1f}s",
+            flush=True,
+        )
+    finally:
+        Peer.cadence_trace = None
+
+
 async def representative_archive_refresh(hass, entry, registry, directory, button):
     """Measure and verify one complete exact-catalogue native discovery."""
     archive = directory / "deltasol" / "BXPLUS_2.08.zip"
@@ -9141,10 +9223,12 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
             reload_ready = time.monotonic()
             await independent_inventory_recovery(hass, entry)
             recovery_ready = time.monotonic()
-            await hass.services.async_call(
-                "button", "press", {"entity_id": button}, blocking=True
+            await observe_capture_completion(
+                hass, entry, registry, phase="manual_archive", button=button
             )
-            await runtime.capture_task
+            # Join persistence after externally observed completion.
+            if runtime.capture_task:
+                await runtime.capture_task
             assert runtime.capture.status == "complete"
             expected_names = qualification_fixture_names()
             captured_names = {d.name for d in runtime.capture.candidates}
@@ -16410,6 +16494,9 @@ async def developer_smoke(directory, phase):
             runtime = entry.runtime_data
             if runtime.auto_start_task:
                 await runtime.auto_start_task
+            await observe_capture_completion(
+                hass, entry, registry, phase="automatic_restart_fixture"
+            )
             if runtime.capture_task:
                 await runtime.capture_task
             assert runtime.capture and runtime.capture.status == "complete"

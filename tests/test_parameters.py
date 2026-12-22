@@ -15601,6 +15601,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _observations_restored=True,
                     _routine_priority=None,
                     _capture_waiting=False,
+                    _capture_handoff=False,
                     _capture_granted_since_turn=False,
                     _probe_first=True,
                     _post_write=None,
@@ -17646,6 +17647,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         # without waiting for the old periodic priority recheck.
         namespace["parameter_read_slot"] = parameters.parameter_read_slot
         coordinator._capture_turn = asyncio.Event()
+        coordinator._capture_handoff = False
         coordinator.runtime.capture_wakeup = asyncio.Event()
         coordinator.telemetry.last_update_success = True
         coordinator.telemetry.data = {}

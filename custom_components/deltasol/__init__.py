@@ -3752,6 +3752,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._queued_actions = 0
         self._capture_waiting = False
         self._capture_granted_since_turn = False
+        self._capture_handoff = False
         self._capture_turn = asyncio.Event()
         self._pending_names = set()
         self._pending_relay_recovery = set()
@@ -4968,9 +4969,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         return entered
 
     def _optional_read_block_reason(
-        self, snapshot, wait=0, *, measurement_pending=None, health=None
+        self,
+        snapshot,
+        wait=0,
+        *,
+        measurement_pending=None,
+        health=None,
+        operating_served=False,
     ):
-        """P3's common gate: P0/P1 authority, legal time and current P2 demand."""
+        """Required work is absolute; ordinary polling allows one fair grant."""
         if self.has_priority_control_work():
             return "control_work_pending"
         if health is None:
@@ -4985,7 +4992,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             or not self.telemetry.last_update_success
         ):
             return "http_not_current"
-        if (
+        if not operating_served and (
             snapshot.operational_deadline(
                 datetime.now(UTC), self._operational_refresh_interval()
             )
@@ -5006,11 +5013,19 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         return None
 
     def _capture_reserved(self):
-        """One handoff, never the lifetime of a capture."""
-        return self._capture_waiting and (
-            self._capture_turn.is_set()
-            or (
-                self.runtime.capture_foreground and not self._capture_granted_since_turn
+        """Reserve only an eligible grant, never a blocked capture's lifetime."""
+        return (
+            self._capture_waiting
+            and (
+                self._capture_handoff
+                or self._capture_turn.is_set()
+                or (
+                    self.runtime.capture_foreground
+                    and not self._capture_granted_since_turn
+                )
+            )
+            and not self._optional_read_block_reason(
+                self.data, operating_served=self._capture_handoff
             )
         )
 
@@ -5114,7 +5129,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     test.finish("entry_unloaded", datetime.now(UTC))
                 test.commissioning_status = "deferred"
 
-    async def _async_performance_cycle(self, snapshot, expected_snapshot):
+    async def _async_performance_cycle(
+        self, snapshot, expected_snapshot, *, operating_served=False
+    ):
         """Use measured spare operational capacity for adjacent optional probes."""
         test = self.runtime.performance_test
         if not test.due(datetime.now(UTC)):
@@ -5146,7 +5163,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 await asyncio.sleep(0)
             previous = test.latest
             before = len(test.samples)
-            await self._async_performance_step(snapshot, expected_snapshot)
+            await self._async_performance_step(
+                snapshot,
+                expected_snapshot,
+                **(
+                    {"operating_served": True}
+                    if operating_served and index == 0
+                    else {}
+                ),
+            )
             if test.latest is not previous or len(test.samples) <= before:
                 break
 
@@ -5165,7 +5190,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self.runtime.notify_capture()
 
     async def _async_performance_step(
-        self, snapshot, expected_snapshot, *, commissioning=False
+        self,
+        snapshot,
+        expected_snapshot,
+        *,
+        commissioning=False,
+        operating_served=False,
     ):
         """One bounded benchmark grant through the existing parameter owner."""
         if getattr(self.runtime, "command_only", False):
@@ -5206,7 +5236,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             elif self._capture_reserved():
                 admission_reason = "capture_turn"
             else:
-                admission_reason = self._optional_read_block_reason(snapshot, wait)
+                admission_reason = self._optional_read_block_reason(
+                    snapshot, wait, operating_served=operating_served
+                )
             return admission_reason is None
 
         async with parameter_read_slot(
@@ -5465,7 +5497,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 and self.data
                 and self.data.controller
                 == find_profile(self.telemetry.observed_inventory)[1]
-                and not self._optional_read_block_reason(self.data)
                 and self.api.parameter_load_wait() <= 0
             ):
                 # One eligible capture grant, not permission to hide due
@@ -5826,6 +5857,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             expected_snapshot = self.data
             self._notify_progress(previous_snapshot)
 
+        # A fair opportunity is evidence of an actual healthy ordinary grant,
+        # not a timer, wakeup, or a request that never entered the bus.
+        operating_served = False
+        optional_grant_boundary = 0
+        probe_consumed = False
         try:
             # This turn already owns P2 before P3. If independent HTTP or
             # passive evidence changes while the bus is in use, recheck
@@ -5875,6 +5911,23 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     measurement_served = True
                 return pending
 
+            grant_metrics = {
+                "sessions": 0,
+                "elapsed_seconds": 0.0,
+                "occupied_seconds": 0.0,
+                "spacing_seconds": 0.0,
+                "faulted": False,
+                "deferred": False,
+            }
+
+            def fair_optional_grant():
+                return (
+                    operating_served
+                    and not probe_consumed
+                    and not self._capture_granted_since_turn
+                    and grant_metrics["sessions"] == optional_grant_boundary
+                )
+
             def inventory_admission(health=None, *, wait=0):
                 # The handoff is one grant; an unrelated capture lifetime
                 # cannot reserve every optional scope.
@@ -5885,6 +5938,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         wait,
                         measurement_pending=measurement_pending,
                         health=health,
+                        operating_served=fair_optional_grant(),
                     )
                 )
 
@@ -5892,7 +5946,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
             async def inventory_after_probe():
                 """Alternate the first P3 workload; neither owns the whole turn."""
-                nonlocal probe_advanced
+                nonlocal probe_advanced, probe_consumed
                 if (
                     not self._probe_first
                     or not test.due(datetime.now(UTC))
@@ -5902,7 +5956,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     return True
                 self._probe_first = False
                 probe_advanced = True
-                await self._async_performance_cycle(self.data, expected_snapshot)
+                before = self.api.parameter_transport_health() or {}
+                await self._async_performance_cycle(
+                    self.data,
+                    expected_snapshot,
+                    **({"operating_served": True} if fair_optional_grant() else {}),
+                )
+                after = self.api.parameter_transport_health() or {}
+                probe_consumed = after.get("sessions", 0) > before.get("sessions", 0)
                 async with self._lock:
                     guard()
                     return inventory_admission()
@@ -5929,14 +5990,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if not skip_discovery and not await inventory_after_probe():
                     scope = RefreshScope(routine=True)
                     skip_discovery = True
-            grant_metrics = {
-                "sessions": 0,
-                "elapsed_seconds": 0.0,
-                "occupied_seconds": 0.0,
-                "spacing_seconds": 0.0,
-                "faulted": False,
-                "deferred": False,
-            }
 
             async def read_scope(active_scope, baseline, *, inventory_only=False):
                 return await refresh_relay_modes(
@@ -6083,12 +6136,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                             )
                 if fair_scope:
                     result = await read_scope(fair_scope, expected_snapshot)
-            completed_operating = bool(
+            operating_served = bool(
                 timing_scope is not None
                 and grant_metrics["sessions"]
-                and not grant_metrics["deferred"]
                 and not grant_metrics["faulted"]
             )
+            completed_operating = operating_served and not grant_metrics["deferred"]
+            optional_grant_boundary = grant_metrics["sessions"]
+            if (
+                operating_served
+                and self._capture_waiting
+                and not self._capture_granted_since_turn
+            ):
+                self._capture_handoff = True
+                self._capture_turn.set()
             if optional_scope and not grant_metrics["deferred"]:
                 async with self._lock:
                     guard()
@@ -6231,7 +6292,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 and test.due(datetime.now(UTC))
             ):
                 self._probe_first = True
-                await self._async_performance_cycle(self.data, expected_snapshot)
+                before = self.api.parameter_transport_health() or {}
+                await self._async_performance_cycle(
+                    self.data,
+                    expected_snapshot,
+                    **({"operating_served": True} if fair_optional_grant() else {}),
+                )
+                after = self.api.parameter_transport_health() or {}
+                probe_consumed = after.get("sessions", 0) > before.get("sessions", 0)
 
             async with self._lock:
                 guard()
@@ -6510,11 +6578,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         finally:
             self._routine_priority = None
             self.initial_refresh = False
-            self._capture_granted_since_turn = False
             if self._capture_waiting:
-                # Notify and reserve one turn, instead of letting the next
-                # scheduled control poll overtake the waiting capture again.
+                # On a healthy ordinary turn the next grant has an earned
+                # handoff, even if a later ordinary cohort is already due.
+                # The event itself is only a wakeup, not grant authority.
+                if (
+                    operating_served
+                    and not grant_metrics["faulted"]
+                    and not probe_consumed
+                    and grant_metrics["sessions"] == optional_grant_boundary
+                    and not self._capture_granted_since_turn
+                ):
+                    self._capture_handoff = True
                 self._capture_turn.set()
+            self._capture_granted_since_turn = False
 
     async def async_read_configuration_batch(self, capture, names):
         """Admit one bounded capture grant through the same owner."""
@@ -6525,6 +6602,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return await self._async_capture_grant(capture, names)
         finally:
             self._capture_waiting = False
+            self._capture_handoff = False
             self._capture_turn.clear()
 
     async def _async_capture_grant(self, capture, names):
@@ -6536,7 +6614,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     "Controller telemetry is unavailable", "telemetry"
                 )
             if self.has_priority_control_work() or (
-                self.last_update_success and self._optional_read_block_reason(self.data)
+                self.last_update_success
+                and self._optional_read_block_reason(
+                    self.data, operating_served=self._capture_handoff
+                )
             ):
                 # A control turn wakes the waiting capture at its boundary.
                 # The bounded recheck also covers recovery without a turn.
@@ -6568,7 +6649,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 budgeted=True,
                 defer_budget=True,
                 admission=lambda wait: (
-                    not self._optional_read_block_reason(self.data, wait)
+                    not self._optional_read_block_reason(
+                        self.data, wait, operating_served=self._capture_handoff
+                    )
                 ),
             ) as admitted:
                 if self.runtime.stop_capture:
@@ -6579,6 +6662,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._capture_turn.clear()
                 else:
                     self._capture_granted_since_turn = True
+                    self._capture_handoff = False
                     self._check_open()
                     if not self.telemetry.last_update_success:
                         raise VBusTransientError(
