@@ -1810,6 +1810,8 @@ class ConfigurationCapture:
     consecutive_failures: int = 0
     retry_in_seconds: int | None = None
     last_failure: dict | None = None
+    # Ephemeral result of actual admission, not checkpoint state or a retry.
+    grant_wait_reason: str | None = None
     # Derived during restore only; not a second persisted lifecycle flag.
     extension_pending: bool = False
 
@@ -1905,6 +1907,7 @@ class ConfigurationCapture:
             "consecutive_failures": self.consecutive_failures,
             "retry_in_seconds": self.retry_in_seconds,
             "last_failure": self.last_failure,
+            "grant_wait_reason": self.grant_wait_reason,
         }
 
     def identity_digest(self):

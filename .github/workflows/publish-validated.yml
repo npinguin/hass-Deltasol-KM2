@@ -6,7 +6,7 @@ on:
       - dev
   pull_request:
     branches: [dev]
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
 
 permissions:
   contents: read
@@ -14,17 +14,18 @@ permissions:
   pull-requests: read
 
 concurrency:
-  # Draft runs own all functional acceptance. Release runs never execute tests.
+  # A PR body update is not a request to test or cancel a running candidate.
+  # Draft owns all functional acceptance; Ready owns exact publication only.
   group: >-
-    ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}-${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'development' || 'release' }}
+    ${{ github.workflow }}-${{ github.event.action == 'edited' && (github.event.changes.title.from == null || !github.event.pull_request.draft) && github.run_id || github.event.pull_request.number || github.sha }}-${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'development' || 'release' }}
   cancel-in-progress: >-
-    ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+    ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.title.from != null) }}
 
 jobs:
   reuse:
     # Explicit BASIC TEST uses its own developer gate, never full acceptance.
     if: >-
-      ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'work' && github.event.pull_request.base.ref == 'dev' && startsWith(github.event.pull_request.title, 'release: DeltaSol ') && endsWith(github.event.pull_request.title, ' BASIC TEST')) }}
+      ${{ !(github.event.action == 'edited' && (!github.event.pull_request.draft || github.event.changes.title.from == null)) && !(github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'work' && github.event.pull_request.base.ref == 'dev' && startsWith(github.event.pull_request.title, 'release: DeltaSol ') && endsWith(github.event.pull_request.title, ' BASIC TEST')) }}
     name: Verify exact developer acceptance for release
     runs-on: ubuntu-latest
     outputs:
@@ -33,10 +34,37 @@ jobs:
       artifact_name: ${{ steps.release-proof.outputs.artifact_name }}
       attempt: ${{ steps.release-proof.outputs.attempt }}
       native_verified: ${{ steps.native-proof.outputs.verified }}
+      developer_phase: ${{ steps.developer-phase.outputs.phase }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
+      - name: Select developer phase from explicit PR title transition
+        id: developer-phase
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          phase=source
+          version=$(python -c 'import json; print(json.load(open("custom_components/deltasol/manifest.json"))["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          title=$(jq -er '.pull_request.title' "$GITHUB_EVENT_PATH")
+          action=$(jq -er '.action' "$GITHUB_EVENT_PATH")
+          if jq -e --arg repo "$GITHUB_REPOSITORY" '.pull_request.draft == true and .pull_request.head.repo.full_name == $repo and .pull_request.head.ref == "work" and .pull_request.base.ref == "dev"' "$GITHUB_EVENT_PATH" >/dev/null; then
+            # A synchronize event is always WIP/source, even with a stale
+            # release title. A title-only edit is the explicit Code Complete
+            # invocation. Preserve exact published-TEST qualification intent.
+            if [[ "$action" == edited ]] && jq -e '.changes.title.from != null and .changes.title.from != .pull_request.title' "$GITHUB_EVENT_PATH" >/dev/null; then
+              case "$title" in
+                "release: DeltaSol $version TEST"|"qualify: DeltaSol $version") phase=full ;;
+                "test: DeltaSol $version ARCHIVE") phase=archive ;;
+              esac
+            elif [[ "$title" == "qualify: DeltaSol $version" && ( "$action" == opened || "$action" == reopened ) ]]; then
+              phase=full
+            fi
+          fi
+          echo "phase=$phase" >> "$GITHUB_OUTPUT"
+          echo "DEV phase: $phase (source and targeted archive runs cannot authorize release)" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify and promote only exact successful developer evidence
         id: release-proof
         if: >-
@@ -94,7 +122,7 @@ jobs:
             if [[ "$result" == absent || "$result" == skipped ]]; then
               # A canceled/superseded draft may never reach the seal. If any
               # actual developer source/native/gate job ran, it is not Ready.
-              jq -e 'any(.jobs[]; (.name == "Source lint and frontend contracts" or (.name | startswith("Regression and native HA (Python")) or .name == "Assemble exact qualification inputs and verify native restart and communication first" or .name == "Build and verify exact candidate and predecessor inputs") and .conclusion != "skipped" and .status != "queued")' <<<"$jobs" && {
+              jq -e 'any(.jobs[]; (.name == "Source lint and frontend contracts" or (.name | startswith("Regression and native HA (Python")) or (.name | startswith("Source regression (Python")) or (.name | startswith("Developer archive regression (Python")) or .name == "Assemble exact qualification inputs and verify native restart and communication first" or .name == "Build and verify exact candidate and predecessor inputs") and .conclusion != "skipped" and .status != "queued")' <<<"$jobs" && {
                 echo "::error::Newer developer run $id did not complete acceptance."
                 exit 1
               }
@@ -125,7 +153,7 @@ jobs:
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Reuse native developer evidence only for identical execution inputs
         id: native-proof
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        if: steps.developer-phase.outputs.phase == 'full'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -153,12 +181,13 @@ jobs:
               gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "developer-tree-$attempt" --dir "$proof" || continue
               jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$head" --arg inputs "$inputs" --argjson pr "$PR_NUMBER" --argjson id "$id" --argjson attempt "$attempt" '.kind == "developer_source_only" and .repository == $repo and .head == $head and .native_inputs == $inputs and .pr == $pr and .run_id == $id and .attempt == $attempt' "$proof/source.json" >/dev/null || continue
               jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt/jobs?per_page=100") || return 1
-              jobs=$(jq -ce '[.jobs[] | select(.name == "Regression and native HA (Python 3.13)" or .name == "Regression and native HA (Python 3.14)")]' <<<"$jobs") || return 1
-              # Never hide a newer matching failure behind an older green run.
+              jobs=$(jq -ce '[.jobs[] | select((.name | startswith("Regression and native HA (Python")) or (.name | startswith("Source regression (Python")) or (.name | startswith("Developer archive regression (Python")))]' <<<"$jobs") || return 1
+              # A newer matching targeted or source failure also invalidates
+              # reuse. Success of source/targeted jobs never proves full native.
               if jq -e 'any(.[]; .conclusion == "failure" or .conclusion == "timed_out")' <<<"$jobs" >/dev/null; then
                 return 1
               fi
-              jq -e 'length == 2 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || continue
+              jq -e '[.[] | select(.name == "Regression and native HA (Python 3.13)" or .name == "Regression and native HA (Python 3.14)")] | length == 2 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || continue
               echo "PASS: both native developer jobs reused from run $id attempt $attempt; identical execution inputs $inputs." >> "$GITHUB_STEP_SUMMARY"
               return 0
             done <<<"$runs"
@@ -221,7 +250,7 @@ jobs:
           retention-days: 7
 
   test-and-lint:
-    name: Regression and native HA (Python ${{ matrix.python-version }})
+    name: ${{ needs.reuse.outputs.developer_phase == 'full' && 'Regression and native HA' || needs.reuse.outputs.developer_phase == 'archive' && matrix.python-version == '3.14' && 'Developer archive regression' || 'Source regression' }} (Python ${{ matrix.python-version }})
     needs: [reuse, source-lint, validate-hassfest, validate-hacs]
     if: >-
       !cancelled() && needs.reuse.result == 'success' &&
@@ -265,44 +294,45 @@ jobs:
         if: ${{ !cancelled() && steps.catalogue.outcome == 'success' }}
         run: bash tests/qualify_phase.sh regression contracts
       - name: Prepare isolated HA once
+        if: needs.reuse.outputs.developer_phase == 'full' || (needs.reuse.outputs.developer_phase == 'archive' && matrix.python-version == '3.14')
         run: bash tests/qualify_phase.sh developer-prepare
       - name: Current HA — startup, identity, permissions and browser
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: |
           bash tests/qualify_phase.sh browser-start "$RUNNER_TEMP/deltasol-developer-smoke"
           bash tests/qualify_phase.sh developer-run smoke-browser
       - name: Current HA — persisted entry, catalogue and transport recovery
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: bash tests/qualify_phase.sh developer-run smoke-restart-stored
       - name: Current HA — action readback and foreground contention
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: bash tests/qualify_phase.sh developer-run smoke-actions-stored
       - name: Current HA — offline, paused and active capture recovery
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: bash tests/qualify_phase.sh developer-run smoke-recovery-stored
       - name: Current HA — exact archive, dependencies and inventory rotation
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: bash tests/qualify_phase.sh developer-run smoke-archive-stored
       - name: Current HA — stop browser after native archive coverage
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: bash tests/qualify_phase.sh browser-stop "$RUNNER_TEMP/deltasol-developer-smoke"
       - name: Current HA — persisted archive, arrangement activity and priority recovery
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && needs.reuse.outputs.developer_phase == 'full'
         run: bash tests/qualify_phase.sh developer-run smoke-arrangement-stored
       - name: Current HA — active capture restoration, monitoring and registry
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && needs.reuse.outputs.developer_phase == 'full'
         run: bash tests/qualify_phase.sh developer-run smoke-monitoring-stored
       - name: Current HA — persisted source fallback and passive bootstrap
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && needs.reuse.outputs.developer_phase == 'full'
         run: bash tests/qualify_phase.sh developer-run smoke-fallback-stored
       - name: Legacy HA — startup and gateway compatibility
-        if: matrix.python-version == '3.13'
+        if: matrix.python-version == '3.13' && needs.reuse.outputs.developer_phase == 'full'
         run: bash tests/qualify_phase.sh developer-run smoke
       - name: Legacy HA — persisted entry and restart
-        if: matrix.python-version == '3.13'
+        if: matrix.python-version == '3.13' && needs.reuse.outputs.developer_phase == 'full'
         run: bash tests/qualify_phase.sh developer-run smoke-restart
       - name: Stop isolated developer browser and containers
-        if: always()
+        if: always() && (needs.reuse.outputs.developer_phase == 'full' || (needs.reuse.outputs.developer_phase == 'archive' && matrix.python-version == '3.14'))
         run: bash tests/qualify_phase.sh developer-cleanup
 
   validate-hassfest:
@@ -336,7 +366,7 @@ jobs:
       needs.reuse.outputs.verified != 'true' &&
       needs.source-lint.result == 'success' &&
       needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success' &&
-      github.event_name == 'pull_request' && github.event.pull_request.draft
+      github.event_name == 'pull_request' && github.event.pull_request.draft && needs.reuse.outputs.developer_phase == 'full'
     needs: [reuse, source-lint, validate-hassfest, validate-hacs]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -681,7 +711,7 @@ jobs:
     needs: [reuse, qualify-package, test-and-lint, qualify-communication, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
     if: >-
       !cancelled() && needs.reuse.result == 'success' && needs.reuse.outputs.verified != 'true' &&
-      github.event_name == 'pull_request' && github.event.pull_request.draft
+      github.event_name == 'pull_request' && github.event.pull_request.draft && needs.reuse.outputs.developer_phase == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -753,7 +783,7 @@ jobs:
     name: Basic source regression and exact TEST package
     if: >-
       github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'work' && github.event.pull_request.base.ref == 'dev' && startsWith(github.event.pull_request.title, 'release: DeltaSol ') && endsWith(github.event.pull_request.title, ' BASIC TEST') &&
-      github.event.pull_request.draft
+      github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.title.from != null)
     runs-on: ubuntu-latest
     # Bound Basic validation to two minutes; timeout is not a PASS.
     timeout-minutes: 2

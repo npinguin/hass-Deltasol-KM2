@@ -4976,8 +4976,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         measurement_pending=None,
         health=None,
         operating_served=False,
+        priority="P3",
     ):
-        """Required work is absolute; ordinary polling allows one fair grant."""
+        """Fixed request intent: P0/recovery, bounded P1, then P2/P3."""
         if self.has_priority_control_work():
             return "control_work_pending"
         if health is None:
@@ -4999,6 +5000,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             <= wait
         ):
             return "control_work_pending"
+        # A manual backup is P1, not optional P3. Admit one manual grant
+        # between ordinary coordinator turns before P2; after that grant,
+        # still-needed P2 has priority until ordinary work earns another turn.
+        # Automatic capture and other P3 reads never receive this exception.
+        if priority == "P1" and not self._capture_granted_since_turn:
+            return None
         if measurement_pending is None:
             pending = self._due_measurement_plans(
                 snapshot.controller,
@@ -5025,7 +5032,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
             )
             and not self._optional_read_block_reason(
-                self.data, operating_served=self._capture_handoff
+                self.data,
+                operating_served=self._capture_handoff,
+                priority="P1" if self.runtime.capture_foreground else "P3",
             )
         )
 
@@ -6604,8 +6613,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._capture_waiting = False
             self._capture_handoff = False
             self._capture_turn.clear()
+            capture.grant_wait_reason = None
 
     async def _async_capture_grant(self, capture, names):
+        priority = "P1" if self.runtime.capture_foreground else "P3"
         while not self.runtime.stop_capture:
             if not self.telemetry.last_update_success:
                 # An actual HTTP outage is not merely waiting for a grant.
@@ -6613,12 +6624,30 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 raise VBusTransientError(
                     "Controller telemetry is unavailable", "telemetry"
                 )
-            if self.has_priority_control_work() or (
-                self.last_update_success
-                and self._optional_read_block_reason(
-                    self.data, operating_served=self._capture_handoff
+
+            def admission_reason(wait=0):
+                # Record the same actual policy decision, not a second model
+                # used by tests to calculate expected grant order.
+                if self.has_priority_control_work():
+                    return "control_work_pending"
+                if not self.last_update_success:
+                    return None
+                reason = self._optional_read_block_reason(
+                    self.data,
+                    wait,
+                    operating_served=self._capture_handoff,
+                    priority=priority,
                 )
-            ):
+                return (
+                    "operational_refresh_due"
+                    if reason == "control_work_pending"
+                    else reason
+                )
+
+            reason = admission_reason()
+            if reason:
+                if capture is not None:
+                    capture.grant_wait_reason = reason
                 # A control turn wakes the waiting capture at its boundary.
                 # The bounded recheck also covers recovery without a turn.
                 self._capture_turn.clear()
@@ -6649,9 +6678,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 budgeted=True,
                 defer_budget=True,
                 admission=lambda wait: (
-                    not self._optional_read_block_reason(
-                        self.data, wait, operating_served=self._capture_handoff
-                    )
+                    self.last_update_success and not admission_reason(wait)
                 ),
             ) as admitted:
                 if self.runtime.stop_capture:
@@ -6659,8 +6686,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if not admitted:
                     # Re-evaluate outside the owner. Never mistake a budget
                     # or changed priority for a completed/aborted capture.
+                    capture.grant_wait_reason = admission_reason() or (
+                        "communication_load_limit"
+                        if self.api.parameter_load_wait() > 0
+                        else "transport_wait"
+                    )
                     self._capture_turn.clear()
                 else:
+                    capture.grant_wait_reason = None
                     self._capture_granted_since_turn = True
                     self._capture_handoff = False
                     self._check_open()

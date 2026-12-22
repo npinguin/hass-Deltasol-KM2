@@ -9166,6 +9166,7 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
                     f"progress={progress.state} released={len(completed)} "
                     f"reads={sum(len(row['read_responses']) for row in completed)} "
                     f"control_renewals={renewals} "
+                    f"wait={status.attributes.get('grant_wait_reason')} "
                     f"error={status.attributes.get('last_error')}",
                     flush=True,
                 )

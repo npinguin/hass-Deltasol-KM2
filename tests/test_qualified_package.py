@@ -114,6 +114,100 @@ class DeveloperAcceptanceTests(unittest.TestCase):
 
 
 class PipelineOrchestrationTests(unittest.TestCase):
+    def test_explicit_code_complete_is_not_a_draft_push_or_description_edit(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/publish-validated.yml").read_text(
+            encoding="utf-8"
+        )
+        script = dedent(
+            workflow.split(
+                "      - name: Select developer phase from explicit PR title transition",
+                1,
+            )[1]
+            .split("        run: |\n", 1)[1]
+            .split("      - name:", 1)[0]
+        )
+        version = json.loads(
+            (root / "custom_components/deltasol/manifest.json").read_text()
+        )["version"]
+        dev = f"dev: DeltaSol {version}"
+        release = f"release: DeltaSol {version} TEST"
+        target = f"test: DeltaSol {version} ARCHIVE"
+        existing = f"qualify: DeltaSol {version}"
+        repo = "owner/repo"
+        cases = (
+            ("opened", dev, None, True, repo, "source"),
+            ("opened", release, None, True, repo, "source"),
+            ("synchronize", release, None, True, repo, "source"),
+            ("converted_to_draft", release, None, True, repo, "source"),
+            ("edited", release, None, True, repo, "source"),
+            ("edited", release, release, True, repo, "source"),
+            ("edited", release, dev, True, repo, "full"),
+            ("edited", target, dev, True, repo, "archive"),
+            ("synchronize", target, None, True, repo, "source"),
+            ("edited", release, dev, False, repo, "source"),
+            ("edited", release, dev, True, "fork/repo", "source"),
+            ("edited", "release: DeltaSol 0.0.0 TEST", dev, True, repo, "source"),
+            ("opened", existing, None, True, repo, "full"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / "event.json"
+            output = Path(directory) / "output"
+            summary = Path(directory) / "summary"
+            for action, title, old, draft, head_repo, expected in cases:
+                with self.subTest(
+                    action=action, title=title, old=old, draft=draft, repo=head_repo
+                ):
+                    event.write_text(
+                        json.dumps(
+                            {
+                                "action": action,
+                                "pull_request": {
+                                    "title": title,
+                                    "draft": draft,
+                                    "head": {
+                                        "ref": "work",
+                                        "repo": {"full_name": head_repo},
+                                    },
+                                    "base": {"ref": "dev"},
+                                },
+                                "changes": {"title": {"from": old}}
+                                if old
+                                else {"body": {"from": "old"}},
+                            }
+                        )
+                    )
+                    output.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", script],
+                        cwd=root,
+                        check=False,
+                        env={
+                            **os.environ,
+                            "GITHUB_EVENT_PATH": str(event),
+                            "GITHUB_REPOSITORY": repo,
+                            "GITHUB_OUTPUT": str(output),
+                            "GITHUB_STEP_SUMMARY": str(summary),
+                        },
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text().strip(), f"phase={expected}")
+        # The real workflow cannot build/seal acceptance on source or targeted
+        # mode. The same full lanes and the existing Basic exception stay intact.
+        for job in ("qualify-package", "qualify-ha"):
+            section = workflow.split(f"  {job}:\n", 1)[1].split("    runs-on:", 1)[0]
+            self.assertIn("needs.reuse.outputs.developer_phase == 'full'", section)
+        targeted = workflow.split("      - name: Current HA — exact archive", 1)[
+            1
+        ].split("      - name:", 1)[0]
+        self.assertIn("developer_phase == 'archive'", targeted)
+        full_only = workflow.split(
+            "      - name: Current HA — persisted archive, arrangement", 1
+        )[1].split("      - name:", 1)[0]
+        self.assertNotIn("developer_phase == 'archive'", full_only)
+
     def test_independent_gate_join_reports_all_and_fails_each_missing_lane(self):
         workflow = (
             Path(__file__).resolve().parents[1]

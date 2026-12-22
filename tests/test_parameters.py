@@ -17623,7 +17623,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         coordinator = SimpleNamespace(
             runtime=SimpleNamespace(
-                stop_capture=False, capture_wakeup=SimpleNamespace(wait=wait)
+                stop_capture=False,
+                capture_wakeup=SimpleNamespace(wait=wait),
+                capture_foreground=False,
             ),
             telemetry=telemetry,
             _control_recovery=True,
