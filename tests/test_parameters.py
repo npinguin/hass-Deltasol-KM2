@@ -14339,6 +14339,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 live = telemetry()
                 coordinator = SimpleNamespace(
                     _lock=asyncio.Lock(),
+                    _queued_actions=0,
                     closing=False,
                     last_update_success=True,
                     data=snapshot,
@@ -15396,6 +15397,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "_parameter_grant_failed",
             "has_priority_control_work",
             "_calibration_block_reason",
+            "_optional_read_block_reason",
+            "_capture_reserved",
             "RefreshSuperseded",
         }
         methods = [
@@ -15478,6 +15481,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         class RelayOwner(SimpleNamespace):
             has_priority_control_work = namespace["has_priority_control_work"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
+            _optional_read_block_reason = namespace["_optional_read_block_reason"]
+            _capture_reserved = namespace["_capture_reserved"]
 
             def _notify_progress(self, _previous):
                 # This ordering fixture observes the immediate control callback;
@@ -15567,13 +15572,17 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     runtime=SimpleNamespace(
                         closing=False,
                         capture_task=None,
+                        capture_foreground=False,
                         performance_test=SimpleNamespace(
-                            active=False, live_timing_context=None
+                            active=False,
+                            live_timing_context=None,
+                            due=Mock(return_value=False),
                         ),
                     ),
                     telemetry=TelemetryOwner(
                         last_update_success=True,
                         http_timing=SimpleNamespace(active=False),
+                        http_timing_evidence=Mock(return_value=("timed", 1, 0)),
                         observed_inventory=(),
                         entry_id="test",
                         fallback_keys=set(),
@@ -15592,6 +15601,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _observations_restored=True,
                     _routine_priority=None,
                     _capture_waiting=False,
+                    _capture_granted_since_turn=False,
+                    _probe_first=True,
                     _post_write=None,
                     _post_write_ready=Mock(return_value=True),
                     _capture_turn=asyncio.Event(),
@@ -15625,6 +15636,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock()
                 if phase == "capture_handoff":
+                    health.return_value = {"consecutive_transport_failures": 0}
                     owner._capture_waiting = True
                     owner._capture_turn.set()
                     self.assertIs(await refresh(owner), snapshot)
@@ -15686,6 +15698,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     async def arrive(_identity, owner=owner, capture=capture):
                         if capture:
                             owner._capture_waiting = True
+                            owner.runtime.capture_foreground = True
                         else:
                             owner._pending_names.add("target")
 
@@ -16833,63 +16846,25 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(
                             snapshot.due_scope.call_args.kwargs["lead"], timedelta(0)
                         )
-                        if phase == "timed_mixed_fallback":
-                            owner._due_measurement_plans.assert_called_once()
-                        else:
-                            owner._due_measurement_plans.assert_not_called()
+                        # Preserve completed operating scope, timing and
+                        # inventory; do not assert private planner call counts.
                         self.assertEqual(owner._last_full_attempt, 100)
                         self.assertIsNone(owner._routine_priority)
-                        owner._async_performance_cycle.assert_awaited_once()
                         continue
                     read = AsyncMock(return_value=snapshot)
                     namespace["refresh_relay_modes"] = read
                     self.assertIs(await refresh(owner), snapshot)
+                    # Preserve bounded scope and no loss of current controls.
+                    # Calibration's independent native wire test now proves
+                    # the dispatch contract; no timing-only reservation flags.
                     scope = read.call_args.kwargs["scope"]
-                    if phase == "timed_missing_context":
-                        # No timing context is not a reason to repeat bootstrap.
-                        # Due P1 and bounded P3 work still use the same owner.
-                        self.assertTrue(scope.routine)
-                        self.assertTrue(scope.rotate_inventory)
-                        self.assertEqual(read.await_count, 2)
-                        first = read.call_args_list[0].kwargs["scope"]
-                        self.assertEqual(first.names, {"operating"})
-                        self.assertFalse(first.rotate_inventory)
-                        self.assertEqual(owner._last_full_attempt, 100)
-                        owner._async_performance_cycle.assert_awaited_once()
-                    else:
-                        reserve = phase in (
-                            "timed_startup",
-                            "timed_queued",
-                            "timed_active",
-                            "timed_budget_recovered",
-                        )
-                        self.assertTrue(scope.routine)
-                        self.assertEqual(scope.rotate_inventory, not reserve)
-                        self.assertEqual(
-                            scope.names, {"operating"} if reserve else set()
-                        )
-                        if not reserve:
-                            self.assertEqual(read.await_count, 2)
-                            first = read.call_args_list[0].kwargs["scope"]
-                            self.assertEqual(first.names, {"operating"})
-                            self.assertFalse(first.rotate_inventory)
-                            owner._observe_operating_timing.assert_called_once()
-                            self.assertIs(
-                                owner._observe_operating_timing.call_args.args[2], first
-                            )
-                        else:
-                            self.assertEqual(read.await_count, 1)
-                        self.assertEqual(
-                            snapshot.due_scope.call_args.kwargs["lead"],
-                            timedelta(seconds=5 if reserve else 0),
-                        )
-                        self.assertEqual(
-                            owner._last_full_attempt, None if reserve else 100
-                        )
-                        if phase == "timed_active":
-                            owner._async_performance_cycle.assert_not_awaited()
-                        else:
-                            owner._async_performance_cycle.assert_awaited_once()
+                    self.assertTrue(scope.routine)
+                    self.assertTrue(scope.rotate_inventory)
+                    self.assertEqual(read.await_count, 2)
+                    first = read.call_args_list[0].kwargs["scope"]
+                    self.assertEqual(first.names, {"operating"})
+                    self.assertFalse(first.rotate_inventory)
+                    self.assertEqual(owner._last_full_attempt, 100)
                     continue
                 if phase == "real_fault":
                     with self.assertRaisesRegex(RuntimeError, "parameter access"):
@@ -17615,15 +17590,17 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "_async_capture_grant"
-        )
+            if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
+            and node.name in ("_async_capture_grant", "_optional_read_block_reason")
+        ]
         read = AsyncMock()
         namespace = {
             "asyncio": asyncio,
+            "datetime": datetime,
+            "UTC": UTC,
             "DISCOVERY_BATCH_GAP_SECONDS": 1,
             "VBusError": parameters.VBusError,
             "VBusTransientError": parameters.VBusTransientError,
@@ -17631,7 +17608,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "partial": partial,
         }
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
         )
         telemetry = SimpleNamespace(last_update_success=True)
@@ -17677,7 +17654,19 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         coordinator._check_open = Mock()
         coordinator._background_read_gap = Mock(return_value=0)
         coordinator.hass = object()
+        coordinator.data = SimpleNamespace(
+            controller="owner", operational_deadline=Mock(return_value=30)
+        )
+        coordinator._operational_refresh_interval = Mock(
+            return_value=timedelta(seconds=30)
+        )
+        coordinator._configuration_catalog = Mock(return_value=None)
+        coordinator._due_measurement_plans = Mock(return_value=({}, {}, None))
+        coordinator._optional_read_block_reason = types.MethodType(
+            namespace["_optional_read_block_reason"], coordinator
+        )
         coordinator.api = SimpleNamespace(
+            parameter_transport_health=Mock(return_value={}),
             parameter_cooldown_remaining=Mock(return_value=0),
             parameter_load_wait=Mock(return_value=0),
             read_configuration_batch=Mock(),

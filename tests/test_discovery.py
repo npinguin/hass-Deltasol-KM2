@@ -2257,7 +2257,13 @@ class VBusPerformanceTests(unittest.TestCase):
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name in ("_async_performance_step", "_calibration_block_reason")
+            and node.name
+            in (
+                "_async_performance_step",
+                "_calibration_block_reason",
+                "_optional_read_block_reason",
+                "_capture_reserved",
+            )
         ]
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
         for phase, current, widen in (
@@ -2288,6 +2294,7 @@ class VBusPerformanceTests(unittest.TestCase):
                         side_effect=[
                             {},  # eligibility before admission
                             {},  # eligibility under the owner
+                            {},  # common read admission
                             {},  # pre-grant snapshot
                             {"failed_sessions": 1, "consecutive_transport_failures": 1},
                         ]
@@ -2353,6 +2360,13 @@ class VBusPerformanceTests(unittest.TestCase):
                 owner._calibration_block_reason = types.MethodType(
                     namespace["_calibration_block_reason"], owner
                 )
+                owner._optional_read_block_reason = types.MethodType(
+                    namespace["_optional_read_block_reason"], owner
+                )
+                owner._capture_reserved = types.MethodType(
+                    namespace["_capture_reserved"], owner
+                )
+                owner._capture_waiting = False
                 asyncio.run(
                     namespace["_async_performance_step"](owner, snapshot, snapshot)
                 )
@@ -2376,6 +2390,8 @@ class VBusPerformanceTests(unittest.TestCase):
             in (
                 "_async_performance_step",
                 "_calibration_block_reason",
+                "_optional_read_block_reason",
+                "_capture_reserved",
                 "_complete_performance",
                 "_sync_transport_timing",
                 "_operating_timing_key",
@@ -2444,6 +2460,9 @@ class VBusPerformanceTests(unittest.TestCase):
             _operating_timing_key = namespace["_operating_timing_key"]
             _complete_performance = namespace["_complete_performance"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
+            _optional_read_block_reason = namespace["_optional_read_block_reason"]
+            _capture_reserved = namespace["_capture_reserved"]
+            _capture_waiting = False
 
         owner = Owner(
             runtime=SimpleNamespace(
@@ -2463,6 +2482,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 http_timing=SimpleNamespace(active=False),
                 last_update_success=True,
                 observed_inventory=self.inventory,
+                http_timing_evidence=MagicMock(return_value=("timed", 1, 0)),
             ),
             _post_write=None,
             api=api,
@@ -2978,7 +2998,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         owner = SimpleNamespace(
-            runtime=SimpleNamespace(performance_test=discovery.VBusPerformanceTest()),
+            runtime=SimpleNamespace(
+                performance_test=discovery.VBusPerformanceTest(periodic=False)
+            ),
             telemetry=SimpleNamespace(update_interval=timedelta(seconds=5)),
             _last_full_attempt=50,
             _operating_timing_cycles=[],
@@ -3395,12 +3417,17 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "_async_performance_step"
-        )
+            if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
+            and node.name
+            in (
+                "_async_performance_step",
+                "_optional_read_block_reason",
+                "_capture_reserved",
+            )
+        ]
         from datetime import timedelta
 
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
@@ -3412,7 +3439,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             "find_profile": lambda inventory: (None, inventory["controller"]),
         }
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
         )
         for condition, expected in (
@@ -3484,6 +3511,16 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                         )
                     ),
                 )
+
+                owner._optional_read_block_reason = types.MethodType(
+                    namespace["_optional_read_block_reason"], owner
+                )
+                owner._capture_reserved = types.MethodType(
+                    namespace["_capture_reserved"], owner
+                )
+                owner._capture_waiting = False
+                owner.has_priority_control_work = MagicMock(return_value=False)
+                owner.api.parameter_transport_health = MagicMock(return_value={})
 
                 async def wait_for_bus(
                     _delay, owner=owner, snapshot=snapshot, condition=condition

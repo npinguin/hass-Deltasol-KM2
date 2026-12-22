@@ -683,6 +683,7 @@ class Peer:
     deny_offers = False
     denied_offers = 0
     hold_next_offer = False
+    hold_next_grant = False
     offer_waiting = threading.Event()
     offer_release = threading.Event()
     soak_hold_lookup = None
@@ -977,6 +978,10 @@ class VBusHandler(socketserver.StreamRequestHandler):
         if self.paced_grant is not None:
             Peer.paced_acquiring.clear()
         Peer.grants += 1
+        if Peer.hold_next_grant:
+            Peer.hold_next_grant = False
+            Peer.offer_waiting.set()
+            assert Peer.offer_release.wait(timeout=10), "Wire grant hold expired"
         self.cadence_grant = None
         trace = Peer.cadence_trace
         if trace is not None:
@@ -14460,22 +14465,74 @@ async def native_vbus_performance_test(hass, entry, registry):
                 Peer.packet_timestamp = Peer.snapshot_timestamp = None
                 await telemetry.async_refresh()
                 assert telemetry.http_timing_evidence(telemetry.data or {})[0] is None
-                previous = test.latest
+                diagnostic = registry.async_get_entity_id(
+                    "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
+                )
+                assert diagnostic
+                initial = hass.states.get(diagnostic).attributes.get("latest")
+                previous_finished = initial["finished_at"] if initial else None
                 mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
                 reads_before = Peer.reads
-                await hass.services.async_call(
-                    "button", "press", {"entity_id": button}, blocking=True
-                )
-                # Complete the combined button's HTTP attempt using the real
-                # HTTP owner, before driving the scalar read-only workload.
-                await telemetry.async_refresh()
+                trace = []
+                assert Peer.cadence_trace is None
+                Peer.cadence_trace = trace
+                try:
+                    await hass.services.async_call(
+                        "button", "press", {"entity_id": button}, blocking=True
+                    )
+                    # Completion is a public entity report backed by actual
+                    # correlated TCP replies. Do not query scheduler due(),
+                    # active, pending flags or invoke its refresh method.
+                    while True:
+                        state = hass.states.get(diagnostic)
+                        latest = state.attributes.get("latest")
+                        if (
+                            latest
+                            and latest["finished_at"] != previous_finished
+                            and state.state == "idle"
+                        ):
+                            break
+                        await asyncio.sleep(0.1)
+                finally:
+                    Peer.cadence_trace = None
+                    print(
+                        "DEVELOPER_UNTIMED_CALIBRATION_WIRE "
+                        + json.dumps(
+                            {
+                                "state": hass.states.get(diagnostic).state,
+                                "public": dict(hass.states.get(diagnostic).attributes),
+                                "released_grants": [
+                                    {
+                                        "grant": row["grant"],
+                                        "reads": [i for _, i in row["read_indices"]],
+                                    }
+                                    for row in trace
+                                    if row["end"] is not None
+                                ],
+                            },
+                            default=str,
+                        ),
+                        flush=True,
+                    )
+                # At least 12 independently released grants and positive
+                # scalar replies; the application's own sample count alone
+                # is not proof of dispatch or completion.
+                completed = [row for row in trace if row["end"] is not None]
+                assert len(completed) >= 12, trace
+                assert sum(len(row["read_responses"]) for row in completed) >= 87
+                assert latest["status"] == "complete", latest
+                assert latest["stages"].keys() == {"1", "4", "8", "16"}
+                assert all(
+                    stage["samples"] == stage["passed"] == 3
+                    and stage["failed_sessions"] == stage["release_failures"] == 0
+                    for stage in latest["stages"].values()
+                ), latest
+                # Retain exact sample/report validation for report contents;
+                # it is not used to select, advance or await priority work.
+                report = test.latest
+                assert report["finished_at"] == latest["finished_at"]
                 assert not telemetry.http_timing.active
                 assert not telemetry.http_timing.requested
-                while test.latest is previous or test.due(datetime.now(UTC)):
-                    await relay.async_refresh()
-                    if test.latest is previous or test.due(datetime.now(UTC)):
-                        await asyncio.sleep(0.1)
-                report = test.latest
                 assert report["status"] == "complete", report
                 assert report["release_version"] == release_version, report
                 assert report["maximum_verified_batch"] == 16, report
@@ -16054,27 +16111,48 @@ async def developer_smoke(directory, phase):
             patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
         ):
             async with asyncio.timeout(45):
+                status = registry.async_get_entity_id(
+                    "sensor",
+                    "deltasol",
+                    f"{entry.entry_id}_configuration_discovery_status",
+                )
+                progress = registry.async_get_entity_id(
+                    "sensor",
+                    "deltasol",
+                    f"{entry.entry_id}_configuration_discovery_progress",
+                )
+                assert status and progress
+                mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+                Peer.hold_next_grant = True
                 try:
-                    capture = await start_held_capture(hass, entry, button)
-                    assert capture.status == "running"
-                    assert SELECT_UID in relay.data.capabilities, sorted(
-                        relay.data.capabilities
+                    await hass.services.async_call(
+                        "button", "press", {"entity_id": button}, blocking=True
                     )
-                    assert (
-                        registry.async_get(display).unique_id
-                        in relay.data.configuration
+                    async with asyncio.timeout(10):
+                        while not Peer.offer_waiting.is_set():
+                            await asyncio.sleep(0.01)
+                    assert Peer.owner.locked()
+                    assert hass.states.get(status).state == "running"
+                    assert hass.states.get(select).state not in (
+                        "unknown",
+                        "unavailable",
                     )
-                    assert relay.last_update_success
-                    assert relay.telemetry.last_update_success
+                    assert hass.states.get(display).state == "°F"
                     relay_action = asyncio.create_task(select_option(select, "Off"))
                     unit_action = asyncio.create_task(select_option(display, "°C"))
                     await asyncio.sleep(0.1)
                     assert not relay_action.done() and not unit_action.done()
+                    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                    assert "missing" not in Peer.events
                 finally:
+                    Peer.hold_next_grant = False
                     Peer.offer_release.set()
                 await asyncio.gather(relay_action, unit_action)
-                await runtime.capture_task
-        assert capture.status == "complete" and capture.offset == 3
+                while hass.states.get(status).state != "complete":
+                    await asyncio.sleep(0.05)
+                assert float(hass.states.get(progress).state) == 100
+                assert hass.states.get(status).attributes["candidate_count"] == 3
+                assert hass.states.get(status).attributes["scanned_count"] == 3
         assert Peer.events.index("relay_write") < Peer.events.index("missing")
         assert Peer.events.index("save") < Peer.events.index("missing")
         assert Peer.mode == 0 and Peer.settings[60] == 0
