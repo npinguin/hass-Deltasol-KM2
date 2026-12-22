@@ -207,8 +207,16 @@ class PipelineOrchestrationTests(unittest.TestCase):
         ]
         self.assertIn("developer_phase == 'full'", package)
         self.assertIn("developer_phase == 'upgrade_archive'", package)
+        # Restoration intent also controls the readiness of automatic/untimed
+        # calibration. Reuse its exact packaged developer lane before full
+        # acceptance; neither targeted lane may authorize a release.
+        communication = workflow.split("  qualify-communication:\n", 1)[1].split(
+            "  qualify-lifecycle:", 1
+        )[0]
+        self.assertIn("developer_phase == 'full'", communication)
+        self.assertIn("developer_phase == 'upgrade_archive'", communication)
+        self.assertIn("bash tests/qualify_phase.sh communication", communication)
         for job in (
-            "qualify-communication",
             "qualify-predecessor-performance",
             "qualify-ha",
         ):

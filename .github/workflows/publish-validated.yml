@@ -437,10 +437,10 @@ jobs:
   # These acceptance lanes are independent, not sequential blockers.
   # All consume the identical exact build; the final developer gate joins them.
   qualify-communication:
-    name: Exact packaged native restart and automatic/untimed communication
+    name: ${{ needs.reuse.outputs.developer_phase == 'upgrade_archive' && 'Developer packaged restoration and communication regression' || 'Exact packaged native restart and automatic/untimed communication' }}
     needs: [reuse, qualify-package]
     if: >-
-      !cancelled() && needs.qualify-package.result == 'success' && needs.reuse.outputs.developer_phase == 'full'
+      !cancelled() && needs.qualify-package.result == 'success' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'upgrade_archive')
     runs-on: ubuntu-latest
     timeout-minutes: 16
     env:
