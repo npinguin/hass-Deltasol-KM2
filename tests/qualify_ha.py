@@ -2605,9 +2605,7 @@ async def qualify_native_browser(
                     "localStorage.setItem('hassTokens',"
                     f"{json.dumps(json.dumps(token_data))});"
                     f"if(location.origin==={json.dumps(origin)}"
-                    "&&window===window.top){"
-                    + overview_probe
-                    + "}"
+                    "&&window===window.top){" + overview_probe + "}"
                 ),
             )
             try:
