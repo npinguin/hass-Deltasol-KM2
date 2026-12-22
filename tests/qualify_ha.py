@@ -4885,6 +4885,7 @@ async def qualify(directory, phase):
         assert not dashboard_objects(hass, admin)
         assert (Peer.writes, Peer.saves) == before
         print("ISOLATED_HA native dashboard lifecycle and role scope PASS", flush=True)
+        phase_checkpoint("dashboard re-enable start")
         result = await options.async_init(entry.entry_id)
         result = await options.async_configure(
             result["flow_id"],
@@ -4898,16 +4899,23 @@ async def qualify(directory, phase):
         assert result["type"] == "create_entry"
         await hass.async_block_till_done()
         await await_parameter_start(entry)
-        await hass.services.async_call(
-            "button", "press", {"entity_id": button}, blocking=True
+        phase_checkpoint("dashboard re-enabled; manual archive start")
+        await observe_capture_completion(
+            hass,
+            entry,
+            registry,
+            phase="packaged_upgrade_manual_archive",
+            button=button,
         )
-        await entry.runtime_data.capture_task
+        if entry.runtime_data.capture_task:
+            await entry.runtime_data.capture_task
         capture = entry.runtime_data.capture
         assert capture.offset == expected_config_count
         assert {d.name for d in capture.candidates} == qualification_names
         assert capture.catalog.matches(ADDRESS, CHANGESET)
         assert len(capture.catalog.definitions) == 15680
         relay = vbus_owner(entry.runtime_data)
+        phase_checkpoint("manual archive persisted; native inventory start")
         started = time.monotonic()
         await refresh_external_inventory(relay)
         await hass.async_block_till_done()

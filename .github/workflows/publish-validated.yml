@@ -58,6 +58,7 @@ jobs:
               case "$title" in
                 "release: DeltaSol $version TEST"|"qualify: DeltaSol $version") phase=full ;;
                 "test: DeltaSol $version ARCHIVE") phase=archive ;;
+                "test: DeltaSol $version UPGRADE-ARCHIVE") phase=upgrade_archive ;;
               esac
             elif [[ "$title" == "qualify: DeltaSol $version" && ( "$action" == opened || "$action" == reopened ) ]]; then
               phase=full
@@ -366,7 +367,7 @@ jobs:
       needs.reuse.outputs.verified != 'true' &&
       needs.source-lint.result == 'success' &&
       needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success' &&
-      github.event_name == 'pull_request' && github.event.pull_request.draft && needs.reuse.outputs.developer_phase == 'full'
+      github.event_name == 'pull_request' && github.event.pull_request.draft && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'upgrade_archive')
     needs: [reuse, source-lint, validate-hassfest, validate-hacs]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -437,9 +438,9 @@ jobs:
   # All consume the identical exact build; the final developer gate joins them.
   qualify-communication:
     name: Exact packaged native restart and automatic/untimed communication
-    needs: [qualify-package]
+    needs: [reuse, qualify-package]
     if: >-
-      !cancelled() && needs.qualify-package.result == 'success'
+      !cancelled() && needs.qualify-package.result == 'success' && needs.reuse.outputs.developer_phase == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 16
     env:
@@ -460,10 +461,10 @@ jobs:
   # Development Acceptance covers all native semantic and persisted lifecycle
   # journeys. The release phase only verifies the completed developer receipt.
   qualify-lifecycle:
-    name: Exact packaged install, upgrade, restart and rollback
-    needs: [qualify-package]
+    name: ${{ needs.reuse.outputs.developer_phase == 'upgrade_archive' && 'Developer packaged upgrade archive regression' || 'Exact packaged install, upgrade, restart and rollback' }}
+    needs: [reuse, qualify-package]
     if: >-
-      !cancelled() && needs.qualify-package.result == 'success'
+      !cancelled() && needs.qualify-package.result == 'success' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'upgrade_archive')
     runs-on: ubuntu-latest
     # The aggregate watchdog covers all bounded persisted lifecycle phases,
     # their 15s termination grace and setup; not an acceptance latency limit.
@@ -497,39 +498,51 @@ jobs:
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-native
       - name: Upgrade — native numerical control and full solar topology rotation
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-native-topology
       - name: Upgrade — comfort, configuration journal and native performance report
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-native-configuration
       - name: Upgrade — native operating modes and activity dependencies
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-native-operating
       - name: Upgrade — native weekly program and ACL
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-native-weekly
       - name: Upgrade — uncertain weekly write and partial dependency readback
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-recovery
       - name: Upgrade — independent connection-mode lifecycle
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-connection
       - name: Upgrade — HTTP and temperature-source fallback
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-fallback
       - name: Upgrade — passive bootstrap and stream loss/recovery
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-passive
       - name: Upgrade — local R1 priority recovery
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-priority-local
       - name: Upgrade — module EM1 priority recovery and active capture shutdown
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-priority-module
       - name: Restart — persisted candidate state
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh restart
       - name: Rollback — exact published predecessor
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh rollback
       - name: Stop isolated browser and containers
@@ -544,9 +557,9 @@ jobs:
 
   qualify-predecessor-performance:
     name: Exact predecessor comparative performance
-    needs: [qualify-package]
+    needs: [reuse, qualify-package]
     if: >-
-      !cancelled() && needs.qualify-package.result == 'success'
+      !cancelled() && needs.qualify-package.result == 'success' && needs.reuse.outputs.developer_phase == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 18
     outputs:

@@ -133,6 +133,7 @@ class PipelineOrchestrationTests(unittest.TestCase):
         dev = f"dev: DeltaSol {version}"
         release = f"release: DeltaSol {version} TEST"
         target = f"test: DeltaSol {version} ARCHIVE"
+        upgrade = f"test: DeltaSol {version} UPGRADE-ARCHIVE"
         existing = f"qualify: DeltaSol {version}"
         repo = "owner/repo"
         cases = (
@@ -145,6 +146,11 @@ class PipelineOrchestrationTests(unittest.TestCase):
             ("edited", release, dev, True, repo, "full"),
             ("edited", target, dev, True, repo, "archive"),
             ("synchronize", target, None, True, repo, "source"),
+            ("edited", upgrade, dev, True, repo, "upgrade_archive"),
+            ("synchronize", upgrade, None, True, repo, "source"),
+            ("edited", upgrade, None, True, repo, "source"),
+            ("edited", upgrade, dev, False, repo, "source"),
+            ("edited", upgrade, dev, True, "fork/repo", "source"),
             ("edited", release, dev, False, repo, "source"),
             ("edited", release, dev, True, "fork/repo", "source"),
             ("edited", "release: DeltaSol 0.0.0 TEST", dev, True, repo, "source"),
@@ -194,11 +200,35 @@ class PipelineOrchestrationTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(output.read_text().strip(), f"phase={expected}")
-        # The real workflow cannot build/seal acceptance on source or targeted
-        # mode. The same full lanes and the existing Basic exception stay intact.
-        for job in ("qualify-package", "qualify-ha"):
+        # A targeted packaged test needs the exact input build, but neither
+        # targeted phase can seal acceptance or authorize release.
+        package = workflow.split("  qualify-package:\n", 1)[1].split("    runs-on:", 1)[
+            0
+        ]
+        self.assertIn("developer_phase == 'full'", package)
+        self.assertIn("developer_phase == 'upgrade_archive'", package)
+        for job in (
+            "qualify-communication",
+            "qualify-predecessor-performance",
+            "qualify-ha",
+        ):
             section = workflow.split(f"  {job}:\n", 1)[1].split("    runs-on:", 1)[0]
             self.assertIn("needs.reuse.outputs.developer_phase == 'full'", section)
+            self.assertNotIn("developer_phase == 'upgrade_archive'", section)
+        lifecycle = workflow.split("  qualify-lifecycle:\n", 1)[1].split(
+            "  qualify-predecessor-performance:", 1
+        )[0]
+        self.assertIn("developer_phase == 'upgrade_archive'", lifecycle)
+        # Exact prefix is unchanged, with all downstream lifecycle steps
+        # restricted to the explicit full developer acceptance.
+        prefix, remainder = lifecycle.split(
+            "      - name: Upgrade — native numerical control", 1
+        )
+        self.assertIn("bash tests/qualify_phase.sh upgrade-native\n", prefix)
+        self.assertNotIn("        if: needs.reuse.outputs.developer_phase", prefix)
+        downstream = remainder.split("      - name: Stop isolated browser", 1)[0]
+        for step in downstream.split("      - name:"):
+            self.assertIn("if: needs.reuse.outputs.developer_phase == 'full'", step)
         targeted = workflow.split("      - name: Current HA — exact archive", 1)[
             1
         ].split("      - name:", 1)[0]
