@@ -16033,6 +16033,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     if rotate:
                         self.assertEqual(baseline.inventory_cursor, "remaining")
                         self.assertEqual(owner._last_full_attempt, 0)
+
                         # The next optional property turn resumes the independent
                         # structural cohort, even while static demand remains.
                         async def read_inventory(*_, baseline=baseline, **kwargs):
@@ -16103,6 +16104,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     read.assert_not_awaited()
                     owner._async_refresh_missing_measurements.assert_awaited_once()
                     self.assertEqual(baseline.inventory_cursor, "remaining")
+
                     # Next existing turn: actual read attempt gives P3 its turn.
                     # A different HTTP dictionary is not unserved demand.
                     async def measure(*_, owner=owner):
@@ -16130,12 +16132,16 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         # New semantic demand immediately preempts the next grant.
                         owner.telemetry.data = {"changed": object()}
                         owner._due_measurement_plans.return_value = (
-                            {"T": 2}, {"T": 2}, None
+                            {"T": 2},
+                            {"T": 2},
+                            None,
                         )
                         self.assertTrue(pending())
                         owner.telemetry.data = {"restored": object()}
                         owner._due_measurement_plans.return_value = (
-                            {"T": 1}, {"T": 1}, None
+                            {"T": 1},
+                            {"T": 1},
+                            None,
                         )
                         self.assertFalse(pending())
 
