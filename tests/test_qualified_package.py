@@ -392,7 +392,8 @@ class PipelineOrchestrationTests(unittest.TestCase):
                 ],
             )
             self.assertGreaterEqual(
-                job_budget, sum(int(budget) for _, budget in measurements) + 15 * 4 + 300
+                job_budget,
+                sum(int(budget) for _, budget in measurements) + 15 * 4 + 300,
             )
 
     def test_exact_packaged_lifecycle_phase_order_and_aggregate_watchdog(self):
