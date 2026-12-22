@@ -2400,7 +2400,7 @@ async def qualify_native_browser(
                     raise AssertionError("Browser panel evaluation failed")
                 return result["result"].get("value")
 
-            find_panel = """const find = (root, selector='deltasol-dashboard') => {
+            panel_lookup = """const find = (root, selector='deltasol-dashboard') => {
               const direct = root.querySelector(selector);
               if (direct) return direct;
               for (const node of root.querySelectorAll('*')) {
@@ -2410,8 +2410,69 @@ async def qualify_native_browser(
                 }
               }
               return null;
-            };
-            const p = find(document);"""
+            };"""
+            find_panel = panel_lookup + "const p = find(document);"
+            # Measure the actual native document from its navigation time origin,
+            # before any CDP polling or interaction. A following animation frame
+            # is a paint opportunity, not a claim about compositor pixels.
+            overview_probe = (
+                panel_lookup
+                + f"const expected={json.dumps(entry_id)};"
+                + """
+                const timing = {
+                  shell_ready_ms:null, shell_next_frame_ms:null,
+                  overview_ready_ms:null, overview_next_frame_ms:null,
+                  target_selected:null,
+                  viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio}
+                };
+                globalThis.resolOverviewTiming = timing;
+                let host, selected;
+                const visible = node => !!node && !node.closest('[inert]') &&
+                  node.getClientRects().length > 0 &&
+                  getComputedStyle(node).visibility === 'visible';
+                const observe = () => {
+                  if (timing.stopped) return;
+                  if (document.visibilityState === 'visible') {
+                    if (!host?.isConnected) host = find(document);
+                    const root = host?.shadowRoot;
+                    const selector = root?.querySelector('#installation');
+                    const tab = root?.querySelector(
+                      '[data-tab="overview"][aria-current="page"]');
+                    const shell = visible(selector) && visible(tab) &&
+                      visible(root.querySelector('[data-refresh]'));
+                    const network = root?.querySelector('.network');
+                    const usable = shell && !!selector.value && visible(network) &&
+                      [...network.querySelectorAll('[data-network-object]')]
+                        .some(button => !button.disabled && visible(button));
+                    const now = performance.now();
+                    if (shell) {
+                      if (timing.shell_ready_ms === null)
+                        timing.shell_ready_ms = now;
+                      else if (timing.shell_next_frame_ms === null)
+                        timing.shell_next_frame_ms = now;
+                    } else if (timing.shell_next_frame_ms === null) {
+                      timing.shell_ready_ms = null;
+                    }
+                    if (usable) {
+                      if (timing.overview_ready_ms === null ||
+                          selected !== selector.value) {
+                        selected = selector.value;
+                        timing.overview_ready_ms = now;
+                      } else {
+                        timing.overview_next_frame_ms = now;
+                        timing.target_selected = selected === expected;
+                        return;
+                      }
+                    } else {
+                      timing.overview_ready_ms = null;
+                    }
+                  }
+                  requestAnimationFrame(observe);
+                };
+                customElements.whenDefined('deltasol-dashboard').then(
+                  () => requestAnimationFrame(observe));
+                """
+            )
 
             async def panel(expression):
                 return await evaluate("(()=>{" + find_panel + expression + "})()")
@@ -2543,9 +2604,14 @@ async def qualify_native_browser(
                     f"if(location.origin==={json.dumps(origin)})"
                     "localStorage.setItem('hassTokens',"
                     f"{json.dumps(json.dumps(token_data))});"
+                    f"if(location.origin==={json.dumps(origin)}"
+                    "&&window===window.top){"
+                    + overview_probe
+                    + "}"
                 ),
             )
             try:
+                await cdp("Page.bringToFront")
                 navigation_started = time.perf_counter()
                 navigation = await cdp("Page.navigate", url=origin + "/resol")
                 assert not navigation.get("errorText"), (
@@ -2553,6 +2619,36 @@ async def qualify_native_browser(
                 )
                 await ready("return !!p?.loaded && !!p.shadowRoot && !!p.current();")
                 initial_ready_seconds = time.perf_counter() - navigation_started
+                # Give the independent navigation probe a following frame
+                # before changing the selected installation or tab.
+                overview_timing = await evaluate(
+                    "new Promise(resolve=>requestAnimationFrame(()=>"
+                    "requestAnimationFrame(()=>{const timing="
+                    "globalThis.resolOverviewTiming;"
+                    "if(timing)timing.stopped=true;resolve(timing??null);})))"
+                )
+                print(
+                    "NATIVE_BROWSER_STARTUP "
+                    + json.dumps(
+                        {
+                            "admin": user.is_admin,
+                            "generic": generic,
+                            "warm_function_role": function_readings is not None,
+                            "poll_ready_seconds": initial_ready_seconds,
+                            "browser": overview_timing,
+                        }
+                    ),
+                    flush=True,
+                )
+                if function_readings is not None:
+                    assert (
+                        overview_timing
+                        and overview_timing["target_selected"] is True
+                        and overview_timing["overview_next_frame_ms"] is not None
+                    ), (
+                        "Warm function role Overview timing unavailable",
+                        overview_timing,
+                    )
                 # Instrument the actual installed panel for this existing
                 # browser journey, not the production component or a mock.
                 assert await panel(
