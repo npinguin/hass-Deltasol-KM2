@@ -3828,6 +3828,54 @@ class RelayDiscovery:
             or setting.object_key(self.controller.address) not in self.failed_objects
         }
 
+    def first_refused_read_retry(
+        self,
+        excluded_names=(),
+        *,
+        inventory,
+        catalog=None,
+        resumed_names=(),
+        operating_names=(),
+    ):
+        """Offer one exact, still-applicable P3 refusal at P2, never its siblings."""
+        if not self.failed_objects or not self.retry_counts:
+            return frozenset(), frozenset()
+        names = {
+            name
+            for name in self.restoration_read_names(
+                resumed_names=resumed_names, priority="P3"
+            )
+            - set(excluded_names)
+            if self.retry_counts.get(name) == 1
+            and self.property_reasons.get(name) == "read_refused"
+        }
+        operating_objects = {
+            setting.object_key(self.controller.address)
+            for setting in self._restoration_candidates(
+                operating_names, inventory, catalog
+            )
+        }
+        retained = {
+            cap.setting.name: (cap.setting, stamp)
+            for cap, stamp in self.retained_settings.values()
+            if cap.setting.name in names and stamp is not None
+        }
+        candidates = [
+            (setting, key)
+            for setting in self._restoration_candidates(names, inventory, catalog)
+            if (key := setting.object_key(self.controller.address))
+            in self.failed_objects
+            and key not in operating_objects
+            and setting.name in retained
+            and setting == retained[setting.name][0]
+        ]
+        if not candidates:
+            return frozenset(), frozenset()
+        setting, key = min(
+            candidates, key=lambda item: (retained[item[0].name][1], item[0].name)
+        )
+        return frozenset({setting.name}), frozenset({key})
+
     def failed_recovery_scope(
         self, excluded_names=(), *, inventory=None, catalog=None, resumed_names=()
     ):
