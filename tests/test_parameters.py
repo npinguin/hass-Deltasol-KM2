@@ -16035,7 +16035,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(owner._last_full_attempt, 0)
                         # The next optional property turn resumes the independent
                         # structural cohort, even while static demand remains.
-                        async def read_inventory(*_, **kwargs):
+                        async def read_inventory(*_, baseline=baseline, **kwargs):
                             selected = kwargs["scope"]
                             if selected.names == {"operating"}:
                                 self.assertFalse(selected.rotate_inventory)
