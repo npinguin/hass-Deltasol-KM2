@@ -241,10 +241,12 @@ if [[ "$phase" == communication ]]; then
       mkdir -p "$config"
       unzip -q "$Q/deltasol.zip" -d "$config"
     fi
-    budget=180
-    if [[ "$scenario" == "smoke-communication" ]]; then
-      budget=300
-    fi
+    case "$scenario" in
+      # Full inventory alone has a 240s functional deadline.
+      smoke-restoration-prepare) budget=360 ;;
+      smoke-communication) budget=300 ;;
+      *) budget=180 ;;
+    esac
     echo "QUALIFICATION_COMMUNICATION $scenario (limit ${budget}s)"
     started=$SECONDS
     verify_installed_package "$Q/deltasol.zip" "$config"

@@ -340,6 +340,61 @@ class PipelineOrchestrationTests(unittest.TestCase):
             self.assertNotIn("deadline reached", result.stdout)
             self.assertIn("oom=true", result.stdout)
 
+    def test_communication_phase_order_and_aggregate_watchdog(self):
+        script = Path(__file__).with_name("qualify_phase.sh")
+        workflow = (
+            script.resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "publish-validated.yml"
+        ).read_text(encoding="utf-8")
+        communication = workflow.split("  qualify-communication:\n", 1)[1].split(
+            "  qualify-lifecycle:", 1
+        )[0]
+        job_budget = int(re.search(r"timeout-minutes: (\d+)", communication)[1]) * 60
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            docker = root / "docker"
+            docker.write_text(
+                "#!/bin/bash\ncase $1 in run|rm) exit 0 ;; *) exit 88 ;; esac\n"
+            )
+            docker.chmod(0o755)
+            package_root = root / "deltasol-qualification"
+            package_root.mkdir()
+            with ZipFile(package_root / "deltasol.zip", "w") as archive:
+                archive.writestr("manifest.json", b"candidate")
+            env = {
+                **os.environ,
+                "PATH": f"{root}:{os.environ['PATH']}",
+                "RUNNER_TEMP": str(root),
+                "GITHUB_WORKSPACE": str(script.resolve().parents[1]),
+                "HA_IMAGE": "test-fixture",
+            }
+            result = subprocess.run(
+                ["bash", str(script), "communication"],
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            measurements = re.findall(
+                r"HA_PROCESS_RESULT scenario=(\S+) elapsed=\d+s budget=(\d+)s exit=0",
+                result.stdout,
+            )
+            self.assertEqual(
+                measurements,
+                [
+                    ("smoke-restoration-prepare", "360"),
+                    ("smoke-restoration-stored", "180"),
+                    ("smoke-communication-prepare", "180"),
+                    ("smoke-communication", "300"),
+                ],
+            )
+            self.assertGreaterEqual(
+                job_budget, sum(int(budget) for _, budget in measurements) + 15 * 4 + 300
+            )
+
     def test_exact_packaged_lifecycle_phase_order_and_aggregate_watchdog(self):
         script = Path(__file__).with_name("qualify_phase.sh")
         workflow = (

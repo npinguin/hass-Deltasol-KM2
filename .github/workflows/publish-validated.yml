@@ -442,7 +442,7 @@ jobs:
     if: >-
       !cancelled() && needs.qualify-package.result == 'success' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'upgrade_archive')
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 24
     env:
       HA_IMAGE: ${{ needs.qualify-package.outputs.ha_image }}
     steps:
