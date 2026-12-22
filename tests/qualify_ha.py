@@ -14840,6 +14840,34 @@ async def paired_control_recovery(hass, entry, registry, cohort):
     manual = registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
     assert manual and MAIN_R1_UID in cohort
     assert cohort <= operational_ids(relay.data)
+    # Independent exact fixture properties, not the integration's request
+    # classifications or its live/retained planner. Both artifacts must
+    # restore the same user-visible values and actually read the peer.
+    preferences = {
+        60: (
+            registry.async_get_entity_id(
+                "select",
+                "deltasol",
+                "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+            ),
+            "°C",
+            0,
+        ),
+        56: (
+            registry.async_get_entity_id(
+                "switch",
+                "deltasol",
+                "isolated-gateway_7112_AutoSommerWinterzeit_configuration",
+            ),
+            "on",
+            1,
+        ),
+    }
+    assert all(
+        entity and Peer.settings[index] == raw
+        for index, (entity, _, raw) in preferences.items()
+    )
+    preference_trace = []
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
     # A local controller change on the independent peer establishes a
     # confirmed manual mode in both artifacts without modifying write counts.
@@ -14884,6 +14912,8 @@ async def paired_control_recovery(hass, entry, registry, cohort):
         before = api.parameter_transport_health()["failed_sessions"]
         stamp = datetime.now(UTC)
         started = time.monotonic()
+        assert Peer.cadence_trace is None
+        Peer.cadence_trace = preference_trace
         # This is an observation window, not a production timeout or
         # a claim that the predecessor has to recover within it.
         window = 150
@@ -14917,7 +14947,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                 await asyncio.sleep(0.1)
         assert armed
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-        return {
+        result = {
             "window_seconds": window,
             "first_verified_seconds": first_verified,
             "cohort_verified_seconds": cohort_verified,
@@ -14930,20 +14960,63 @@ async def paired_control_recovery(hass, entry, registry, cohort):
         Peer.drop_next_offer = False
         Peer.silent_offers = 0
         Peer.failed_release_sessions = 0
-        if refresh is not None:
-            await refresh
-        Peer.extra_values[1977] = original_mode
-        Peer.mode = original_sibling
-        (
-            Peer.all_packet_timestamps,
-            Peer.packet_timestamp,
-            Peer.snapshot_timestamp,
-        ) = original_packets
-        await telemetry.async_refresh()
-        make_relay_observations_due(relay)
-        await relay.async_refresh()
-        assert relay.last_update_success
-        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        try:
+            if refresh is not None:
+                await refresh
+            Peer.extra_values[1977] = original_mode
+            Peer.mode = original_sibling
+            (
+                Peer.all_packet_timestamps,
+                Peer.packet_timestamp,
+                Peer.snapshot_timestamp,
+            ) = original_packets
+            await telemetry.async_refresh()
+            make_relay_observations_due(relay)
+            await relay.async_refresh()
+            assert relay.last_update_success
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        finally:
+            Peer.cadence_trace = None
+
+    # The operating cohort's first recovery ends its latency measurement,
+    # not the independent whole-inventory recovery contract. Observe the
+    # same native values autonomously, within 90s of the original fault
+    # (not an additional timeout). No refresh or priority flags in this wait.
+    assert Peer.cadence_trace is None
+    Peer.cadence_trace = preference_trace
+    try:
+        while True:
+            assert entry.runtime_data is runtime
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            verified_preferences = {
+                index
+                for row in preference_trace
+                if row["end"] is not None and row["start"] >= started
+                for index, value, refused in row["read_responses"]
+                if index in preferences
+                and not refused
+                and value == preferences[index][2]
+            }
+            states = {
+                index: getattr(hass.states.get(entity), "state", None)
+                for index, (entity, _, _) in preferences.items()
+            }
+            elapsed = time.monotonic() - started
+            assert elapsed <= 90, {
+                "elapsed_seconds": elapsed,
+                "preferences": states,
+                "peer_verified_indices": sorted(verified_preferences),
+            }
+            if verified_preferences == preferences.keys() and all(
+                states[index] == expected
+                for index, (_, expected, _) in preferences.items()
+            ):
+                result["preferences_verified_seconds"] = elapsed
+                break
+            await asyncio.sleep(0.1)
+    finally:
+        Peer.cadence_trace = None
+    return result
 
 
 def require_stale_module_admission(hass, entity_id, relay, uid):
