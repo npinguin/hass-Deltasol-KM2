@@ -3019,6 +3019,11 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 update_interval=timedelta(seconds=5), observed_inventory=()
             ),
             _configuration_catalog=MagicMock(return_value=None),
+            api=SimpleNamespace(
+                parameter_cooldown_remaining=MagicMock(return_value=2),
+                parameter_load_wait=MagicMock(return_value=0),
+            ),
+            _background_read_gap=MagicMock(return_value=2),
             _last_full_attempt=50,
             _operating_timing_cycles=[],
             _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
@@ -3055,10 +3060,16 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         owner.structural_refresh_interval = timedelta(seconds=900)
         self.assertEqual(interval(owner, result), timedelta(seconds=30))
         result.restoration_read_names.return_value = {"Preference"}
-        self.assertEqual(interval(owner, result), timedelta(seconds=5))
-        self.assertEqual(
-            result.restoration_read_names.call_args.kwargs["priority"], "P3"
-        )
+        # Outstanding work follows the legal transport opportunity, not the
+        # HTTP polling rate or the internal classification of the request.
+        for seconds in (1, 5, 60, 120):
+            owner.telemetry.update_interval = timedelta(seconds=seconds)
+            self.assertEqual(interval(owner, result), timedelta(seconds=2))
+        owner.api.parameter_load_wait.return_value = 8
+        self.assertEqual(interval(owner, result), timedelta(seconds=8))
+        owner.api.parameter_load_wait.return_value = 0
+        owner.api.parameter_cooldown_remaining.return_value = 0
+        self.assertEqual(interval(owner, result), timedelta(seconds=1))
         result.restoration_read_names.return_value = set()
         owner.static_refresh_interval = timedelta(seconds=30)
         result.operational_deadline.return_value = 120
