@@ -1870,23 +1870,23 @@ class VBusPerformanceTests(unittest.TestCase):
         restored.latest = {**restored.latest, "status": "stopped"}
         self.assertFalse(restored.compatible_measurement(self.snapshot))
 
-    def test_capture_batch_uses_verified_throughput_and_exact_context(self):
+    def test_scalar_batch_evidence_uses_verified_throughput_and_exact_context(self):
         test = discovery.VBusPerformanceTest(gateway_revision=("km2", "1", "2"))
         test.request()
         while test.due(self.now):
             self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
         controller = self.snapshot.controller
         changeset = self.snapshot.changeset
-        self.assertEqual(test.capture_batch_limit(controller, changeset), 16)
+        self.assertEqual(test.measured_capture_batch(controller, changeset), 16)
         # Three genuine repeated measurements per size: a smaller grant
         # can outperform the largest verified batch without losing coverage.
         for sample in test.latest["samples"]:
             if sample["requested"] == 16:
                 sample["elapsed_seconds"] = 6.0
-        self.assertEqual(test.capture_batch_limit(controller, changeset), 8)
+        self.assertEqual(test.measured_capture_batch(controller, changeset), 8)
         restored = discovery.VBusPerformanceTest(gateway_revision=("km2", "1", "2"))
         restored.restore(test.checkpoint("gateway"), "gateway")
-        self.assertEqual(restored.capture_batch_limit(controller, changeset), 8)
+        self.assertEqual(restored.measured_capture_batch(controller, changeset), 8)
         self.assertIsNone(restored.measured_capture_batch(controller, changeset + 1))
         controller.source = "Replacement"
         self.assertIsNone(restored.measured_capture_batch(controller, changeset))
@@ -11519,6 +11519,54 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             name: vbus.ParameterObservation(index, 0, "read")
             for name, index in names.items()
         }
+
+    async def test_small_scalar_calibration_does_not_limit_archive_read_batches(self):
+        requests = []
+
+        def operation(data, controller, names, changeset):
+            requests.append(dict(names))
+            return self.observations_for(names)
+
+        runtime = self.runtime(operation)
+        controller = SimpleNamespace(
+            address=0x7112, channel=0, serial="gateway", source="BX Plus"
+        )
+        runtime.capture.controller = controller
+        snapshot = SimpleNamespace(
+            controller=controller,
+            changeset=runtime.capture.changeset,
+            capabilities={
+                "verified": SimpleNamespace(
+                    name="Test0", index=1, matches=lambda inventory: bool(inventory)
+                )
+            },
+            configuration={},
+            current_read_binding=lambda uid, cap: True,
+        )
+        measurement = runtime.performance_test
+        measurement.request()
+        now = datetime.now(UTC)
+        while measurement.due(now):
+            names = measurement.plan(snapshot, {"verified": True}, now)
+            measurement.record(
+                names,
+                self.observations_for(names),
+                {},
+                {"sessions": 1, "read_requests": len(names)},
+                0.1,
+                (20, 0),
+                (20, 0),
+            )
+        self.assertTrue(measurement.compatible_measurement(snapshot))
+        self.assertEqual(measurement.latest["maximum_verified_batch"], 1)
+        await discovery.capture_batches(runtime)
+        self.assertEqual(runtime.capture.status, "complete")
+        self.assertEqual(runtime.capture.offset, 35)
+        self.assertEqual([len(batch) for batch in requests], [16, 16, 3])
+        self.assertEqual(
+            {name: index for batch in requests for name, index in batch.items()},
+            {f"Test{n}": n + 1 for n in range(35)},
+        )
 
     async def test_retries_same_batch_without_losing_checkpoint(self):
         attempts = []

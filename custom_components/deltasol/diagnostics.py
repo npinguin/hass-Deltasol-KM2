@@ -17,7 +17,12 @@ from .configuration import (
     is_operating_control,
 )
 from .const import CONF_VBUS_PASSWORD, DOMAIN
-from .discovery import PERFORMANCE_PERIOD, compare_captures, verified_performance_sample
+from .discovery import (
+    BATCH_SIZE,
+    PERFORMANCE_PERIOD,
+    compare_captures,
+    verified_performance_sample,
+)
 from .parameters import (
     OBSERVED_MODES,
     RelayDiscovery,
@@ -1595,22 +1600,15 @@ def vbus_communication_summary(runtime):
         else None,
         "last_session_finished_at": health.get("last_session_finished_at"),
         "capture_batch_limit": (
-            runtime.performance_test.capture_batch_limit(
+            BATCH_SIZE if relay and relay.data and relay.data.controller else None
+        ),
+        "capture_batch_source": "fixed_archive_bound",
+        "measured_scalar_batch": (
+            runtime.performance_test.measured_capture_batch(
                 relay.data.controller, relay.data.changeset
             )
             if relay and relay.data and relay.data.controller
             else None
-        ),
-        "capture_batch_source": (
-            "measured"
-            if relay
-            and relay.data
-            and relay.data.controller
-            and runtime.performance_test.measured_capture_batch(
-                relay.data.controller, relay.data.changeset
-            )
-            is not None
-            else "default"
         ),
         "effective_timing": {
             **runtime.coordinator.api.parameter_timing(),

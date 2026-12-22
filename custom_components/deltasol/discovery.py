@@ -1293,7 +1293,7 @@ class VBusPerformanceTest:
         )
 
     def measured_capture_batch(self, controller, changeset):
-        """Prefer shorter grants within ten percent of measured peak rate."""
+        """Report the scalar workload's shortest grant near its measured peak rate."""
         report = next(
             (
                 row
@@ -1393,10 +1393,6 @@ class VBusPerformanceTest:
                     "verified_grants": len(verified),
                 }
         return None
-
-    def capture_batch_limit(self, controller, changeset):
-        """Use measured scalar batching only for the matching live layout."""
-        return self.measured_capture_batch(controller, changeset) or BATCH_SIZE
 
     @property
     def active(self):
@@ -2178,9 +2174,10 @@ class ConfigurationCapture:
             if name in candidates and flags.keys() <= candidates
         }
 
-    def next_batch(self, limit=None):
-        limit = BATCH_SIZE if limit is None else min(BATCH_SIZE, limit)
-        batch = self.candidates[self.offset : self.offset + limit]
+    def next_batch(self):
+        # The archive has a different workload from the scalar benchmark.
+        # Keep its existing fixed grant bounds, independently of probe size.
+        batch = self.candidates[self.offset : self.offset + BATCH_SIZE]
         # Extra subindex and allocation reads stay inside the existing bounded
         # bus scheduling windows, not one long secondary schedule scan.
         for position, definition in enumerate(batch):
@@ -2792,11 +2789,7 @@ async def capture_batches(runtime, checkpoint=None):
     relay = runtime.vbus_coordinator
     try:
         while not runtime.stop_capture:
-            batch = capture.next_batch(
-                runtime.performance_test.capture_batch_limit(
-                    capture.controller, capture.changeset
-                )
-            )
+            batch = capture.next_batch()
             if not batch:
                 capture.apply((), {})
                 return
