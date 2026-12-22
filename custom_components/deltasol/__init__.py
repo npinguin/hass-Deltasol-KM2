@@ -4074,7 +4074,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             catalog=self._configuration_catalog(),
             priority="P3",
         ):
-            interval = min(interval, MIN_SCAN_INTERVAL)
+            # Retained P3 work is already due. Re-enter the existing
+            # coordinator at the next safe transport opportunity instead of
+            # imposing an extra five-second wait after each bounded grant.
+            # Actual admission still checks higher classes and rolling load.
+            interval = min(
+                interval,
+                max(
+                    1,
+                    self.api.parameter_cooldown_remaining(self._background_read_gap()),
+                    self.api.parameter_load_wait(),
+                ),
+            )
         if result.hardware_pending or result.inventory_rotation_pending(
             getattr(self, "_hardware_refresh_after", None)
         ):

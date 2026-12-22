@@ -6095,7 +6095,16 @@ def selector_read_turn(
     if not structural_pending:
         if structural:
             cursor %= len(structural)
-            count = min(SELECTORS_PER_REFRESH, len(structural))
+            # A finite renewal cohort has no first-pass preference debt once
+            # pending is empty. Spend the existing word budget on unfinished
+            # structure, not repeated preferences. The packed-word guard below
+            # remains the physical limit for every actual grant.
+            count = min(
+                INITIAL_SELECTORS_PER_REFRESH
+                if renew_after is not None and not pending
+                else SELECTORS_PER_REFRESH,
+                len(structural),
+            )
             if renew_after is not None:
                 # Do not repeat positively verified structure in this cycle.
                 # During first-pass preferences retain the existing retry
@@ -6143,7 +6152,13 @@ def selector_read_turn(
         # Renew the oldest static values from the same observation timestamps;
         # no second cursor, scheduler or competing parameter owner.
         oldest = sorted(
-            preferences,
+            (
+                item
+                for item in preferences
+                if renew_after is None
+                or item[0] not in times
+                or times[item[0]] < renew_after
+            ),
             key=lambda item: (
                 times[item[0]].timestamp() if item[0] in times else float("-inf"),
                 item[1],
