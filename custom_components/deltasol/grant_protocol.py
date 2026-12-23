@@ -162,8 +162,7 @@ class GrantCycle:
             or permit.authority.coordinator is not self.coordinator
             or permit.authority.kind != kind
             or any(
-                row.get("permit_id") != permit.authority.attempt_id
-                for row in receipts
+                row.get("permit_id") != permit.authority.attempt_id for row in receipts
             )
         ):
             return False
