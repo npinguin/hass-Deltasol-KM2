@@ -535,7 +535,14 @@ class DeltasolApi:
         )
 
     def set_configuration(
-        self, telemetry, capability, value, catalog=None, prepare=None, *, grant_steps=False
+        self,
+        telemetry,
+        capability,
+        value,
+        catalog=None,
+        prepare=None,
+        *,
+        grant_steps=False,
     ):
         """Route typed configuration through the existing parameter owner."""
         if not self.supports_parameter_access:

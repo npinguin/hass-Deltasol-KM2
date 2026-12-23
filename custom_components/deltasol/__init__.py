@@ -4426,9 +4426,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # run_parameter_job drains a canceled worker before returning.
             # Account only its actual receipt, including semantic supersession.
             after = self.api.parameter_transport_health() or {}
-            self._grant_cycle.observe(
-                kind, before, after, plan_identity, permit=permit
-            )
+            self._grant_cycle.observe(kind, before, after, plan_identity, permit=permit)
             if self._capture_waiting:
                 self._capture_turn.set()
 
@@ -4617,8 +4615,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 previous=previous,
                 scope=RefreshScope(names=frozenset(names), owners=frozenset(owners)),
                 dispatch=partial(
-                    self._async_physical_grant, None, hard_reason="dependency",
-                    controller=identity, changeset=previous.changeset,
+                    self._async_physical_grant,
+                    None,
+                    hard_reason="dependency",
+                    controller=identity,
+                    changeset=previous.changeset,
                 ),
             )
             guard()
@@ -6299,8 +6300,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         kind = "promoted_static"
                     elif inventory_only:
                         kind = (
-                            "inventory" if active_scope.rotate_inventory
-                            or active_scope.hardware_only or active_scope.objects
+                            "inventory"
+                            if active_scope.rotate_inventory
+                            or active_scope.hardware_only
+                            or active_scope.objects
                             else "static"
                         )
                     else:
@@ -6342,7 +6345,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         grant_metrics if active_scope and active_scope.routine else None
                     ),
                     dispatch=partial(
-                        self._async_physical_grant, kind,
+                        self._async_physical_grant,
+                        kind,
                         hard_reason=None if kind is not None else "control_recovery",
                         controller=identity,
                         changeset=getattr(baseline, "changeset", None),
@@ -7720,7 +7724,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                     stop,
                                     row,
                                     timeout,
-                                    guard=guard, hard_reason="protocol_test",
+                                    guard=guard,
+                                    hard_reason="protocol_test",
                                     scope=(address, kind),
                                 )
                             )

@@ -2511,6 +2511,7 @@ class VBusPerformanceTests(unittest.TestCase):
             _operating_timing_context=None,
             _reset_operating_timing=MagicMock(),
         )
+
         async def physical(_kind, operation, *args, **_authority):
             return await namespace["run_parameter_job"](owner.hass, operation, *args)
 
