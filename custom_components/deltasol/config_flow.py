@@ -22,6 +22,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
 
 from .const import (
+    AUTOMATIC_TIMING_OPTIONS,
     CONF_DASHBOARD,
     CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
@@ -31,7 +32,6 @@ from .const import (
     CONF_VBUS_PERFORMANCE,
     DEFAULT_HTTP_MINIMUM_INTERVAL,
     DEFAULT_PORT,
-    AUTOMATIC_TIMING_OPTIONS,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_USERNAME,
     DOMAIN,

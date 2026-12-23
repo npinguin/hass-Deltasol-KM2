@@ -42,12 +42,11 @@ class GrantCycle:
         No service credit for a deferred or planning-only operation, a
         transport fault, or an opaque operation issuing multiple grants.
         """
+        boundary = max(before.get("sessions", 0), self.consumed_attempt)
         receipts = tuple(
             row
             for row in after.get("recent_sessions", ())
-            if row.get("attempt_id", 0) > max(
-                before.get("sessions", 0), self.consumed_attempt
-            )
+            if row.get("attempt_id", 0) > boundary
         )
         if not receipts:
             return False
@@ -70,15 +69,18 @@ class GrantCycle:
                 )
                 if len(self.samples) > 32:
                     self.samples.pop(next(iter(self.samples)))
-            phase = next(
-                index for index, kinds in enumerate(ORDINARY_KINDS) if kind in kinds
-            )
-            kinds = ORDINARY_KINDS[phase]
-            positions = list(self.positions)
-            positions[phase] = (kinds.index(kind) + 1) % len(kinds)
-            self.positions = tuple(positions)
-            self.phase = (phase + 1) % len(ORDINARY_KINDS)
+            self._advance(kind)
         return True
+
+    def _advance(self, kind):
+        phase = next(
+            index for index, kinds in enumerate(ORDINARY_KINDS) if kind in kinds
+        )
+        kinds = ORDINARY_KINDS[phase]
+        positions = list(self.positions)
+        positions[phase] = (kinds.index(kind) + 1) % len(kinds)
+        self.positions = tuple(positions)
+        self.phase = (phase + 1) % len(ORDINARY_KINDS)
 
     def cost(self, kind, scope_identity):
         evidence = self.samples.get((kind, scope_identity), ())
@@ -111,11 +113,7 @@ class GrantCycle:
             end = elapsed + service
             intervals.append((end - occupied, end))
             occupied_total += occupied
-            phase = next(i for i, kinds in enumerate(ORDINARY_KINDS) if kind in kinds)
-            pos = list(state.positions)
-            pos[phase] = (ORDINARY_KINDS[phase].index(kind) + 1) % len(ORDINARY_KINDS[phase])
-            state.positions = tuple(pos)
-            state.phase = (phase + 1) % len(ORDINARY_KINDS)
+            state._advance(kind)
             elapsed = end
             available = end + gap
         elapsed = elapsed - now

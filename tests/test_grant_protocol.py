@@ -27,8 +27,16 @@ class GrantProtocolTests(unittest.TestCase):
         self.cycle = protocol.GrantCycle()
         self.addCleanup(self.transport.close)
 
-    def receipt(self, kind, *, intervals=((98, 99),), error=None,
-                confirmation="controller_offer", misses=0, identity=None):
+    def receipt(
+        self,
+        kind,
+        *,
+        intervals=((98, 99),),
+        error=None,
+        confirmation="controller_offer",
+        misses=0,
+        identity=None,
+    ):
         before = self.transport.transport_health()
         session = vbus.VBusSession(Mock())
         session.grant_intervals = list(intervals)
@@ -37,7 +45,11 @@ class GrantProtocolTests(unittest.TestCase):
         session.release_deadline_misses = misses
         with patch.object(parameters, "monotonic", return_value=100):
             self.transport._record_session(
-                session, error, 2, 0.1, 0,
+                session,
+                error,
+                2,
+                0.1,
+                0,
                 plan_identity=(identity, self.transport._cost_context()),
             )
         after = self.transport.transport_health()
@@ -47,19 +59,28 @@ class GrantProtocolTests(unittest.TestCase):
     def test_receipt_not_session_count_advances_cursor(self):
         for intervals, error, confirmation, misses in (
             ((), None, None, 0),
-            (((98, 99),), vbus.VBusTransientError("lost reply", "response"),
-             "controller_offer", 0),
+            (
+                ((98, 99),),
+                vbus.VBusTransientError("lost reply", "response"),
+                "controller_offer",
+                0,
+            ),
             (((98, 99),), None, None, 0),
             (((98, 99),), None, "controller_offer", 1),
             (((97, 98), (98, 99)), None, "controller_offer", 0),
             (((98, 98),), None, "controller_offer", 0),
         ):
             served, _, _ = self.receipt(
-                "operating", intervals=intervals, error=error,
-                confirmation=confirmation, misses=misses
+                "operating",
+                intervals=intervals,
+                error=error,
+                confirmation=confirmation,
+                misses=misses,
             )
             self.assertFalse(served)
-            self.assertEqual(self.cycle.choose({"operating", "measurement"}), "operating")
+            self.assertEqual(
+                self.cycle.choose({"operating", "measurement"}), "operating"
+            )
         served, before, after = self.receipt("operating")
         self.assertTrue(served)
         self.assertEqual(self.cycle.choose({"operating", "measurement"}), "measurement")
@@ -107,16 +128,25 @@ class GrantProtocolTests(unittest.TestCase):
         with patch.object(parameters, "monotonic", return_value=100):
             self.assertEqual(self.transport.load_wait(), 0)
             self.assertGreater(self.transport.load_wait(candidate_cost=5), 0)
-            self.assertAlmostEqual(self.transport.load_wait(candidate_cost=60), 59, places=3)
+            self.assertAlmostEqual(
+                self.transport.load_wait(candidate_cost=60), 59, places=3
+            )
 
     def test_capacity_projection_cannot_certify_unknown_work(self):
-        self.assertIsNone(self.cycle.projection(
-            {"measurement": [None]}, [(1, 2)], 1, None, (), 100, 100
-        ))
+        self.assertIsNone(
+            self.cycle.projection(
+                {"measurement": [None]}, [(1, 2)], 1, None, (), 100, 100
+            )
+        )
         self.receipt("operating")
         service, period = self.cycle.projection(
             {"measurement": [(2, 3)], "static": [(2, 3)]},
-            [(2, 3), (2, 3)], 1, 0.2, (), 100, 100
+            [(2, 3), (2, 3)],
+            1,
+            0.2,
+            (),
+            100,
+            100,
         )
         self.assertGreaterEqual(service, 15)
         self.assertGreaterEqual(period, 40)
