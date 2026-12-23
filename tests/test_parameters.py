@@ -14485,6 +14485,15 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     async_update_listeners=Mock(),
                     async_refresh=AsyncMock(),
                 )
+                def steps(*_args, **_kwargs):
+                    result = yield lambda: None
+                    return result
+
+                async def hard(step, *args, **_authority):
+                    return await run(coordinator.hass, step, *args)
+
+                coordinator.api.set_configuration.side_effect = steps
+                coordinator._async_hard_grant = hard
                 for name in names - {"_parameter_grant_failed"}:
                     setattr(
                         coordinator,
@@ -14573,7 +14582,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             (1, True, None),
         ):
             with self.subTest(requests=requests, success=success, release=release):
-                capability = object()
+                capability = SimpleNamespace(
+                    unique_id="relay", controller="owner", changeset=1
+                )
                 result = object()
                 job = AsyncMock(return_value=result)
                 namespace = {"run_parameter_job": job, "datetime": datetime}
@@ -14615,6 +14626,10 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _post_write=None,
                     post_write_status=None,
                 )
+                async def hard(operation, *args, **_authority):
+                    return await job(owner.hass, operation, *args)
+
+                owner._async_hard_grant = hard
                 operation = Mock()
                 actual = await namespace["_async_mutation_job"](
                     owner, capability, operation, "value"
@@ -14811,7 +14826,12 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     )
 
                 async def run(
-                    *_, fault=fault, owner=owner, snapshot=snapshot, verified=verified
+                    *_,
+                    fault=fault,
+                    owner=owner,
+                    snapshot=snapshot,
+                    verified=verified,
+                    **_kwargs,
                 ):
                     if fault in ("identity", "module"):
                         owner.telemetry.has_action_identity.return_value = False
@@ -14928,6 +14948,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         observed = Mock(return_value=(None, identity))
         namespace = {
             "asyncio": asyncio,
+            "partial": partial,
             "HomeAssistantError": ValueError,
             "VBusError": parameters.VBusError,
             "VBusTransientError": parameters.VBusTransientError,
@@ -14979,6 +15000,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     runtime=SimpleNamespace(closing=False),
                     last_update_success=True,
                     _check_open=Mock(),
+                    _async_physical_grant=AsyncMock(),
                     _configuration_hints=Mock(return_value={}),
                     _configuration_catalog=Mock(return_value=None),
                     _pending_names=set(),
@@ -15060,6 +15082,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         refresh = AsyncMock()
         namespace = {
             "asyncio": asyncio,
+            "partial": partial,
             "HomeAssistantError": ValueError,
             "VBusError": parameters.VBusError,
             "VBusTransientError": parameters.VBusTransientError,
@@ -15127,6 +15150,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         parameter_transport_health=Mock(return_value={})
                     ),
                     _check_open=Mock(),
+                    _async_physical_grant=AsyncMock(),
                     _configuration_hints=Mock(return_value={}),
                     _configuration_catalog=Mock(return_value=None),
                     _pending_names=(
@@ -15442,6 +15466,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _check_open=Mock(),
                 )
 
+                async def physical(_kind, operation, *args, **_authority):
+                    return await read(owner.hass, operation, *args)
+
+                owner._async_physical_grant = physical
+
                 async def wait_for_bus(_delay, owner=owner, condition=condition):
                     self.assertFalse(owner._lock.locked())
                     if condition == "new_action":
@@ -15571,6 +15600,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         newer = SimpleNamespace(controller=identity)
         namespace = {
             "asyncio": asyncio,
+            "partial": partial,
             "datetime": datetime,
             "UTC": UTC,
             "timedelta": timedelta,
@@ -15604,6 +15634,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             _calibration_block_reason = namespace["_calibration_block_reason"]
             _optional_read_block_reason = namespace["_optional_read_block_reason"]
             _capture_reserved = namespace["_capture_reserved"]
+
+            _async_physical_grant = AsyncMock()
+            _configuration_hints = Mock(return_value={})
 
             def _notify_progress(self, _previous):
                 # This ordering fixture observes the immediate control callback;
@@ -16580,15 +16613,15 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._pending_weekly_owners.add("weekly")
                     owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
                     owner._configuration_hints = Mock(return_value={})
-                    partial = phase == "priority_partial"
+                    partial_result = phase == "priority_partial"
                     snapshot.incomplete = False
                     snapshot.selector_hints = {}
                     snapshot.due_scope.return_value = parameters.RefreshScope()
                     snapshot.unresolved_control_reads = Mock(
-                        return_value={"target"} if partial else set()
+                        return_value={"target"} if partial_result else set()
                     )
                     snapshot.unresolved_weekly_owners = Mock(
-                        return_value={"weekly"} if partial else set()
+                        return_value={"weekly"} if partial_result else set()
                     )
 
                     async def read_priority(*_, owner=owner, **kwargs):
@@ -16604,10 +16637,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertIs(await refresh(owner), snapshot)
                     self.assertEqual(
-                        owner._pending_names, {"target"} if partial else set()
+                        owner._pending_names, {"target"} if partial_result else set()
                     )
                     self.assertEqual(
-                        owner._pending_weekly_owners, {"weekly"} if partial else set()
+                        owner._pending_weekly_owners,
+                        {"weekly"} if partial_result else set(),
                     )
                     owner._async_performance_cycle.assert_not_awaited()
                     continue
@@ -17861,6 +17895,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             parameter_load_wait=Mock(return_value=0),
             read_configuration_batch=Mock(),
         )
+        async def physical(_kind, operation, *args, **_authority):
+            return await read(coordinator.hass, operation, *args)
+
+        coordinator._async_physical_grant = physical
         capture = SimpleNamespace(
             controller="owner", changeset=1, packed_days={}, catalog=None
         )

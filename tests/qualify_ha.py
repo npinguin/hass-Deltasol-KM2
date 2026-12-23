@@ -10766,6 +10766,13 @@ async def await_native_measurement_outcome(relay, label, predicate, evidence):
 
 def parameter_read_job_contains(operation, reader, args, name):
     """Recognize the same bound reader in plain and mixed-grant executor jobs."""
+    # The worker now receives native physical authority plus an exact callable.
+    if (
+        getattr(operation, "__name__", None) == "execute_parameter_grant"
+        and getattr(operation, "__self__", None) is getattr(reader, "__self__", None)
+        and len(args) >= 2
+    ):
+        operation, args = args[1], args[2:]
     while isinstance(operation, partial):
         args = (*operation.args, *args)
         operation = operation.func

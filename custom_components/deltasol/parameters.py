@@ -7922,6 +7922,7 @@ async def refresh_relay_modes(
     background_gap=None,
     grant_metrics=None,
     admission=None,
+    dispatch=None,
 ):
     """Serialize each read and its observation commit, yielding between grants."""
     owner = lock if lock is not None else nullcontext()
@@ -7941,7 +7942,9 @@ async def refresh_relay_modes(
             return admission(wait=wait)
 
         attempts = 1 if initial or interrupt_on_failure else RELAY_READ_ATTEMPTS
-        for attempt in range(attempts):
+        continuation = None
+        attempt = 0
+        while True:
             try:
                 async with parameter_read_slot(
                     owner,
@@ -7963,6 +7966,8 @@ async def refresh_relay_modes(
                         before = telemetry.api.parameter_transport_health() or {}
                         started = monotonic()
                     try:
+                        if dispatch is not None:
+                            return await dispatch(operation, continuation=continuation)
                         return await run_parameter_job(telemetry.hass, operation)
                     finally:
                         if grant_metrics is not None:
@@ -7995,13 +8000,24 @@ async def refresh_relay_modes(
                                     "read_resync_attempts",
                                 )
                             )
-            except VBusTransientError:
-                if attempt + 1 == attempts:
+            except GrantNotReady:
+                # The selected permit never entered. Recheck outside the lock.
+                await asyncio.sleep(0)
+                continue
+            except VBusTransientError as error:
+                attempt += 1
+                if dispatch is not None:
+                    if continuation is not None or error.read_resync is None:
+                        if attempt >= attempts or continuation is not None:
+                            raise
+                    else:
+                        # Independent exact fresh-socket continuation. Never
+                        # replay a mutation or multiply the nested retry policy.
+                        continuation = error.read_resync
+                elif attempt >= attempts:
                     raise
                 if guard is not None:
                     guard()
-                # The transport owner already owns failure backoff. Yield
-                # to foreground work, then re-enter normal grant admission.
                 await asyncio.sleep(0)
 
     arguments = (telemetry.data, configuration_hints, catalog, previous)
@@ -8177,6 +8193,7 @@ class RelayParameters:
         self.password = password
         self.keep_connected = keep_connected
         self._lock = RLock()
+        self._native_grant_owner = None
         self._connection_context = None
         self._connection_session = None
         self._post_write_recovery = False
@@ -8378,6 +8395,15 @@ class RelayParameters:
             ),
             "basis": "own_grants_including_release_verification",
         }
+
+    def bind_grant_owner(self, coordinator):
+        """Install the single native owner before enabling active parameter access."""
+        with self._lock:
+            if self._native_grant_owner not in (None, coordinator):
+                raise GrantPermitViolation(
+                    "Parameter transport already has a native owner"
+                )
+            self._native_grant_owner = coordinator
 
     def execute_permitted(self, permit, operation, *args, **kwargs):
         """Dispatch one exact owner-authorized operation, not a second owner."""
@@ -8614,6 +8640,12 @@ class RelayParameters:
                     "finished_at": finished_at,
                     "attempt_id": previous["sessions"] + 1,
                     "permit_id": permit.authority.attempt_id if permit else None,
+                    "base_priority": permit.authority.base_priority if permit else None,
+                    "effective_priority": (
+                        permit.authority.effective_priority if permit else None
+                    ),
+                    "request_kind": permit.authority.kind if permit else None,
+                    "hard_reason": permit.authority.hard_reason if permit else None,
                     "acquisition_attempted": permit.attempted if permit else None,
                     "plan_identity": plan_identity,
                     "physical_grants": physical_count,
@@ -8717,6 +8749,13 @@ class RelayParameters:
         """Serialize grants; retain only a positively released connection."""
         with self._lock:
             permit = active_permit()
+            if self._native_grant_owner is not None and (
+                permit is None
+                or permit.authority.coordinator is not self._native_grant_owner
+            ):
+                raise GrantPermitViolation(
+                    "Native parameter access requires its owner's permit"
+                )
             if permit is not None and permit.authority.plan_identity is not None:
                 if (
                     plan_identity is not None
@@ -10800,7 +10839,37 @@ class RelayParameters:
         )
         return {name: observations[name] for name in names}
 
+    def _run_action_steps(self, steps):
+        """Keep isolated callers serialized across their logical action."""
+        with self._lock:
+            result = None
+            try:
+                while True:
+                    try:
+                        step = (
+                            steps.throw(result)
+                            if isinstance(result, BaseException)
+                            else steps.send(result)
+                        )
+                    except StopIteration as finished:
+                        return finished.value
+                    try:
+                        result = step()
+                    except (OSError, VBusError) as error:
+                        result = error
+            finally:
+                steps.close()
+
     def set_configuration(
+        self, telemetry, capability, value, catalog=None, prepare=None
+    ):
+        return self._run_action_steps(
+            self.configuration_action_steps(
+                telemetry, capability, value, catalog, prepare
+            )
+        )
+
+    def configuration_action_steps(
         self, telemetry, capability, value, catalog=None, prepare=None
     ):
         """Same serialized owner; save once and confirm via a new VBus session."""
@@ -10922,102 +10991,106 @@ class RelayParameters:
                 and current.reference_context == capability.reference_context
             )
 
-        with self._lock:
-            verified_indices = {}
-            attempted = False
-            try:
-                rejection = None
-                with self._session(
-                    profile.address, reuse=True, mutation=True
-                ) as session:
-                    try:
-                        with session.read_only_lookup_cache(verified_indices):
-                            current = current_contract(session, wanted)
-                    except ConfigurationConstraintRejected as error:
-                        # A rejected request has not written anything. Let the
-                        # context manager prove release before reporting it.
-                        rejection = error
-                    else:
-                        if not same_context(current) or (
-                            setting.weekly_slot is not None
-                            and current.raw != capability.raw
-                        ):
-                            raise VBusError(
-                                "Configuration parameter is no longer supported"
-                            )
-                        if prepare is not None:
-                            # The owner persists original live evidence before
-                            # the first mutation. A refused prepare sends no write.
-                            prepare(current, wanted)
-                        if current.raw == wanted:
-                            return current
-                        if setting.weekly_slot is not None:
-                            attempted = True
-                            session.write_packed_verified(
-                                profile.address,
-                                setting.index,
-                                current.raw,
-                                wanted,
-                                capability.changeset,
-                            )
-                        elif self.fresh_grants:
-                            session.write_ack(
-                                profile.address,
-                                setting.index,
-                                wanted,
-                                save=setting.save,
-                            )
-                        else:
-                            session.write_verified(
-                                profile.address,
-                                setting.index,
-                                wanted,
-                                capability.changeset,
-                                save=setting.save,
-                            )
-                if rejection is not None:
-                    raise rejection
-                with self._session(
-                    profile.address,
-                    reuse=(
-                        self.fresh_grants
-                        and not setting.save
-                        and setting.weekly_slot is None
-                    ),
-                ) as session:
-                    # Persistent Save and packed readback retain independent
-                    # mapping proof. A volatile action reuses only exact indices.
-                    with session.read_only_lookup_cache(
-                        verified_indices
-                        if not setting.save and setting.weekly_slot is None
-                        else None
-                    ):
-                        verified = current_contract(session)
-                    if not same_context(verified) or verified.raw != wanted:
-                        raise VBusError("Configuration reconnect readback differs")
-            except (OSError, VBusError) as error:
-                if not attempted:
-                    raise
-                outcome = "unavailable"
-                confirmed = None
+        verified_indices = {}
+        attempted = False
+
+        def write_step():
+            nonlocal attempted
+            rejection = None
+            with self._session(profile.address, reuse=True, mutation=True) as session:
                 try:
-                    with self._session(profile.address) as session:
-                        observed = current_contract(session)
-                    # Only a successfully released independent grant and the
-                    # same live contract can provide usable readback evidence.
-                    if same_context(observed):
-                        confirmed = observed
-                        outcome = (
-                            "previous"
-                            if observed.raw == capability.raw
-                            else "requested"
-                            if observed.raw == wanted
-                            else "partial"
+                    with session.read_only_lookup_cache(verified_indices):
+                        current = current_contract(session, wanted)
+                except ConfigurationConstraintRejected as error:
+                    # Prove release before reporting a rejected request.
+                    rejection = error
+                else:
+                    if not same_context(current) or (
+                        setting.weekly_slot is not None
+                        and current.raw != capability.raw
+                    ):
+                        raise VBusError(
+                            "Configuration parameter is no longer supported"
                         )
-                except (OSError, VBusError):
-                    pass
-                raise ConfigurationWriteUncertain(outcome, confirmed) from error
-        return verified
+                    if prepare is not None:
+                        prepare(current, wanted)
+                    if current.raw == wanted:
+                        return current
+                    if setting.weekly_slot is not None:
+                        attempted = True
+                        session.write_packed_verified(
+                            profile.address,
+                            setting.index,
+                            current.raw,
+                            wanted,
+                            capability.changeset,
+                        )
+                    elif self.fresh_grants:
+                        session.write_ack(
+                            profile.address,
+                            setting.index,
+                            wanted,
+                            save=setting.save,
+                        )
+                    else:
+                        session.write_verified(
+                            profile.address,
+                            setting.index,
+                            wanted,
+                            capability.changeset,
+                            save=setting.save,
+                        )
+            if rejection is not None:
+                raise rejection
+            return None
+
+        def verify_step():
+            with self._session(
+                profile.address,
+                reuse=(
+                    self.fresh_grants
+                    and not setting.save
+                    and setting.weekly_slot is None
+                ),
+            ) as session:
+                with session.read_only_lookup_cache(
+                    verified_indices
+                    if not setting.save and setting.weekly_slot is None
+                    else None
+                ):
+                    verified = current_contract(session)
+                if not same_context(verified) or verified.raw != wanted:
+                    raise VBusError("Configuration reconnect readback differs")
+            return verified
+
+        def reconcile_step():
+            with self._session(profile.address) as session:
+                return current_contract(session)
+
+        try:
+            current = yield write_step
+            if current is not None:
+                return current
+            return (yield verify_step)
+        except (OSError, VBusError) as error:
+            if not attempted:
+                raise
+            outcome = "unavailable"
+            confirmed = None
+            try:
+                observed = yield reconcile_step
+                if same_context(observed):
+                    confirmed = observed
+                    outcome = (
+                        "previous"
+                        if observed.raw == capability.raw
+                        else "requested"
+                        if observed.raw == wanted
+                        else "partial"
+                    )
+            except (OSError, VBusError):
+                pass
+            raise ConfigurationWriteUncertain(outcome, confirmed) from error
 
     def _relay_target(self, telemetry, capability):
         inventory = device_inventory(telemetry)
@@ -11067,26 +11140,37 @@ class RelayParameters:
         return current
 
     def set_mode(self, telemetry, capability, option):
+        return self._run_action_steps(
+            self.relay_action_steps(telemetry, capability, option)
+        )
+
+    def relay_action_steps(self, telemetry, capability, option):
+        """Separate the SET grant and independent verification grant."""
         profile, controller = self._relay_target(telemetry, capability)
         if option not in capability.options:
             raise VBusError("Unsupported relay mode")
-        # The existing lock spans both grants; no background reader or other
-        # command may overtake the explicit readback.
-        with self._lock:
-            verified_indices = {}
+        verified_indices = {}
+        wanted = MODE_VALUES[option]
+
+        def write_step():
             with self._session(profile.address, reuse=True, mutation=True) as session:
                 with session.read_only_lookup_cache(verified_indices):
                     current = self._verified_relay(
                         session, profile, controller, capability
                     )
                 if not self.fresh_grants:
-                    return self._write_relay(session, profile, current, option)
-                wanted = MODE_VALUES[option]
+                    return True, self._write_relay(session, profile, current, option)
                 if current.value == wanted:
-                    return current
+                    return True, current
                 session.write_ack(profile.address, current.index, wanted)
-            # End the SET grant before GET; retain the healthy authenticated
-            # reader, not bus ownership. A failed ACK/RELEASE never replays SET.
+                return False, current
+
+        complete, current = yield write_step
+        if complete:
+            return current
+
+        def verify_step():
+            # A failed ACK or RELEASE cannot replay the mutation.
             with self._session(profile.address, reuse=True) as session:
                 with session.read_only_lookup_cache(verified_indices):
                     verified = self._verified_relay(
@@ -11094,7 +11178,9 @@ class RelayParameters:
                     )
                 if verified.value != wanted:
                     raise VBusError("VBus write readback differs")
-        return verified
+            return verified
+
+        return (yield verify_step)
 
     def raw_protocol_step(
         self, address, kind, commands, reuse, passive, stop, result, timeout

@@ -195,6 +195,7 @@ class GrantProtocolTests(unittest.TestCase):
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             owner = parameters.RelayParameters("127.0.0.1", "local-test")
+            owner.bind_grant_owner(self.coordinator)
             peer = fixture.Peer
             try:
                 with (
@@ -208,6 +209,9 @@ class GrantProtocolTests(unittest.TestCase):
                             lambda session: session.read(0x7112, fixture.RELAY),
                             probe_gap=0,
                         )
+
+                    with self.assertRaises(protocol.GrantPermitViolation):
+                        read()
 
                     def twice():
                         read()

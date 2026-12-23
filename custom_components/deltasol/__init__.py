@@ -107,6 +107,7 @@ from .discovery import (
     capture_identity,
     performance_parameters,
 )
+from .grant_protocol import GrantCycle, GrantNotReady
 from .parameters import (
     OBSERVED_MODES,
     STATIC_PROPERTY_REFRESH_INTERVAL,
@@ -3740,6 +3741,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self.runtime = runtime
         self.api = telemetry.api
         self._lock = asyncio.Lock()
+        self._grant_cycle = GrantCycle(coordinator=self)
+        self.api.bind_parameter_grant_owner(self)
         self.closing = False
         self.initial_refresh = True
         self.defer_inventory_projection = False
@@ -4358,11 +4361,144 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if not self.runtime.closing:
             self.hass.async_create_task(self.async_request_refresh())
 
-    async def _async_mutation_job(self, capability, operation, *args):
+    async def _async_physical_grant(
+        self,
+        kind,
+        operation,
+        *args,
+        scope=None,
+        continuation=None,
+        plan_identity=None,
+        hard_reason=None,
+        controller=None,
+        changeset=None,
+    ):
+        """One permit and terminal receipt under the existing async owner."""
+        self._check_open()
+        if self.runtime.closing:
+            raise VBusError("Parameter owner is unloading")
+        snapshot = self.data
+        base, effective = {
+            "operating": ("P1", "P1"),
+            "foreground": ("P1", "P1"),
+            "promoted_measurement": ("P2", "P1"),
+            "measurement": ("P2", "P2"),
+            "promoted_static": ("P3", "P2"),
+            "static": ("P3", "P3"),
+            "inventory": ("P3", "P3"),
+            "capture": ("P3", "P3"),
+            "calibration": ("P3", "P3"),
+        }.get(
+            kind,
+            ("P0", "P0")
+            if hard_reason in ("action", "protocol_test", "dependency")
+            else ("P1", "P1"),
+        )
+        authority = {
+            "attempt_id": uuid4().hex,
+            "coordinator": self,
+            "controller": (
+                controller
+                if controller is not None
+                else getattr(snapshot, "controller", None)
+            ),
+            "changeset": (
+                changeset
+                if changeset is not None
+                else getattr(snapshot, "changeset", None)
+            ),
+            "scope": scope if scope is not None else (operation, args),
+            "kind": kind,
+            "base_priority": base,
+            "effective_priority": effective,
+            "generation": id(snapshot),
+            "hard_reason": hard_reason,
+            "continuation": continuation,
+            "plan_identity": plan_identity,
+        }
+        permit = self.api.parameter_permit(**authority)
+        before = self.api.parameter_transport_health() or {}
+        try:
+            return await run_parameter_job(
+                self.hass, self.api.execute_parameter_grant, permit, operation, *args
+            )
+        finally:
+            # run_parameter_job drains a canceled worker before returning.
+            # Account only its actual receipt, including semantic supersession.
+            after = self.api.parameter_transport_health() or {}
+            self._grant_cycle.observe(
+                kind, before, after, plan_identity, permit=permit
+            )
+            if self._capture_waiting:
+                self._capture_turn.set()
+
+    async def _async_hard_grant(self, operation, *args, guard=None, **authority):
+        """A hard continuation retains logical action, not physical ownership."""
+        while True:
+            self._check_open()
+            if guard is not None:
+                guard()
+            delay = self.api.parameter_cooldown_remaining()
+            if delay > 0:
+                await asyncio.sleep(delay)
+                continue
+            try:
+                return await self._async_physical_grant(
+                    None, operation, *args, **authority
+                )
+            except GrantNotReady:
+                await asyncio.sleep(0)
+
+    async def _async_mutation_job(
+        self, capability, operation, *args, grant_steps=False
+    ):
         """Record source renewal evidence for the last positively released write."""
         before = self.api.parameter_transport_health() or {}
         baseline = self.telemetry.post_write_packet_baseline(capability)
-        result = await run_parameter_job(self.hass, operation, *args)
+
+        def guard():
+            if not self.telemetry.has_action_identity(capability):
+                raise VBusTransientError(
+                    "Controller telemetry is unavailable", "telemetry"
+                )
+
+        if grant_steps:
+            steps = operation(*args, grant_steps=True)
+            response = None
+            try:
+                while True:
+                    try:
+                        step = (
+                            steps.throw(response)
+                            if isinstance(response, BaseException)
+                            else steps.send(response)
+                        )
+                    except StopIteration as finished:
+                        result = finished.value
+                        break
+                    try:
+                        response = await self._async_hard_grant(
+                            step,
+                            guard=guard,
+                            scope=(capability.unique_id, step.__name__),
+                            controller=capability.controller,
+                            changeset=capability.changeset,
+                            hard_reason="action",
+                        )
+                    except (OSError, VBusError) as error:
+                        response = error
+            finally:
+                steps.close()
+        else:
+            result = await self._async_hard_grant(
+                operation,
+                *args,
+                guard=guard,
+                scope=capability.unique_id,
+                controller=capability.controller,
+                changeset=capability.changeset,
+                hard_reason="protocol_test",
+            )
         after = self.api.parameter_transport_health() or {}
         count = after.get("sessions", 0) - before.get("sessions", 0)
         sessions = after.get("recent_sessions", ())[-count:] if count > 0 else ()
@@ -4480,6 +4616,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 catalog=self._configuration_catalog(),
                 previous=previous,
                 scope=RefreshScope(names=frozenset(names), owners=frozenset(owners)),
+                dispatch=partial(
+                    self._async_physical_grant, None, hard_reason="dependency",
+                    controller=identity, changeset=previous.changeset,
+                ),
             )
             guard()
             if result.controller != identity or result.changeset != previous.changeset:
@@ -4936,8 +5076,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
                 stable = telemetry_read_guards(missing.values())
                 if http_failed:
-                    observed = await run_parameter_job(
-                        self.hass,
+                    observed = await self._async_physical_grant(
+                        "measurement",
                         self.api.read_temperatures_during_http_failure,
                         telemetry.historical_data,
                         identity,
@@ -4966,8 +5106,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         read = partial(
                             read, catalog=catalog, semantic_names=semantic_names
                         )
-                    observed = await run_parameter_job(
-                        self.hass,
+                    observed = await self._async_physical_grant(
+                        "promoted_measurement" if promoted else "measurement",
                         read,
                         live,
                         identity,
@@ -5423,8 +5563,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             error = None
             reason = None
             try:
-                observations = await run_parameter_job(
-                    self.hass,
+                observations = await self._async_physical_grant(
+                    "calibration",
                     self.api.read_configuration_batch,
                     live,
                     snapshot.controller,
@@ -6153,6 +6293,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 def admit(*, wait=0):
                     return inventory_admission(wait=wait, request=request)
 
+                kind = None
+                if active_scope and active_scope.routine:
+                    if request == "RETRY_P2":
+                        kind = "promoted_static"
+                    elif inventory_only:
+                        kind = (
+                            "inventory" if active_scope.rotate_inventory
+                            or active_scope.hardware_only or active_scope.objects
+                            else "static"
+                        )
+                    else:
+                        kind = "operating"
                 return await refresh_relay_modes(
                     self.telemetry,
                     self._lock,
@@ -6188,6 +6340,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     ),
                     grant_metrics=(
                         grant_metrics if active_scope and active_scope.routine else None
+                    ),
+                    dispatch=partial(
+                        self._async_physical_grant, kind,
+                        hard_reason=None if kind is not None else "control_recovery",
+                        controller=identity,
+                        changeset=getattr(baseline, "changeset", None),
                     ),
                     **({"admission": admit} if inventory_only else {}),
                 )
@@ -6889,8 +7047,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         )
                     before = self.api.parameter_transport_health() or {}
                     try:
-                        return await run_parameter_job(
-                            self.hass,
+                        return await self._async_physical_grant(
+                            "foreground"
+                            if self.runtime.capture_foreground
+                            else "capture",
                             partial(
                                 self.api.read_configuration_batch,
                                 catalog=capture.catalog,
@@ -7087,6 +7247,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     value,
                     self._configuration_catalog(),
                     prepare,
+                    grant_steps=True,
                 )
             except asyncio.CancelledError:
                 # The existing executor drains before releasing ownership.
@@ -7548,8 +7709,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                 raw_mutation(frame) for frame, _ in commands
                             )
                             job = asyncio.create_task(
-                                run_parameter_job(
-                                    self.hass,
+                                self._async_hard_grant(
                                     self.api.raw_protocol_step,
                                     address,
                                     kind,
@@ -7560,6 +7720,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                                     stop,
                                     row,
                                     timeout,
+                                    guard=guard, hard_reason="protocol_test",
+                                    scope=(address, kind),
                                 )
                             )
                             try:
@@ -7818,6 +7980,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     live,
                     capability,
                     option,
+                    grant_steps=True,
                 )
             except asyncio.CancelledError:
                 # The worker drains before releasing ownership. Its mutation
