@@ -2366,7 +2366,10 @@ class VBusPerformanceTests(unittest.TestCase):
                 owner._capture_reserved = types.MethodType(
                     namespace["_capture_reserved"], owner
                 )
-                async def physical(_kind, operation, *args, **_authority):
+
+                async def physical(
+                    _kind, operation, *args, read=read, owner=owner, **_authority
+                ):
                     return await read(owner.hass, operation, *args)
 
                 owner._async_physical_grant = physical

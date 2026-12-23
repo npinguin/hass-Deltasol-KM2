@@ -14489,7 +14489,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     result = yield lambda: None
                     return result
 
-                async def hard(step, *args, **_authority):
+                async def hard(
+                    step, *args, run=run, coordinator=coordinator, **_authority
+                ):
                     return await run(coordinator.hass, step, *args)
 
                 coordinator.api.set_configuration.side_effect = steps
@@ -14626,7 +14628,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _post_write=None,
                     post_write_status=None,
                 )
-                async def hard(operation, *args, **_authority):
+                async def hard(
+                    operation, *args, job=job, owner=owner, **_authority
+                ):
                     return await job(owner.hass, operation, *args)
 
                 owner._async_hard_grant = hard
@@ -15466,7 +15470,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _check_open=Mock(),
                 )
 
-                async def physical(_kind, operation, *args, **_authority):
+                async def physical(_kind, operation, *args, read=read, owner=owner, **_authority):
                     return await read(owner.hass, operation, *args)
 
                 owner._async_physical_grant = physical
