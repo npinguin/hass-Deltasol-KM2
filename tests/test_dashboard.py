@@ -407,7 +407,7 @@ class DashboardTests(unittest.TestCase):
                 "engineering_option": True,
                 "http_minimum": 15,
                 "http_packet_freshness": 0,
-                "vbus_operational_minimum": 0,
+                "vbus_operational_minimum": 15,
                 "static_refresh": 60,
                 "structural_refresh": 900,
                 "performance_recalibration_days": 7,

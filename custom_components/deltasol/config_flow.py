@@ -31,6 +31,7 @@ from .const import (
     CONF_VBUS_PERFORMANCE,
     DEFAULT_HTTP_MINIMUM_INTERVAL,
     DEFAULT_PORT,
+    AUTOMATIC_TIMING_OPTIONS,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_USERNAME,
     DOMAIN,
@@ -419,11 +420,13 @@ class ResolOptionsFlow(OptionsFlow):
                 default=options.get(CONF_VBUS_PERFORMANCE, True),
             ): bool,
         }
-        for key, (default, minimum, maximum) in TIMING_OPTIONS.items():
+        for key, (_, minimum, maximum) in TIMING_OPTIONS.items():
             value_range = vol.Range(min=minimum, max=maximum)
             fields[vol.Optional(key, default=timing_option(options, key))] = vol.All(
                 vol.Coerce(int),
-                vol.Any(0, value_range) if default == 0 else value_range,
+                vol.Any(0, value_range)
+                if key in AUTOMATIC_TIMING_OPTIONS
+                else value_range,
             )
         if not dedicated:
             fields[

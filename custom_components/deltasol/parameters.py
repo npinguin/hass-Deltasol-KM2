@@ -83,6 +83,7 @@ from .configuration import (
     project_assignments,
 )
 from .const import VBUS_LOAD_LIMITS
+from .grant_protocol import compatible_cost, rolling_wait
 from .vbus import (
     BUS_OFFER_SECONDS,
     CONTROLLER_INACTIVITY_SECONDS,
@@ -8194,6 +8195,8 @@ class RelayParameters:
         self._failure_streak = 0
         self._health = {
             "sessions": 0,
+            "physical_grants": 0,
+            "healthy_physical_grants": 0,
             "lookup_requests": 0,
             "read_requests": 0,
             "lookup_cache_hits": 0,
@@ -8368,7 +8371,27 @@ class RelayParameters:
             "basis": "own_grants_including_release_verification",
         }
 
-    def load_wait(self):
+    def _cost_context(self):
+        timing = self._timing_profile
+        return (
+            self.fresh_grants, self.keep_connected,
+            timing["report"] if timing else None,
+            self._cooldown(), self._post_write_recovery,
+        )
+
+    def candidate_cost(self, identity):
+        """Conservative ordinary admission for the exact compatible plan.
+
+        Unknown cost is not zero: the existing drained-budget exception
+        permits a single bounded grant so it can establish real evidence.
+        """
+        estimate = compatible_cost(
+            self._health["recent_sessions"],
+            (identity, self._cost_context()),
+        )
+        return estimate[0] if estimate is not None else LOAD_WINDOW_SECONDS
+
+    def load_wait(self, *, candidate_cost=None):
         """Admit ordinary work when a grant fits the explicit rolling budget.
 
         Necessary control and recovery bypass admission. An individual grant
@@ -8378,20 +8401,13 @@ class RelayParameters:
         target = self._load_target()
         if target is None or not intervals:
             return 0
-        now = monotonic()
-        budget = LOAD_WINDOW_SECONDS * target
-        available = max(0, budget - min(last_cost, budget))
-        if self._occupied_seconds(intervals, now) <= available:
-            return 0
-        low, high = now, now + LOAD_WINDOW_SECONDS
-        # The completed intervals only lose occupancy as time advances.
-        for _ in range(24):
-            middle = (low + high) / 2
-            if self._occupied_seconds(intervals, middle) > available:
-                low = middle
-            else:
-                high = middle
-        return max(0.01, high - now)
+        # Exact candidate estimate; unknown native cost is conservatively
+        # represented by a full window from candidate_cost().
+        cost = last_cost if candidate_cost is None else candidate_cost
+        return rolling_wait(intervals, monotonic(), target, cost, LOAD_WINDOW_SECONDS)
+
+    def load_history(self):
+        return self._load_observation[0]
 
     def cooldown_remaining(self, minimum_gap=0, *, probe_gap=None):
         # Only a successful, positively released read may bypass its
@@ -8461,6 +8477,7 @@ class RelayParameters:
         *,
         reused=False,
         mutation=False,
+        plan_identity=None,
     ):
         previous = self._health
         phases = {
@@ -8470,6 +8487,7 @@ class RelayParameters:
         }
         real_session = session is not None and isinstance(session.phase_seconds, dict)
         occupied = 0.0
+        grants = ()
         if real_session:
             phases.update(session.phase_seconds)
             grants = tuple(getattr(session, "grant_intervals", ()))
@@ -8508,6 +8526,19 @@ class RelayParameters:
             session.acquisition_stats
             if real_session and isinstance(session.acquisition_stats, dict)
             else None
+        )
+        physical_count = len(grants)
+        # A successful connection or plan is not a grant. A safely released
+        # refusal is a completed physical turn, but a response/transport
+        # exception and late/unconfirmed release never earn that credit.
+        healthy_grant = bool(
+            physical_count == 1
+            and occupied > 0
+            and error is None
+            and session.release_failed is False
+            and session.release_deadline_misses == 0
+            and session.release_confirmation
+            in ("controller_offer", "controller_live_packet")
         )
         wire = session.wire_diagnostics() if real_session else None
         if isinstance(wire, dict):
@@ -8563,6 +8594,12 @@ class RelayParameters:
                 *previous["recent_sessions"][-31:],
                 {
                     "finished_at": finished_at,
+                    "attempt_id": previous["sessions"] + 1,
+                    "plan_identity": plan_identity,
+                    "physical_grants": physical_count,
+                    "healthy_grant": healthy_grant,
+                    "occupied_seconds": occupied,
+                    "grant_intervals": grants,
                     "operation": "mutation" if mutation else "read",
                     "reused_connection": reused,
                     "success": error is None,
@@ -8593,6 +8630,9 @@ class RelayParameters:
                 },
             ),
             "sessions": previous["sessions"] + 1,
+            "physical_grants": previous["physical_grants"] + physical_count,
+            "healthy_physical_grants": previous["healthy_physical_grants"]
+            + int(healthy_grant),
             "lookup_requests": previous["lookup_requests"]
             + (session.lookup_requests if real_session else 0),
             "read_requests": previous["read_requests"]
@@ -8652,9 +8692,13 @@ class RelayParameters:
         test_index=None,
         test_stop=None,
         raw_test=False,
+        plan_identity=None,
     ):
         """Serialize grants; retain only a positively released connection."""
         with self._lock:
+            plan_context = (
+                (plan_identity, self._cost_context()) if plan_identity is not None else None
+            )
             waiting = monotonic()
             if probe_gap is not None and (
                 not reuse or mutation or not 0 <= probe_gap <= 5
@@ -8808,6 +8852,7 @@ class RelayParameters:
                     started - waiting if delay > 0 else 0.0,
                     reused=reused,
                     mutation=mutation,
+                    plan_identity=plan_context,
                 )
                 self._health = {**self._health, "last_inter_grant_seconds": inter_grant}
 

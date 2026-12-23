@@ -8833,7 +8833,7 @@ async def scheduled_cadence(relay, ids, seconds):
     sampled_ticks = 0
     fresh = dict.fromkeys(sorted(ids), 0)
     stale = dict.fromkeys(sorted(ids), 0)
-    age_thresholds = (5, 10, 30, 60)
+    age_thresholds = (5, 10, 15, 30, 60)
     age_bands = dict.fromkeys(age_thresholds, 0)
     unavailable_ticks = dict.fromkeys(sorted(ids), 0)
     http_before = {
@@ -13105,7 +13105,7 @@ async def keep_connected_lifecycle(
                 options.get("vbus_maximum_load", 0)
             )
             for key, expected in (
-                ("vbus_operational_minimum_seconds", 0),
+                ("vbus_operational_minimum_seconds", 0 if comparison_only else 15),
                 ("static_refresh_seconds", 60),
                 ("structural_refresh_seconds", 60 if comparison_only else 900),
                 ("performance_recalibration_days", 7),
@@ -13119,7 +13119,7 @@ async def keep_connected_lifecycle(
                 telemetry = entry.runtime_data.coordinator
                 new_owner = vbus_owner(entry.runtime_data)
                 assert new_owner.operational_minimum_seconds == submitted.get(
-                    "vbus_operational_minimum_seconds", 0
+                    "vbus_operational_minimum_seconds", 15
                 )
                 assert (
                     new_owner.static_refresh_interval.total_seconds()

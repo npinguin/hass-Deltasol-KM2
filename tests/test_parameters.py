@@ -17617,7 +17617,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(normalize({}), {})
         for key, value, expected in (
             ("vbus_operational_minimum_seconds", 0, 0),
-            ("vbus_operational_minimum_seconds", 2, 0),
+            ("vbus_operational_minimum_seconds", 2, 15),
             ("vbus_operational_minimum_seconds", 30, 30),
             ("static_refresh_seconds", 900, 900),
             ("structural_refresh_seconds", 900, 900),
