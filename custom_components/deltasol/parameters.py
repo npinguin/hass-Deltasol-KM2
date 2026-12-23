@@ -83,7 +83,15 @@ from .configuration import (
     project_assignments,
 )
 from .const import VBUS_LOAD_LIMITS
-from .grant_protocol import compatible_cost, rolling_wait
+from .grant_protocol import (
+    GrantNotReady,
+    GrantPermitViolation,
+    ReadResyncContinuation,
+    active_permit,
+    compatible_cost,
+    permit_execution,
+    rolling_wait,
+)
 from .vbus import (
     BUS_OFFER_SECONDS,
     CONTROLLER_INACTIVITY_SECONDS,
@@ -8371,12 +8379,21 @@ class RelayParameters:
             "basis": "own_grants_including_release_verification",
         }
 
+    def execute_permitted(self, permit, operation, *args, **kwargs):
+        """Dispatch one exact owner-authorized operation, not a second owner."""
+        if permit.authority.transport is not self:
+            raise GrantPermitViolation("Grant permit belongs to a different transport")
+        with permit_execution(permit):
+            return operation(*args, **kwargs)
+
     def _cost_context(self):
         timing = self._timing_profile
         return (
-            self.fresh_grants, self.keep_connected,
+            self.fresh_grants,
+            self.keep_connected,
             timing["report"] if timing else None,
-            self._cooldown(), self._post_write_recovery,
+            self._cooldown(),
+            self._post_write_recovery,
         )
 
     def candidate_cost(self, identity):
@@ -8479,6 +8496,7 @@ class RelayParameters:
         mutation=False,
         plan_identity=None,
     ):
+        permit = active_permit()
         previous = self._health
         phases = {
             "session": elapsed,
@@ -8595,6 +8613,8 @@ class RelayParameters:
                 {
                     "finished_at": finished_at,
                     "attempt_id": previous["sessions"] + 1,
+                    "permit_id": permit.authority.attempt_id if permit else None,
+                    "acquisition_attempted": permit.attempted if permit else None,
                     "plan_identity": plan_identity,
                     "physical_grants": physical_count,
                     "healthy_grant": healthy_grant,
@@ -8696,8 +8716,20 @@ class RelayParameters:
     ):
         """Serialize grants; retain only a positively released connection."""
         with self._lock:
+            permit = active_permit()
+            if permit is not None and permit.authority.plan_identity is not None:
+                if (
+                    plan_identity is not None
+                    and plan_identity != permit.authority.plan_identity
+                ):
+                    raise GrantPermitViolation(
+                        "Grant permit does not match the physical plan"
+                    )
+                plan_identity = permit.authority.plan_identity
             plan_context = (
-                (plan_identity, self._cost_context()) if plan_identity is not None else None
+                (plan_identity, self._cost_context())
+                if plan_identity is not None
+                else None
             )
             waiting = monotonic()
             if probe_gap is not None and (
@@ -8705,6 +8737,11 @@ class RelayParameters:
             ):
                 raise ValueError("Invalid read-only timing trial")
             delay = self.cooldown_remaining(probe_gap=probe_gap)
+            if permit is not None:
+                permit.claim_session(self, mutation=mutation)
+                if delay > 0:
+                    raise GrantNotReady("Grant opportunity changed before entry")
+
             if delay > 0:
                 if test_stop is not None:
                     if test_stop.wait(delay):
@@ -8756,6 +8793,7 @@ class RelayParameters:
                 connect_seconds = 0.0 if reused else monotonic() - started
                 if reused:
                     session.reset_operation_metrics()
+                session.grant_attempt_guard = permit.claim_attempt if permit else None
                 if test_trace is not None:
                     session.begin_test_trace(address, test_index)
                 if test_stop is not None and test_stop.is_set():
@@ -8786,6 +8824,8 @@ class RelayParameters:
                 if acquire or test_trace is None:
                     self._failure_streak = 0
             finally:
+                if session is not None:
+                    session.grant_attempt_guard = None
                 if session is not None and (self.fresh_grants or raw_test):
                     # A dispatched mutation may slow the next grant even on a
                     # fresh socket. Never clear this evidence on transport error.
@@ -8859,6 +8899,9 @@ class RelayParameters:
     def _read_only_session(self, address, operation, *, probe_gap=None):
         """One bounded read-only resync on a fresh TCP reply epoch."""
         resync = False
+        permit = active_permit()
+        continuation = permit.authority.continuation if permit else None
+        retry = isinstance(continuation, ReadResyncContinuation)
         with self._lock:
             try:
                 with self._session(
@@ -8869,7 +8912,10 @@ class RelayParameters:
                             session.bus(address),
                             session.read_only_lookup_cache(coalesce_checks=True),
                         ):
-                            return operation(session)
+                            result = operation(session)
+                        if retry:
+                            session.read_resync_successes += 1
+                        return result
                     except VBusTransientError as error:
                         resync = (
                             error.phase == "response"
@@ -8877,12 +8923,20 @@ class RelayParameters:
                             and session.release_confirmation
                             in ("controller_offer", "controller_live_packet")
                         )
-                        if resync:
-                            session.read_resync_attempts += 1
+                        if resync and not retry:
+                            if permit is None:
+                                session.read_resync_attempts += 1
+                            elif session.release_deadline_misses == 0:
+                                session.read_resync_attempts += 1
+                                error.read_resync = ReadResyncContinuation(
+                                    permit.authority
+                                )
                         # The failed session closes before another grant.
                         raise
             except VBusTransientError:
-                if not resync:
+                if not resync or permit is not None:
+                    # An admitted native operation returns the exact retry
+                    # authority; only isolated legacy callers may loop here.
                     raise
             # A release alone cannot disambiguate a delayed same-key reply.
             # Restart the entire read-only operation on a new socket, never

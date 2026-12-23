@@ -97,6 +97,7 @@ class VBusTransientError(VBusError):
         self.phase = phase
         self.command = command
         self.index = index
+        self.read_resync = None
 
     def evidence(self):
         """Fixed protocol context only; never export payloads or credentials."""
@@ -346,6 +347,9 @@ class VBusSession:
         # A retry can leave another reply in flight on this TCP connection.
         # It is not safe to use that reply for a later independent request.
         self._ambiguous_replies = []
+        # The existing transport owner may bind a one-attempt admission
+        # guard; the wire layer does not depend on coordinator state.
+        self.grant_attempt_guard = None
         self.reset_operation_metrics()
 
     def reset_operation_metrics(self):
@@ -1192,6 +1196,10 @@ class VBusSession:
         The caller must positively identify a distinct master before using
         it. The default retains the existing same-controller route.
         """
+        if self.grant_attempt_guard is not None:
+            # This is the actual acquisition boundary, including callers that
+            # open a bus grant inside an already-authenticated session.
+            self.grant_attempt_guard()
         master = address if master_address is None else master_address
         single_release = raw_test or self.single_release
         self._initial_changeset = None

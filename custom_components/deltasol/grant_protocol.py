@@ -4,6 +4,8 @@ No task, queue, transport, wakeup, or semantic state belongs here. The
 coordinator owns the cursor; the transport records physical dispositions.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from math import isfinite
 
@@ -12,6 +14,110 @@ ORDINARY_KINDS = (
     ("measurement", "promoted_static"),
     ("static", "inventory", "capture", "calibration"),
 )
+
+
+class GrantPermitViolation(RuntimeError):
+    """An execution tried to exceed its one-use physical grant authority."""
+
+
+class GrantNotReady(RuntimeError):
+    """The legal transport opportunity changed before any physical attempt."""
+
+
+@dataclass(frozen=True)
+class GrantAuthority:
+    """Immutable live owner and exact intent supplied by the coordinator."""
+
+    attempt_id: str
+    coordinator: object
+    transport: object
+    controller: object
+    changeset: int | None
+    scope: object
+    kind: str | None
+    base_priority: str
+    effective_priority: str
+    generation: object
+    hard_reason: str | None = None
+    continuation: object = None
+    plan_identity: str | None = None
+
+
+@dataclass
+class ReadResyncContinuation:
+    """One exact read-only retry, created only after confirmed release."""
+
+    previous: GrantAuthority
+    attempted: bool = field(default=False, init=False)
+
+    def validate(self, authority):
+        previous = self.previous
+        if (
+            self.attempted
+            or authority.attempt_id == previous.attempt_id
+            or authority.coordinator is not previous.coordinator
+            or authority.transport is not previous.transport
+            or authority.controller != previous.controller
+            or authority.changeset != previous.changeset
+            or authority.scope != previous.scope
+            or authority.generation != previous.generation
+            or authority.kind != previous.kind
+            or authority.base_priority != previous.base_priority
+            or authority.plan_identity != previous.plan_identity
+        ):
+            raise GrantPermitViolation("Read-resync authority is no longer applicable")
+
+
+@dataclass
+class GrantPermit:
+    """One-use execution authority, local to the existing owner and worker."""
+
+    authority: GrantAuthority
+    bound: bool = field(default=False, init=False)
+    session_claimed: bool = field(default=False, init=False)
+    attempted: bool = field(default=False, init=False)
+
+    def claim_session(self, transport, *, mutation=False):
+        if self.session_claimed or self.authority.transport is not transport:
+            raise GrantPermitViolation("Grant permit does not authorize this session")
+        resync = self.authority.continuation
+        if isinstance(resync, ReadResyncContinuation):
+            if mutation:
+                raise GrantPermitViolation("Read resync cannot authorize a mutation")
+            resync.validate(self.authority)
+        self.session_claimed = True
+
+    def claim_attempt(self):
+        if not self.session_claimed or self.attempted:
+            raise GrantPermitViolation(
+                "Grant permit does not authorize another attempt"
+            )
+        resync = self.authority.continuation
+        if isinstance(resync, ReadResyncContinuation):
+            resync.validate(self.authority)
+            resync.attempted = True
+        self.attempted = True
+
+
+_active_permit = ContextVar("active_vbus_grant_permit", default=None)
+
+
+def active_permit():
+    """Only the currently dispatched worker carries physical grant authority."""
+    return _active_permit.get()
+
+
+@contextmanager
+def permit_execution(permit):
+    """Bind exactly once; a nested execution cannot replace the authority."""
+    if permit.bound or active_permit() is not None:
+        raise GrantPermitViolation("Grant permit already bound")
+    permit.bound = True
+    token = _active_permit.set(permit)
+    try:
+        yield
+    finally:
+        _active_permit.reset(token)
 
 
 @dataclass
@@ -23,6 +129,7 @@ class GrantCycle:
     consumed_attempt: int = 0
     # Bounded timing evidence for the same live owner; not a request queue.
     samples: dict = field(default_factory=dict)
+    coordinator: object = None
 
     def choose(self, eligible):
         """Select the oldest owed *kind* among currently runnable demands."""
@@ -36,7 +143,7 @@ class GrantCycle:
                     return kind
         return None
 
-    def observe(self, kind, before, after, scope_identity=None):
+    def observe(self, kind, before, after, scope_identity=None, *, permit=None):
         """Consume exactly one correlated, timely physical release once.
 
         No service credit for a deferred or planning-only operation, a
@@ -48,7 +155,17 @@ class GrantCycle:
             for row in after.get("recent_sessions", ())
             if row.get("attempt_id", 0) > boundary
         )
-        if not receipts:
+        if not receipts or (self.coordinator is not None and permit is None):
+            return False
+        if permit is not None and (
+            not permit.attempted
+            or permit.authority.coordinator is not self.coordinator
+            or permit.authority.kind != kind
+            or any(
+                row.get("permit_id") != permit.authority.attempt_id
+                for row in receipts
+            )
+        ):
             return False
         self.consumed_attempt = receipts[-1]["attempt_id"]
         physical = [row for row in receipts if row.get("physical_grants")]
@@ -126,8 +243,7 @@ def rolling_wait(intervals, now, load, cost, window=60):
 
     def occupied(at):
         return sum(
-            max(0, min(end, at) - max(start, at - window))
-            for start, end in intervals
+            max(0, min(end, at) - max(start, at - window)) for start, end in intervals
         )
 
     if occupied(now) <= allowed:

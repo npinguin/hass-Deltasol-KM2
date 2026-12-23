@@ -42,8 +42,7 @@ def timing_option(options, key):
     default, minimum, maximum = TIMING_OPTIONS[key]
     value = options.get(key, default)
     if type(value) is int and (
-        (value == 0 and key in AUTOMATIC_TIMING_OPTIONS)
-        or minimum <= value <= maximum
+        (value == 0 and key in AUTOMATIC_TIMING_OPTIONS) or minimum <= value <= maximum
     ):
         return value
     return default

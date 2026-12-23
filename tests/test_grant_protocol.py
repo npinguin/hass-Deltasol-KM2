@@ -1,17 +1,18 @@
 """Grant-boundary contract tests using the actual transport receipt producer."""
 
 import importlib
+import importlib.util
 import sys
 import types
 import unittest
 from pathlib import Path
+from threading import Thread
+from time import sleep
 from unittest.mock import Mock, patch
 
 PACKAGE = "_deltasol_grant_tests"
 pkg = types.ModuleType(PACKAGE)
-pkg.__path__ = [
-    str(Path(__file__).resolve().parents[1] / "custom_components/deltasol")
-]
+pkg.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components/deltasol")]
 sys.modules[PACKAGE] = pkg
 parameters = importlib.import_module(f"{PACKAGE}.parameters")
 vbus = importlib.import_module(f"{PACKAGE}.vbus")
@@ -24,6 +25,7 @@ class GrantProtocolTests(unittest.TestCase):
         self.transport = parameters.RelayParameters(
             "gateway", "local-test", maximum_load=20
         )
+        self.coordinator = object()
         self.cycle = protocol.GrantCycle()
         self.addCleanup(self.transport.close)
 
@@ -150,6 +152,165 @@ class GrantProtocolTests(unittest.TestCase):
         )
         self.assertGreaterEqual(service, 15)
         self.assertGreaterEqual(period, 40)
+
+    def permit(self, owner, attempt, *, continuation=None, generation=1):
+        return protocol.GrantPermit(
+            protocol.GrantAuthority(
+                attempt_id=attempt,
+                coordinator=self.coordinator,
+                transport=owner,
+                controller="test-controller",
+                changeset=123,
+                scope=("relay",),
+                kind="operating",
+                base_priority="P1",
+                effective_priority="P1",
+                generation=generation,
+                continuation=continuation,
+            )
+        )
+
+    def test_wrong_owner_and_rebound_permit_cannot_execute(self):
+        permit = self.permit(self.transport, "one")
+        other = parameters.RelayParameters("other", "local-test")
+        self.addCleanup(other.close)
+        callback = Mock()
+        with self.assertRaises(protocol.GrantPermitViolation):
+            other.execute_permitted(permit, callback)
+        callback.assert_not_called()
+        self.transport.execute_permitted(permit, callback)
+        self.assertFalse(permit.attempted)
+        with self.assertRaises(protocol.GrantPermitViolation):
+            self.transport.execute_permitted(permit, callback)
+        callback.assert_called_once()
+
+    def test_actual_wire_has_one_permit_and_separate_fresh_resync(self):
+        self.cycle = protocol.GrantCycle(coordinator=self.coordinator)
+        spec = importlib.util.spec_from_file_location(
+            "_grant_protocol_peer", Path(__file__).with_name("qualify_ha.py")
+        )
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with fixture.VBusServer(("127.0.0.1", 0), fixture.VBusHandler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            owner = parameters.RelayParameters("127.0.0.1", "local-test")
+            peer = fixture.Peer
+            try:
+                with (
+                    patch.object(vbus, "VBUS_PORT", server.server_address[1]),
+                    patch.object(peer, "keep_connected", True),
+                ):
+
+                    def read():
+                        return owner._read_only_session(
+                            0x7112,
+                            lambda session: session.read(0x7112, fixture.RELAY),
+                            probe_gap=0,
+                        )
+
+                    def twice():
+                        read()
+                        return read()
+
+                    permit = self.permit(owner, "double")
+                    before = peer.grants
+                    with self.assertRaises(protocol.GrantPermitViolation):
+                        owner.execute_permitted(permit, twice)
+                    self.assertEqual(peer.grants, before + 1)
+                    health = owner.transport_health()
+                    self.assertEqual(
+                        health["recent_sessions"][-1]["permit_id"], "double"
+                    )
+                    self.assertEqual(health["physical_grants"], 1)
+                    self.assertTrue(permit.attempted)
+                    self.assertFalse(
+                        self.cycle.observe(
+                            "operating", {}, health, permit=self.permit(owner, "stale")
+                        )
+                    )
+
+                    sleep(owner.cooldown_remaining(probe_gap=0))
+
+                    def two_bus_entries():
+                        with owner._session(
+                            0x7112, acquire=False, reuse=True, probe_gap=0
+                        ) as session:
+                            with session.bus(0x7112):
+                                session.read(0x7112, fixture.RELAY)
+                            with session.bus(0x7112):
+                                self.fail("Forbidden second physical acquisition")
+
+                    permit = self.permit(owner, "two-bus-entries")
+                    grants = peer.grants
+                    with self.assertRaises(protocol.GrantPermitViolation):
+                        owner.execute_permitted(permit, two_bus_entries)
+                    self.assertEqual(peer.grants, grants + 1)
+                    self.assertTrue(
+                        owner.transport_health()["recent_sessions"][-1][
+                            "acquisition_attempted"
+                        ]
+                    )
+                    sleep(owner.cooldown_remaining(probe_gap=0))
+                    first = self.permit(owner, "response-lost")
+                    before = peer.grants
+                    with (
+                        patch.object(peer, "silence_relay_response", True),
+                        self.assertRaises(vbus.VBusTransientError) as fault,
+                    ):
+                        owner.execute_permitted(first, read)
+                    continuation = fault.exception.read_resync
+                    self.assertIsInstance(continuation, protocol.ReadResyncContinuation)
+                    self.assertEqual(peer.grants, before + 1)
+                    lost = owner.transport_health()
+                    self.assertEqual(
+                        lost["recent_sessions"][-1]["permit_id"], "response-lost"
+                    )
+                    self.assertFalse(lost["recent_sessions"][-1]["healthy_grant"])
+                    self.assertFalse(continuation.attempted)
+
+                    with patch.object(owner, "cooldown_remaining", return_value=1):
+                        deferred = self.permit(
+                            owner, "deferred", continuation=continuation
+                        )
+                        with self.assertRaises(protocol.GrantNotReady):
+                            owner.execute_permitted(deferred, read)
+                    self.assertFalse(deferred.attempted)
+                    self.assertFalse(continuation.attempted)
+                    self.assertEqual(peer.grants, before + 1)
+
+                    wrong = self.permit(
+                        owner, "stale", continuation=continuation, generation=2
+                    )
+                    with self.assertRaises(protocol.GrantPermitViolation):
+                        owner.execute_permitted(wrong, read)
+                    self.assertFalse(continuation.attempted)
+
+                    sleep(owner.cooldown_remaining(probe_gap=0))
+                    permit = self.permit(
+                        owner, "fresh-retry", continuation=continuation
+                    )
+                    sessions = peer.sessions
+                    self.assertEqual(owner.execute_permitted(permit, read), peer.mode)
+                    self.assertGreater(peer.sessions, sessions)
+                    self.assertEqual(peer.grants, before + 2)
+                    after = owner.transport_health()
+                    self.assertEqual(after["read_resync_successes"], 1)
+                    self.assertTrue(continuation.attempted)
+                    self.assertTrue(
+                        self.cycle.observe("operating", lost, after, permit=permit)
+                    )
+                    self.assertFalse(
+                        self.cycle.observe("operating", lost, after, permit=permit)
+                    )
+                    used = self.permit(owner, "repeat", continuation=continuation)
+                    with self.assertRaises(protocol.GrantPermitViolation):
+                        owner.execute_permitted(used, read)
+                    self.assertEqual(peer.grants, before + 2)
+            finally:
+                owner.close()
+                server.shutdown()
+                thread.join(2)
 
     def test_default_preference_is_15_and_explicit_auto_survives(self):
         key = const.CONF_VBUS_OPERATIONAL_MINIMUM
