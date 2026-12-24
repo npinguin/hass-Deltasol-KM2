@@ -8,6 +8,7 @@ import itertools
 import sys
 import types
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Thread
@@ -43,7 +44,11 @@ class GrantProtocolTests(unittest.TestCase):
         confirmation="controller_offer",
         misses=0,
         identity=None,
+        physical_identity=None,
+        members=None,
     ):
+        if identity is None and self.cycle.shared_wait is not None:
+            identity = "shared-test-plan"
         before = self.transport.transport_health()
         session = vbus.VBusSession(Mock())
         session.grant_intervals = list(intervals)
@@ -57,10 +62,16 @@ class GrantProtocolTests(unittest.TestCase):
                 2,
                 0.1,
                 0,
-                plan_identity=(identity, self.transport._cost_context()),
+                plan_identity=(
+                    physical_identity if physical_identity is not None else identity,
+                    self.transport._cost_context(),
+                ),
             )
         after = self.transport.transport_health()
-        served = self.cycle.observe(kind, before, after, identity)
+        if members is None:
+            wait = self.cycle.shared_wait
+            members = wait[1] if wait is not None and wait[0] == kind else ()
+        served = self.cycle.observe(kind, before, after, identity, members=members)
         return served, before, after
 
     def test_receipt_not_session_count_advances_cursor(self):
@@ -150,6 +161,24 @@ class GrantProtocolTests(unittest.TestCase):
             ),
             "operating",
         )
+
+    def test_shared_wait_is_consumed_only_by_its_correlated_member(self):
+        self.cycle.defer_shared("measurement", {"owed"})
+        self.assertTrue(self.receipt("operating", members={"other"})[0])
+        self.assertEqual(self.cycle.shared_wait, ("measurement", frozenset({"owed"})))
+        self.assertTrue(self.receipt("measurement", members={"new"})[0])
+        self.assertEqual(self.cycle.shared_wait, ("measurement", frozenset({"owed"})))
+        self.assertFalse(
+            self.receipt(
+                "measurement",
+                identity="expected-plan",
+                physical_identity="other-plan",
+                members={"owed"},
+            )[0]
+        )
+        self.assertEqual(self.cycle.shared_wait, ("measurement", frozenset({"owed"})))
+        self.assertTrue(self.receipt("measurement", members={"owed"})[0])
+        self.assertIsNone(self.cycle.shared_wait)
 
     def test_projection_revalidates_shared_wait_without_mutating_live_cursor(self):
         self.cycle.defer_shared("measurement", {"original"})
@@ -252,6 +281,8 @@ class GrantProtocolTests(unittest.TestCase):
             / "custom_components/deltasol/__init__.py"
         )
         names = {
+            "_measurement_member_identities",
+            "_protected_measurement_plans",
             "_measurement_wait_identity",
             "_ordinary_kind",
             "_ordinary_plan_identity",
@@ -297,6 +328,8 @@ class GrantProtocolTests(unittest.TestCase):
         owner._measurement_wait_identity = types.MethodType(
             namespace["_measurement_wait_identity"], owner
         )
+        for name in ("_measurement_member_identities", "_protected_measurement_plans"):
+            setattr(owner, name, types.MethodType(namespace[name], owner))
         owner._ordinary_plan_identity = types.MethodType(
             namespace["_ordinary_plan_identity"], owner
         )
@@ -318,6 +351,77 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertEqual(choose(owner, snapshot, requests=requests), "operating")
         self.assertIsNone(self.cycle.shared_wait)
 
+    def test_measurement_shared_wait_limits_the_next_plan_to_protected_members(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_measurement_member_identities",
+            "_protected_measurement_plans",
+            "_measurement_wait_identity",
+            "bounded_measurement_plan",
+            "measurement_plan_identity",
+        }
+        nodes = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name in names
+        ]
+        namespace = {"plan_identity": protocol.plan_identity}
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        snapshot = types.SimpleNamespace(controller="controller", changeset=1)
+        telemetry = types.SimpleNamespace(
+            last_update_success=True,
+            data={},
+            telemetry_observations={"owed": 1, "new": 1},
+        )
+        owed = ("temperature", (("owed", 1),))
+        new = ("temperature", (("new", 2),))
+        plans = {"owed": owed}
+        owner = types.SimpleNamespace(
+            data=snapshot,
+            telemetry=telemetry,
+            _configuration_catalog=Mock(return_value=None),
+            _measurement_retries={},
+            _measurement_first_due={},
+            _due_measurement_plans=Mock(
+                side_effect=lambda *_, **__: (None, plans, None)
+            ),
+            _promoted_measurements=Mock(side_effect=lambda missing, **_: set(missing)),
+            _grant_cycle=self.cycle,
+        )
+        for name in (
+            "_measurement_member_identities",
+            "_protected_measurement_plans",
+            "_measurement_wait_identity",
+        ):
+            setattr(owner, name, types.MethodType(namespace[name], owner))
+        _, selected, _ = owner._measurement_wait_identity(
+            snapshot, "promoted_measurement"
+        )
+        self.cycle.defer_shared("promoted_measurement", selected)
+        plans = {"new": new, "owed": owed}
+        physical, current, eligible = owner._measurement_wait_identity(
+            snapshot, "promoted_measurement"
+        )
+        self.assertEqual(current, selected)
+        self.assertEqual(len(eligible), 2)
+        self.assertEqual(
+            physical,
+            namespace["measurement_plan_identity"](
+                "controller", 1, None, {"owed": owed}, False
+            ),
+        )
+        telemetry.telemetry_observations["owed"] = 2
+        _, current, _ = owner._measurement_wait_identity(
+            snapshot, "promoted_measurement"
+        )
+        self.assertFalse(current & selected)
+
     def test_waiting_measurement_reaches_independent_tcp_peer(self):
         source = (
             Path(__file__).resolve().parents[1]
@@ -326,6 +430,8 @@ class GrantProtocolTests(unittest.TestCase):
         names = {
             "_async_read_ordinary",
             "_async_refresh_missing_measurements",
+            "_measurement_member_identities",
+            "_protected_measurement_plans",
             "_measurement_wait_identity",
             "_ordinary_kind",
             "_ordinary_plan_identity",
@@ -388,7 +494,9 @@ class GrantProtocolTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name
             in (
+                "_discovery_member_identities",
                 "_discovery_wait_identity",
+                "_protected_discovery_scope",
                 "_ordinary_kind",
                 "_ordinary_plan_identity",
                 "_ordinary_wait_members",
@@ -396,6 +504,7 @@ class GrantProtocolTests(unittest.TestCase):
         ]
         namespace = {
             "plan_identity": protocol.plan_identity,
+            "replace": replace,
             "transport_requires_control_recovery": protocol.transport_requires_control_recovery,
         }
         exec(  # noqa: S102
@@ -450,6 +559,12 @@ class GrantProtocolTests(unittest.TestCase):
         owner._discovery_wait_identity = types.MethodType(
             namespace["_discovery_wait_identity"], owner
         )
+        owner._discovery_member_identities = types.MethodType(
+            namespace["_discovery_member_identities"], owner
+        )
+        owner._protected_discovery_scope = types.MethodType(
+            namespace["_protected_discovery_scope"], owner
+        )
         owner._ordinary_plan_identity = types.MethodType(
             namespace["_ordinary_plan_identity"], owner
         )
@@ -468,6 +583,85 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertEqual(choose(owner, snapshot, requests=requests), "static")
         scope.names.clear()
         self.assertEqual(choose(owner, snapshot, requests=requests), "operating")
+
+    def test_discovery_shared_wait_limits_the_next_plan_to_protected_members(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_discovery_member_identities",
+            "_discovery_wait_identity",
+            "_protected_discovery_scope",
+        }
+        nodes = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name in names
+        ]
+        namespace = {"plan_identity": protocol.plan_identity, "replace": replace}
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+
+        def capability(name):
+            return types.SimpleNamespace(
+                setting=types.SimpleNamespace(name=name, observation_contract=name),
+                controller="controller",
+                device="device",
+                owners=(),
+                active_owners=(),
+                program_reference=None,
+                reference_context=None,
+                assignment_observations=(),
+            )
+
+        settings = {name: capability(name) for name in ("owed", "new")}
+        snapshot = types.SimpleNamespace(
+            controller="controller",
+            changeset=1,
+            known_settings=settings,
+            configuration=settings,
+            retained_settings={},
+            observation_times={"owed": 1, "new": 1},
+        )
+        owner = types.SimpleNamespace(
+            data=snapshot,
+            telemetry=types.SimpleNamespace(data={}, last_update_success=True),
+            api=types.SimpleNamespace(
+                planned_relay_discovery_grants=Mock(
+                    side_effect=lambda *_, scope, **__: [
+                        ("physical", (settings[min(scope.names)].setting,))
+                    ]
+                )
+            ),
+            _configuration_catalog=Mock(return_value=None),
+            _configuration_hints=Mock(return_value={}),
+            _grant_cycle=self.cycle,
+        )
+        for name in names:
+            setattr(owner, name, types.MethodType(namespace[name], owner))
+        first = parameters.RefreshScope(names=frozenset({"owed"}), routine=True)
+        _, selected, _ = owner._discovery_wait_identity(
+            snapshot, "static", {"static": first}
+        )
+        self.cycle.defer_shared("static", selected)
+        expanded = replace(first, names=frozenset({"owed", "new"}))
+        unprotected = owner._discovery_wait_identity(
+            snapshot, "static", {"static": expanded}
+        )
+        self.assertFalse(selected & unprotected[1])
+        protected = owner._protected_discovery_scope(snapshot, "static", expanded)
+        self.assertEqual(protected.names, {"owed"})
+        replanned = owner._discovery_wait_identity(
+            snapshot, "static", {"static": protected}
+        )
+        self.assertEqual(replanned[1], selected)
+        snapshot.observation_times["owed"] = 2
+        self.assertEqual(
+            owner._protected_discovery_scope(snapshot, "static", expanded), expanded
+        )
 
     def test_calibration_wait_revalidates_the_owner_generation(self):
         source = (
@@ -624,7 +818,7 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertGreater(transport.load_wait(candidate_cost=60), 0)
         self.assertEqual(transport.load_wait(candidate_cost=1), 0)
         snapshot = types.SimpleNamespace(controller="controller", changeset=1)
-        plans = {"sensor": ("temperature_scalar", (("name", 1),))}
+        plans = {"sensor": ("temperature_scalar", (("name", fixture.RELAY),))}
         telemetry = types.SimpleNamespace(
             last_update_success=True,
             http_revision=1,
@@ -664,6 +858,8 @@ class GrantProtocolTests(unittest.TestCase):
         for name in (
             "_async_read_ordinary",
             "_async_refresh_missing_measurements",
+            "_measurement_member_identities",
+            "_protected_measurement_plans",
             "_measurement_wait_identity",
             "_ordinary_kind",
             "_ordinary_plan_identity",
@@ -671,22 +867,39 @@ class GrantProtocolTests(unittest.TestCase):
         ):
             setattr(owner, name, types.MethodType(namespace[name], owner))
 
+        wire_indices = []
+
         async def physical(kind, _operation, *_args, **_kwargs):
-            permit = self.permit(transport, "owed-peer", kind=kind)
+            identity = _kwargs["plan_identity"]
+            permit = self.permit(
+                transport, "owed-peer", kind=kind, plan_identity=identity
+            )
             before = transport.transport_health()
+            names = _args[2]
+            selected = owner._measurement_wait_identity(snapshot, kind)
+
+            def read(session):
+                result = {}
+                for name, index in names.items():
+                    wire_indices.append(index)
+                    result[name] = session.read(0x7112, index)
+                return result
+
             value = transport.execute_permitted(
                 permit,
-                lambda: transport._read_only_session(
-                    0x7112,
-                    lambda session: session.read(0x7112, fixture.RELAY),
-                    probe_gap=0,
-                ),
+                lambda: transport._read_only_session(0x7112, read, probe_gap=0),
             )
-            self.assertEqual(value, fixture.Peer.mode)
             self.assertTrue(
-                cycle.observe(kind, before, transport.transport_health(), permit=permit)
+                cycle.observe(
+                    kind,
+                    before,
+                    transport.transport_health(),
+                    identity,
+                    permit=permit,
+                    members=selected[1],
+                )
             )
-            return {"name": value}
+            return value
 
         owner._async_physical_grant = physical
         grants = fixture.Peer.grants
@@ -694,12 +907,20 @@ class GrantProtocolTests(unittest.TestCase):
             await owner._async_refresh_missing_measurements("controller"), {}
         )
         self.assertIsNotNone(cycle.shared_wait)
+        owed = plans.pop("sensor")
+        plans["new"] = (
+            "temperature_scalar",
+            tuple((f"new_{index}", 225 + index) for index in range(16)),
+        )
+        plans["sensor"] = owed
+        telemetry.telemetry_observations["new"] = (types.SimpleNamespace(unit="C"), 1)
         requests["operating"] = None
         self.assertEqual(owner._ordinary_kind(snapshot), "measurement")
         self.assertEqual(fixture.Peer.grants, grants)
         await asyncio.sleep(transport.load_wait(candidate_cost=60) + 0.05)
         await owner._async_refresh_missing_measurements("controller")
         self.assertEqual(fixture.Peer.grants, grants + 1)
+        self.assertEqual(wire_indices, [fixture.RELAY])
         self.assertIsNone(cycle.shared_wait)
         self.assertEqual(owner._ordinary_kind(snapshot), "operating")
 
@@ -1416,6 +1637,8 @@ class GrantProtocolTests(unittest.TestCase):
         names = {
             "bounded_measurement_plan",
             "measurement_plan_identity",
+            "_measurement_member_identities",
+            "_protected_measurement_plans",
             "_measurement_wait_identity",
             "_ordinary_plan_identity",
             "_project_next_operating_grant",
@@ -1521,6 +1744,8 @@ class GrantProtocolTests(unittest.TestCase):
         coordinator._measurement_wait_identity = types.MethodType(
             namespace["_measurement_wait_identity"], coordinator
         )
+        for name in ("_measurement_member_identities", "_protected_measurement_plans"):
+            setattr(coordinator, name, types.MethodType(namespace[name], coordinator))
         coordinator._ordinary_plan_identity = types.MethodType(
             namespace["_ordinary_plan_identity"], coordinator
         )
@@ -1621,19 +1846,20 @@ class GrantProtocolTests(unittest.TestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        methods = [
             node
             for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
             if isinstance(node, ast.FunctionDef)
-            and node.name == "_discovery_wait_identity"
-        )
+            and node.name
+            in ("_discovery_member_identities", "_discovery_wait_identity")
+        ]
         namespace = {
             "plan_identity": protocol.plan_identity,
             "device_inventory": lambda data: data,
             "find_device": lambda inventory, address: inventory.get(address),
         }
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"),
             namespace,
         )
         capability = types.SimpleNamespace(
@@ -1645,6 +1871,7 @@ class GrantProtocolTests(unittest.TestCase):
             controller="controller",
             changeset=1,
             capabilities={"first": capability, "second": capability},
+            known_settings={},
             observation_times={"first": 1, "second": 1},
         )
         scope = parameters.RefreshScope(
@@ -1661,6 +1888,9 @@ class GrantProtocolTests(unittest.TestCase):
             ),
             _configuration_catalog=Mock(return_value=None),
             _configuration_hints=Mock(return_value={}),
+        )
+        coordinator._discovery_member_identities = types.MethodType(
+            namespace["_discovery_member_identities"], coordinator
         )
         identify = namespace["_discovery_wait_identity"]
         initial = identify(coordinator, snapshot, "operating", requests)
@@ -1929,6 +2159,7 @@ class GrantProtocolTests(unittest.TestCase):
         generation=1,
         kind="operating",
         entry_guard=None,
+        plan_identity=None,
     ):
         base, effective = {
             "operating": ("P1", "P1"),
@@ -1956,6 +2187,7 @@ class GrantProtocolTests(unittest.TestCase):
                 generation=generation,
                 continuation=continuation,
                 entry_guard=entry_guard,
+                plan_identity=plan_identity,
             )
         )
 
@@ -2440,7 +2672,13 @@ class GrantProtocolTests(unittest.TestCase):
             data=types.SimpleNamespace(controller="owner", changeset=123),
             api=api,
             hass=object(),
-            _grant_cycle=types.SimpleNamespace(observe=Mock(return_value=False)),
+            _grant_cycle=types.SimpleNamespace(
+                observe=Mock(return_value=False), shared_wait=None
+            ),
+            _ordinary_requests=Mock(return_value={"operating": object()}),
+            _ordinary_plan_identity=Mock(
+                return_value=("physical", frozenset({"owed"}), frozenset({"owed"}))
+            ),
             _capture_waiting=False,
         )
         coordinator._ordinary_entry_guard = types.MethodType(
@@ -2453,6 +2691,13 @@ class GrantProtocolTests(unittest.TestCase):
         asyncio.run(grant("operating", object()))
         guard = api.parameter_permit.call_args.kwargs["entry_guard"]
         guard()
+        coordinator._grant_cycle.shared_wait = ("operating", frozenset({"owed"}))
+        asyncio.run(grant("operating", object(), plan_identity="physical"))
+        self.assertEqual(
+            coordinator._grant_cycle.observe.call_args.kwargs["members"], {"owed"}
+        )
+        asyncio.run(grant("operating", object(), plan_identity="different"))
+        self.assertFalse(coordinator._grant_cycle.observe.call_args.kwargs["members"])
         coordinator._queued_actions = 1
         with self.assertRaises(protocol.GrantNotReady):
             guard()

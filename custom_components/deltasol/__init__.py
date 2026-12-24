@@ -4747,6 +4747,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         }
         permit = self.api.parameter_permit(**authority)
         before = self.api.parameter_transport_health() or {}
+        members = frozenset()
+        if kind is not None and self._grant_cycle.shared_wait is not None:
+            requests = self._ordinary_requests(snapshot)
+            plan = self._ordinary_plan_identity(snapshot, requests, kind)
+            if (
+                plan is not None
+                and plan_identity is not None
+                and plan[0] == plan_identity
+            ):
+                members = plan[1]
         try:
             return await run_parameter_job(
                 self.hass, self.api.execute_parameter_grant, permit, operation, *args
@@ -4756,7 +4766,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # Account only its actual receipt, including semantic supersession.
             after = self.api.parameter_transport_health() or {}
             served = self._grant_cycle.observe(
-                kind, before, after, plan_identity, permit=permit
+                kind, before, after, plan_identity, permit=permit, members=members
             )
             if served and kind is not None:
                 self._local_refusal_scope = None
@@ -5369,6 +5379,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         changeset = self.data.changeset
         retries = self._measurement_retries
         promoted = self._promoted_measurements(missing) if not http_failed else set()
+        if not http_failed:
+            missing = self._protected_measurement_plans(
+                self.data, catalog, missing, promoted, selected_kind
+            )
         missing, _ = bounded_measurement_plan(missing, promoted, selected_kind)
         if not missing:
             return {}
@@ -5686,7 +5700,40 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             and self.runtime.performance_test.peek_plan(snapshot, live, now)
         ):
             requests["calibration"] = None
+        if self._grant_cycle.shared_wait is not None:
+            kind, _ = self._grant_cycle.shared_wait
+            if kind in ("operating", "static", "promoted_static") and kind in requests:
+                requests[kind] = self._protected_discovery_scope(
+                    snapshot, kind, requests[kind]
+                )
         return requests
+
+    def _measurement_member_identities(self, snapshot, catalog, missing):
+        return {
+            key: plan_identity(
+                "measurement_member",
+                snapshot.controller,
+                snapshot.changeset,
+                id(catalog),
+                str(key),
+                plan,
+                self.telemetry.telemetry_observations[key],
+            )
+            for key, plan in missing.items()
+        }
+
+    def _protected_measurement_plans(self, snapshot, catalog, missing, promoted, kind):
+        wait = self._grant_cycle.shared_wait
+        if wait is None or wait[0] != kind:
+            return missing
+        identities = self._measurement_member_identities(snapshot, catalog, missing)
+        protected = {
+            key: plan
+            for key, plan in missing.items()
+            if identities[key] in wait[1]
+            and (key in promoted) == (kind == "promoted_measurement")
+        }
+        return protected or missing
 
     def _measurement_wait_identity(self, snapshot, kind):
         """Re-derive the exact currently eligible measurement and its generation."""
@@ -5710,7 +5757,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             first_due=dict(self._measurement_first_due),
         )
         promoted = self._promoted_measurements(missing, retries=retries)
-        plans, _ = bounded_measurement_plan(missing, promoted, kind)
+        identities = self._measurement_member_identities(snapshot, catalog, missing)
+        protected = self._protected_measurement_plans(
+            snapshot, catalog, missing, promoted, kind
+        )
+        plans, _ = bounded_measurement_plan(protected, promoted, kind)
         if not plans:
             return None
         physical = measurement_plan_identity(
@@ -5722,22 +5773,74 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if (key in promoted) == (kind == "promoted_measurement")
         }
 
-        def member(key, plan):
-            return plan_identity(
-                "measurement_member",
-                snapshot.controller,
-                snapshot.changeset,
-                id(catalog),
-                str(key),
-                plan,
-                self.telemetry.telemetry_observations[key],
-            )
-
-        selected_members = frozenset(member(key, plan) for key, plan in plans.items())
-        eligible_members = frozenset(
-            member(key, plan) for key, plan in eligible.items()
-        )
+        selected_members = frozenset(identities[key] for key in plans)
+        eligible_members = frozenset(identities[key] for key in eligible)
         return physical, selected_members, eligible_members
+
+    def _discovery_member_identities(self, snapshot, scope):
+        """Identify due generations using the same evidence as wait selection."""
+        relays = {}
+        if scope.relays:
+            inventory = device_inventory(self.telemetry.data or {})
+            relays = {
+                uid: plan_identity(
+                    "relay_member",
+                    snapshot.controller,
+                    uid,
+                    snapshot.capabilities[uid],
+                    snapshot.observation_times.get(uid),
+                )
+                for uid in scope.relay_members
+                if uid in snapshot.capabilities
+                and snapshot.capabilities[uid].controller == snapshot.controller
+                and find_device(inventory, snapshot.capabilities[uid].group.address)
+                == snapshot.capabilities[uid].device
+            }
+        members = {}
+        for uid, cap in snapshot.known_settings.items():
+            if cap.setting.name not in scope.names:
+                continue
+            stamp = snapshot.observation_times.get(uid)
+            if uid in snapshot.retained_settings and uid not in snapshot.configuration:
+                stamp = snapshot.retained_settings[uid][1]
+            members[uid] = plan_identity(
+                "setting_member",
+                snapshot.controller,
+                uid,
+                cap.setting.observation_contract,
+                cap.controller,
+                cap.device,
+                cap.owners,
+                cap.active_owners,
+                cap.program_reference,
+                cap.reference_context,
+                cap.assignment_observations,
+                stamp,
+            )
+        return members, relays
+
+    def _protected_discovery_scope(self, snapshot, kind, scope):
+        wait = self._grant_cycle.shared_wait
+        if wait is None or wait[0] != kind:
+            return scope
+        settings, relays = self._discovery_member_identities(snapshot, scope)
+        names = frozenset(
+            snapshot.known_settings[uid].setting.name
+            for uid, identity in settings.items()
+            if identity in wait[1]
+        )
+        relay_members = frozenset(
+            uid for uid, identity in relays.items() if identity in wait[1]
+        )
+        if not names and not relay_members:
+            return scope
+        return replace(
+            scope,
+            names=names,
+            relays=bool(relay_members),
+            relay_members=relay_members,
+            static_names=scope.static_names & names,
+        )
 
     def _discovery_wait_identity(self, snapshot, kind, requests):
         """Re-derive exact due members of the first physical discovery grant."""
@@ -5764,45 +5867,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if not plans:
             return None
         physical, settings = plans[0]
+        members, relays = self._discovery_member_identities(snapshot, scope)
         if not settings and scope.relays:
-            inventory = device_inventory(self.telemetry.data or {})
-            members = frozenset(
-                plan_identity(
-                    "relay_member",
-                    snapshot.controller,
-                    uid,
-                    snapshot.capabilities[uid],
-                    snapshot.observation_times.get(uid),
-                )
-                for uid in scope.relay_members
-                if uid in snapshot.capabilities
-                and snapshot.capabilities[uid].controller == snapshot.controller
-                and find_device(inventory, snapshot.capabilities[uid].group.address)
-                == snapshot.capabilities[uid].device
-            )
-            return (physical, members, members) if members else None
-        members = {}
+            identities = frozenset(relays.values())
+            return (physical, identities, identities) if identities else None
         selected = set()
         for uid, cap in snapshot.known_settings.items():
-            if cap.setting.name not in scope.names:
+            if uid not in members:
                 continue
-            stamp = snapshot.observation_times.get(uid)
-            if uid in snapshot.retained_settings and uid not in snapshot.configuration:
-                stamp = snapshot.retained_settings[uid][1]
-            members[uid] = plan_identity(
-                "setting_member",
-                snapshot.controller,
-                uid,
-                cap.setting.observation_contract,
-                cap.controller,
-                cap.device,
-                cap.owners,
-                cap.active_owners,
-                cap.program_reference,
-                cap.reference_context,
-                cap.assignment_observations,
-                stamp,
-            )
             if cap.setting in settings:
                 selected.add(uid)
         if not selected:
@@ -5911,7 +5983,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
     def _ordinary_wait_members(self, snapshot, requests, kind):
         plan = self._ordinary_plan_identity(snapshot, requests, kind)
-        return plan[2] if plan is not None else frozenset()
+        return plan[1] if plan is not None else frozenset()
 
     def _ordinary_kind(self, snapshot, *, attempted=None, requests=None):
         """Only actual healthy ordinary receipts may advance the fair cursor."""

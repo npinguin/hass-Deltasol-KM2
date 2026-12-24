@@ -223,7 +223,9 @@ class GrantCycle:
         state = GrantCycle(self.phase, self.positions, shared_wait=self.shared_wait)
         return state.choose(eligible, current_wait=current_wait)
 
-    def observe(self, kind, before, after, scope_identity=None, *, permit=None):
+    def observe(
+        self, kind, before, after, scope_identity=None, *, permit=None, members=()
+    ):
         """Consume exactly one correlated, timely physical release once.
 
         No service credit for a deferred or planning-only operation, a
@@ -259,6 +261,16 @@ class GrantCycle:
         if kind is not None:
             row = physical[0]
             context = row.get("plan_identity")
+            if scope_identity is not None and (
+                not isinstance(context, tuple)
+                or len(context) != 2
+                or context[0] != scope_identity
+                or (
+                    permit is not None
+                    and permit.authority.plan_identity != scope_identity
+                )
+            ):
+                return False
             if (
                 scope_identity is not None
                 and isinstance(context, tuple)
@@ -276,7 +288,21 @@ class GrantCycle:
                     self.samples[key] = (*evidence[-1:], (occupied, service))
                     if len(self.samples) > 32:
                         self.samples.pop(next(iter(self.samples)))
+            waiting = self.shared_wait
             self._advance(kind)
+            if waiting is not None and (
+                waiting[0] != kind
+                or not waiting[1].intersection(members)
+                or scope_identity is None
+                or not isinstance(context, tuple)
+                or len(context) != 2
+                or context[0] != scope_identity
+                or (
+                    permit is not None
+                    and permit.authority.plan_identity != scope_identity
+                )
+            ):
+                self.shared_wait = waiting
         return True
 
     def _advance(self, kind):

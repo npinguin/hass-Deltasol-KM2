@@ -10156,6 +10156,85 @@ class ParameterTests(unittest.TestCase):
                         values[0] = changeset
             self.session.write_verified.assert_not_called()
 
+    def test_protected_discovery_replans_real_bounded_member_before_new_older_work(
+        self,
+    ):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_discovery_member_identities",
+            "_discovery_wait_identity",
+            "_protected_discovery_scope",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name in names
+        ]
+        namespace = {"plan_identity": grant_protocol.plan_identity, "replace": replace}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        setting = parameters_configuration.Setting
+        owed = setting("HC1_Betriebsart", 100, "A", "switch", True)
+        new = replace(owed, name="HC2_Betriebsart", index=200)
+        profile = replace(parameters.PROFILES[0], settings=(owed, new))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({row.name: (row.index, 0) for row in profile.settings})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+            patch.object(parameters, "ROUTINE_NAMES_PER_GRANT", 1),
+        ):
+            snapshot = self.api.discover(telemetry())
+            now = datetime.now(UTC)
+            snapshot = replace(
+                snapshot,
+                observation_times={
+                    uid: now
+                    - timedelta(seconds=200 if cap.setting.name == new.name else 100)
+                    for uid, cap in snapshot.configuration.items()
+                },
+            )
+            owner = SimpleNamespace(
+                data=snapshot,
+                telemetry=SimpleNamespace(last_update_success=True, data=telemetry()),
+                api=SimpleNamespace(
+                    planned_relay_discovery_grants=self.api.planned_discovery_grants
+                ),
+                _configuration_catalog=Mock(return_value=None),
+                _configuration_hints=Mock(return_value={}),
+                _grant_cycle=grant_protocol.GrantCycle(),
+            )
+            for name in names:
+                setattr(owner, name, types.MethodType(namespace[name], owner))
+            initial = parameters.RefreshScope(
+                names=frozenset({owed.name}), routine=True
+            )
+            _, members, _ = owner._discovery_wait_identity(
+                snapshot, "operating", {"operating": initial}
+            )
+            owner._grant_cycle.defer_shared("operating", members)
+            expanded = replace(initial, names=frozenset({owed.name, new.name}))
+            unprotected = self.api.planned_discovery_grants(
+                telemetry(), previous=snapshot, scope=expanded
+            )
+            self.assertEqual(unprotected[0][1], (new,))
+            selected = owner._protected_discovery_scope(snapshot, "operating", expanded)
+            protected = self.api.planned_discovery_grants(
+                telemetry(), previous=snapshot, scope=selected
+            )
+            self.assertEqual(protected[0][1], (owed,))
+            self.assertTrue(
+                members
+                & owner._discovery_wait_identity(
+                    snapshot, "operating", {"operating": selected}
+                )[1]
+            )
+
     def test_property_grants_require_observed_physical_owner_and_recover(self):
         setting = parameters_configuration.Setting
         shared = parameters_configuration.Dependency("Shared", 400, (1,))
@@ -15655,6 +15734,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     has_priority_control_work=Mock(return_value=False),
                     _measurement_retries={},
                     _measurement_wait_identity=Mock(return_value=None),
+                    _protected_measurement_plans=lambda _, __, missing, *rest: missing,
                     _promoted_measurements=Mock(return_value=set()),
                     _ordinary_kind=Mock(
                         return_value=(
@@ -15801,6 +15881,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     has_priority_control_work=Mock(return_value=False),
                     _measurement_retries={},
                     _measurement_wait_identity=Mock(return_value=None),
+                    _protected_measurement_plans=lambda _, __, missing, *rest: missing,
                     _promoted_measurements=Mock(return_value=set()),
                     _ordinary_kind=Mock(
                         return_value=(
