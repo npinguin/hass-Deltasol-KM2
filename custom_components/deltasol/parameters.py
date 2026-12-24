@@ -8478,6 +8478,12 @@ class RelayParameters:
                 )
             self._native_grant_owner = coordinator
 
+    def wake_offer_wait(self):
+        """Wake an existing offer wait without acquiring the transport owner."""
+        session = self._connection_session
+        if session is not None:
+            session.wake_offer_wait()
+
     def execute_permitted(self, permit, operation, *args, **kwargs):
         """Dispatch one exact owner-authorized operation, not a second owner."""
         if permit.authority.transport is not self:
@@ -9048,6 +9054,7 @@ class RelayParameters:
                 if reused:
                     session.reset_operation_metrics()
                 session.grant_attempt_guard = permit.claim_attempt if permit else None
+                session.grant_wait_guard = permit.check_entry if permit else None
                 session.grant_entry_guard = permit.claim_entry if permit else None
                 session.grant_recovery_guard = self._confirm_physical_recovery
                 if test_trace is not None:
@@ -9082,6 +9089,7 @@ class RelayParameters:
             finally:
                 if session is not None:
                     session.grant_attempt_guard = None
+                    session.grant_wait_guard = None
                     session.grant_entry_guard = None
                     session.grant_recovery_guard = None
                 if session is not None and (self.fresh_grants or raw_test):

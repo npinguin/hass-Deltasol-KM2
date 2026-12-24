@@ -6808,6 +6808,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._local_refusal_scope = None
             self._queued_actions += 1
             try:
+                self.api.wake_parameter_offer()
                 await self._async_set_configuration(
                     unique_id,
                     value,
@@ -7071,6 +7072,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._local_refusal_scope = None
             self._queued_actions += 1
             try:
+                self.api.wake_parameter_offer()
                 await self._async_set_mode(unique_id, option, timing=timing)
             finally:
                 self._queued_actions -= 1

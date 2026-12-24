@@ -14726,6 +14726,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     api=SimpleNamespace(
                         set_configuration=Mock(),
+                        wake_parameter_offer=Mock(),
                         parameter_transport_health=Mock(
                             return_value={"consecutive_transport_failures": streak}
                         ),

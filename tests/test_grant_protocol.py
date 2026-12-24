@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from threading import Event, Thread
 from time import sleep
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 PACKAGE = "_deltasol_grant_tests"
@@ -621,6 +621,9 @@ class GrantProtocolTests(unittest.TestCase):
                         self.assertTrue(peer.offer_waiting.wait(5))
                         self.assertTrue(awaiting_offer.wait(5))
                         self.coordinator._queued_actions = 1
+                        owner.wake_offer_wait()
+                        worker.join(2)
+                        self.assertFalse(worker.is_alive())
                     finally:
                         peer.offer_release.set()
                         worker.join(10)
@@ -659,6 +662,29 @@ class GrantProtocolTests(unittest.TestCase):
                     self.assertEqual(peer.grants, grants_before + 2)
 
                     sleep(owner.cooldown_remaining(probe_gap=0))
+                    confirm_recovery = owner._confirm_physical_recovery
+
+                    def queue_at_offer(master):
+                        confirm_recovery(master)
+                        self.coordinator._queued_actions = 1
+
+                    last_boundary = self.permit(
+                        owner, "queued-at-offer", entry_guard=guard
+                    )
+                    with (
+                        patch.object(
+                            owner,
+                            "_confirm_physical_recovery",
+                            side_effect=queue_at_offer,
+                        ),
+                        self.assertRaises(protocol.GrantNotReady),
+                    ):
+                        owner.execute_permitted(last_boundary, read)
+                    self.assertTrue(last_boundary.disposition["deferred"])
+                    self.assertEqual(last_boundary.disposition["physical_grants"], 0)
+                    self.assertEqual(peer.grants, grants_before + 2)
+                    self.coordinator._queued_actions = 0
+                    sleep(owner.cooldown_remaining(probe_gap=0))
                     peer.offer_waiting.clear()
                     peer.offer_release.clear()
                     peer.hold_next_grant = True
@@ -669,6 +695,9 @@ class GrantProtocolTests(unittest.TestCase):
                     try:
                         self.assertTrue(peer.offer_waiting.wait(5))
                         self.coordinator._queued_actions = 1
+                        owner.wake_offer_wait()
+                        worker.join(0.1)
+                        self.assertTrue(worker.is_alive())
                     finally:
                         peer.offer_release.set()
                         worker.join(10)
@@ -739,6 +768,58 @@ class GrantProtocolTests(unittest.TestCase):
             guard()
         asyncio.run(grant(None, object(), hard_reason="action"))
         self.assertIsNone(api.parameter_permit.call_args.kwargs["entry_guard"])
+
+    def test_native_actions_wake_the_existing_offer_wait(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name in ("async_set_configuration", "async_set_mode")
+        ]
+        from datetime import UTC, datetime
+        from time import monotonic
+
+        namespace = {
+            "asyncio": asyncio,
+            "datetime": datetime,
+            "UTC": UTC,
+            "monotonic": monotonic,
+            "VBusError": vbus.VBusError,
+            "HomeAssistantError": RuntimeError,
+            "ERROR_CODES": {},
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        coordinator = types.SimpleNamespace(
+            _local_refusal_scope=None,
+            _queued_actions=0,
+            api=types.SimpleNamespace(wake_parameter_offer=Mock()),
+            data=None,
+            _async_set_configuration=AsyncMock(),
+            _async_set_mode=AsyncMock(),
+            recent_relay_actions=(),
+        )
+
+        def verify_queued():
+            self.assertEqual(coordinator._queued_actions, 1)
+
+        coordinator.api.wake_parameter_offer.side_effect = verify_queued
+        asyncio.run(namespace["async_set_configuration"](coordinator, "property", 1))
+        asyncio.run(namespace["async_set_mode"](coordinator, "relay", "Auto"))
+        self.assertEqual(coordinator.api.wake_parameter_offer.call_count, 2)
+        self.assertEqual(coordinator._queued_actions, 0)
+        coordinator.api.wake_parameter_offer.side_effect = RuntimeError("wake failure")
+        with self.assertRaisesRegex(RuntimeError, "wake failure"):
+            asyncio.run(
+                namespace["async_set_configuration"](coordinator, "property", 1)
+            )
+        self.assertEqual(coordinator._queued_actions, 0)
 
     def test_wrong_owner_and_rebound_permit_cannot_execute(self):
         permit = self.permit(self.transport, "one")

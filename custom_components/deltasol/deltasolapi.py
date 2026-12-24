@@ -386,6 +386,10 @@ class DeltasolApi:
         if self._parameters:
             self._parameters.bind_grant_owner(coordinator)
 
+    def wake_parameter_offer(self):
+        if self._parameters:
+            self._parameters.wake_offer_wait()
+
     def parameter_permit(self, **authority):
         """Bind the existing coordinator's exact intent to this transport."""
         if not self.supports_parameter_access:

@@ -350,6 +350,7 @@ class VBusSession:
         # The existing transport owner may bind a one-attempt admission
         # guard; the wire layer does not depend on coordinator state.
         self.grant_attempt_guard = None
+        self.grant_wait_guard = None
         self.grant_entry_guard = None
         self.grant_recovery_guard = None
         self.reset_operation_metrics()
@@ -651,6 +652,8 @@ class VBusSession:
             def wait(timeout):
                 deadline = monotonic() + timeout
                 while True:
+                    if offer and self.grant_wait_guard is not None:
+                        self.grant_wait_guard()
                     frame = self._next_live_frame(deadline)
                     self._last_frame_started_at = self._frame_started_at
                     self._last_frame_received_at = self._received_at
@@ -680,6 +683,8 @@ class VBusSession:
             deadline = monotonic() + timeout
             with condition:
                 while self._wait_result is None:
+                    if offer and self.grant_wait_guard is not None:
+                        self.grant_wait_guard()
                     if self._reader_error is not None or self._reader_stopping:
                         raise VBusTransientError(
                             "VBus connection closed", "receive"
@@ -697,6 +702,11 @@ class VBusSession:
                 self._wait_filter = None
                 self._wait_result = None
                 self._wait_offers = False
+
+    def wake_offer_wait(self):
+        """Recheck existing hard work without interrupting an entered grant."""
+        with self._reader_condition:
+            self._reader_condition.notify_all()
 
     def _receive(self, deadline):
         remaining = deadline - monotonic()
