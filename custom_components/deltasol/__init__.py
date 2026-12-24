@@ -3791,6 +3791,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._measurement_first_due = {}
         self._operating_targets = {}
         self._operating_target_context = None
+        self._next_operating_projection = None
         self._operating_timing_context = None
         self._operating_timing_pending = set()
         self._operating_timing_elapsed = 0.0
@@ -4086,7 +4087,98 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         """Retry at the next safe bus opportunity, not a second fixed delay."""
         return timedelta(seconds=max(1, self.api.parameter_cooldown_remaining()))
 
+    def _project_next_operating_grant(self, snapshot, requests, now):
+        """Forecast only the currently decidable next operating grant."""
+        scope = requests.get("operating")
+        if scope is None:
+            return None
+        result = {
+            "as_of": now.isoformat(),
+            "scope": "next_bounded_operating_grant",
+            "status": "unknown",
+            "guarantee": False,
+            "assumption": "currently_known_demand_only",
+        }
+        if self.has_priority_control_work():
+            return {**result, "reason": "hard_work_pending"}
+        health = self.api.parameter_transport_health() or {}
+        if transport_requires_control_recovery(health):
+            return {**result, "reason": "transport_recovery"}
+        plan = self.api.planned_relay_discovery_grants(
+            self.telemetry.data or {},
+            configuration_hints=self._configuration_hints(),
+            catalog=self._configuration_catalog(),
+            previous=snapshot,
+            scope=scope,
+        )
+        if not plan:
+            return {**result, "reason": "exact_plan_unknown"}
+        members_by_uid = {
+            uid: cap.setting
+            for uid, cap in snapshot.configuration.items()
+            if cap.setting.name in scope.names and is_operating_control(cap.setting)
+        }
+        if scope.relays or scope.names - {
+            setting.name for setting in members_by_uid.values()
+        }:
+            return {**result, "reason": "member_scope_unknown"}
+        identity, settings = plan[0]
+        members = frozenset(
+            uid
+            for uid, setting in members_by_uid.items()
+            if any(setting == planned for planned in settings)
+        )
+        if not members:
+            return {**result, "reason": "member_scope_unknown"}
+        result.update(
+            members=len(members),
+            remaining_members=len(members_by_uid.keys() - members),
+        )
+        cost = self.api.parameter_qualified_cost(identity)
+        history = self.api.parameter_load_history()
+        if cost is None:
+            return {**result, "reason": "compatible_cost_unknown"}
+        if history is None:
+            return {**result, "reason": "load_history_unknown"}
+        timing = self.api.parameter_timing()
+        target = timing.get("communication_load", {}).get("target_percent")
+        load = target / 100 if target is not None else None
+        gap = self._background_read_gap()
+        clock = monotonic()
+        available = clock + self.api.parameter_cooldown_remaining(gap)
+        competing = {kind: [None] for kind in requests if kind != "operating"}
+        projected = self._grant_cycle.projection(
+            competing,
+            [cost],
+            gap,
+            load,
+            history,
+            clock,
+            available,
+            operating_members=(members,),
+        )
+        if projected is None or any(projected.get(uid) is None for uid in members):
+            return {**result, "reason": "preceding_work_or_invalid_evidence"}
+        elapsed, floor = next(iter(projected.values()))
+        ages = [
+            (now - stamp).total_seconds()
+            for uid in members
+            if (stamp := snapshot.observation_times.get(uid)) is not None
+        ]
+        return {
+            **result,
+            "status": "estimated",
+            "occupied_seconds": cost[0],
+            "service_seconds": cost[1],
+            "projected_finish_seconds": elapsed,
+            "resource_floor_seconds": floor,
+            "oldest_observation_age_seconds": (
+                max(ages) if len(ages) == len(members) and min(ages) >= 0 else None
+            ),
+        }
+
     def _next_refresh_interval(self, result):
+        self._next_operating_projection = None
         if result.controller is None:
             return timedelta(seconds=30)
         # Use actual observation deadlines but never spin on an overdue
@@ -4144,7 +4236,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL
             ).total_seconds() - (monotonic() - self._last_full_attempt)
             interval = min(interval, remaining)
-        if self._ordinary_requests(result, now=now):
+        requests = self._ordinary_requests(result, now=now)
+        self._next_operating_projection = self._project_next_operating_grant(
+            result, requests, now
+        )
+        if requests:
             interval = min(
                 interval,
                 max(

@@ -3090,6 +3090,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             ),
             _configuration_catalog=MagicMock(return_value=None),
             _ordinary_requests=MagicMock(return_value={}),
+            _project_next_operating_grant=MagicMock(return_value=None),
             _anchor_operating_targets=MagicMock(return_value={}),
             api=SimpleNamespace(
                 parameter_cooldown_remaining=MagicMock(return_value=2),

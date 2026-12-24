@@ -1565,6 +1565,7 @@ def vbus_communication_summary(runtime):
             "relays": len(getattr(relay, "_pending_relay_recovery", ())),
         },
         "post_write_recovery": getattr(relay, "post_write_status", None),
+        "operating_projection": getattr(relay, "_next_operating_projection", None),
         "passive_observation": dict(
             getattr(runtime.coordinator, "passive_observation", {})
         ),

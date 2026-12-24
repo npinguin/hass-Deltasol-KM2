@@ -402,6 +402,12 @@ class DeltasolApi:
     def parameter_candidate_cost(self, identity):
         return self._parameters.candidate_cost(identity) if self._parameters else 0
 
+    def parameter_qualified_cost(self, identity):
+        return self._parameters.qualified_cost(identity) if self._parameters else None
+
+    def parameter_load_history(self):
+        return self._parameters.load_history() if self._parameters else None
+
     def parameter_load_wait(self, *, candidate_cost=None):
         return (
             self._parameters.load_wait(candidate_cost=candidate_cost)
@@ -457,6 +463,20 @@ class DeltasolApi:
             bootstrap=bootstrap,
         )
         return result
+
+    def planned_relay_discovery_grants(
+        self, telemetry, *, configuration_hints=None, catalog=None, previous, scope
+    ):
+        """Expose the existing non-I/O planner without guessing missing plans."""
+        if not self.supports_parameter_access:
+            return None
+        return self._parameters.planned_discovery_grants(
+            telemetry,
+            configuration_hints=configuration_hints,
+            catalog=catalog,
+            previous=previous,
+            scope=scope,
+        )
 
     def read_configuration_batch(
         self,

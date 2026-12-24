@@ -459,6 +459,107 @@ class GrantProtocolTests(unittest.TestCase):
             )
         )
 
+    def test_coordinator_projects_only_the_exact_next_operating_slice(self):
+        from datetime import UTC, datetime, timedelta
+
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_project_next_operating_grant"
+        )
+        namespace = {
+            "is_operating_control": parameters.is_operating_control,
+            "transport_requires_control_recovery": protocol.transport_requires_control_recovery,
+            "monotonic": lambda: 100,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        first = parameters.Setting("HC1_Betriebsart", 100, "A", "switch", True)
+        second = parameters.Setting("HC2_Betriebsart", 200, "B", "switch", True)
+        now = datetime.now(UTC)
+        snapshot = types.SimpleNamespace(
+            configuration={
+                "first": types.SimpleNamespace(setting=first),
+                "second": types.SimpleNamespace(setting=second),
+            },
+            observation_times={
+                "first": now - timedelta(seconds=30),
+                "second": now - timedelta(seconds=10),
+            },
+        )
+        scope = parameters.RefreshScope(
+            names=frozenset({first.name, second.name}), routine=True
+        )
+        requests = {"operating": scope, "capture": None}
+        api = types.SimpleNamespace(
+            parameter_transport_health=Mock(return_value={}),
+            planned_relay_discovery_grants=Mock(
+                return_value=(("first-plan", (first,)), ("second-plan", (second,)))
+            ),
+            parameter_qualified_cost=Mock(return_value=(2, 3)),
+            parameter_load_history=Mock(return_value=((90, 95),)),
+            parameter_timing=Mock(
+                return_value={"communication_load": {"target_percent": 20}}
+            ),
+            parameter_cooldown_remaining=Mock(return_value=2),
+        )
+        coordinator = types.SimpleNamespace(
+            has_priority_control_work=Mock(return_value=False),
+            api=api,
+            telemetry=types.SimpleNamespace(data={"live": True}),
+            _configuration_hints=Mock(return_value={}),
+            _configuration_catalog=Mock(return_value=None),
+            _background_read_gap=Mock(return_value=1),
+            _grant_cycle=protocol.GrantCycle(),
+        )
+        project = namespace["_project_next_operating_grant"]
+        result = project(coordinator, snapshot, requests, now)
+        self.assertEqual(result["status"], "estimated")
+        self.assertEqual(result["scope"], "next_bounded_operating_grant")
+        self.assertFalse(result["guarantee"])
+        self.assertEqual(result["assumption"], "currently_known_demand_only")
+        self.assertEqual(result["members"], 1)
+        self.assertEqual(result["remaining_members"], 1)
+        self.assertEqual(result["projected_finish_seconds"], 5)
+        self.assertEqual(result["resource_floor_seconds"], 10)
+        self.assertEqual(result["oldest_observation_age_seconds"], 30)
+        api.parameter_qualified_cost.assert_called_once_with("first-plan")
+
+        coordinator._grant_cycle.phase = 2
+        result = project(coordinator, snapshot, requests, now)
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["reason"], "preceding_work_or_invalid_evidence")
+        coordinator._grant_cycle.phase = 0
+        api.parameter_qualified_cost.return_value = None
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)["reason"],
+            "compatible_cost_unknown",
+        )
+        api.parameter_qualified_cost.return_value = (2, 3)
+        api.parameter_load_history.return_value = None
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)["reason"],
+            "load_history_unknown",
+        )
+        api.parameter_load_history.return_value = ((90, 95),)
+        api.planned_relay_discovery_grants.return_value = None
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)["reason"],
+            "exact_plan_unknown",
+        )
+        coordinator.has_priority_control_work.return_value = True
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)["reason"],
+            "hard_work_pending",
+        )
+
     def test_capacity_projection_counts_hard_grants_without_resetting_cursor(self):
         self.receipt("operating")
         cursor = self.cycle.phase, self.cycle.positions
