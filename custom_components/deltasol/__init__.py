@@ -1933,8 +1933,8 @@ def telemetry_fallback_candidates(previous, current, stale, controller):
     return tuple(sorted(set(candidates)))
 
 
-def measurement_read_due(plans, retries, context, observations, now):
-    """Keep only identical demand and respect its existing retry deadline."""
+def measurement_read_due(plans, retries, context, observations, now, first_due=None):
+    """Keep exact demand, its original age, and its existing retry deadline."""
     for key, record in tuple(retries.items()):
         prior_context, plan, stamp, *attempts, deadline = record
         if (
@@ -1945,10 +1945,21 @@ def measurement_read_due(plans, retries, context, observations, now):
             or (not attempts and now >= deadline)
         ):
             retries.pop(key)
-    return {
+    due = {
         key: plan
         for key, plan in plans.items()
         if key not in retries or now >= retries[key][-1]
+    }
+    if first_due is None:
+        return due
+    for key, (identity, _) in tuple(first_due.items()):
+        if key not in plans or identity != (context, plans[key], observations[key][1]):
+            first_due.pop(key)
+    for key, plan in due.items():
+        first_due.setdefault(key, ((context, plan, observations[key][1]), now))
+    return {
+        key: due[key]
+        for key in sorted(due, key=lambda key: (first_due[key][1], str(key)))
     }
 
 
@@ -3772,6 +3783,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._hardware_refresh_after = None
         self._inventory_revision = 0
         self._measurement_retries = {}
+        self._measurement_first_due = {}
         self._operating_targets = {}
         self._operating_target_context = None
         self._operating_timing_context = None
@@ -5009,6 +5021,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             context,
             telemetry.telemetry_observations,
             monotonic(),
+            self._measurement_first_due,
         )
         return plans, due, context
 
@@ -5063,13 +5076,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if selected_kind == "promoted_measurement":
             if not promoted:
                 return {}
-            key = min(
-                promoted,
-                key=lambda key: (
-                    retries[key][2].timestamp() if retries[key][2] else float("-inf"),
-                    str(key),
-                ),
-            )
+            key = next(key for key in missing if key in promoted)
             missing = {key: missing[key]}
         else:
             missing = {

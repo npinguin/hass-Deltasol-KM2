@@ -925,6 +925,45 @@ class TelemetryContinuityTests(unittest.TestCase):
             )
         self.assertFalse(unresolved(plan, {}))
 
+    def test_measurement_demand_preserves_age_until_exact_evidence_changes(self):
+        _, reconcile = load_sensor_properties()
+        due = reconcile.__globals__["measurement_read_due"]
+        plan = ("temperature_scalar", (("Temperature", 3),))
+        observations = {"z": (None, UPDATE_TIME), "a": (None, INITIAL_TIME)}
+        first_due = {}
+        retries = {}
+        self.assertEqual(
+            list(due({"z": plan}, retries, "owner", observations, 10, first_due)),
+            ["z"],
+        )
+        plans = {"a": plan, "z": plan}
+        self.assertEqual(
+            list(due(plans, retries, "owner", observations, 20, first_due)),
+            ["z", "a"],
+        )
+        retries["z"] = ("owner", plan, UPDATE_TIME, 50)
+        self.assertEqual(
+            list(due(plans, retries, "owner", observations, 30, first_due)), ["a"]
+        )
+        self.assertEqual(
+            list(due(plans, retries, "owner", observations, 50, first_due)),
+            ["z", "a"],
+        )
+        due({"a": plan}, retries, "owner", observations, 51, first_due)
+        self.assertEqual(
+            list(due(plans, retries, "owner", observations, 52, first_due)),
+            ["a", "z"],
+        )
+        observations["a"] = (None, UPDATE_TIME)
+        self.assertEqual(
+            list(due(plans, retries, "owner", observations, 53, first_due)),
+            ["z", "a"],
+        )
+        self.assertEqual(
+            list(due(plans, retries, "other-owner", observations, 54, first_due)),
+            ["a", "z"],
+        )
+
     def test_all_configuration_platforms_use_the_existing_vbus_owner(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
         method = next(
