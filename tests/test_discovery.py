@@ -2294,6 +2294,16 @@ class VBusPerformanceTests(unittest.TestCase):
             (None, None, None),
         )
 
+    def test_calibration_request_generation_changes_only_for_new_requests(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        generation = test.request_generation
+        test.request()
+        self.assertEqual(test.request_generation, generation)
+        test.defer_recovery(self.now)
+        test.request()
+        self.assertEqual(test.request_generation, generation + 1)
+
     def test_failed_timed_grant_without_sample_widens_after_recovery(self):
         # Exercise the actual coordinator's fault branch, not only the gap
         # ladder in isolation. No completed adjacent grant is available.
@@ -2552,6 +2562,7 @@ class VBusPerformanceTests(unittest.TestCase):
             _operating_timing_key = namespace["_operating_timing_key"]
             _complete_performance = namespace["_complete_performance"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
+            _calibration_wait_identity = MagicMock(return_value=None)
             _ordinary_kind = MagicMock(return_value="calibration")
             _capture_waiting = False
 
@@ -3637,6 +3648,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                         ),
                     ),
                     _calibration_block_reason=MagicMock(return_value=None),
+                    _calibration_wait_identity=MagicMock(return_value=None),
                     _background_read_gap=MagicMock(return_value=1),
                     _operational_refresh_interval=MagicMock(
                         return_value=timedelta(seconds=30)

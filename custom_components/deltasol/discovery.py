@@ -1044,6 +1044,7 @@ class VBusPerformanceTest:
     release_version: str | None = None
     gateway_revision: tuple = ()
     requested: bool = False
+    request_generation: int = field(default=0, init=False, repr=False)
     started_at: datetime | None = None
     identity: tuple | None = None
     active_profile_context: str | None = None
@@ -1434,6 +1435,8 @@ class VBusPerformanceTest:
 
     def request(self):
         if not self.active:
+            if not self.requested:
+                self.request_generation += 1
             self.recovery_at = None
             self.requested = True
 

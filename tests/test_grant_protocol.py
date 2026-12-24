@@ -8,6 +8,7 @@ import itertools
 import sys
 import types
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -382,6 +383,71 @@ class GrantProtocolTests(unittest.TestCase):
         scope.names.remove("first")
         self.assertEqual(choose(owner, snapshot, requests=requests), "static")
         scope.names.clear()
+        self.assertEqual(choose(owner, snapshot, requests=requests), "operating")
+
+    def test_calibration_wait_revalidates_the_owner_generation(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        nodes = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("_calibration_wait_identity", "_ordinary_kind")
+        ]
+        namespace = {
+            "datetime": datetime,
+            "UTC": UTC,
+            "plan_identity": protocol.plan_identity,
+            "transport_requires_control_recovery": protocol.transport_requires_control_recovery,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        snapshot = types.SimpleNamespace(controller="controller", changeset=1)
+        test = types.SimpleNamespace(
+            due=Mock(return_value=True),
+            peek_plan=Mock(return_value={"name": 1}),
+            peek_probe_candidate=Mock(return_value=0.5),
+            probe_candidate=Mock(),
+            request_generation=1,
+            started_at=None,
+            active_profile_context=None,
+            recovery_at=None,
+            samples=[],
+        )
+        owner = types.SimpleNamespace(
+            data=snapshot,
+            telemetry=types.SimpleNamespace(
+                last_update_success=True, observed_inventory={}
+            ),
+            runtime=types.SimpleNamespace(performance_test=test),
+            api=types.SimpleNamespace(
+                parameter_transport_health=Mock(return_value={}),
+                parameter_timing=Mock(
+                    return_value={
+                        "minimum_cooldown_seconds": 0,
+                        "default_idle_seconds": 10,
+                    }
+                ),
+            ),
+            has_priority_control_work=Mock(return_value=False),
+            _calibration_block_reason=Mock(return_value=None),
+            _grant_cycle=self.cycle,
+        )
+        owner._calibration_wait_identity = types.MethodType(
+            namespace["_calibration_wait_identity"], owner
+        )
+        physical, members, _ = owner._calibration_wait_identity(snapshot)
+        self.assertIsNotNone(physical)
+        test.probe_candidate.assert_not_called()
+        self.cycle.defer_shared("calibration", members)
+        requests = {"operating": None, "calibration": None}
+        choose = namespace["_ordinary_kind"]
+        self.assertEqual(choose(owner, snapshot, requests=requests), "calibration")
+        test.request_generation += 1
         self.assertEqual(choose(owner, snapshot, requests=requests), "operating")
 
     async def _exercise_waiting_peer(self, namespace, fixture, transport):

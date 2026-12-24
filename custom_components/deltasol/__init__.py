@@ -5798,6 +5798,53 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             frozenset(members.values()),
         )
 
+    def _calibration_wait_identity(self, snapshot):
+        """Preview the existing calibration owner's exact current trial."""
+        if (
+            snapshot is None
+            or self.data is None
+            or not self.telemetry.last_update_success
+            or snapshot.controller != self.data.controller
+            or snapshot.changeset != self.data.changeset
+        ):
+            return None
+        test = self.runtime.performance_test
+        now = datetime.now(UTC)
+        if not test.due(now) or self._calibration_block_reason(snapshot):
+            return None
+        names = test.peek_plan(snapshot, self.telemetry.observed_inventory, now)
+        if not names:
+            return None
+        timing = self.api.parameter_timing()
+        candidate = (
+            test.peek_probe_candidate(
+                snapshot,
+                timing["minimum_cooldown_seconds"],
+                timing["default_idle_seconds"],
+            )
+            if timing
+            else None
+        )
+        physical = plan_identity(
+            "calibration",
+            snapshot.controller,
+            snapshot.changeset,
+            tuple(sorted(names.items())),
+            candidate,
+        )
+        member = plan_identity(
+            "calibration_member",
+            id(test),
+            test.request_generation,
+            test.started_at,
+            test.active_profile_context,
+            test.recovery_at,
+            len(test.samples),
+            physical,
+        )
+        members = frozenset({member})
+        return physical, members, members
+
     def _promoted_measurements(self, missing, *, retries=None):
         if retries is None:
             retries = self._measurement_retries
@@ -5818,11 +5865,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if self._grant_cycle.shared_wait is not None:
 
             def current(kind):
-                plan = (
-                    self._measurement_wait_identity(snapshot, kind)
-                    if kind in ("measurement", "promoted_measurement")
-                    else self._discovery_wait_identity(snapshot, kind, requests)
-                )
+                if kind in ("measurement", "promoted_measurement"):
+                    plan = self._measurement_wait_identity(snapshot, kind)
+                elif kind == "calibration":
+                    plan = self._calibration_wait_identity(snapshot)
+                else:
+                    plan = self._discovery_wait_identity(snapshot, kind, requests)
                 return plan[2] if plan is not None else frozenset()
 
             return self._grant_cycle.choose(requests, current_wait=current)
@@ -6011,6 +6059,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
             )
 
+        def remember_wait(physical):
+            current = self._calibration_wait_identity(self.data)
+            if current is not None and current[0] == physical:
+                self._grant_cycle.defer_shared("calibration", current[1])
+
         async with parameter_read_slot(
             self._lock,
             self.api,
@@ -6019,6 +6072,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             defer_budget=True,
             admission=admit_probe,
             plan_identity=candidate_identity,
+            shared_wait=remember_wait,
             **({"probe_gap": candidate} if candidate is not None else {}),
         ) as admitted:
             if not admitted:
