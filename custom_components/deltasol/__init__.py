@@ -118,6 +118,7 @@ from .parameters import (
     STATIC_PROPERTY_REFRESH_INTERVAL,
     ConfigurationConstraintRejected,
     ConfigurationWriteUncertain,
+    OperatingTarget,
     RefreshScope,
     RelayDiscovery,
     SelectorReadPlan,
@@ -4047,8 +4048,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._operating_timing_pending = set(ids)
         self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
 
-    def _anchor_operating_targets(self, snapshot):
+    def _anchor_operating_targets(self, snapshot, *, now=None):
         """Keep each exact successful observation's planned age independent."""
+        now = now or datetime.now(UTC)
         interval = self._operational_refresh_interval()
         lead = self._operational_refresh_lead()
         ids = self._operating_ids(snapshot)
@@ -4062,8 +4064,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 targets.pop(uid)
         for uid in ids:
             stamp = snapshot.observation_times.get(uid)
-            if stamp is not None and (uid not in targets or targets[uid][0] != stamp):
-                targets[uid] = (stamp, stamp + interval - lead)
+            if stamp is None:
+                continue
+            target = targets.get(uid)
+            if target is None or target.observation_at != stamp:
+                due = stamp + interval
+                eligible = due - lead
+                targets[uid] = OperatingTarget(stamp, due, eligible, now >= eligible)
+            elif not target.latched and now >= target.eligible_at:
+                targets[uid] = replace(target, latched=True)
         return targets
 
     def _operational_refresh_interval(self):
@@ -4194,7 +4203,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             now,
             self._operational_refresh_interval(),
             lead=self._operational_refresh_lead(),
-            planned=self._anchor_operating_targets(result),
+            planned=self._anchor_operating_targets(result, now=now),
         )
         # Static reads have their own age-based deadline. Keep the existing
         # bounded polling floor for an overdue optional backlog.
@@ -5449,7 +5458,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             lead=self._operational_refresh_lead(),
             excluded_names=disabled,
             restored_static=restored_static,
-            planned=self._anchor_operating_targets(snapshot),
+            planned=self._anchor_operating_targets(snapshot, now=now),
         )
         objects, retry_names = snapshot.failed_recovery_scope(
             disabled, inventory=live, catalog=catalog, resumed_names=resumed

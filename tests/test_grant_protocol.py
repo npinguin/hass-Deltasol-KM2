@@ -459,6 +459,102 @@ class GrantProtocolTests(unittest.TestCase):
             )
         )
 
+    def test_operating_member_due_latches_until_its_own_new_observation(self):
+        from dataclasses import replace
+        from datetime import UTC, datetime, timedelta
+
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_anchor_operating_targets"
+        )
+        namespace = {
+            "OperatingTarget": parameters.OperatingTarget,
+            "replace": replace,
+            "datetime": datetime,
+            "UTC": UTC,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        base = datetime.now(UTC)
+        first = parameters.Setting("HC1_Betriebsart", 100, "A", "switch", True)
+        second = parameters.Setting("HC2_Betriebsart", 200, "B", "switch", True)
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {"relay": None},
+            {},
+            controller="controller",
+            changeset=1,
+            configuration={
+                "first": types.SimpleNamespace(setting=first),
+                "second": types.SimpleNamespace(setting=second),
+            },
+            observation_times={"first": base, "second": base, "relay": base},
+        )
+        interval = timedelta(seconds=15)
+        lead = timedelta(seconds=3.5)
+        owner = types.SimpleNamespace(
+            _operational_refresh_interval=Mock(return_value=interval),
+            _operational_refresh_lead=Mock(return_value=lead),
+            _operating_ids=lambda result: (
+                set(result.configuration) | set(result.capabilities)
+            ),
+            _operating_target_context=None,
+            _operating_targets={},
+        )
+        anchor = namespace["_anchor_operating_targets"]
+        targets = anchor(owner, snapshot, now=base)
+        self.assertEqual(targets["first"].due_at, base + interval)
+        self.assertFalse(targets["first"].latched)
+        owner._operational_refresh_interval.return_value = timedelta(seconds=30)
+        targets = anchor(owner, snapshot, now=base + timedelta(seconds=4))
+        self.assertEqual(targets["first"].due_at, base + interval)
+        owner._operational_refresh_interval.return_value = interval
+        due = base + timedelta(seconds=12)
+        targets = anchor(owner, snapshot, now=due)
+        self.assertTrue(targets["first"].latched)
+        self.assertTrue(targets["second"].latched)
+        self.assertTrue(targets["relay"].latched)
+
+        snapshot.observation_times["first"] = due
+        targets = anchor(owner, snapshot, now=due)
+        self.assertFalse(targets["first"].latched)
+        self.assertTrue(targets["second"].latched)
+        earlier_clock = base + timedelta(seconds=5)
+        targets = anchor(owner, snapshot, now=earlier_clock)
+        scope = snapshot.due_scope(
+            earlier_clock, interval, timedelta(minutes=1), lead=lead, planned=targets
+        )
+        self.assertEqual(scope.names, {second.name})
+        self.assertTrue(scope.relays)
+        self.assertEqual(
+            snapshot.operational_deadline(
+                earlier_clock, interval, lead=lead, planned=targets
+            ),
+            0,
+        )
+        snapshot.observation_times["relay"] = due
+        targets = anchor(owner, snapshot, now=earlier_clock)
+        self.assertFalse(
+            snapshot.due_scope(
+                earlier_clock,
+                interval,
+                timedelta(minutes=1),
+                lead=lead,
+                planned=targets,
+            ).relays
+        )
+        replacement = replace(snapshot, changeset=2)
+        targets = anchor(owner, replacement, now=earlier_clock)
+        self.assertFalse(targets["second"].latched)
+
     def test_coordinator_projects_only_the_exact_next_operating_slice(self):
         from datetime import UTC, datetime, timedelta
 

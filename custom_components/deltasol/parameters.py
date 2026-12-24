@@ -1115,6 +1115,16 @@ class ReadDeferred(Exception):
 
 
 @dataclass(frozen=True)
+class OperatingTarget:
+    """One member's observation-anchored, ephemeral renewal obligation."""
+
+    observation_at: datetime
+    due_at: datetime
+    eligible_at: datetime
+    latched: bool = False
+
+
+@dataclass(frozen=True)
 class RefreshScope:
     """Read exact dependent properties or recover an entire failed object."""
 
@@ -4650,8 +4660,12 @@ class RelayDiscovery:
             if stamp is None:
                 return 0
             anchor = (planned or {}).get(uid)
+            if anchor and anchor.observation_at == stamp and anchor.latched:
+                return 0
             eligible = (
-                anchor[1] if anchor and anchor[0] == stamp else stamp + interval - lead
+                anchor.eligible_at
+                if anchor and anchor.observation_at == stamp
+                else stamp + interval - lead
             )
             remaining = min(remaining, (eligible - now).total_seconds())
         return max(0, remaining)
@@ -4695,11 +4709,15 @@ class RelayDiscovery:
             deadline = interval - lead if urgent else static_interval
             anchor = (planned or {}).get(uid) if urgent else None
             eligible = (
-                anchor[1]
-                if anchor and anchor[0] == stamp
+                anchor.eligible_at
+                if anchor and anchor.observation_at == stamp
                 else (stamp + deadline if stamp else None)
             )
-            if stamp is None or now >= eligible:
+            if (
+                stamp is None
+                or (anchor and anchor.observation_at == stamp and anchor.latched)
+                or now >= eligible
+            ):
                 age_key = stamp.timestamp() if stamp else float("-inf")
                 candidates = operational if urgent else static
                 candidates[setting.name] = min(
@@ -4732,10 +4750,15 @@ class RelayDiscovery:
         )
         relays = any(
             (stamp := self.observation_times.get(uid)) is None
+            or (
+                (anchor := (planned or {}).get(uid))
+                and anchor.observation_at == stamp
+                and anchor.latched
+            )
             or now
             >= (
-                anchor[1]
-                if (anchor := (planned or {}).get(uid)) and anchor[0] == stamp
+                anchor.eligible_at
+                if anchor and anchor.observation_at == stamp
                 else stamp + interval - lead
             )
             for uid in self.capabilities
