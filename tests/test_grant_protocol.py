@@ -664,6 +664,7 @@ class GrantProtocolTests(unittest.TestCase):
             and node.name
             in (
                 "_ordinary_entry_guard",
+                "_hard_entry_guard",
                 "_prioritize_control_recovery",
                 "async_telemetry_updated",
                 "async_unload_entry",
@@ -694,6 +695,9 @@ class GrantProtocolTests(unittest.TestCase):
             _post_write_ready=Mock(),
             async_update_listeners=Mock(),
             stop_protocol_test=Mock(),
+        )
+        self.coordinator._hard_entry_guard = types.MethodType(
+            namespace["_hard_entry_guard"], self.coordinator
         )
         guard = types.MethodType(namespace["_ordinary_entry_guard"], self.coordinator)
         prioritize = types.MethodType(
@@ -958,6 +962,43 @@ class GrantProtocolTests(unittest.TestCase):
                     self.coordinator.closing = False
 
                     sleep(owner.cooldown_remaining(probe_gap=0))
+                    peer.offer_waiting.clear()
+                    peer.offer_release.clear()
+                    peer.hold_next_offer = True
+                    hard_wait = self.permit(
+                        owner,
+                        "hard-unload-wait",
+                        kind=None,
+                        entry_guard=self.coordinator._hard_entry_guard,
+                    )
+                    hard_attempt = Event()
+                    claim_hard = hard_wait.claim_attempt
+
+                    def observe_hard_attempt():
+                        claim_hard()
+                        hard_attempt.set()
+
+                    hard_wait.claim_attempt = observe_hard_attempt
+                    hard_outcome = {}
+                    worker = Thread(target=run, args=(hard_wait, hard_outcome))
+                    worker.start()
+                    try:
+                        self.assertTrue(peer.offer_waiting.wait(5))
+                        self.assertTrue(hard_attempt.wait(5))
+                        asyncio.run(unload_while_held())
+                    finally:
+                        peer.offer_release.set()
+                        worker.join(10)
+                    self.assertIsInstance(
+                        hard_outcome.get("error"), protocol.GrantNotReady
+                    )
+                    self.assertTrue(hard_wait.disposition["deferred"])
+                    self.assertEqual(hard_wait.disposition["physical_grants"], 0)
+                    self.assertEqual(peer.grants, grants_before + 3)
+                    self.coordinator.runtime.closing = False
+                    self.coordinator.closing = False
+
+                    sleep(owner.cooldown_remaining(probe_gap=0))
                     confirm_recovery = owner._confirm_physical_recovery
 
                     def queue_at_offer(master):
@@ -1051,7 +1092,7 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertTrue(coordinator.closing)
         self.assertEqual(events, ["wake", "drain"])
 
-    def test_coordinator_binds_entry_guard_only_to_ordinary_grants(self):
+    def test_coordinator_binds_shutdown_guard_to_hard_grants(self):
         source = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
@@ -1060,7 +1101,8 @@ class GrantProtocolTests(unittest.TestCase):
             node
             for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name in ("_ordinary_entry_guard", "_async_physical_grant")
+            and node.name
+            in ("_ordinary_entry_guard", "_hard_entry_guard", "_async_physical_grant")
         ]
 
         async def execute(*_args):
@@ -1097,6 +1139,9 @@ class GrantProtocolTests(unittest.TestCase):
         coordinator._ordinary_entry_guard = types.MethodType(
             namespace["_ordinary_entry_guard"], coordinator
         )
+        coordinator._hard_entry_guard = types.MethodType(
+            namespace["_hard_entry_guard"], coordinator
+        )
         grant = types.MethodType(namespace["_async_physical_grant"], coordinator)
         asyncio.run(grant("operating", object()))
         guard = api.parameter_permit.call_args.kwargs["entry_guard"]
@@ -1105,7 +1150,12 @@ class GrantProtocolTests(unittest.TestCase):
         with self.assertRaises(protocol.GrantNotReady):
             guard()
         asyncio.run(grant(None, object(), hard_reason="action"))
-        self.assertIsNone(api.parameter_permit.call_args.kwargs["entry_guard"])
+        hard_guard = api.parameter_permit.call_args.kwargs["entry_guard"]
+        self.assertIsNotNone(hard_guard)
+        hard_guard()
+        coordinator.closing = True
+        with self.assertRaises(protocol.GrantNotReady):
+            hard_guard()
 
     def test_native_actions_wake_the_existing_offer_wait(self):
         source = (
