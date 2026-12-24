@@ -8451,6 +8451,9 @@ class RelayParameters:
             "minimum_cooldown_seconds": 0,
             "default_idle_seconds": SESSION_IDLE_SECONDS,
             "cooldown_seconds": self._cooldown(),
+            "healthy_cooldown_seconds": profile["gap"]
+            if profile
+            else SESSION_GAP_SECONDS,
             "background_gap_seconds": profile["gap"] if profile else None,
             "idle_seconds": None if retain else 0,
             "verified_reuse_window_seconds": (
@@ -8612,8 +8615,13 @@ class RelayParameters:
         return rolling_wait(intervals, now, target, cost, LOAD_WINDOW_SECONDS)
 
     def load_history(self):
-        if self._unresolved_grant is not None or any(
-            end > monotonic() - LOAD_WINDOW_SECONDS for _, end in self._load_censored
+        if (
+            self._health["active_session_started_at"] is not None
+            or self._unresolved_grant is not None
+            or any(
+                end > monotonic() - LOAD_WINDOW_SECONDS
+                for _, end in self._load_censored
+            )
         ):
             return None
         return self._load_observation[0]

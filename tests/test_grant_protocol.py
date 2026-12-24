@@ -748,6 +748,162 @@ class GrantProtocolTests(unittest.TestCase):
         )
         self.assertEqual(scope.names, {setting.name for setting in older})
 
+    def test_projection_prices_the_same_exact_measurement_as_dispatch(self):
+        from datetime import UTC, datetime, timedelta
+
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "bounded_measurement_plan",
+            "measurement_plan_identity",
+            "_project_next_operating_grant",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name in names
+        ]
+        namespace = {
+            "is_operating_control": parameters.is_operating_control,
+            "transport_requires_control_recovery": protocol.transport_requires_control_recovery,
+            "plan_identity": protocol.plan_identity,
+            "MIN_SCAN_INTERVAL": 5,
+            "monotonic": lambda: 100,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        select = namespace["bounded_measurement_plan"]
+        identity = namespace["measurement_plan_identity"]
+        catalog = object()
+        missing = {
+            "first": ("temperature", (("first", 1),)),
+            "promoted": ("temperature", (("promoted", 2),)),
+        }
+        plans, remaining = select(missing, {"promoted"}, "measurement")
+        self.assertEqual(plans, {"first": missing["first"]})
+        self.assertFalse(remaining)
+        promoted, remaining = select(missing, {"promoted"}, "promoted_measurement")
+        self.assertEqual(promoted, {"promoted": missing["promoted"]})
+        self.assertFalse(remaining)
+        many = {
+            str(index): ("temperature", ((str(index), index),)) for index in range(17)
+        }
+        bounded, remaining = select(many, set(), "measurement")
+        self.assertEqual(len(bounded), 16)
+        self.assertTrue(remaining)
+        _, remaining = select(many, set(many), "promoted_measurement")
+        self.assertTrue(remaining)
+
+        now = datetime.now(UTC)
+        setting = parameters.Setting("HC1_Betriebsart", 100, "A", "switch", True)
+        controller = object()
+        snapshot = types.SimpleNamespace(
+            controller=controller,
+            changeset=7,
+            configuration={"first": types.SimpleNamespace(setting=setting)},
+            observation_times={"first": now - timedelta(seconds=30)},
+        )
+        scope = parameters.RefreshScope(names=frozenset({setting.name}), routine=True)
+        physical = identity(controller, 7, catalog, plans, False)
+        api = types.SimpleNamespace(
+            parameter_transport_health=Mock(return_value={}),
+            planned_relay_discovery_grants=Mock(
+                return_value=(("operating-plan", (setting,)),)
+            ),
+            parameter_qualified_cost=Mock(
+                side_effect=lambda key: {
+                    "operating-plan": (2, 3),
+                    physical: (1, 6),
+                }.get(key)
+            ),
+            parameter_load_history=Mock(return_value=()),
+            parameter_timing=Mock(
+                return_value={
+                    "communication_load": {"target_percent": None},
+                    "healthy_cooldown_seconds": 1.5,
+                }
+            ),
+            parameter_cooldown_remaining=Mock(return_value=0),
+        )
+        coordinator = types.SimpleNamespace(
+            data=snapshot,
+            has_priority_control_work=Mock(return_value=False),
+            api=api,
+            telemetry=types.SimpleNamespace(data={}),
+            _configuration_hints=Mock(return_value={}),
+            _configuration_catalog=Mock(return_value=catalog),
+            _background_read_gap=Mock(return_value=1.5),
+            _due_measurement_plans=Mock(return_value=(missing, missing, None)),
+            _promoted_measurements=Mock(return_value={"promoted"}),
+            _measurement_retries={"promoted": (1, 2, 3, 1, 5)},
+            _measurement_first_due={"first": (("context",), 90)},
+            _grant_cycle=protocol.GrantCycle(phase=1),
+            _operating_targets={
+                "first": parameters.OperatingTarget(
+                    snapshot.observation_times["first"],
+                    now + timedelta(seconds=15),
+                    now,
+                    ("first",),
+                    70,
+                    115,
+                    100,
+                )
+            },
+        )
+        project = namespace["_project_next_operating_grant"]
+        requests = {"operating": scope, "measurement": None}
+        result = project(coordinator, snapshot, requests, now)
+        self.assertEqual(result["status"], "estimated")
+        self.assertEqual(result["projected_finish_seconds"], 15)
+        api.parameter_qualified_cost.assert_any_call(physical)
+        planned_state = coordinator._due_measurement_plans.call_args.kwargs
+        self.assertIsNot(planned_state["retries"], coordinator._measurement_retries)
+        self.assertIsNot(planned_state["first_due"], coordinator._measurement_first_due)
+        self.assertIs(
+            coordinator._promoted_measurements.call_args.kwargs["retries"],
+            planned_state["retries"],
+        )
+        api.parameter_qualified_cost.side_effect = lambda key: (
+            (2, 3) if key == "operating-plan" else None
+        )
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)["reason"],
+            "preceding_work_or_invalid_evidence",
+        )
+        coordinator.data = types.SimpleNamespace(controller=controller, changeset=8)
+        api.parameter_qualified_cost.reset_mock()
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)["reason"],
+            "preceding_work_or_invalid_evidence",
+        )
+        api.parameter_qualified_cost.assert_called_once_with("operating-plan")
+        coordinator.data = snapshot
+        api.parameter_transport_health.return_value = {
+            "consecutive_transport_failures": 1,
+            "physical_recovery_pending": False,
+            "post_write_recovery": False,
+            "recent_sessions": (
+                {
+                    "request_kind": "measurement",
+                    "operation": "read",
+                    "physical_grants": 0,
+                    "entry_uncertain": False,
+                    "acquisition_censored_interval": None,
+                    "failure": {"phase": "acquire"},
+                },
+            ),
+        }
+        api.parameter_qualified_cost.reset_mock()
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)["reason"],
+            "preceding_work_or_invalid_evidence",
+        )
+        api.parameter_qualified_cost.assert_called_once_with("operating-plan")
+
     def test_coordinator_projects_only_the_exact_next_operating_slice(self):
         from datetime import UTC, datetime, timedelta
 

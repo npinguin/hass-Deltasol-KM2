@@ -14076,11 +14076,13 @@ class ParameterTests(unittest.TestCase):
 
     def test_transport_session_timing_is_visible_without_another_session(self):
         before = self.api.transport_health()
+        self.assertEqual(self.api.load_history(), ())
         with self.api._session(0x7112) as session:
             self.assertIs(session, self.session)
             active = self.api.transport_health()
             self.assertIsNotNone(active["active_session_started_at"])
             self.assertEqual(active["sessions"], before["sessions"])
+            self.assertIsNone(self.api.load_history())
         finished = self.api.transport_health()
         self.assertIsNone(finished["active_session_started_at"])
         self.assertEqual(
@@ -14089,6 +14091,7 @@ class ParameterTests(unittest.TestCase):
         self.assertIsNotNone(finished["last_session_finished_at"])
         self.assertEqual(finished["sessions"], before["sessions"] + 1)
         self.assertIsNone(before["active_session_started_at"])
+        self.assertEqual(self.api.load_history(), ())
 
     def test_measured_timing_preserves_existing_cooldown_and_rejects_fault(self):
         profile = {"gap": 1.8, "idle": 3, "report": "verified"}
@@ -14134,9 +14137,11 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(timing["communication_load"]["benchmark_percent"], 80)
         owner._failure_streak = 3
         self.assertEqual(owner.timing()["cooldown_seconds"], 10)
+        self.assertEqual(owner.timing()["healthy_cooldown_seconds"], 0)
         owner.configure_timing(None)
         self.assertIsNone(owner.timing()["background_gap_seconds"])
         self.assertEqual(owner.timing()["communication_load"]["target_percent"], 50)
+        self.assertEqual(owner.timing()["healthy_cooldown_seconds"], 1.5)
         owner._failure_streak = 0
         self.assertEqual(owner.timing()["cooldown_seconds"], 1.5)
         self.assertIsNone(owner.timing()["idle_seconds"])
@@ -15589,9 +15594,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.AsyncFunctionDef)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and node.name
-            in ("_async_refresh_missing_measurements", "_async_read_ordinary")
+            in (
+                "_async_refresh_missing_measurements",
+                "_async_read_ordinary",
+                "bounded_measurement_plan",
+                "measurement_plan_identity",
+            )
         ]
         namespace = {
             "datetime": datetime,
@@ -15697,9 +15707,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.AsyncFunctionDef)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and node.name
-            in ("_async_refresh_missing_measurements", "_async_read_ordinary")
+            in (
+                "_async_refresh_missing_measurements",
+                "_async_read_ordinary",
+                "bounded_measurement_plan",
+                "measurement_plan_identity",
+            )
         ]
         plan = ("temperature_scalar", (("Sensor_Regler_S1_Wert_C", 225),))
         for condition in (

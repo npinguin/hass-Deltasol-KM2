@@ -1974,6 +1974,38 @@ def measurement_read_due(plans, retries, context, observations, now, first_due=N
     }
 
 
+def bounded_measurement_plan(missing, promoted, kind):
+    """Select the same oldest bounded semantic plans for dispatch and projection."""
+    if kind == "promoted_measurement":
+        selected = {key: plan for key, plan in missing.items() if key in promoted}
+        remaining_count = len(selected)
+        selected = dict(list(selected.items())[:1])
+    else:
+        selected = {key: plan for key, plan in missing.items() if key not in promoted}
+        remaining_count = len(selected)
+    bounded = {}
+    words = set()
+    for key, plan in selected.items():
+        members = set(plan[1])
+        if words and len(words | members) > 16:
+            continue
+        bounded[key] = plan
+        words.update(members)
+    return bounded, remaining_count > len(bounded)
+
+
+def measurement_plan_identity(controller, changeset, catalog, plans, http_failed):
+    """Identify the exact physical measurement plan used by the existing owner."""
+    return plan_identity(
+        "measurement",
+        controller,
+        changeset,
+        tuple(sorted((str(key), plan) for key, plan in plans.items())),
+        id(catalog),
+        http_failed,
+    )
+
+
 def measurement_lookup_unresolved(plan, observed):
     """Only a correlated unresolved semantic lookup warrants slower retry."""
     return any(
@@ -4172,10 +4204,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         health = self.api.parameter_transport_health() or {}
         if transport_requires_control_recovery(health):
             return {**result, "reason": "transport_recovery"}
+        catalog = self._configuration_catalog()
         plan = self.api.planned_relay_discovery_grants(
             self.telemetry.data or {},
             configuration_hints=self._configuration_hints(),
-            catalog=self._configuration_catalog(),
+            catalog=catalog,
             previous=snapshot,
             scope=scope,
         )
@@ -4226,6 +4259,49 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         gap = self._background_read_gap()
         available = clock + self.api.parameter_cooldown_remaining(gap)
         competing = {kind: [None] for kind in requests if kind != "operating"}
+        measurement_kinds = competing.keys() & {
+            "measurement",
+            "promoted_measurement",
+        }
+        current = self.data if measurement_kinds else None
+        if (
+            measurement_kinds
+            and current is not None
+            and current.controller == snapshot.controller
+            and current.changeset == snapshot.changeset
+            and not health.get("consecutive_transport_failures", 0)
+        ):
+            retries = dict(self._measurement_retries)
+            _, missing, _ = self._due_measurement_plans(
+                snapshot.controller,
+                self.telemetry.data or {},
+                catalog,
+                http_failed=False,
+                retries=retries,
+                first_due=dict(self._measurement_first_due),
+            )
+            promoted = self._promoted_measurements(missing, retries=retries)
+            for kind in measurement_kinds:
+                plans, remaining = bounded_measurement_plan(missing, promoted, kind)
+                if not plans:
+                    continue
+                identity = measurement_plan_identity(
+                    snapshot.controller, snapshot.changeset, catalog, plans, False
+                )
+                competing[kind] = [self.api.parameter_qualified_cost(identity)]
+                if remaining:
+                    competing[kind].append(None)
+
+        def gap_after(_kind, _occupied, service):
+            healthy = timing.get("healthy_cooldown_seconds")
+            if healthy is None:
+                return None
+            last_session = round(service, 3)
+            return max(
+                healthy,
+                last_session if last_session >= MIN_SCAN_INTERVAL else 0,
+            )
+
         projected = self._grant_cycle.projection(
             competing,
             [cost],
@@ -4235,6 +4311,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             clock,
             available,
             operating_members=(members,),
+            gap_after=gap_after,
         )
         if projected is None or any(projected.get(uid) is None for uid in members):
             return {**result, "reason": "preceding_work_or_invalid_evidence"}
@@ -5216,7 +5293,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 missing[key] = binding
         return missing
 
-    def _due_measurement_plans(self, identity, live, catalog, *, http_failed):
+    def _due_measurement_plans(
+        self, identity, live, catalog, *, http_failed, retries=None, first_due=None
+    ):
         """Use the same eligibility and retry decision for planning and reading."""
         telemetry = self.telemetry
         plans = self._measurement_plans(
@@ -5230,11 +5309,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         due = measurement_read_due(
             plans,
-            self._measurement_retries,
+            self._measurement_retries if retries is None else retries,
             context,
             telemetry.telemetry_observations,
             monotonic(),
-            self._measurement_first_due,
+            self._measurement_first_due if first_due is None else first_due,
         )
         return plans, due, context
 
@@ -5286,25 +5365,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         changeset = self.data.changeset
         retries = self._measurement_retries
         promoted = self._promoted_measurements(missing) if not http_failed else set()
-        if selected_kind == "promoted_measurement":
-            if not promoted:
-                return {}
-            key = next(key for key in missing if key in promoted)
-            missing = {key: missing[key]}
-        else:
-            missing = {
-                key: plan for key, plan in missing.items() if key not in promoted
-            }
-        # Bound actual unique words without splitting a required semantic plan.
-        bounded = {}
-        words = set()
-        for key, plan in missing.items():
-            members = set(plan[1])
-            if words and len(words | members) > 16:
-                continue
-            bounded[key] = plan
-            words.update(members)
-        missing = bounded
+        missing, _ = bounded_measurement_plan(missing, promoted, selected_kind)
         if not missing:
             return {}
         prior_observations = {
@@ -5363,13 +5424,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 for component in components
             )
             stable = telemetry_read_guards(current.values())
-            physical = plan_identity(
-                "measurement",
-                identity,
-                changeset,
-                tuple(sorted((str(key), plan) for key, plan in current.items())),
-                id(catalog),
-                http_failed,
+            physical = measurement_plan_identity(
+                identity, changeset, catalog, current, http_failed
             )
             if http_failed:
                 return (
@@ -5621,8 +5677,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             requests["calibration"] = None
         return requests
 
-    def _promoted_measurements(self, missing):
-        retries = self._measurement_retries
+    def _promoted_measurements(self, missing, *, retries=None):
+        if retries is None:
+            retries = self._measurement_retries
         return {
             key
             for key in missing
