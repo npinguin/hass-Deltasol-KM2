@@ -4098,6 +4098,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             "status": "unknown",
             "guarantee": False,
             "assumption": "currently_known_demand_only",
+            "oldest_observation_age_seconds": None,
         }
         if self.has_priority_control_work():
             return {**result, "reason": "hard_work_pending"}
@@ -4130,9 +4131,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         if not members:
             return {**result, "reason": "member_scope_unknown"}
+        ages = [
+            (now - stamp).total_seconds()
+            for uid in members
+            if (stamp := snapshot.observation_times.get(uid)) is not None
+        ]
         result.update(
             members=len(members),
             remaining_members=len(members_by_uid.keys() - members),
+            oldest_observation_age_seconds=(
+                max(ages) if len(ages) == len(members) and min(ages) >= 0 else None
+            ),
         )
         cost = self.api.parameter_qualified_cost(identity)
         history = self.api.parameter_load_history()
@@ -4160,11 +4169,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if projected is None or any(projected.get(uid) is None for uid in members):
             return {**result, "reason": "preceding_work_or_invalid_evidence"}
         elapsed, floor = next(iter(projected.values()))
-        ages = [
-            (now - stamp).total_seconds()
-            for uid in members
-            if (stamp := snapshot.observation_times.get(uid)) is not None
-        ]
         return {
             **result,
             "status": "estimated",
@@ -4172,9 +4176,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             "service_seconds": cost[1],
             "projected_finish_seconds": elapsed,
             "resource_floor_seconds": floor,
-            "oldest_observation_age_seconds": (
-                max(ages) if len(ages) == len(members) and min(ages) >= 0 else None
-            ),
         }
 
     def _next_refresh_interval(self, result):

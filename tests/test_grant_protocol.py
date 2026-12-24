@@ -538,9 +538,14 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertEqual(result["reason"], "preceding_work_or_invalid_evidence")
         coordinator._grant_cycle.phase = 0
         api.parameter_qualified_cost.return_value = None
-        self.assertEqual(
-            project(coordinator, snapshot, requests, now)["reason"],
-            "compatible_cost_unknown",
+        unknown = project(coordinator, snapshot, requests, now)
+        self.assertEqual(unknown["reason"], "compatible_cost_unknown")
+        self.assertEqual(unknown["oldest_observation_age_seconds"], 30)
+        del snapshot.observation_times["first"]
+        self.assertIsNone(
+            project(coordinator, snapshot, requests, now)[
+                "oldest_observation_age_seconds"
+            ]
         )
         api.parameter_qualified_cost.return_value = (2, 3)
         api.parameter_load_history.return_value = None
