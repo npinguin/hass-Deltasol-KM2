@@ -299,14 +299,15 @@ class GrantCycle:
     def projection(
         self,
         requests,
-        operating,
+        target,
         gap,
         load,
         history,
         now,
         available,
         *,
-        operating_members=None,
+        target_kind="operating",
+        target_members=None,
         mandatory=(),
         gap_after=None,
         current_wait=None,
@@ -315,28 +316,29 @@ class GrantCycle:
 
         Unknown cost stops the projection. No future arrival/event or
         projected interval can change actual transport admission. Mandatory
-        grants precede ordinary selection without changing its cursor. When
-        exact member sets are supplied, return each member's own slice finish
-        and resource floor; members beyond an unknown plan remain unqualified.
+        grants precede ordinary selection without changing its cursor. The
+        target may be any ordinary kind. When exact target member sets are
+        supplied, return each member's own slice finish and resource floor;
+        members beyond an unknown plan remain unqualified.
         """
         hard = list(mandatory)
         if self.shared_wait is not None and (current_wait is None or hard):
             return None
         state = GrantCycle(self.phase, self.positions, shared_wait=self.shared_wait)
         pending = {kind: list(costs) for kind, costs in requests.items()}
-        pending["operating"] = list(operating)
+        pending[target_kind] = list(target)
         intervals = list(history)
         members = None
-        if operating_members is not None:
-            groups = tuple(frozenset(group) for group in operating_members)
-            if len(groups) != len(pending["operating"]) or not any(groups):
+        if target_members is not None:
+            groups = tuple(frozenset(group) for group in target_members)
+            if len(groups) != len(pending[target_kind]) or not any(groups):
                 return None
             all_members = [member for group in groups for member in group]
             if len(set(all_members)) != len(all_members):
                 return None
             members = dict.fromkeys(all_members)
         if (
-            not pending["operating"]
+            not pending[target_kind]
             or set(pending).difference(*ORDINARY_KINDS)
             or not all(isfinite(value) for value in (gap, now, available))
             or gap < 0
@@ -351,8 +353,8 @@ class GrantCycle:
             return None
         elapsed = now
         occupied_total = 0
-        operating_index = 0
-        while hard or pending.get("operating"):
+        target_index = 0
+        while hard or pending.get(target_kind):
             kind = (
                 None
                 if hard
@@ -383,14 +385,14 @@ class GrantCycle:
             period = max(end - now, occupied_total / load if load else 0)
             if not isfinite(period):
                 return members
-            if kind == "operating" and members is not None:
-                for member in groups[operating_index]:
+            if kind == target_kind and members is not None:
+                for member in groups[target_index]:
                     members[member] = (end - now, period)
-                operating_index += 1
+                target_index += 1
             if kind is not None:
                 state._advance(kind)
             elapsed = end
-            if hard or pending.get("operating"):
+            if hard or pending.get(target_kind):
                 next_gap = gap_after(kind, occupied, service) if gap_after else gap
                 if next_gap is None or not isfinite(next_gap) or next_gap < 0:
                     return members

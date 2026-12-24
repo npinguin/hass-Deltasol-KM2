@@ -4334,7 +4334,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             history,
             clock,
             available,
-            operating_members=(members,),
+            target_members=(members,),
             gap_after=gap_after,
             current_wait=current_wait,
         )

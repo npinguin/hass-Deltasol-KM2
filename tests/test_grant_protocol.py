@@ -174,7 +174,7 @@ class GrantProtocolTests(unittest.TestCase):
                 (),
                 0,
                 0,
-                operating_members=({"relay"},),
+                target_members=({"relay"},),
                 current_wait=waiting,
             ),
             {"relay": (3, 3)},
@@ -188,7 +188,7 @@ class GrantProtocolTests(unittest.TestCase):
                 (),
                 0,
                 0,
-                operating_members=({"relay"},),
+                target_members=({"relay"},),
                 current_wait=invalid,
             ),
             {"relay": (1, 1)},
@@ -998,7 +998,7 @@ class GrantProtocolTests(unittest.TestCase):
         groups = ({"A", "C"}, {"B"})
         self.assertEqual(
             self.cycle.projection(
-                requests, operating, 1, 0.2, (), 100, 100, operating_members=groups
+                requests, operating, 1, 0.2, (), 100, 100, target_members=groups
             ),
             {"A": (3, 10), "C": (3, 10), "B": (15, 40)},
         )
@@ -1011,7 +1011,7 @@ class GrantProtocolTests(unittest.TestCase):
                 (),
                 100,
                 100,
-                operating_members=groups,
+                target_members=groups,
             ),
             {"A": (3, 3), "C": (3, 3), "B": None},
         )
@@ -1024,14 +1024,64 @@ class GrantProtocolTests(unittest.TestCase):
                 (),
                 100,
                 100,
-                operating_members=((), {"A"}),
+                target_members=((), {"A"}),
             ),
             {"A": (5, 5)},
         )
         self.assertIsNone(
             self.cycle.projection(
-                {}, operating, 1, None, (), 100, 100, operating_members=({"A"}, {"A"})
+                {}, operating, 1, None, (), 100, 100, target_members=({"A"}, {"A"})
             )
+        )
+
+    def test_capacity_projection_uses_same_cursor_for_nonoperating_target(self):
+        self.cycle.phase = 2
+        cursor = self.cycle.phase, self.cycle.positions
+        requests = {"operating": [(1, 2)], "capture": [(3, 4)]}
+        self.assertEqual(
+            self.cycle.projection(
+                requests,
+                [(2, 3)],
+                1,
+                0.5,
+                (),
+                100,
+                100,
+                target_kind="measurement",
+                target_members=({"meter"},),
+                mandatory=((1, 1),),
+            ),
+            {"meter": (13, 14)},
+        )
+        self.assertEqual(cursor, (self.cycle.phase, self.cycle.positions))
+        self.assertEqual(
+            self.cycle.projection(
+                {"operating": [(1, 2)], "capture": [None]},
+                [(2, 3)],
+                1,
+                None,
+                (),
+                100,
+                100,
+                target_kind="measurement",
+                target_members=({"meter"},),
+            ),
+            {"meter": None},
+        )
+        self.cycle.phase = 0
+        self.assertEqual(
+            self.cycle.projection(
+                {"operating": [(1, 2)], "measurement": [(2, 3)]},
+                [(3, 4)],
+                1,
+                0.5,
+                (),
+                100,
+                100,
+                target_kind="capture",
+                target_members=({"batch"},),
+            ),
+            {"batch": (11, 12)},
         )
 
     def test_operating_member_due_latches_until_its_own_new_observation(self):
@@ -1789,7 +1839,7 @@ class GrantProtocolTests(unittest.TestCase):
                 (),
                 100,
                 100,
-                operating_members=({"A"},),
+                target_members=({"A"},),
                 mandatory=((2, 3),),
             ),
             {"A": (10, 25)},
@@ -1804,7 +1854,7 @@ class GrantProtocolTests(unittest.TestCase):
                 (),
                 100,
                 100,
-                operating_members=({"A"},),
+                target_members=({"A"},),
                 mandatory=((2, 3),),
                 gap_after=lambda kind, _occupied, _service: 0.5 if kind is None else 2,
             ),
@@ -1819,7 +1869,7 @@ class GrantProtocolTests(unittest.TestCase):
                 (),
                 100,
                 100,
-                operating_members=({"A"},),
+                target_members=({"A"},),
                 mandatory=(None,),
             ),
             {"A": None},
