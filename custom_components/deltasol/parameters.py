@@ -8019,6 +8019,7 @@ async def refresh_relay_modes(
     admission=None,
     dispatch=None,
     one_physical_grant=False,
+    shared_wait=None,
 ):
     """Serialize each read and its observation commit, yielding between grants."""
     owner = lock if lock is not None else nullcontext()
@@ -8062,6 +8063,11 @@ async def refresh_relay_modes(
                     defer_budget=bool(scope and scope.routine and progress),
                     admission=check_admission if admission is not None else None,
                     plan_identity=plan,
+                    shared_wait=(
+                        shared_wait
+                        if continuation is None and plan is not None
+                        else None
+                    ),
                 ) as admitted:
                     if not admitted:
                         raise ReadDeferred

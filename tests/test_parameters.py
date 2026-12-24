@@ -19400,6 +19400,42 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(metrics["deferred"])
         source.hass.async_add_executor_job.assert_not_awaited()
 
+    async def test_discovery_shared_wait_reports_exact_physical_plan(self):
+        source = self.coordinator(Mock())
+        snapshot = parameters.RelayDiscovery(None, {}, {})
+        source.api.parameter_load_wait = Mock(return_value=45)
+        source.api.parameter_candidate_cost = Mock(return_value=60)
+
+        def physical():
+            return "unexpected"
+
+        physical.grant_identity = "exact-plan"
+
+        def batches(*args, **kwargs):
+            try:
+                yield physical
+            except parameters.ReadDeferred:
+                return snapshot
+
+        source.api.relay_discovery_batches = batches
+        dispatched = AsyncMock()
+        shared_wait = Mock()
+        result = await parameters.refresh_relay_modes(
+            source,
+            asyncio.Lock(),
+            previous=snapshot,
+            scope=parameters.RefreshScope(routine=True),
+            progress=Mock(),
+            background_gap=0,
+            dispatch=dispatched,
+            one_physical_grant=True,
+            admission=lambda **_: True,
+            shared_wait=shared_wait,
+        )
+        self.assertIs(result, snapshot)
+        shared_wait.assert_called_once_with("exact-plan")
+        dispatched.assert_not_awaited()
+
     async def test_inventory_admission_rechecked_before_each_grant(self):
         source = self.coordinator(Mock())
         snapshot = parameters.RelayDiscovery(None, {}, {})

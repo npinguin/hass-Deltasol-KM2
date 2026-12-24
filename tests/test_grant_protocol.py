@@ -306,6 +306,84 @@ class GrantProtocolTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(2)
 
+    def test_discovery_wait_revalidates_exact_remaining_setting(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        nodes = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("_discovery_wait_identity", "_ordinary_kind")
+        ]
+        namespace = {
+            "plan_identity": protocol.plan_identity,
+            "transport_requires_control_recovery": protocol.transport_requires_control_recovery,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        first = types.SimpleNamespace(name="first", observation_contract="a")
+        second = types.SimpleNamespace(name="second", observation_contract="b")
+
+        def capability(setting):
+            return types.SimpleNamespace(
+                setting=setting,
+                controller="controller",
+                device="device",
+                owners=(),
+                active_owners=(),
+                program_reference=None,
+                reference_context=None,
+                assignment_observations=(),
+            )
+
+        settings = {"first": capability(first), "second": capability(second)}
+        snapshot = types.SimpleNamespace(
+            controller="controller",
+            changeset=1,
+            known_settings=settings,
+            configuration=settings,
+            retained_settings={},
+            observation_times={"first": 1, "second": 1},
+        )
+        scope = types.SimpleNamespace(names={"first", "second"})
+        requests = {"static": scope}
+        api = types.SimpleNamespace(
+            parameter_transport_health=Mock(return_value={}),
+            planned_relay_discovery_grants=Mock(
+                side_effect=lambda *_, scope, **__: [
+                    ("physical", tuple(settings[name].setting for name in scope.names))
+                ]
+            ),
+        )
+        owner = types.SimpleNamespace(
+            data=snapshot,
+            telemetry=types.SimpleNamespace(data={}, last_update_success=True),
+            api=api,
+            has_priority_control_work=Mock(return_value=False),
+            _configuration_catalog=Mock(return_value=None),
+            _configuration_hints=Mock(return_value={}),
+            _grant_cycle=self.cycle,
+        )
+        owner._discovery_wait_identity = types.MethodType(
+            namespace["_discovery_wait_identity"], owner
+        )
+        physical, selected, _ = owner._discovery_wait_identity(
+            snapshot, "static", requests
+        )
+        self.assertEqual(physical, "physical")
+        self.cycle.defer_shared("static", selected)
+        requests["operating"] = None
+        choose = namespace["_ordinary_kind"]
+        self.assertEqual(choose(owner, snapshot, requests=requests), "static")
+        scope.names.remove("first")
+        self.assertEqual(choose(owner, snapshot, requests=requests), "static")
+        scope.names.clear()
+        self.assertEqual(choose(owner, snapshot, requests=requests), "operating")
+
     async def _exercise_waiting_peer(self, namespace, fixture, transport):
         now = monotonic()
         transport._load_observation = (((now - 59.7, now - 58.7),), 1)

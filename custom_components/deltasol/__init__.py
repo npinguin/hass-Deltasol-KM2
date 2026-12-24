@@ -5741,6 +5741,63 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         return physical, selected_members, eligible_members
 
+    def _discovery_wait_identity(self, snapshot, kind, requests):
+        """Re-derive exact due setting members of a bounded discovery grant."""
+        if (
+            kind not in ("operating", "static", "promoted_static")
+            or snapshot is None
+            or self.data is None
+            or not self.telemetry.last_update_success
+            or snapshot.controller != self.data.controller
+            or snapshot.changeset != self.data.changeset
+        ):
+            return None
+        scope = requests.get(kind)
+        if scope is None or not scope.names:
+            return None
+        catalog = self._configuration_catalog()
+        plans = self.api.planned_relay_discovery_grants(
+            self.telemetry.data or {},
+            configuration_hints=self._configuration_hints(),
+            catalog=catalog,
+            previous=snapshot,
+            scope=scope,
+        )
+        if not plans:
+            return None
+        physical, settings = plans[0]
+        members = {}
+        selected = set()
+        for uid, cap in snapshot.known_settings.items():
+            if cap.setting.name not in scope.names:
+                continue
+            stamp = snapshot.observation_times.get(uid)
+            if uid in snapshot.retained_settings and uid not in snapshot.configuration:
+                stamp = snapshot.retained_settings[uid][1]
+            members[uid] = plan_identity(
+                "setting_member",
+                snapshot.controller,
+                uid,
+                cap.setting.observation_contract,
+                cap.controller,
+                cap.device,
+                cap.owners,
+                cap.active_owners,
+                cap.program_reference,
+                cap.reference_context,
+                cap.assignment_observations,
+                stamp,
+            )
+            if cap.setting in settings:
+                selected.add(uid)
+        if not selected:
+            return None
+        return (
+            physical,
+            frozenset(members[uid] for uid in selected),
+            frozenset(members.values()),
+        )
+
     def _promoted_measurements(self, missing, *, retries=None):
         if retries is None:
             retries = self._measurement_retries
@@ -5761,7 +5818,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if self._grant_cycle.shared_wait is not None:
 
             def current(kind):
-                plan = self._measurement_wait_identity(snapshot, kind)
+                plan = (
+                    self._measurement_wait_identity(snapshot, kind)
+                    if kind in ("measurement", "promoted_measurement")
+                    else self._discovery_wait_identity(snapshot, kind, requests)
+                )
                 return plan[2] if plan is not None else frozenset()
 
             return self._grant_cycle.choose(requests, current_wait=current)
@@ -6482,6 +6543,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         == ordinary_kind
                     )
 
+                def remember_wait(physical):
+                    requests = self._ordinary_requests(self.data)
+                    current = self._discovery_wait_identity(
+                        self.data, ordinary_kind, requests
+                    )
+                    if current is not None and current[0] == physical:
+                        self._grant_cycle.defer_shared(ordinary_kind, current[1])
+
                 return await refresh_relay_modes(
                     self.telemetry,
                     self._lock,
@@ -6528,7 +6597,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         changeset=getattr(baseline, "changeset", None),
                     ),
                     **(
-                        {"admission": admit, "one_physical_grant": True}
+                        {
+                            "admission": admit,
+                            "one_physical_grant": True,
+                            "shared_wait": remember_wait,
+                        }
                         if ordinary_kind
                         else {}
                     ),
