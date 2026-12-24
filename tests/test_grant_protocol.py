@@ -709,6 +709,20 @@ class GrantProtocolTests(unittest.TestCase):
             _configuration_catalog=Mock(return_value=None),
             _background_read_gap=Mock(return_value=1),
             _grant_cycle=protocol.GrantCycle(),
+            _operating_targets={
+                "first": parameters.OperatingTarget(
+                    snapshot.observation_times["first"],
+                    now + timedelta(seconds=2),
+                    now,
+                    ("first",),
+                ),
+                "second": parameters.OperatingTarget(
+                    snapshot.observation_times["second"],
+                    now + timedelta(seconds=20),
+                    now,
+                    ("second",),
+                ),
+            },
         )
         project = namespace["_project_next_operating_grant"]
         result = project(coordinator, snapshot, requests, now)
@@ -721,8 +735,38 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertEqual(result["projected_finish_seconds"], 5)
         self.assertEqual(result["resource_floor_seconds"], 10)
         self.assertEqual(result["oldest_observation_age_seconds"], 30)
+        self.assertEqual(result["fallback_target_shortfall_seconds"], 3)
         api.parameter_qualified_cost.assert_called_once_with("first-plan")
 
+        coordinator._operating_targets["first"] = parameters.OperatingTarget(
+            snapshot.observation_times["first"],
+            now + timedelta(seconds=10),
+            now,
+            ("first",),
+        )
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)[
+                "fallback_target_shortfall_seconds"
+            ],
+            0,
+        )
+        api.planned_relay_discovery_grants.return_value = (("both", (first, second)),)
+        coordinator._operating_targets["second"] = parameters.OperatingTarget(
+            snapshot.observation_times["second"],
+            now - timedelta(seconds=2),
+            now,
+            ("second",),
+        )
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)[
+                "fallback_target_shortfall_seconds"
+            ],
+            7,
+        )
+        api.planned_relay_discovery_grants.return_value = (
+            ("first-plan", (first,)),
+            ("second-plan", (second,)),
+        )
         coordinator._grant_cycle.phase = 2
         result = project(coordinator, snapshot, requests, now)
         self.assertEqual(result["status"], "unknown")
@@ -732,6 +776,7 @@ class GrantProtocolTests(unittest.TestCase):
         unknown = project(coordinator, snapshot, requests, now)
         self.assertEqual(unknown["reason"], "compatible_cost_unknown")
         self.assertEqual(unknown["oldest_observation_age_seconds"], 30)
+        self.assertIsNone(unknown["fallback_target_shortfall_seconds"])
         del snapshot.observation_times["first"]
         self.assertIsNone(
             project(coordinator, snapshot, requests, now)[
@@ -739,6 +784,11 @@ class GrantProtocolTests(unittest.TestCase):
             ]
         )
         api.parameter_qualified_cost.return_value = (2, 3)
+        self.assertIsNone(
+            project(coordinator, snapshot, requests, now)[
+                "fallback_target_shortfall_seconds"
+            ]
+        )
         api.parameter_load_history.return_value = None
         self.assertEqual(
             project(coordinator, snapshot, requests, now)["reason"],

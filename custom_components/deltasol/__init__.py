@@ -4150,6 +4150,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             "guarantee": False,
             "assumption": "currently_known_demand_only",
             "oldest_observation_age_seconds": None,
+            "fallback_target_shortfall_seconds": None,
         }
         if self.has_priority_control_work():
             return {**result, "reason": "hard_work_pending"}
@@ -4220,6 +4221,19 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if projected is None or any(projected.get(uid) is None for uid in members):
             return {**result, "reason": "preceding_work_or_invalid_evidence"}
         elapsed, floor = next(iter(projected.values()))
+        targets = self._operating_targets
+        if all(
+            (target := targets.get(uid)) is not None
+            and target.observation_at == snapshot.observation_times.get(uid)
+            for uid in members
+        ):
+            result["fallback_target_shortfall_seconds"] = max(
+                0.0,
+                max(
+                    projected[uid][0] - (targets[uid].due_at - now).total_seconds()
+                    for uid in members
+                ),
+            )
         return {
             **result,
             "status": "estimated",
