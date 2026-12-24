@@ -1394,6 +1394,7 @@ class GrantProtocolTests(unittest.TestCase):
         names = {
             "bounded_measurement_plan",
             "measurement_plan_identity",
+            "_measurement_wait_identity",
             "_project_next_operating_grant",
         }
         methods = [
@@ -1469,7 +1470,11 @@ class GrantProtocolTests(unittest.TestCase):
             data=snapshot,
             has_priority_control_work=Mock(return_value=False),
             api=api,
-            telemetry=types.SimpleNamespace(data={}),
+            telemetry=types.SimpleNamespace(
+                data={},
+                last_update_success=True,
+                telemetry_observations={"first": 90, "promoted": 90},
+            ),
             _configuration_hints=Mock(return_value={}),
             _configuration_catalog=Mock(return_value=catalog),
             _background_read_gap=Mock(return_value=1.5),
@@ -1489,6 +1494,9 @@ class GrantProtocolTests(unittest.TestCase):
                     100,
                 )
             },
+        )
+        coordinator._measurement_wait_identity = types.MethodType(
+            namespace["_measurement_wait_identity"], coordinator
         )
         project = namespace["_project_next_operating_grant"]
         requests = {"operating": scope, "measurement": None}

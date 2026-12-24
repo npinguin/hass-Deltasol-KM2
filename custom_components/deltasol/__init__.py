@@ -4277,44 +4277,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         gap = self._background_read_gap()
         available = clock + self.api.parameter_cooldown_remaining(gap)
         competing = {kind: [None] for kind in requests if kind != "operating"}
-        measurement_kinds = competing.keys() & {
-            "measurement",
-            "promoted_measurement",
-        }
 
         def current_wait(kind):
             return self._ordinary_wait_members(snapshot, requests, kind)
 
         selected = self._grant_cycle.preview(requests, current_wait=current_wait)
-        measurement_kinds = measurement_kinds & {selected}
-        current = self.data if measurement_kinds else None
-        if (
-            measurement_kinds
-            and current is not None
-            and current.controller == snapshot.controller
-            and current.changeset == snapshot.changeset
-            and not health.get("consecutive_transport_failures", 0)
+        if selected in ("measurement", "promoted_measurement") and not health.get(
+            "consecutive_transport_failures", 0
         ):
-            retries = dict(self._measurement_retries)
-            _, missing, _ = self._due_measurement_plans(
-                snapshot.controller,
-                self.telemetry.data or {},
-                catalog,
-                http_failed=False,
-                retries=retries,
-                first_due=dict(self._measurement_first_due),
-            )
-            promoted = self._promoted_measurements(missing, retries=retries)
-            for kind in measurement_kinds:
-                plans, remaining = bounded_measurement_plan(missing, promoted, kind)
-                if not plans:
-                    continue
-                identity = measurement_plan_identity(
-                    snapshot.controller, snapshot.changeset, catalog, plans, False
-                )
-                competing[kind] = [self.api.parameter_qualified_cost(identity)]
-                if remaining:
-                    competing[kind].append(None)
+            plan = self._measurement_wait_identity(snapshot, selected)
+            if plan is not None:
+                identity, members, eligible = plan
+                competing[selected] = [self.api.parameter_qualified_cost(identity)]
+                if eligible - members:
+                    competing[selected].append(None)
 
         def gap_after(_kind, _occupied, service):
             healthy = timing.get("healthy_cooldown_seconds")
