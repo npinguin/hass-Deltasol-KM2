@@ -4263,6 +4263,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             "measurement",
             "promoted_measurement",
         }
+        selected = self._grant_cycle.choose(requests)
+        measurement_kinds = measurement_kinds & {selected}
         current = self.data if measurement_kinds else None
         if (
             measurement_kinds

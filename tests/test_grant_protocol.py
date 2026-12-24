@@ -867,6 +867,34 @@ class GrantProtocolTests(unittest.TestCase):
             coordinator._promoted_measurements.call_args.kwargs["retries"],
             planned_state["retries"],
         )
+        promoted_identity = identity(controller, 7, catalog, promoted, False)
+        api.parameter_qualified_cost.side_effect = lambda key: {
+            "operating-plan": (2, 3),
+            physical: (1, 6),
+            promoted_identity: (1, 6),
+        }.get(key)
+        coordinator._grant_cycle.phase = 0
+        coordinator._grant_cycle.positions = (2, 0, 0)
+        api.parameter_qualified_cost.reset_mock()
+        self.assertEqual(
+            project(
+                coordinator,
+                snapshot,
+                {
+                    "operating": scope,
+                    "measurement": None,
+                    "promoted_measurement": None,
+                },
+                now,
+            )["reason"],
+            "preceding_work_or_invalid_evidence",
+        )
+        api.parameter_qualified_cost.assert_any_call(promoted_identity)
+        self.assertNotIn(
+            unittest.mock.call(physical), api.parameter_qualified_cost.call_args_list
+        )
+        coordinator._grant_cycle.phase = 1
+        coordinator._grant_cycle.positions = (0, 0, 0)
         api.parameter_qualified_cost.side_effect = lambda key: (
             (2, 3) if key == "operating-plan" else None
         )
