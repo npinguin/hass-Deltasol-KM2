@@ -4048,9 +4048,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._operating_timing_pending = set(ids)
         self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
 
-    def _anchor_operating_targets(self, snapshot, *, now=None):
+    def _anchor_operating_targets(self, snapshot, *, now=None, clock=None):
         """Keep each exact successful observation's planned age independent."""
         now = now or datetime.now(UTC)
+        clock = monotonic() if clock is None else clock
         interval = self._operational_refresh_interval()
         lead = self._operational_refresh_lead()
         ids = self._operating_ids(snapshot)
@@ -4106,10 +4107,23 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             ):
                 due = stamp + interval
                 eligible = due - lead
+                age = (now - stamp).total_seconds()
+                observed = clock - age if age >= 0 else None
+                due_monotonic = (
+                    observed if observed is not None else clock
+                ) + interval.total_seconds()
+                eligible_monotonic = due_monotonic - lead.total_seconds()
                 targets[uid] = OperatingTarget(
-                    stamp, due, eligible, contract, now >= eligible
+                    stamp,
+                    due,
+                    eligible,
+                    contract,
+                    observed,
+                    due_monotonic,
+                    eligible_monotonic,
+                    clock >= eligible_monotonic,
                 )
-            elif not target.latched and now >= target.eligible_at:
+            elif not target.latched and clock >= target.eligible_monotonic:
                 targets[uid] = replace(target, latched=True)
         return targets
 
@@ -4184,10 +4198,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         if not members:
             return {**result, "reason": "member_scope_unknown"}
+        clock = monotonic()
+        targets = self._operating_targets
         ages = [
-            (now - stamp).total_seconds()
+            clock - target.observed_monotonic
             for uid in members
-            if (stamp := snapshot.observation_times.get(uid)) is not None
+            if (target := targets.get(uid)) is not None
+            and target.observation_at == snapshot.observation_times.get(uid)
+            and target.observed_monotonic is not None
         ]
         result.update(
             members=len(members),
@@ -4206,7 +4224,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         target = timing.get("communication_load", {}).get("target_percent")
         load = target / 100 if target is not None else None
         gap = self._background_read_gap()
-        clock = monotonic()
         available = clock + self.api.parameter_cooldown_remaining(gap)
         competing = {kind: [None] for kind in requests if kind != "operating"}
         projected = self._grant_cycle.projection(
@@ -4222,16 +4239,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if projected is None or any(projected.get(uid) is None for uid in members):
             return {**result, "reason": "preceding_work_or_invalid_evidence"}
         elapsed, floor = next(iter(projected.values()))
-        targets = self._operating_targets
         if all(
             (target := targets.get(uid)) is not None
             and target.observation_at == snapshot.observation_times.get(uid)
+            and target.observed_monotonic is not None
             for uid in members
         ):
             result["fallback_target_shortfall_seconds"] = max(
                 0.0,
                 max(
-                    projected[uid][0] - (targets[uid].due_at - now).total_seconds()
+                    projected[uid][0] - (targets[uid].due_monotonic - clock)
                     for uid in members
                 ),
             )
@@ -4251,11 +4268,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         # Use actual observation deadlines but never spin on an overdue
         # routine read. Explicit actions and recovery use their existing paths.
         now = datetime.now(UTC)
+        clock = monotonic()
         interval = result.operational_deadline(
             now,
             self._operational_refresh_interval(),
             lead=self._operational_refresh_lead(),
-            planned=self._anchor_operating_targets(result, now=now),
+            planned=self._anchor_operating_targets(result, now=now, clock=clock),
+            clock=clock,
         )
         # Static reads have their own age-based deadline. Keep the existing
         # bounded polling floor for an overdue optional backlog.
@@ -5481,6 +5500,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         ):
             return {}
         now = now or datetime.now(UTC)
+        clock = monotonic()
         disabled = disabled_static_setting_names(
             snapshot,
             er.async_entries_for_config_entry(
@@ -5510,7 +5530,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             lead=self._operational_refresh_lead(),
             excluded_names=disabled,
             restored_static=restored_static,
-            planned=self._anchor_operating_targets(snapshot, now=now),
+            planned=self._anchor_operating_targets(snapshot, now=now, clock=clock),
+            clock=clock,
         )
         objects, retry_names = snapshot.failed_recovery_scope(
             disabled, inventory=live, catalog=catalog, resumed_names=resumed

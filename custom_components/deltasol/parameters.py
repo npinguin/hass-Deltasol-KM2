@@ -1122,6 +1122,9 @@ class OperatingTarget:
     due_at: datetime
     eligible_at: datetime
     contract: tuple
+    observed_monotonic: float | None
+    due_monotonic: float
+    eligible_monotonic: float
     latched: bool = False
 
 
@@ -4643,7 +4646,7 @@ class RelayDiscovery:
         )
 
     def operational_deadline(
-        self, now, interval, *, lead=NO_REFRESH_LEAD, planned=None
+        self, now, interval, *, lead=NO_REFRESH_LEAD, planned=None, clock=None
     ):
         """Seconds until the oldest live operational read should start."""
         uids = (
@@ -4661,8 +4664,12 @@ class RelayDiscovery:
             if stamp is None:
                 return 0
             anchor = (planned or {}).get(uid)
-            if anchor and anchor.observation_at == stamp and anchor.latched:
-                return 0
+            if anchor and anchor.observation_at == stamp:
+                if anchor.latched:
+                    return 0
+                if clock is not None:
+                    remaining = min(remaining, anchor.eligible_monotonic - clock)
+                    continue
             eligible = (
                 anchor.eligible_at
                 if anchor and anchor.observation_at == stamp
@@ -4697,8 +4704,21 @@ class RelayDiscovery:
         excluded_names=(),
         restored_static=(),
         planned=None,
+        clock=None,
     ):
         """Schedule observed properties by age, reserving capacity for static reads."""
+
+        def due(stamp, anchor, eligible):
+            if stamp is None:
+                return True
+            if anchor and anchor.observation_at == stamp:
+                return anchor.latched or (
+                    clock >= anchor.eligible_monotonic
+                    if clock is not None
+                    else now >= anchor.eligible_at
+                )
+            return now >= eligible
+
         operational = {}
         static = {}
         for uid, capability in self.configuration.items():
@@ -4714,12 +4734,21 @@ class RelayDiscovery:
                 if anchor and anchor.observation_at == stamp
                 else (stamp + deadline if stamp else None)
             )
-            if (
-                stamp is None
-                or (anchor and anchor.observation_at == stamp and anchor.latched)
-                or now >= eligible
-            ):
-                age_key = stamp.timestamp() if stamp else float("-inf")
+            if due(stamp, anchor, eligible):
+                if stamp is None:
+                    age_key = float("-inf")
+                elif urgent and clock is not None:
+                    if anchor and anchor.observation_at == stamp:
+                        age_key = (
+                            anchor.observed_monotonic
+                            if anchor.observed_monotonic is not None
+                            else float("-inf")
+                        )
+                    else:
+                        age = (now - stamp).total_seconds()
+                        age_key = clock - age if age >= 0 else float("-inf")
+                else:
+                    age_key = stamp.timestamp()
                 candidates = operational if urgent else static
                 candidates[setting.name] = min(
                     age_key, candidates.get(setting.name, float("inf"))
@@ -4750,17 +4779,10 @@ class RelayDiscovery:
             ]
         )
         relays = any(
-            (stamp := self.observation_times.get(uid)) is None
-            or (
-                (anchor := (planned or {}).get(uid))
-                and anchor.observation_at == stamp
-                and anchor.latched
-            )
-            or now
-            >= (
-                anchor.eligible_at
-                if anchor and anchor.observation_at == stamp
-                else stamp + interval - lead
+            due(
+                (stamp := self.observation_times.get(uid)),
+                (planned or {}).get(uid),
+                stamp + interval - lead if stamp is not None else None,
             )
             for uid in self.capabilities
         )

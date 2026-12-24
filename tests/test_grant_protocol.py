@@ -478,6 +478,7 @@ class GrantProtocolTests(unittest.TestCase):
             "replace": replace,
             "datetime": datetime,
             "UTC": UTC,
+            "monotonic": lambda: 100,
         }
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"),
@@ -543,14 +544,56 @@ class GrantProtocolTests(unittest.TestCase):
             _operating_target_context=None,
             _operating_targets={},
         )
-        anchor = namespace["_anchor_operating_targets"]
+
+        def anchor(owner, snapshot, *, now, clock=None):
+            return namespace["_anchor_operating_targets"](
+                owner,
+                snapshot,
+                now=now,
+                clock=(now - base).total_seconds() if clock is None else clock,
+            )
+
         targets = anchor(owner, snapshot, now=base)
         self.assertEqual(targets["first"].due_at, base + interval)
         self.assertFalse(targets["first"].latched)
+        targets = anchor(owner, snapshot, now=base + timedelta(minutes=5), clock=5)
+        self.assertFalse(targets["first"].latched)
+        forward_scope = snapshot.due_scope(
+            base + timedelta(minutes=5),
+            interval,
+            timedelta(minutes=1),
+            lead=lead,
+            planned=targets,
+            clock=5,
+        )
+        self.assertEqual(forward_scope.names, frozenset())
+        self.assertFalse(forward_scope.relays)
+        self.assertEqual(
+            snapshot.operational_deadline(
+                base + timedelta(minutes=5),
+                interval,
+                lead=lead,
+                planned=targets,
+                clock=5,
+            ),
+            6.5,
+        )
         owner._operational_refresh_interval.return_value = timedelta(seconds=30)
         targets = anchor(owner, snapshot, now=base + timedelta(seconds=4))
         self.assertEqual(targets["first"].due_at, base + interval)
         owner._operational_refresh_interval.return_value = interval
+        targets = anchor(owner, snapshot, now=base + timedelta(seconds=1), clock=12)
+        self.assertTrue(targets["first"].latched)
+        self.assertEqual(
+            snapshot.operational_deadline(
+                base + timedelta(seconds=1),
+                interval,
+                lead=lead,
+                planned=targets,
+                clock=12,
+            ),
+            0,
+        )
         due = base + timedelta(seconds=12)
         targets = anchor(owner, snapshot, now=due)
         self.assertTrue(targets["first"].latched)
@@ -618,6 +661,8 @@ class GrantProtocolTests(unittest.TestCase):
         snapshot.observation_times["second"] = base
         snapshot.observation_times["relay"] = due
         targets = anchor(owner, snapshot, now=earlier_clock)
+        self.assertIsNone(targets["relay"].observed_monotonic)
+        self.assertEqual(targets["relay"].due_monotonic, 20)
         self.assertFalse(
             snapshot.due_scope(
                 earlier_clock,
@@ -659,6 +704,49 @@ class GrantProtocolTests(unittest.TestCase):
         )
         targets = anchor(owner, removed, now=earlier_clock)
         self.assertNotIn("second", targets)
+
+    def test_operating_scope_orders_by_monotonic_observation_age(self):
+        from datetime import UTC, datetime, timedelta
+
+        base = datetime.now(UTC)
+        older = [
+            parameters.Setting(f"HC{index}_Betriebsart", index, "A", "switch", True)
+            for index in range(parameters.OPERATING_NAMES_PER_REFRESH)
+        ]
+        newer = parameters.Setting("HCNew_Betriebsart", 100, "B", "switch", True)
+        settings = [*older, newer]
+        stamps = {
+            setting.name: base if setting is not newer else base - timedelta(minutes=2)
+            for setting in settings
+        }
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            configuration={
+                setting.name: types.SimpleNamespace(setting=setting)
+                for setting in settings
+            },
+            observation_times=stamps,
+        )
+        targets = {
+            setting.name: types.SimpleNamespace(
+                observation_at=stamps[setting.name],
+                observed_monotonic=110 if setting is newer else 90,
+                eligible_at=base,
+                eligible_monotonic=0,
+                latched=True,
+            )
+            for setting in settings
+        }
+        scope = snapshot.due_scope(
+            base - timedelta(minutes=1),
+            timedelta(seconds=15),
+            timedelta(minutes=1),
+            planned=targets,
+            clock=130,
+        )
+        self.assertEqual(scope.names, {setting.name for setting in older})
 
     def test_coordinator_projects_only_the_exact_next_operating_slice(self):
         from datetime import UTC, datetime, timedelta
@@ -725,12 +813,18 @@ class GrantProtocolTests(unittest.TestCase):
                     now + timedelta(seconds=2),
                     now,
                     ("first",),
+                    70,
+                    102,
+                    100,
                 ),
                 "second": parameters.OperatingTarget(
                     snapshot.observation_times["second"],
                     now + timedelta(seconds=20),
                     now,
                     ("second",),
+                    90,
+                    120,
+                    100,
                 ),
             },
         )
@@ -747,12 +841,30 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertEqual(result["oldest_observation_age_seconds"], 30)
         self.assertEqual(result["fallback_target_shortfall_seconds"], 3)
         api.parameter_qualified_cost.assert_called_once_with("first-plan")
+        forward = project(coordinator, snapshot, requests, now + timedelta(minutes=5))
+        self.assertEqual(forward["fallback_target_shortfall_seconds"], 3)
+        self.assertEqual(forward["oldest_observation_age_seconds"], 30)
+        coordinator._operating_targets["first"] = parameters.OperatingTarget(
+            snapshot.observation_times["first"],
+            now + timedelta(seconds=2),
+            now,
+            ("first",),
+            None,
+            102,
+            100,
+        )
+        uncertain_age = project(coordinator, snapshot, requests, now)
+        self.assertIsNone(uncertain_age["oldest_observation_age_seconds"])
+        self.assertIsNone(uncertain_age["fallback_target_shortfall_seconds"])
 
         coordinator._operating_targets["first"] = parameters.OperatingTarget(
             snapshot.observation_times["first"],
             now + timedelta(seconds=10),
             now,
             ("first",),
+            70,
+            110,
+            100,
         )
         self.assertEqual(
             project(coordinator, snapshot, requests, now)[
@@ -766,6 +878,9 @@ class GrantProtocolTests(unittest.TestCase):
             now - timedelta(seconds=2),
             now,
             ("second",),
+            90,
+            98,
+            100,
         )
         self.assertEqual(
             project(coordinator, snapshot, requests, now)[
