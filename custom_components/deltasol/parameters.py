@@ -9048,6 +9048,7 @@ class RelayParameters:
                 if reused:
                     session.reset_operation_metrics()
                 session.grant_attempt_guard = permit.claim_attempt if permit else None
+                session.grant_entry_guard = permit.claim_entry if permit else None
                 session.grant_recovery_guard = self._confirm_physical_recovery
                 if test_trace is not None:
                     session.begin_test_trace(address, test_index)
@@ -9081,6 +9082,7 @@ class RelayParameters:
             finally:
                 if session is not None:
                     session.grant_attempt_guard = None
+                    session.grant_entry_guard = None
                     session.grant_recovery_guard = None
                 if session is not None and (self.fresh_grants or raw_test):
                     # A dispatched mutation may slow the next grant even on a

@@ -4407,6 +4407,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if not self.runtime.closing:
             self.hass.async_create_task(self.async_request_refresh())
 
+    def _ordinary_entry_guard(self):
+        """Yield an unentered ordinary grant to an already queued action."""
+        if self.closing or self.runtime.closing or self._queued_actions:
+            raise GrantNotReady("Hard work arrived before ordinary grant entry")
+
     async def _async_physical_grant(
         self,
         kind,
@@ -4461,6 +4466,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             "hard_reason": hard_reason,
             "continuation": continuation,
             "plan_identity": plan_identity,
+            "entry_guard": self._ordinary_entry_guard if kind is not None else None,
         }
         permit = self.api.parameter_permit(**authority)
         before = self.api.parameter_transport_health() or {}

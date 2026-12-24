@@ -350,6 +350,7 @@ class VBusSession:
         # The existing transport owner may bind a one-attempt admission
         # guard; the wire layer does not depend on coordinator state.
         self.grant_attempt_guard = None
+        self.grant_entry_guard = None
         self.grant_recovery_guard = None
         self.reset_operation_metrics()
 
@@ -1273,6 +1274,8 @@ class VBusSession:
                     self._reader_bytes - received_before
                 )
             self.phase_seconds["acquire"] = monotonic() - started
+        if self.grant_entry_guard is not None:
+            self.grant_entry_guard()
         started = monotonic()
         try:
             changeset = self.request(master, 0x0300, acquisition=True).value

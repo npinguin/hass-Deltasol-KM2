@@ -4,6 +4,7 @@ No task, queue, transport, wakeup, or semantic state belongs here. The
 coordinator owns the cursor; the transport records physical dispositions.
 """
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -77,6 +78,7 @@ class GrantAuthority:
     hard_reason: str | None = None
     continuation: object = None
     plan_identity: str | None = None
+    entry_guard: Callable[[], None] | None = None
 
 
 @dataclass
@@ -129,11 +131,24 @@ class GrantPermit:
             raise GrantPermitViolation(
                 "Grant permit does not authorize another attempt"
             )
+        self.check_entry()
+        resync = self.authority.continuation
+        if isinstance(resync, ReadResyncContinuation):
+            resync.validate(self.authority)
+        self.attempted = True
+
+    def check_entry(self):
+        if self.authority.entry_guard is not None:
+            self.authority.entry_guard()
+
+    def claim_entry(self):
+        if not self.attempted:
+            raise GrantPermitViolation("Grant entry was not attempted")
+        self.check_entry()
         resync = self.authority.continuation
         if isinstance(resync, ReadResyncContinuation):
             resync.validate(self.authority)
             resync.attempted = True
-        self.attempted = True
 
     def finish(self, disposition):
         """Retain the transport's one terminal disposition on this permit."""

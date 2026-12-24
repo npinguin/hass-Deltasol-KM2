@@ -1,5 +1,7 @@
 """Grant-boundary contract tests using the actual transport receipt producer."""
 
+import ast
+import asyncio
 import importlib
 import importlib.util
 import itertools
@@ -10,6 +12,7 @@ from pathlib import Path
 from threading import Event, Thread
 from time import sleep
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 PACKAGE = "_deltasol_grant_tests"
 pkg = types.ModuleType(PACKAGE)
@@ -505,7 +508,14 @@ class GrantProtocolTests(unittest.TestCase):
         )
 
     def permit(
-        self, owner, attempt, *, continuation=None, generation=1, kind="operating"
+        self,
+        owner,
+        attempt,
+        *,
+        continuation=None,
+        generation=1,
+        kind="operating",
+        entry_guard=None,
     ):
         base, effective = {
             "operating": ("P1", "P1"),
@@ -532,8 +542,203 @@ class GrantProtocolTests(unittest.TestCase):
                 effective_priority=effective,
                 generation=generation,
                 continuation=continuation,
+                entry_guard=entry_guard,
             )
         )
+
+    def test_action_arriving_before_entry_preempts_the_unentered_grant(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_ordinary_entry_guard"
+        )
+        namespace = {"GrantNotReady": protocol.GrantNotReady}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        self.coordinator = types.SimpleNamespace(
+            closing=False,
+            runtime=types.SimpleNamespace(closing=False),
+            _queued_actions=0,
+        )
+        guard = types.MethodType(namespace["_ordinary_entry_guard"], self.coordinator)
+        spec = importlib.util.spec_from_file_location(
+            "_grant_preemption_peer", Path(__file__).with_name("qualify_ha.py")
+        )
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with fixture.VBusServer(("127.0.0.1", 0), fixture.VBusHandler) as server:
+            server_thread = Thread(target=server.serve_forever, daemon=True)
+            server_thread.start()
+            owner = parameters.RelayParameters("127.0.0.1", "local-test")
+            owner.bind_grant_owner(self.coordinator)
+            peer = fixture.Peer
+            outcome = {}
+
+            def read():
+                return owner._read_only_session(
+                    0x7112,
+                    lambda session: session.read(0x7112, fixture.RELAY),
+                    probe_gap=0,
+                )
+
+            prior = self.permit(owner, "prior")
+            continuation = protocol.ReadResyncContinuation(prior.authority)
+            permit = self.permit(
+                owner, "ordinary-wait", continuation=continuation, entry_guard=guard
+            )
+            awaiting_offer = Event()
+            claim_attempt = permit.claim_attempt
+
+            def observe_attempt():
+                claim_attempt()
+                awaiting_offer.set()
+
+            permit.claim_attempt = observe_attempt
+
+            def run(current, result):
+                try:
+                    result["value"] = owner.execute_permitted(current, read)
+                except (protocol.GrantNotReady, vbus.VBusError, OSError) as error:
+                    result["error"] = error
+
+            try:
+                with patch.object(vbus, "VBUS_PORT", server.server_address[1]):
+                    peer.offer_waiting.clear()
+                    peer.offer_release.clear()
+                    peer.hold_next_offer = True
+                    grants_before = peer.grants
+                    health_before = owner.transport_health()
+                    worker = Thread(target=run, args=(permit, outcome))
+                    worker.start()
+                    try:
+                        self.assertTrue(peer.offer_waiting.wait(5))
+                        self.assertTrue(awaiting_offer.wait(5))
+                        self.coordinator._queued_actions = 1
+                    finally:
+                        peer.offer_release.set()
+                        worker.join(10)
+                    self.assertFalse(worker.is_alive())
+                    self.assertIsInstance(outcome.get("error"), protocol.GrantNotReady)
+                    self.assertEqual(peer.grants, grants_before)
+                    self.assertTrue(permit.disposition["deferred"])
+                    self.assertEqual(permit.disposition["physical_grants"], 0)
+                    self.assertFalse(permit.disposition["healthy_grant"])
+                    self.assertFalse(continuation.attempted)
+                    cycle = protocol.GrantCycle(coordinator=self.coordinator)
+                    self.assertFalse(
+                        cycle.observe(
+                            "operating",
+                            health_before,
+                            owner.transport_health(),
+                            permit=permit,
+                        )
+                    )
+                    self.assertEqual(cycle.phase, 0)
+                    sleep(owner.cooldown_remaining(probe_gap=0))
+                    hard = self.permit(owner, "hard-next", kind=None)
+                    self.assertEqual(owner.execute_permitted(hard, read), peer.mode)
+                    self.assertEqual(peer.grants, grants_before + 1)
+                    self.assertTrue(hard.disposition["healthy_grant"])
+                    self.coordinator._queued_actions = 0
+                    sleep(owner.cooldown_remaining(probe_gap=0))
+                    resumed = self.permit(
+                        owner,
+                        "ordinary-resumed",
+                        continuation=continuation,
+                        entry_guard=guard,
+                    )
+                    self.assertEqual(owner.execute_permitted(resumed, read), peer.mode)
+                    self.assertTrue(continuation.attempted)
+                    self.assertEqual(peer.grants, grants_before + 2)
+
+                    sleep(owner.cooldown_remaining(probe_gap=0))
+                    peer.offer_waiting.clear()
+                    peer.offer_release.clear()
+                    peer.hold_next_grant = True
+                    entered = self.permit(owner, "already-entered", entry_guard=guard)
+                    entered_outcome = {}
+                    worker = Thread(target=run, args=(entered, entered_outcome))
+                    worker.start()
+                    try:
+                        self.assertTrue(peer.offer_waiting.wait(5))
+                        self.coordinator._queued_actions = 1
+                    finally:
+                        peer.offer_release.set()
+                        worker.join(10)
+                    self.assertFalse(worker.is_alive())
+                    self.assertEqual(entered_outcome.get("value"), peer.mode)
+                    self.assertTrue(entered.disposition["healthy_grant"])
+                    self.assertEqual(peer.grants, grants_before + 3)
+                    sleep(owner.cooldown_remaining(probe_gap=0))
+                    hard = self.permit(owner, "hard-after-entry", kind=None)
+                    self.assertEqual(owner.execute_permitted(hard, read), peer.mode)
+                    self.assertEqual(peer.grants, grants_before + 4)
+            finally:
+                peer.offer_release.set()
+                owner.close()
+                server.shutdown()
+                server_thread.join(2)
+
+    def test_coordinator_binds_entry_guard_only_to_ordinary_grants(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in ("_ordinary_entry_guard", "_async_physical_grant")
+        ]
+
+        async def execute(*_args):
+            return "result"
+
+        namespace = {
+            "GrantNotReady": protocol.GrantNotReady,
+            "VBusError": vbus.VBusError,
+            "run_parameter_job": execute,
+            "uuid4": uuid4,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        api = types.SimpleNamespace(
+            parameter_permit=Mock(side_effect=lambda **authority: authority),
+            parameter_transport_health=Mock(return_value={}),
+            execute_parameter_grant=Mock(),
+        )
+        coordinator = types.SimpleNamespace(
+            _check_open=Mock(),
+            runtime=types.SimpleNamespace(closing=False),
+            closing=False,
+            _queued_actions=0,
+            data=types.SimpleNamespace(controller="owner", changeset=123),
+            api=api,
+            hass=object(),
+            _grant_cycle=types.SimpleNamespace(observe=Mock(return_value=False)),
+            _capture_waiting=False,
+        )
+        coordinator._ordinary_entry_guard = types.MethodType(
+            namespace["_ordinary_entry_guard"], coordinator
+        )
+        grant = types.MethodType(namespace["_async_physical_grant"], coordinator)
+        asyncio.run(grant("operating", object()))
+        guard = api.parameter_permit.call_args.kwargs["entry_guard"]
+        guard()
+        coordinator._queued_actions = 1
+        with self.assertRaises(protocol.GrantNotReady):
+            guard()
+        asyncio.run(grant(None, object(), hard_reason="action"))
+        self.assertIsNone(api.parameter_permit.call_args.kwargs["entry_guard"])
 
     def test_wrong_owner_and_rebound_permit_cannot_execute(self):
         permit = self.permit(self.transport, "one")
