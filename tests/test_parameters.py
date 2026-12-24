@@ -18313,6 +18313,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             (SimpleNamespace,),
             {name: namespace[name] for name in names},
         )
+        fields.setdefault("api", SimpleNamespace(wake_parameter_offer=Mock()))
         return owner(**fields)
 
     async def test_scoped_recovery_does_not_expand_pending_demand(self):
@@ -18376,6 +18377,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         coordinator._prioritize_control_recovery()
         self.assertTrue(coordinator._control_recovery)
+        coordinator.api.wake_parameter_offer.assert_called_once()
         self.assertEqual(coordinator._pending_relay_recovery, {"manual"})
         coordinator._pending_relay_recovery.clear()
         # The manual pass has succeeded; a later grant failed. Keep its
@@ -18389,6 +18391,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         coordinator.last_update_success = False
         coordinator._prioritize_control_recovery()
         self.assertEqual(coordinator._pending_relay_recovery, {"manual", "uncertain"})
+        coordinator.api.wake_parameter_offer.assert_called_once()
         coordinator.hass.async_create_task.assert_called_once()
         self.assertEqual(coordinator.update_interval, timedelta(seconds=10))
 
@@ -18428,6 +18431,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             last_update_success=False,
         )
         coordinator._prioritize_restored_overrides()
+        coordinator.api.wake_parameter_offer.assert_called_once()
         self.assertEqual(
             coordinator._pending_relay_recovery, {"manual", "off", "fixed_min"}
         )

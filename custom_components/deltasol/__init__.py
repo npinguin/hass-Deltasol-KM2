@@ -4477,12 +4477,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._pending_names.add(cap.setting.name)
                 self._pending_weekly_owners.update(cap.owners)
         if self._pending_relay_recovery:
+            first_fault = not self._control_recovery
             self._control_recovery = True
+            if first_fault:
+                self.api.wake_parameter_offer()
 
     def _prioritize_control_recovery(self, *, request_telemetry=True):
         """Retain exact relay demands, independently of transport counters."""
         first_fault = not self._control_recovery
         self._control_recovery = True
+        if first_fault:
+            self.api.wake_parameter_offer()
         if first_fault or not self.last_update_success:
             self._pending_relay_recovery.update(self._known_manual_relays())
             if not self._pending_relay_recovery and self.data:
@@ -4505,8 +4510,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self.hass.async_create_task(self.async_request_refresh())
 
     def _ordinary_entry_guard(self):
-        """Yield an unentered ordinary grant to an already queued action."""
-        if self.closing or self.runtime.closing or self._queued_actions:
+        """Yield an unentered ordinary grant to runnable hard work."""
+        if (
+            self.closing
+            or self.runtime.closing
+            or self._queued_actions
+            or (self._control_recovery and self.telemetry.last_update_success)
+        ):
             raise GrantNotReady("Hard work arrived before ordinary grant entry")
 
     async def _async_physical_grant(
@@ -4746,6 +4756,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         """Project independent HTTP renewal in the existing listener turn."""
         if self.telemetry.last_update_success:
             self._post_write_ready()
+            if self._control_recovery:
+                self.api.wake_parameter_offer()
         self.async_update_listeners()
 
     def _post_write_ready(self):

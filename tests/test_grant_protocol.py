@@ -657,23 +657,46 @@ class GrantProtocolTests(unittest.TestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        methods = [
             node
             for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
             if isinstance(node, ast.FunctionDef)
-            and node.name == "_ordinary_entry_guard"
-        )
-        namespace = {"GrantNotReady": protocol.GrantNotReady}
+            and node.name
+            in (
+                "_ordinary_entry_guard",
+                "_prioritize_control_recovery",
+                "async_telemetry_updated",
+            )
+        ]
+        namespace = {
+            "GrantNotReady": protocol.GrantNotReady,
+            "callback": lambda method: method,
+        }
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"),
             namespace,
         )
         self.coordinator = types.SimpleNamespace(
             closing=False,
             runtime=types.SimpleNamespace(closing=False),
             _queued_actions=0,
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            _known_manual_relays=Mock(return_value=set()),
+            _recovery_interval=Mock(return_value=None),
+            last_update_success=True,
+            telemetry=types.SimpleNamespace(last_update_success=True),
+            data=None,
+            _post_write_ready=Mock(),
+            async_update_listeners=Mock(),
         )
         guard = types.MethodType(namespace["_ordinary_entry_guard"], self.coordinator)
+        prioritize = types.MethodType(
+            namespace["_prioritize_control_recovery"], self.coordinator
+        )
+        telemetry_updated = types.MethodType(
+            namespace["async_telemetry_updated"], self.coordinator
+        )
         spec = importlib.util.spec_from_file_location(
             "_grant_preemption_peer", Path(__file__).with_name("qualify_ha.py")
         )
@@ -684,6 +707,9 @@ class GrantProtocolTests(unittest.TestCase):
             server_thread.start()
             owner = parameters.RelayParameters("127.0.0.1", "local-test")
             owner.bind_grant_owner(self.coordinator)
+            self.coordinator.api = types.SimpleNamespace(
+                wake_parameter_offer=Mock(wraps=owner.wake_offer_wait)
+            )
             peer = fixture.Peer
             outcome = {}
 
@@ -768,6 +794,102 @@ class GrantProtocolTests(unittest.TestCase):
                     self.assertEqual(peer.grants, grants_before + 2)
 
                     sleep(owner.cooldown_remaining(probe_gap=0))
+                    peer.offer_waiting.clear()
+                    peer.offer_release.clear()
+                    peer.hold_next_offer = True
+                    recovery_continuation = protocol.ReadResyncContinuation(
+                        self.permit(owner, "recovery-prior").authority
+                    )
+                    recovery_wait = self.permit(
+                        owner,
+                        "recovery-wait",
+                        continuation=recovery_continuation,
+                        entry_guard=guard,
+                    )
+                    recovery_attempt = Event()
+                    claim_recovery = recovery_wait.claim_attempt
+
+                    def observe_recovery_attempt():
+                        claim_recovery()
+                        recovery_attempt.set()
+
+                    recovery_wait.claim_attempt = observe_recovery_attempt
+                    recovery_outcome = {}
+                    health_before_recovery = owner.transport_health()
+                    worker = Thread(target=run, args=(recovery_wait, recovery_outcome))
+                    worker.start()
+                    try:
+                        self.assertTrue(peer.offer_waiting.wait(5))
+                        self.assertTrue(recovery_attempt.wait(5))
+                        prioritize(request_telemetry=False)
+                        worker.join(2)
+                        self.assertFalse(worker.is_alive())
+                    finally:
+                        peer.offer_release.set()
+                        worker.join(10)
+                    self.assertIsInstance(
+                        recovery_outcome.get("error"), protocol.GrantNotReady
+                    )
+                    self.assertEqual(recovery_wait.disposition["physical_grants"], 0)
+                    self.assertFalse(recovery_continuation.attempted)
+                    self.assertFalse(
+                        cycle.observe(
+                            "operating",
+                            health_before_recovery,
+                            owner.transport_health(),
+                            permit=recovery_wait,
+                        )
+                    )
+                    self.assertEqual(peer.grants, grants_before + 2)
+                    self.coordinator.telemetry.last_update_success = False
+                    sleep(owner.cooldown_remaining(probe_gap=0))
+                    peer.offer_waiting.clear()
+                    peer.offer_release.clear()
+                    peer.hold_next_offer = True
+                    source_wait = self.permit(owner, "source-wait", entry_guard=guard)
+                    source_attempt = Event()
+                    claim_source = source_wait.claim_attempt
+
+                    def observe_source_attempt():
+                        claim_source()
+                        source_attempt.set()
+
+                    source_wait.claim_attempt = observe_source_attempt
+                    source_outcome = {}
+                    worker = Thread(target=run, args=(source_wait, source_outcome))
+                    worker.start()
+                    try:
+                        self.assertTrue(peer.offer_waiting.wait(5))
+                        self.assertTrue(source_attempt.wait(5))
+                        self.coordinator.telemetry.last_update_success = True
+                        wake_count = (
+                            self.coordinator.api.wake_parameter_offer.call_count
+                        )
+                        telemetry_updated()
+                        self.assertEqual(
+                            self.coordinator.api.wake_parameter_offer.call_count,
+                            wake_count + 1,
+                        )
+                        worker.join(2)
+                        self.assertFalse(worker.is_alive())
+                    finally:
+                        peer.offer_release.set()
+                        worker.join(10)
+                    self.assertIsInstance(
+                        source_outcome.get("error"), protocol.GrantNotReady
+                    )
+                    self.assertEqual(source_wait.disposition["physical_grants"], 0)
+                    self.assertEqual(peer.grants, grants_before + 2)
+                    self.coordinator.telemetry.last_update_success = False
+                    sleep(owner.cooldown_remaining(probe_gap=0))
+                    fallback = self.permit(owner, "outage-fallback", entry_guard=guard)
+                    self.assertEqual(owner.execute_permitted(fallback, read), peer.mode)
+                    self.assertTrue(fallback.disposition["healthy_grant"])
+                    self.assertEqual(peer.grants, grants_before + 3)
+                    self.coordinator.telemetry.last_update_success = True
+                    self.coordinator._control_recovery = False
+
+                    sleep(owner.cooldown_remaining(probe_gap=0))
                     confirm_recovery = owner._confirm_physical_recovery
 
                     def queue_at_offer(master):
@@ -788,7 +910,7 @@ class GrantProtocolTests(unittest.TestCase):
                         owner.execute_permitted(last_boundary, read)
                     self.assertTrue(last_boundary.disposition["deferred"])
                     self.assertEqual(last_boundary.disposition["physical_grants"], 0)
-                    self.assertEqual(peer.grants, grants_before + 2)
+                    self.assertEqual(peer.grants, grants_before + 3)
                     self.coordinator._queued_actions = 0
                     sleep(owner.cooldown_remaining(probe_gap=0))
                     peer.offer_waiting.clear()
@@ -810,11 +932,11 @@ class GrantProtocolTests(unittest.TestCase):
                     self.assertFalse(worker.is_alive())
                     self.assertEqual(entered_outcome.get("value"), peer.mode)
                     self.assertTrue(entered.disposition["healthy_grant"])
-                    self.assertEqual(peer.grants, grants_before + 3)
+                    self.assertEqual(peer.grants, grants_before + 4)
                     sleep(owner.cooldown_remaining(probe_gap=0))
                     hard = self.permit(owner, "hard-after-entry", kind=None)
                     self.assertEqual(owner.execute_permitted(hard, read), peer.mode)
-                    self.assertEqual(peer.grants, grants_before + 4)
+                    self.assertEqual(peer.grants, grants_before + 5)
             finally:
                 peer.offer_release.set()
                 owner.close()
@@ -856,6 +978,8 @@ class GrantProtocolTests(unittest.TestCase):
             runtime=types.SimpleNamespace(closing=False),
             closing=False,
             _queued_actions=0,
+            _control_recovery=False,
+            telemetry=types.SimpleNamespace(last_update_success=True),
             data=types.SimpleNamespace(controller="owner", changeset=123),
             api=api,
             hass=object(),
