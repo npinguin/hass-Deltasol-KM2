@@ -151,6 +151,66 @@ class GrantProtocolTests(unittest.TestCase):
             "operating",
         )
 
+    def test_projection_revalidates_shared_wait_without_mutating_live_cursor(self):
+        self.cycle.defer_shared("measurement", {"original"})
+
+        def waiting(_):
+            return {"original"}
+
+        def invalid(_):
+            return set()
+
+        requests = {"measurement": [(1, 1)]}
+        self.assertEqual(
+            self.cycle.preview({"operating", "measurement"}, current_wait=waiting),
+            "measurement",
+        )
+        self.assertEqual(
+            self.cycle.projection(
+                requests,
+                [(1, 1)],
+                1,
+                None,
+                (),
+                0,
+                0,
+                operating_members=({"relay"},),
+                current_wait=waiting,
+            ),
+            {"relay": (3, 3)},
+        )
+        self.assertEqual(
+            self.cycle.projection(
+                requests,
+                [(1, 1)],
+                1,
+                None,
+                (),
+                0,
+                0,
+                operating_members=({"relay"},),
+                current_wait=invalid,
+            ),
+            {"relay": (1, 1)},
+        )
+        self.assertEqual(
+            self.cycle.shared_wait, ("measurement", frozenset({"original"}))
+        )
+        self.assertEqual(self.cycle.phase, 0)
+        self.assertIsNone(
+            self.cycle.projection(
+                requests,
+                [(1, 1)],
+                1,
+                None,
+                (),
+                0,
+                0,
+                mandatory=((1, 1),),
+                current_wait=waiting,
+            )
+        )
+
     def test_shared_budget_wait_reports_the_actual_candidate(self):
         async def exercise():
             api = types.SimpleNamespace(
@@ -194,6 +254,7 @@ class GrantProtocolTests(unittest.TestCase):
         names = {
             "_measurement_wait_identity",
             "_ordinary_kind",
+            "_ordinary_wait_members",
             "bounded_measurement_plan",
             "measurement_plan_identity",
         }
@@ -235,6 +296,9 @@ class GrantProtocolTests(unittest.TestCase):
         owner._measurement_wait_identity = types.MethodType(
             namespace["_measurement_wait_identity"], owner
         )
+        owner._ordinary_wait_members = types.MethodType(
+            namespace["_ordinary_wait_members"], owner
+        )
         physical, generation, _ = owner._measurement_wait_identity(
             snapshot, "measurement"
         )
@@ -260,6 +324,7 @@ class GrantProtocolTests(unittest.TestCase):
             "_async_refresh_missing_measurements",
             "_measurement_wait_identity",
             "_ordinary_kind",
+            "_ordinary_wait_members",
             "bounded_measurement_plan",
             "measurement_plan_identity",
         }
@@ -316,7 +381,8 @@ class GrantProtocolTests(unittest.TestCase):
             node
             for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
             if isinstance(node, ast.FunctionDef)
-            and node.name in ("_discovery_wait_identity", "_ordinary_kind")
+            and node.name
+            in ("_discovery_wait_identity", "_ordinary_kind", "_ordinary_wait_members")
         ]
         namespace = {
             "plan_identity": protocol.plan_identity,
@@ -372,6 +438,9 @@ class GrantProtocolTests(unittest.TestCase):
         owner._discovery_wait_identity = types.MethodType(
             namespace["_discovery_wait_identity"], owner
         )
+        owner._ordinary_wait_members = types.MethodType(
+            namespace["_ordinary_wait_members"], owner
+        )
         physical, selected, _ = owner._discovery_wait_identity(
             snapshot, "static", requests
         )
@@ -394,7 +463,12 @@ class GrantProtocolTests(unittest.TestCase):
             node
             for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
             if isinstance(node, ast.FunctionDef)
-            and node.name in ("_calibration_wait_identity", "_ordinary_kind")
+            and node.name
+            in (
+                "_calibration_wait_identity",
+                "_ordinary_kind",
+                "_ordinary_wait_members",
+            )
         ]
         namespace = {
             "datetime": datetime,
@@ -440,6 +514,9 @@ class GrantProtocolTests(unittest.TestCase):
         owner._calibration_wait_identity = types.MethodType(
             namespace["_calibration_wait_identity"], owner
         )
+        owner._ordinary_wait_members = types.MethodType(
+            namespace["_ordinary_wait_members"], owner
+        )
         physical, members, _ = owner._calibration_wait_identity(snapshot)
         self.assertIsNotNone(physical)
         test.probe_candidate.assert_not_called()
@@ -460,7 +537,12 @@ class GrantProtocolTests(unittest.TestCase):
             for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
             if isinstance(node, ast.FunctionDef)
             and node.name
-            in ("capture_read_plan", "_capture_wait_identity", "_ordinary_kind")
+            in (
+                "capture_read_plan",
+                "_capture_wait_identity",
+                "_ordinary_kind",
+                "_ordinary_wait_members",
+            )
         ]
         namespace = {
             "plan_identity": protocol.plan_identity,
@@ -495,6 +577,9 @@ class GrantProtocolTests(unittest.TestCase):
         )
         owner._capture_wait_identity = types.MethodType(
             namespace["_capture_wait_identity"], owner
+        )
+        owner._ordinary_wait_members = types.MethodType(
+            namespace["_ordinary_wait_members"], owner
         )
         physical, members, _ = owner._capture_wait_identity(snapshot, "capture")
         expected, _ = namespace["capture_read_plan"](capture, {"name": 1})
@@ -558,6 +643,7 @@ class GrantProtocolTests(unittest.TestCase):
             "_async_refresh_missing_measurements",
             "_measurement_wait_identity",
             "_ordinary_kind",
+            "_ordinary_wait_members",
         ):
             setattr(owner, name, types.MethodType(namespace[name], owner))
 
@@ -1354,6 +1440,20 @@ class GrantProtocolTests(unittest.TestCase):
             coordinator._promoted_measurements.call_args.kwargs["retries"],
             planned_state["retries"],
         )
+        coordinator._grant_cycle.phase = 0
+        coordinator._grant_cycle.defer_shared("measurement", {"owed"})
+        coordinator._ordinary_wait_members = Mock(return_value={"owed"})
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)["projected_finish_seconds"],
+            15,
+        )
+        coordinator._ordinary_wait_members.return_value = set()
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)["projected_finish_seconds"],
+            3,
+        )
+        self.assertIsNotNone(coordinator._grant_cycle.shared_wait)
+        coordinator._grant_cycle.shared_wait = None
         promoted_identity = identity(controller, 7, catalog, promoted, False)
         api.parameter_qualified_cost.side_effect = lambda key: {
             "operating-plan": (2, 3),

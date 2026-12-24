@@ -4219,8 +4219,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         }
         if self.has_priority_control_work():
             return {**result, "reason": "hard_work_pending"}
-        if self._grant_cycle.shared_wait is not None:
-            return {**result, "reason": "shared_wait_pending"}
         health = self.api.parameter_transport_health() or {}
         if transport_requires_control_recovery(health):
             return {**result, "reason": "transport_recovery"}
@@ -4283,7 +4281,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             "measurement",
             "promoted_measurement",
         }
-        selected = self._grant_cycle.choose(requests)
+
+        def current_wait(kind):
+            return self._ordinary_wait_members(snapshot, requests, kind)
+
+        selected = self._grant_cycle.preview(requests, current_wait=current_wait)
         measurement_kinds = measurement_kinds & {selected}
         current = self.data if measurement_kinds else None
         if (
@@ -4334,6 +4336,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             available,
             operating_members=(members,),
             gap_after=gap_after,
+            current_wait=current_wait,
         )
         if projected is None or any(projected.get(uid) is None for uid in members):
             return {**result, "reason": "preceding_work_or_invalid_evidence"}
@@ -5902,6 +5905,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if len(retries.get(key, ())) == 5 and retries[key][-2] == 1
         }
 
+    def _ordinary_wait_members(self, snapshot, requests, kind):
+        if kind in ("measurement", "promoted_measurement"):
+            plan = self._measurement_wait_identity(snapshot, kind)
+        elif kind == "calibration":
+            plan = self._calibration_wait_identity(snapshot)
+        elif kind in ("foreground", "capture"):
+            plan = self._capture_wait_identity(snapshot, kind)
+        else:
+            plan = self._discovery_wait_identity(snapshot, kind, requests)
+        return plan[2] if plan is not None else frozenset()
+
     def _ordinary_kind(self, snapshot, *, attempted=None, requests=None):
         """Only actual healthy ordinary receipts may advance the fair cursor."""
         if self.has_priority_control_work(attempted=attempted):
@@ -5913,15 +5927,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if self._grant_cycle.shared_wait is not None:
 
             def current(kind):
-                if kind in ("measurement", "promoted_measurement"):
-                    plan = self._measurement_wait_identity(snapshot, kind)
-                elif kind == "calibration":
-                    plan = self._calibration_wait_identity(snapshot)
-                elif kind in ("foreground", "capture"):
-                    plan = self._capture_wait_identity(snapshot, kind)
-                else:
-                    plan = self._discovery_wait_identity(snapshot, kind, requests)
-                return plan[2] if plan is not None else frozenset()
+                return self._ordinary_wait_members(snapshot, requests, kind)
 
             return self._grant_cycle.choose(requests, current_wait=current)
         return self._grant_cycle.choose(requests)

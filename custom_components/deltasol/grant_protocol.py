@@ -218,6 +218,11 @@ class GrantCycle:
         elif self.shared_wait[0] != kind:
             raise ValueError("Another ordinary candidate already owns the shared wait")
 
+    def preview(self, eligible, *, current_wait=None):
+        """Select with a copy of the live cursor and shared-wait evidence."""
+        state = GrantCycle(self.phase, self.positions, shared_wait=self.shared_wait)
+        return state.choose(eligible, current_wait=current_wait)
+
     def observe(self, kind, before, after, scope_identity=None, *, permit=None):
         """Consume exactly one correlated, timely physical release once.
 
@@ -304,6 +309,7 @@ class GrantCycle:
         operating_members=None,
         mandatory=(),
         gap_after=None,
+        current_wait=None,
     ):
         """Finite projection of actual compatible bounded plans.
 
@@ -313,12 +319,12 @@ class GrantCycle:
         exact member sets are supplied, return each member's own slice finish
         and resource floor; members beyond an unknown plan remain unqualified.
         """
-        if self.shared_wait is not None:
+        hard = list(mandatory)
+        if self.shared_wait is not None and (current_wait is None or hard):
             return None
-        state = GrantCycle(self.phase, self.positions)
+        state = GrantCycle(self.phase, self.positions, shared_wait=self.shared_wait)
         pending = {kind: list(costs) for kind, costs in requests.items()}
         pending["operating"] = list(operating)
-        hard = list(mandatory)
         intervals = list(history)
         members = None
         if operating_members is not None:
@@ -350,7 +356,10 @@ class GrantCycle:
             kind = (
                 None
                 if hard
-                else state.choose(k for k, costs in pending.items() if costs)
+                else state.choose(
+                    (k for k, costs in pending.items() if costs),
+                    current_wait=current_wait,
+                )
             )
             if kind is None and not hard:
                 return members
