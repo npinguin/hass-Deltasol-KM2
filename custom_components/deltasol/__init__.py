@@ -4285,7 +4285,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if selected in ("measurement", "promoted_measurement") and not health.get(
             "consecutive_transport_failures", 0
         ):
-            plan = self._measurement_wait_identity(snapshot, selected)
+            plan = self._ordinary_plan_identity(snapshot, requests, selected)
             if plan is not None:
                 identity, members, eligible = plan
                 competing[selected] = [self.api.parameter_qualified_cost(identity)]
@@ -5899,15 +5899,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if len(retries.get(key, ())) == 5 and retries[key][-2] == 1
         }
 
-    def _ordinary_wait_members(self, snapshot, requests, kind):
+    def _ordinary_plan_identity(self, snapshot, requests, kind):
+        """Re-derive the selected physical plan from its existing owner."""
         if kind in ("measurement", "promoted_measurement"):
-            plan = self._measurement_wait_identity(snapshot, kind)
-        elif kind == "calibration":
-            plan = self._calibration_wait_identity(snapshot)
-        elif kind in ("foreground", "capture"):
-            plan = self._capture_wait_identity(snapshot, kind)
-        else:
-            plan = self._discovery_wait_identity(snapshot, kind, requests)
+            return self._measurement_wait_identity(snapshot, kind)
+        if kind == "calibration":
+            return self._calibration_wait_identity(snapshot)
+        if kind in ("foreground", "capture"):
+            return self._capture_wait_identity(snapshot, kind)
+        return self._discovery_wait_identity(snapshot, kind, requests)
+
+    def _ordinary_wait_members(self, snapshot, requests, kind):
+        plan = self._ordinary_plan_identity(snapshot, requests, kind)
         return plan[2] if plan is not None else frozenset()
 
     def _ordinary_kind(self, snapshot, *, attempted=None, requests=None):

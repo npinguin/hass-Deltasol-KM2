@@ -254,6 +254,7 @@ class GrantProtocolTests(unittest.TestCase):
         names = {
             "_measurement_wait_identity",
             "_ordinary_kind",
+            "_ordinary_plan_identity",
             "_ordinary_wait_members",
             "bounded_measurement_plan",
             "measurement_plan_identity",
@@ -296,6 +297,9 @@ class GrantProtocolTests(unittest.TestCase):
         owner._measurement_wait_identity = types.MethodType(
             namespace["_measurement_wait_identity"], owner
         )
+        owner._ordinary_plan_identity = types.MethodType(
+            namespace["_ordinary_plan_identity"], owner
+        )
         owner._ordinary_wait_members = types.MethodType(
             namespace["_ordinary_wait_members"], owner
         )
@@ -324,6 +328,7 @@ class GrantProtocolTests(unittest.TestCase):
             "_async_refresh_missing_measurements",
             "_measurement_wait_identity",
             "_ordinary_kind",
+            "_ordinary_plan_identity",
             "_ordinary_wait_members",
             "bounded_measurement_plan",
             "measurement_plan_identity",
@@ -382,7 +387,12 @@ class GrantProtocolTests(unittest.TestCase):
             for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
             if isinstance(node, ast.FunctionDef)
             and node.name
-            in ("_discovery_wait_identity", "_ordinary_kind", "_ordinary_wait_members")
+            in (
+                "_discovery_wait_identity",
+                "_ordinary_kind",
+                "_ordinary_plan_identity",
+                "_ordinary_wait_members",
+            )
         ]
         namespace = {
             "plan_identity": protocol.plan_identity,
@@ -440,6 +450,9 @@ class GrantProtocolTests(unittest.TestCase):
         owner._discovery_wait_identity = types.MethodType(
             namespace["_discovery_wait_identity"], owner
         )
+        owner._ordinary_plan_identity = types.MethodType(
+            namespace["_ordinary_plan_identity"], owner
+        )
         owner._ordinary_wait_members = types.MethodType(
             namespace["_ordinary_wait_members"], owner
         )
@@ -469,6 +482,7 @@ class GrantProtocolTests(unittest.TestCase):
             in (
                 "_calibration_wait_identity",
                 "_ordinary_kind",
+                "_ordinary_plan_identity",
                 "_ordinary_wait_members",
             )
         ]
@@ -516,6 +530,9 @@ class GrantProtocolTests(unittest.TestCase):
         owner._calibration_wait_identity = types.MethodType(
             namespace["_calibration_wait_identity"], owner
         )
+        owner._ordinary_plan_identity = types.MethodType(
+            namespace["_ordinary_plan_identity"], owner
+        )
         owner._ordinary_wait_members = types.MethodType(
             namespace["_ordinary_wait_members"], owner
         )
@@ -543,6 +560,7 @@ class GrantProtocolTests(unittest.TestCase):
                 "capture_read_plan",
                 "_capture_wait_identity",
                 "_ordinary_kind",
+                "_ordinary_plan_identity",
                 "_ordinary_wait_members",
             )
         ]
@@ -579,6 +597,9 @@ class GrantProtocolTests(unittest.TestCase):
         )
         owner._capture_wait_identity = types.MethodType(
             namespace["_capture_wait_identity"], owner
+        )
+        owner._ordinary_plan_identity = types.MethodType(
+            namespace["_ordinary_plan_identity"], owner
         )
         owner._ordinary_wait_members = types.MethodType(
             namespace["_ordinary_wait_members"], owner
@@ -645,6 +666,7 @@ class GrantProtocolTests(unittest.TestCase):
             "_async_refresh_missing_measurements",
             "_measurement_wait_identity",
             "_ordinary_kind",
+            "_ordinary_plan_identity",
             "_ordinary_wait_members",
         ):
             setattr(owner, name, types.MethodType(namespace[name], owner))
@@ -1395,6 +1417,7 @@ class GrantProtocolTests(unittest.TestCase):
             "bounded_measurement_plan",
             "measurement_plan_identity",
             "_measurement_wait_identity",
+            "_ordinary_plan_identity",
             "_project_next_operating_grant",
         }
         methods = [
@@ -1497,6 +1520,9 @@ class GrantProtocolTests(unittest.TestCase):
         )
         coordinator._measurement_wait_identity = types.MethodType(
             namespace["_measurement_wait_identity"], coordinator
+        )
+        coordinator._ordinary_plan_identity = types.MethodType(
+            namespace["_ordinary_plan_identity"], coordinator
         )
         project = namespace["_project_next_operating_grant"]
         requests = {"operating": scope, "measurement": None}
