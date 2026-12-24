@@ -18755,6 +18755,57 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
 
+    async def test_capture_waiting_remains_until_every_caller_finishes(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "async_read_configuration_batch"
+        ]
+        namespace = {"VBusError": parameters.VBusError}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        gates = [asyncio.Event(), asyncio.Event()]
+        entered = [asyncio.Event(), asyncio.Event()]
+        calls = 0
+
+        async def grant(_capture, _names):
+            nonlocal calls
+            index = calls
+            calls += 1
+            entered[index].set()
+            await gates[index].wait()
+            return index
+
+        owner = SimpleNamespace(
+            runtime=SimpleNamespace(command_only=False),
+            _capture_waiting=0,
+            _capture_turn=asyncio.Event(),
+            _async_capture_grant=grant,
+        )
+        capture = SimpleNamespace(grant_wait_reason=None)
+        read = namespace["async_read_configuration_batch"]
+        first = asyncio.create_task(read(owner, capture, {"value": 1}))
+        await entered[0].wait()
+        second = asyncio.create_task(read(owner, capture, {"value": 1}))
+        await entered[1].wait()
+        owner._capture_turn.set()
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        self.assertEqual(owner._capture_waiting, 1)
+        self.assertTrue(owner._capture_turn.is_set())
+        gates[1].set()
+        self.assertEqual(await second, 1)
+        self.assertEqual(owner._capture_waiting, 0)
+        self.assertFalse(owner._capture_turn.is_set())
+
     async def test_capture_distinguishes_control_wait_from_http_outage(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -18764,7 +18815,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
-            and node.name in ("_async_capture_grant", "_async_read_ordinary")
+            and node.name
+            in ("_async_capture_grant", "_async_read_ordinary", "capture_read_plan")
         ]
         read = AsyncMock()
         namespace = {
@@ -18877,6 +18929,22 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         coordinator._capture_turn.set()
         self.assertIsNone(await asyncio.wait_for(task, timeout=1))
         read.assert_not_awaited()
+
+        # A different caller cannot borrow the current capture owner's turn.
+        coordinator.runtime.stop_capture = False
+        coordinator.runtime.capture = SimpleNamespace()
+        coordinator.has_priority_control_work.return_value = False
+        coordinator._capture_wait_identity = Mock()
+
+        async def defer(_kind, prepare, _admission, *, shared_wait, **_kwargs):
+            shared_wait(prepare()[0])
+            coordinator.runtime.stop_capture = True
+
+        coordinator._async_read_ordinary = defer
+        self.assertIsNone(
+            await namespace["_async_capture_grant"](coordinator, capture, {"value": 1})
+        )
+        coordinator._capture_wait_identity.assert_not_called()
 
     async def test_cancelled_executor_drains_before_releasing_ownership(self):
         started = asyncio.Event()

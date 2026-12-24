@@ -2006,6 +2006,24 @@ def measurement_plan_identity(controller, changeset, catalog, plans, http_failed
     )
 
 
+def capture_read_plan(capture, names):
+    """Describe the exact existing capture batch without entering VBus."""
+    packed = {
+        name: capture.packed_days[name] for name in names if name in capture.packed_days
+    }
+    return (
+        plan_identity(
+            "capture",
+            capture.controller,
+            capture.changeset,
+            tuple(sorted(names.items())),
+            tuple(sorted(packed.items())),
+            id(capture.catalog),
+        ),
+        packed,
+    )
+
+
 def measurement_lookup_unresolved(plan, observed):
     """Only a correlated unresolved semantic lookup warrants slower retry."""
     return any(
@@ -3813,7 +3831,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._observations_restored = False
         self._observations_rebind_pending = True
         self._queued_actions = 0
-        self._capture_waiting = False
+        self._capture_waiting = 0
         self._capture_turn = asyncio.Event()
         self._pending_names = set()
         self._pending_relay_recovery = set()
@@ -5845,6 +5863,36 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         members = frozenset({member})
         return physical, members, members
 
+    def _capture_wait_identity(self, snapshot, kind):
+        """Re-derive the current batch from the existing capture owner."""
+        capture = self.runtime.capture
+        task = self.runtime.capture_task
+        expected = "foreground" if self.runtime.capture_foreground else "capture"
+        if (
+            kind != expected
+            or not self._capture_waiting
+            or self.runtime.stop_capture
+            or not self.telemetry.last_update_success
+            or snapshot is None
+            or self.data is None
+            or capture is None
+            or task is None
+            or task.done()
+            or (capture.controller, capture.changeset)
+            != (snapshot.controller, snapshot.changeset)
+            or (snapshot.controller, snapshot.changeset)
+            != (self.data.controller, self.data.changeset)
+        ):
+            return None
+        batch = capture.next_batch()
+        if not batch:
+            return None
+        names = {definition.name: definition.index for definition in batch}
+        physical, _ = capture_read_plan(capture, names)
+        member = plan_identity("capture_batch", id(capture), capture.offset, physical)
+        members = frozenset({member})
+        return physical, members, members
+
     def _promoted_measurements(self, missing, *, retries=None):
         if retries is None:
             retries = self._measurement_retries
@@ -5869,6 +5917,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     plan = self._measurement_wait_identity(snapshot, kind)
                 elif kind == "calibration":
                     plan = self._calibration_wait_identity(snapshot)
+                elif kind in ("foreground", "capture"):
+                    plan = self._capture_wait_identity(snapshot, kind)
                 else:
                     plan = self._discovery_wait_identity(snapshot, kind, requests)
                 return plan[2] if plan is not None else frozenset()
@@ -7108,13 +7158,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         """Admit one bounded capture grant through the same owner."""
         if getattr(self.runtime, "command_only", False):
             raise VBusError("Discovery paused in Active VBus command-only test")
-        self._capture_waiting = True
+        self._capture_waiting += 1
         try:
             return await self._async_capture_grant(capture, names)
         finally:
-            self._capture_waiting = False
-            self._capture_turn.clear()
-            capture.grant_wait_reason = None
+            self._capture_waiting -= 1
+            if not self._capture_waiting:
+                self._capture_turn.clear()
+                capture.grant_wait_reason = None
 
     async def _async_capture_grant(self, capture, names):
         while not self.runtime.stop_capture:
@@ -7169,19 +7220,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     capture.changeset,
                 ):
                     raise VBusError("Configuration capture context changed")
-                packed = {
-                    name: capture.packed_days[name]
-                    for name in names
-                    if name in capture.packed_days
-                }
-                physical = plan_identity(
-                    "capture",
-                    capture.controller,
-                    capture.changeset,
-                    tuple(sorted(names.items())),
-                    tuple(sorted(packed.items())),
-                    id(capture.catalog),
-                )
+                physical, packed = capture_read_plan(capture, names)
                 return (
                     physical,
                     partial(self.api.read_configuration_batch, catalog=capture.catalog),
@@ -7205,6 +7244,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     return not self.has_priority_control_work()
                 return not admission_reason(wait)
 
+            def remember_wait(physical, kind=kind):
+                if (
+                    self.runtime.capture is not capture
+                    or self.runtime.capture_task is not asyncio.current_task()
+                ):
+                    return
+                current = self._capture_wait_identity(self.data, kind)
+                if current is not None and current[0] == physical:
+                    self._grant_cycle.defer_shared(kind, current[1])
+
             try:
                 result = await self._async_read_ordinary(
                     kind,
@@ -7212,6 +7261,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     admit_capture,
                     gap=self._background_read_gap,
                     wakeup=self.runtime.capture_wakeup,
+                    shared_wait=remember_wait,
                 )
                 if result is not None:
                     capture.grant_wait_reason = None

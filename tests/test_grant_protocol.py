@@ -450,6 +450,66 @@ class GrantProtocolTests(unittest.TestCase):
         test.request_generation += 1
         self.assertEqual(choose(owner, snapshot, requests=requests), "operating")
 
+    def test_capture_wait_revalidates_the_existing_owner_batch(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        nodes = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name
+            in ("capture_read_plan", "_capture_wait_identity", "_ordinary_kind")
+        ]
+        namespace = {
+            "plan_identity": protocol.plan_identity,
+            "transport_requires_control_recovery": protocol.transport_requires_control_recovery,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        snapshot = types.SimpleNamespace(controller="controller", changeset=1)
+        capture = types.SimpleNamespace(
+            controller="controller",
+            changeset=1,
+            catalog=None,
+            packed_days={},
+            offset=0,
+            next_batch=Mock(return_value=[types.SimpleNamespace(name="name", index=1)]),
+        )
+        owner = types.SimpleNamespace(
+            data=snapshot,
+            telemetry=types.SimpleNamespace(last_update_success=True),
+            runtime=types.SimpleNamespace(
+                capture=capture,
+                capture_task=types.SimpleNamespace(done=Mock(return_value=False)),
+                capture_foreground=False,
+                stop_capture=False,
+            ),
+            api=types.SimpleNamespace(parameter_transport_health=Mock(return_value={})),
+            _capture_waiting=1,
+            has_priority_control_work=Mock(return_value=False),
+            _grant_cycle=self.cycle,
+        )
+        owner._capture_wait_identity = types.MethodType(
+            namespace["_capture_wait_identity"], owner
+        )
+        physical, members, _ = owner._capture_wait_identity(snapshot, "capture")
+        expected, _ = namespace["capture_read_plan"](capture, {"name": 1})
+        self.assertEqual(physical, expected)
+        self.cycle.defer_shared("capture", members)
+        requests = {"operating": None, "capture": None}
+        choose = namespace["_ordinary_kind"]
+        self.assertEqual(choose(owner, snapshot, requests=requests), "capture")
+        capture.offset += 1
+        self.assertEqual(choose(owner, snapshot, requests=requests), "operating")
+        capture.offset -= 1
+        self.cycle.defer_shared("capture", members)
+        owner.runtime.capture_task.done.return_value = True
+        self.assertEqual(choose(owner, snapshot, requests=requests), "operating")
+
     async def _exercise_waiting_peer(self, namespace, fixture, transport):
         now = monotonic()
         transport._load_observation = (((now - 59.7, now - 58.7),), 1)
