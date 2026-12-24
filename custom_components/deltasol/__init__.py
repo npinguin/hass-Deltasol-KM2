@@ -5643,6 +5643,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             requests["operating"] = RefreshScope(
                 names=operating,
                 relays=due.relays,
+                relay_members=due.relay_members,
                 monitoring_disabled=disabled,
                 routine=True,
             )
@@ -5763,7 +5764,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         return physical, selected_members, eligible_members
 
     def _discovery_wait_identity(self, snapshot, kind, requests):
-        """Re-derive exact due setting members of a bounded discovery grant."""
+        """Re-derive exact due members of the first physical discovery grant."""
         if (
             kind not in ("operating", "static", "promoted_static")
             or snapshot is None
@@ -5774,7 +5775,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         ):
             return None
         scope = requests.get(kind)
-        if scope is None or not scope.names:
+        if scope is None or not (scope.names or scope.relay_members):
             return None
         catalog = self._configuration_catalog()
         plans = self.api.planned_relay_discovery_grants(
@@ -5787,6 +5788,23 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if not plans:
             return None
         physical, settings = plans[0]
+        if not settings and scope.relays:
+            inventory = device_inventory(self.telemetry.data or {})
+            members = frozenset(
+                plan_identity(
+                    "relay_member",
+                    snapshot.controller,
+                    uid,
+                    snapshot.capabilities[uid],
+                    snapshot.observation_times.get(uid),
+                )
+                for uid in scope.relay_members
+                if uid in snapshot.capabilities
+                and snapshot.capabilities[uid].controller == snapshot.controller
+                and find_device(inventory, snapshot.capabilities[uid].group.address)
+                == snapshot.capabilities[uid].device
+            )
+            return (physical, members, members) if members else None
         members = {}
         selected = set()
         for uid, cap in snapshot.known_settings.items():

@@ -416,7 +416,9 @@ class GrantProtocolTests(unittest.TestCase):
             retained_settings={},
             observation_times={"first": 1, "second": 1},
         )
-        scope = types.SimpleNamespace(names={"first", "second"})
+        scope = types.SimpleNamespace(
+            names={"first", "second"}, relays=False, relay_members=frozenset()
+        )
         requests = {"static": scope}
         api = types.SimpleNamespace(
             parameter_transport_health=Mock(return_value={}),
@@ -1518,6 +1520,79 @@ class GrantProtocolTests(unittest.TestCase):
             "preceding_work_or_invalid_evidence",
         )
         api.parameter_qualified_cost.assert_called_once_with("operating-plan")
+
+    def test_relay_header_wait_revalidates_exact_due_members_and_owners(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_discovery_wait_identity"
+        )
+        namespace = {
+            "plan_identity": protocol.plan_identity,
+            "device_inventory": lambda data: data,
+            "find_device": lambda inventory, address: inventory.get(address),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        capability = types.SimpleNamespace(
+            controller="controller",
+            group=types.SimpleNamespace(address=1),
+            device="device",
+        )
+        snapshot = types.SimpleNamespace(
+            controller="controller",
+            changeset=1,
+            capabilities={"first": capability, "second": capability},
+            observation_times={"first": 1, "second": 1},
+        )
+        scope = parameters.RefreshScope(
+            relays=True, relay_members=frozenset({"first", "second"})
+        )
+        requests = {"operating": scope}
+        coordinator = types.SimpleNamespace(
+            data=snapshot,
+            telemetry=types.SimpleNamespace(
+                last_update_success=True, data={1: "device"}
+            ),
+            api=types.SimpleNamespace(
+                planned_relay_discovery_grants=Mock(return_value=(("header", ()),))
+            ),
+            _configuration_catalog=Mock(return_value=None),
+            _configuration_hints=Mock(return_value={}),
+        )
+        identify = namespace["_discovery_wait_identity"]
+        initial = identify(coordinator, snapshot, "operating", requests)
+        self.assertEqual(initial[0], "header")
+        self.assertEqual(len(initial[1]), 2)
+        self.cycle.defer_shared("operating", initial[1])
+        snapshot.observation_times["first"] = 2
+        current = identify(coordinator, snapshot, "operating", requests)
+        self.assertEqual(len(initial[1] & current[2]), 1)
+        self.cycle.phase = 2
+        self.assertEqual(
+            self.cycle.choose(
+                {"operating", "static"}, current_wait=lambda _: current[2]
+            ),
+            "operating",
+        )
+        snapshot.observation_times["second"] = 2
+        current = identify(coordinator, snapshot, "operating", requests)
+        self.assertFalse(initial[1] & current[2])
+        self.assertEqual(
+            self.cycle.choose(
+                {"operating", "static"}, current_wait=lambda _: current[2]
+            ),
+            "static",
+        )
+        coordinator.telemetry.data = {1: "replacement"}
+        self.assertIsNone(identify(coordinator, snapshot, "operating", requests))
 
     def test_coordinator_projects_only_the_exact_next_operating_slice(self):
         from datetime import UTC, datetime, timedelta

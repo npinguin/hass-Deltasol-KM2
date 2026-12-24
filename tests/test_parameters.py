@@ -2341,12 +2341,14 @@ class ParameterTests(unittest.TestCase):
         )
         first = snapshot.due_scope(now, interval, static_interval)
         self.assertFalse(first.relays)
+        self.assertEqual(first.relay_members, frozenset())
         self.assertEqual(first.names, frozenset(names))
         self.assertEqual(first.static_names, {"Display", "Logging"})
         # Only completed reads renew timestamps; deferred work stays due.
         snapshot.observation_times.update(dict.fromkeys(first.names - {"Logging"}, now))
         second = snapshot.due_scope(now + interval, interval, static_interval)
         self.assertTrue(second.relays)
+        self.assertEqual(second.relay_members, {"relay"})
         self.assertEqual(second.names, frozenset(names[:6] + ["Logging"]))
         self.assertEqual(second.static_names, {"Logging"})
         recent = snapshot.due_scope(
@@ -9994,10 +9996,11 @@ class ParameterTests(unittest.TestCase):
                 self.assertNotEqual(
                     header_identity(telemetry()), header_identity(expanded_inventory)
                 )
-                self.assertIsNone(
+                self.assertEqual(
                     self.api.planned_discovery_grants(
                         telemetry(), previous=initial, scope=replace(scope, relays=True)
-                    )
+                    ),
+                    ((header_identity(telemetry()), ()),),
                 )
                 missing = replace(scope, names=frozenset({"Missing"}), routine=False)
                 layout_only = self.api.planned_discovery_grants(

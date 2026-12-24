@@ -1147,6 +1147,7 @@ class RefreshScope:
     static_names: frozenset[str] = frozenset()
     hardware_refresh_after: datetime | None = None
     selector_renew_after: datetime | None = None
+    relay_members: frozenset[str] = frozenset()
 
 
 def hardware_roles_due(names, observations, cached, kind, refresh_after=None):
@@ -4778,17 +4779,19 @@ class RelayDiscovery:
                 :ROUTINE_NAMES_PER_GRANT
             ]
         )
-        relays = any(
-            due(
+        relay_members = frozenset(
+            uid
+            for uid in self.capabilities
+            if due(
                 (stamp := self.observation_times.get(uid)),
                 (planned or {}).get(uid),
                 stamp + interval - lead if stamp is not None else None,
             )
-            for uid in self.capabilities
         )
         return RefreshScope(
             names=frozenset(names) | static_names,
-            relays=relays,
+            relays=bool(relay_members),
+            relay_members=relay_members,
             static_names=static_names,
         )
 
@@ -9322,7 +9325,7 @@ class RelayParameters:
     def planned_discovery_grants(
         self, telemetry, *, configuration_hints=None, catalog=None, previous, scope
     ):
-        """Describe currently decidable property grants without entering VBus."""
+        """Describe decidable grants, or only the first physical header identity."""
         batches = self.discovery_batches(
             telemetry,
             configuration_hints=configuration_hints,
@@ -9336,8 +9339,9 @@ class RelayParameters:
                 operation = next(batches)
             except StopIteration as finished:
                 return () if finished.value and finished.value.controller else None
-            if getattr(operation, "grant_identity", None) is not None:
-                return None
+            identity = getattr(operation, "grant_identity", None)
+            if identity is not None:
+                return ((identity, ()),)
             try:
                 operation = batches.send(operation())
             except StopIteration:
