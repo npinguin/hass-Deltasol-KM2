@@ -7941,6 +7941,7 @@ async def parameter_read_slot(
     defer_budget=False,
     admission=None,
     plan_identity=None,
+    shared_wait=None,
 ):
     """Wait outside the owner; recheck optional work before waiting or entry."""
     while True:
@@ -7967,19 +7968,20 @@ async def parameter_read_slot(
             if admission is not None and not admission(delay):
                 yield False
                 return
+            identity = None
+            if budgeted or shared_wait is not None:
+                identity = plan_identity() if callable(plan_identity) else plan_identity
             if budgeted:
                 budget_delay = (
                     api.parameter_load_wait(
-                        candidate_cost=api.parameter_candidate_cost(
-                            plan_identity()
-                            if callable(plan_identity)
-                            else plan_identity
-                        )
+                        candidate_cost=api.parameter_candidate_cost(identity)
                     )
                     if plan_identity is not None
                     else api.parameter_load_wait()
                 )
                 if defer_budget and budget_delay > 0:
+                    if shared_wait is not None:
+                        shared_wait(identity)
                     yield False
                     return
                 delay = max(delay, budget_delay)
@@ -7989,6 +7991,8 @@ async def parameter_read_slot(
             if delay <= 0:
                 yield True
                 return
+            if shared_wait is not None:
+                shared_wait(identity)
         if wakeup is None:
             await asyncio.sleep(delay)
         else:

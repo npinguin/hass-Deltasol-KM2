@@ -10,7 +10,7 @@ import types
 import unittest
 from pathlib import Path
 from threading import Event, Thread
-from time import sleep
+from time import monotonic, sleep
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
@@ -105,6 +105,289 @@ class GrantProtocolTests(unittest.TestCase):
             self.assertEqual(cursor, (self.cycle.phase, self.cycle.positions))
         self.assertEqual(set(services), kinds)
         self.assertEqual(services[:3], ["operating", "measurement", "static"])
+
+    def test_shared_wait_revalidates_exact_candidate_without_changing_phase(self):
+        self.cycle.defer_shared("measurement", {"original"})
+        eligible = {"operating", "measurement", "static"}
+        self.assertIsNone(self.cycle.choose(eligible))
+        self.assertEqual(
+            self.cycle.choose(eligible, current_wait=lambda _: {"original"}),
+            "measurement",
+        )
+        self.assertIsNone(self.cycle.projection({}, [(1, 2)], 1, 0.2, (), 0, 0))
+        self.assertTrue(self.receipt(None)[0])
+        self.assertEqual(
+            self.cycle.shared_wait, ("measurement", frozenset({"original"}))
+        )
+        self.assertFalse(self.receipt("measurement", error=vbus.VBusError("fault"))[0])
+        self.assertEqual(
+            self.cycle.shared_wait, ("measurement", frozenset({"original"}))
+        )
+        self.assertEqual(
+            self.cycle.choose(
+                {"operating", "static"}, current_wait=lambda _: {"replacement"}
+            ),
+            "operating",
+        )
+        self.assertIsNone(self.cycle.shared_wait)
+        self.cycle.defer_shared("measurement", {"replacement"})
+        self.assertTrue(self.receipt("measurement")[0])
+        self.assertIsNone(self.cycle.shared_wait)
+
+    def test_new_member_cannot_inherit_an_older_shared_opportunity(self):
+        self.cycle.defer_shared("measurement", {"older", "also-older"})
+        self.cycle.defer_shared("measurement", {"also-older", "later"})
+        self.assertEqual(
+            self.cycle.choose(
+                {"operating", "measurement"}, current_wait=lambda _: {"also-older"}
+            ),
+            "measurement",
+        )
+        self.assertEqual(
+            self.cycle.choose(
+                {"operating", "measurement"}, current_wait=lambda _: {"later"}
+            ),
+            "operating",
+        )
+
+    def test_shared_budget_wait_reports_the_actual_candidate(self):
+        async def exercise():
+            api = types.SimpleNamespace(
+                parameter_load_wait=Mock(return_value=4),
+                parameter_candidate_cost=Mock(return_value=8),
+            )
+            callback = Mock()
+            async with parameters.parameter_read_slot(
+                asyncio.Lock(),
+                api,
+                budgeted=True,
+                defer_budget=True,
+                plan_identity=lambda: "physical",
+                admission=lambda _: True,
+                shared_wait=callback,
+            ) as admitted:
+                self.assertFalse(admitted)
+            callback.assert_called_once_with("physical")
+            api.parameter_candidate_cost.assert_called_once_with("physical")
+
+            callback.reset_mock()
+            async with parameters.parameter_read_slot(
+                asyncio.Lock(),
+                api,
+                budgeted=True,
+                defer_budget=True,
+                plan_identity=lambda: "physical",
+                admission=lambda _: False,
+                shared_wait=callback,
+            ) as admitted:
+                self.assertFalse(admitted)
+            callback.assert_not_called()
+
+        asyncio.run(exercise())
+
+    def test_coordinator_revalidates_measurement_generation_after_wait(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_measurement_wait_identity",
+            "_ordinary_kind",
+            "bounded_measurement_plan",
+            "measurement_plan_identity",
+        }
+        nodes = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef) and node.name in names
+        ]
+        namespace = {
+            "plan_identity": protocol.plan_identity,
+            "transport_requires_control_recovery": protocol.transport_requires_control_recovery,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        snapshot = types.SimpleNamespace(controller="controller", changeset=1)
+        telemetry = types.SimpleNamespace(
+            last_update_success=True,
+            data={},
+            telemetry_observations={"sensor": ("value", 1), "other": ("value", 1)},
+        )
+        plans = {
+            "sensor": ("temperature", (("name", 1),)),
+            "other": ("temperature", (("other", 2),)),
+        }
+        owner = types.SimpleNamespace(
+            data=snapshot,
+            telemetry=telemetry,
+            api=types.SimpleNamespace(parameter_transport_health=Mock(return_value={})),
+            has_priority_control_work=Mock(return_value=False),
+            _configuration_catalog=Mock(return_value=None),
+            _measurement_retries={},
+            _measurement_first_due={},
+            _due_measurement_plans=Mock(return_value=(None, plans, None)),
+            _promoted_measurements=Mock(return_value=set()),
+            _grant_cycle=self.cycle,
+        )
+        owner._measurement_wait_identity = types.MethodType(
+            namespace["_measurement_wait_identity"], owner
+        )
+        physical, generation, _ = owner._measurement_wait_identity(
+            snapshot, "measurement"
+        )
+        self.assertIsNotNone(physical)
+        self.cycle.defer_shared("measurement", generation)
+        requests = {"operating": None, "measurement": None, "static": None}
+        choose = namespace["_ordinary_kind"]
+        self.assertEqual(choose(owner, snapshot, requests=requests), "measurement")
+        telemetry.telemetry_observations["sensor"] = ("new observation", 2)
+        plans.pop("sensor")
+        self.assertEqual(choose(owner, snapshot, requests=requests), "measurement")
+        plans.pop("other")
+        self.assertEqual(choose(owner, snapshot, requests=requests), "operating")
+        self.assertIsNone(self.cycle.shared_wait)
+
+    def test_waiting_measurement_reaches_independent_tcp_peer(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_async_read_ordinary",
+            "_async_refresh_missing_measurements",
+            "_measurement_wait_identity",
+            "_ordinary_kind",
+            "bounded_measurement_plan",
+            "measurement_plan_identity",
+        }
+        nodes = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in names
+        ]
+        namespace = {
+            "asyncio": asyncio,
+            "parameter_read_slot": parameters.parameter_read_slot,
+            "plan_identity": protocol.plan_identity,
+            "GrantNotReady": protocol.GrantNotReady,
+            "VBusError": vbus.VBusError,
+            "VBusTransientError": vbus.VBusTransientError,
+            "transport_requires_control_recovery": protocol.transport_requires_control_recovery,
+            "find_profile": lambda inventory: (None, inventory),
+            "telemetry_read_guards": lambda _: {},
+            "telemetry_read_observation": lambda *_: "decoded",
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        spec = importlib.util.spec_from_file_location(
+            "_grant_protocol_budget_peer", Path(__file__).with_name("qualify_ha.py")
+        )
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with fixture.VBusServer(("127.0.0.1", 0), fixture.VBusHandler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            transport = parameters.RelayParameters(
+                "127.0.0.1", "local-test", maximum_load=20
+            )
+            transport.bind_grant_owner(self.coordinator)
+            try:
+                with patch.object(vbus, "VBUS_PORT", server.server_address[1]):
+                    asyncio.run(
+                        self._exercise_waiting_peer(namespace, fixture, transport)
+                    )
+            finally:
+                transport.close()
+                server.shutdown()
+                thread.join(2)
+
+    async def _exercise_waiting_peer(self, namespace, fixture, transport):
+        now = monotonic()
+        transport._load_observation = (((now - 59.7, now - 58.7),), 1)
+        self.assertGreater(transport.load_wait(candidate_cost=60), 0)
+        self.assertEqual(transport.load_wait(candidate_cost=1), 0)
+        snapshot = types.SimpleNamespace(controller="controller", changeset=1)
+        plans = {"sensor": ("temperature_scalar", (("name", 1),))}
+        telemetry = types.SimpleNamespace(
+            last_update_success=True,
+            http_revision=1,
+            data={},
+            observed_inventory="controller",
+            fallback_keys=set(),
+            telemetry_observations={"sensor": (types.SimpleNamespace(unit="C"), 1)},
+            withdraw_parameter_fallbacks=Mock(),
+            publish_parameter_fallbacks=Mock(),
+        )
+        requests = {"measurement": None}
+        cycle = protocol.GrantCycle(coordinator=self.coordinator)
+        api = types.SimpleNamespace(
+            parameter_cooldown_remaining=transport.cooldown_remaining,
+            parameter_candidate_cost=Mock(return_value=60),
+            parameter_load_wait=transport.load_wait,
+            parameter_transport_health=transport.transport_health,
+            read_configuration_batch=Mock(),
+        )
+        owner = types.SimpleNamespace(
+            runtime=types.SimpleNamespace(closing=False),
+            data=snapshot,
+            telemetry=telemetry,
+            api=api,
+            _lock=asyncio.Lock(),
+            _grant_cycle=cycle,
+            _measurement_retries={},
+            _measurement_first_due={},
+            _ordinary_requests=Mock(side_effect=lambda _: requests),
+            _configuration_catalog=Mock(return_value=None),
+            _due_measurement_plans=Mock(return_value=(plans, plans, None)),
+            _measurement_plans=Mock(return_value=plans),
+            _promoted_measurements=Mock(return_value=set()),
+            _background_read_gap=Mock(return_value=0),
+            has_priority_control_work=Mock(return_value=False),
+        )
+        for name in (
+            "_async_read_ordinary",
+            "_async_refresh_missing_measurements",
+            "_measurement_wait_identity",
+            "_ordinary_kind",
+        ):
+            setattr(owner, name, types.MethodType(namespace[name], owner))
+
+        async def physical(kind, _operation, *_args, **_kwargs):
+            permit = self.permit(transport, "owed-peer", kind=kind)
+            before = transport.transport_health()
+            value = transport.execute_permitted(
+                permit,
+                lambda: transport._read_only_session(
+                    0x7112,
+                    lambda session: session.read(0x7112, fixture.RELAY),
+                    probe_gap=0,
+                ),
+            )
+            self.assertEqual(value, fixture.Peer.mode)
+            self.assertTrue(
+                cycle.observe(kind, before, transport.transport_health(), permit=permit)
+            )
+            return {"name": value}
+
+        owner._async_physical_grant = physical
+        grants = fixture.Peer.grants
+        self.assertEqual(
+            await owner._async_refresh_missing_measurements("controller"), {}
+        )
+        self.assertIsNotNone(cycle.shared_wait)
+        requests["operating"] = None
+        self.assertEqual(owner._ordinary_kind(snapshot), "measurement")
+        self.assertEqual(fixture.Peer.grants, grants)
+        await asyncio.sleep(transport.load_wait(candidate_cost=60) + 0.05)
+        await owner._async_refresh_missing_measurements("controller")
+        self.assertEqual(fixture.Peer.grants, grants + 1)
+        self.assertIsNone(cycle.shared_wait)
+        self.assertEqual(owner._ordinary_kind(snapshot), "operating")
 
     def test_fair_cursor_is_work_conserving_and_has_no_starvation_cycle(self):
         phases = (

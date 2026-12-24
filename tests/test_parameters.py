@@ -15651,6 +15651,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     has_priority_control_work=Mock(return_value=False),
                     _measurement_retries={},
+                    _measurement_wait_identity=Mock(return_value=None),
                     _promoted_measurements=Mock(return_value=set()),
                     _ordinary_kind=Mock(
                         return_value=(
@@ -15796,6 +15797,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     has_priority_control_work=Mock(return_value=False),
                     _measurement_retries={},
+                    _measurement_wait_identity=Mock(return_value=None),
                     _promoted_measurements=Mock(return_value=set()),
                     _ordinary_kind=Mock(
                         return_value=(

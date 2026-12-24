@@ -188,10 +188,18 @@ class GrantCycle:
     # Bounded timing evidence for the same live owner; not a request queue.
     samples: dict = field(default_factory=dict)
     coordinator: object = None
+    shared_wait: tuple[str, frozenset[str]] | None = None
 
-    def choose(self, eligible):
+    def choose(self, eligible, *, current_wait=None):
         """Select the oldest owed *kind* among currently runnable demands."""
         eligible = frozenset(eligible)
+        if self.shared_wait is not None:
+            if current_wait is None:
+                return None
+            kind, identities = self.shared_wait
+            if kind in eligible and identities.intersection(current_wait(kind)):
+                return kind
+            self.shared_wait = None
         for offset in range(len(ORDINARY_KINDS)):
             phase = (self.phase + offset) % len(ORDINARY_KINDS)
             kinds = ORDINARY_KINDS[phase]
@@ -200,6 +208,15 @@ class GrantCycle:
                 if kind in eligible:
                     return kind
         return None
+
+    def defer_shared(self, kind, identities):
+        """Retain one revalidated candidate across a shared physical wait."""
+        if kind not in set().union(*ORDINARY_KINDS) or not identities:
+            raise ValueError("A shared wait requires an exact ordinary candidate")
+        if self.shared_wait is None:
+            self.shared_wait = (kind, frozenset(identities))
+        elif self.shared_wait[0] != kind:
+            raise ValueError("Another ordinary candidate already owns the shared wait")
 
     def observe(self, kind, before, after, scope_identity=None, *, permit=None):
         """Consume exactly one correlated, timely physical release once.
@@ -266,6 +283,7 @@ class GrantCycle:
         positions[phase] = (kinds.index(kind) + 1) % len(kinds)
         self.positions = tuple(positions)
         self.phase = (phase + 1) % len(ORDINARY_KINDS)
+        self.shared_wait = None
 
     def cost(self, kind, plan_context):
         evidence = self.samples.get((kind, plan_context), ())
@@ -295,6 +313,8 @@ class GrantCycle:
         exact member sets are supplied, return each member's own slice finish
         and resource floor; members beyond an unknown plan remain unqualified.
         """
+        if self.shared_wait is not None:
+            return None
         state = GrantCycle(self.phase, self.positions)
         pending = {kind: list(costs) for kind, costs in requests.items()}
         pending["operating"] = list(operating)

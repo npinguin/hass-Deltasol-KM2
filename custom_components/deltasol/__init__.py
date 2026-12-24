@@ -4201,6 +4201,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         }
         if self.has_priority_control_work():
             return {**result, "reason": "hard_work_pending"}
+        if self._grant_cycle.shared_wait is not None:
+            return {**result, "reason": "shared_wait_pending"}
         health = self.api.parameter_transport_health() or {}
         if transport_requires_control_recovery(health):
             return {**result, "reason": "transport_recovery"}
@@ -4764,7 +4766,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if self._capture_waiting:
                 self._capture_turn.set()
 
-    async def _async_read_ordinary(self, kind, prepare, admission, *, gap, wakeup=None):
+    async def _async_read_ordinary(
+        self, kind, prepare, admission, *, gap, wakeup=None, shared_wait=None
+    ):
         """Run an exact read and at most one separately admitted resync.
 
         prepare() derives the live physical operation. It may withdraw the
@@ -4792,6 +4796,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     wait, continuation
                 ),
                 plan_identity=candidate,
+                shared_wait=shared_wait if continuation is None else None,
             ) as admitted:
                 if not admitted:
                     if failure is not None:
@@ -5463,12 +5468,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 (live, identity, names, changeset, None, stable or None),
             )
 
+        def remember_wait(physical):
+            current = self._measurement_wait_identity(self.data, selected_kind)
+            if current is not None and current[0] == physical:
+                self._grant_cycle.defer_shared(selected_kind, current[1])
+
         try:
             observed = await self._async_read_ordinary(
                 selected_kind,
                 prepare,
                 admit_measurement,
                 gap=None if http_failed else self._background_read_gap,
+                shared_wait=None if http_failed else remember_wait,
             )
             if observed is None:
                 return {}
@@ -5679,6 +5690,57 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             requests["calibration"] = None
         return requests
 
+    def _measurement_wait_identity(self, snapshot, kind):
+        """Re-derive the exact currently eligible measurement and its generation."""
+        if (
+            kind not in ("measurement", "promoted_measurement")
+            or snapshot is None
+            or self.data is None
+            or not self.telemetry.last_update_success
+            or snapshot.controller != self.data.controller
+            or snapshot.changeset != self.data.changeset
+        ):
+            return None
+        catalog = self._configuration_catalog()
+        retries = dict(self._measurement_retries)
+        _, missing, _ = self._due_measurement_plans(
+            snapshot.controller,
+            self.telemetry.data or {},
+            catalog,
+            http_failed=False,
+            retries=retries,
+            first_due=dict(self._measurement_first_due),
+        )
+        promoted = self._promoted_measurements(missing, retries=retries)
+        plans, _ = bounded_measurement_plan(missing, promoted, kind)
+        if not plans:
+            return None
+        physical = measurement_plan_identity(
+            snapshot.controller, snapshot.changeset, catalog, plans, False
+        )
+        eligible = {
+            key: plan
+            for key, plan in missing.items()
+            if (key in promoted) == (kind == "promoted_measurement")
+        }
+
+        def member(key, plan):
+            return plan_identity(
+                "measurement_member",
+                snapshot.controller,
+                snapshot.changeset,
+                id(catalog),
+                str(key),
+                plan,
+                self.telemetry.telemetry_observations[key],
+            )
+
+        selected_members = frozenset(member(key, plan) for key, plan in plans.items())
+        eligible_members = frozenset(
+            member(key, plan) for key, plan in eligible.items()
+        )
+        return physical, selected_members, eligible_members
+
     def _promoted_measurements(self, missing, *, retries=None):
         if retries is None:
             retries = self._measurement_retries
@@ -5695,9 +5757,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         health = self.api.parameter_transport_health() or {}
         if transport_requires_control_recovery(health):
             return None
-        return self._grant_cycle.choose(
-            self._ordinary_requests(snapshot) if requests is None else requests
-        )
+        requests = self._ordinary_requests(snapshot) if requests is None else requests
+        if self._grant_cycle.shared_wait is not None:
+
+            def current(kind):
+                plan = self._measurement_wait_identity(snapshot, kind)
+                return plan[2] if plan is not None else frozenset()
+
+            return self._grant_cycle.choose(requests, current_wait=current)
+        return self._grant_cycle.choose(requests)
 
     def _calibration_block_reason(self, snapshot):
         """One eligibility policy for commissioning, reservation and execution."""
