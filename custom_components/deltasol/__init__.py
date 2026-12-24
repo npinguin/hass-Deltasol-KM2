@@ -4059,8 +4059,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._operating_targets.clear()
             self._operating_target_context = context
         targets = self._operating_targets
+        known = (
+            snapshot.capabilities.keys()
+            | snapshot.configuration.keys()
+            | snapshot.retained_relays.keys()
+            | snapshot.retained_settings.keys()
+        )
         for uid in tuple(targets):
-            if uid not in ids:
+            if uid not in known:
                 targets.pop(uid)
         for uid in ids:
             stamp = snapshot.observation_times.get(uid)

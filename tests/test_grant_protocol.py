@@ -532,7 +532,13 @@ class GrantProtocolTests(unittest.TestCase):
             _operational_refresh_interval=Mock(return_value=interval),
             _operational_refresh_lead=Mock(return_value=lead),
             _operating_ids=lambda result: (
-                set(result.configuration) | set(result.capabilities)
+                set(result.capabilities)
+                | {
+                    uid
+                    for uid, cap in result.configuration.items()
+                    if result.property_reasons.get(cap.setting.name)
+                    != "monitoring_disabled"
+                }
             ),
             _operating_target_context=None,
             _operating_targets={},
@@ -568,6 +574,45 @@ class GrantProtocolTests(unittest.TestCase):
             ),
             0,
         )
+        snapshot.property_reasons[second.name] = "monitoring_disabled"
+        targets = anchor(owner, snapshot, now=earlier_clock)
+        self.assertTrue(targets["second"].latched)
+        self.assertEqual(
+            snapshot.due_scope(
+                earlier_clock,
+                interval,
+                timedelta(minutes=1),
+                lead=lead,
+                planned=targets,
+                excluded_names={second.name},
+            ).names,
+            frozenset(),
+        )
+        snapshot.property_reasons.clear()
+        targets = anchor(owner, snapshot, now=earlier_clock)
+        self.assertTrue(targets["second"].latched)
+        suspended = replace(
+            snapshot,
+            configuration={"first": snapshot.configuration["first"]},
+            retained_settings={"second": (snapshot.configuration["second"], base)},
+        )
+        targets = anchor(owner, suspended, now=earlier_clock)
+        self.assertTrue(targets["second"].latched)
+        targets = anchor(owner, snapshot, now=earlier_clock)
+        snapshot.observation_times["second"] = None
+        targets = anchor(owner, snapshot, now=earlier_clock)
+        self.assertTrue(targets["second"].latched)
+        self.assertIn(
+            second.name,
+            snapshot.due_scope(
+                earlier_clock,
+                interval,
+                timedelta(minutes=1),
+                lead=lead,
+                planned=targets,
+            ).names,
+        )
+        snapshot.observation_times["second"] = base
         snapshot.observation_times["relay"] = due
         targets = anchor(owner, snapshot, now=earlier_clock)
         self.assertFalse(
