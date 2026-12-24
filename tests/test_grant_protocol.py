@@ -598,6 +598,9 @@ class GrantProtocolTests(unittest.TestCase):
         )
         targets = anchor(owner, suspended, now=earlier_clock)
         self.assertTrue(targets["second"].latched)
+        incomplete = replace(suspended, retained_settings={}, incomplete=True)
+        targets = anchor(owner, incomplete, now=earlier_clock)
+        self.assertTrue(targets["second"].latched)
         targets = anchor(owner, snapshot, now=earlier_clock)
         snapshot.observation_times["second"] = None
         targets = anchor(owner, snapshot, now=earlier_clock)
@@ -649,6 +652,13 @@ class GrantProtocolTests(unittest.TestCase):
         replacement = replace(replacement, controller="another controller")
         targets = anchor(owner, replacement, now=earlier_clock)
         self.assertFalse(targets["second"].latched)
+        removed = replace(
+            replacement,
+            configuration={"first": replacement.configuration["first"]},
+            incomplete=False,
+        )
+        targets = anchor(owner, removed, now=earlier_clock)
+        self.assertNotIn("second", targets)
 
     def test_coordinator_projects_only_the_exact_next_operating_slice(self):
         from datetime import UTC, datetime, timedelta
