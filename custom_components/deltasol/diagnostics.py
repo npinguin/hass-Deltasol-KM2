@@ -1528,6 +1528,12 @@ def vbus_communication_summary(runtime):
     """Read the existing immutable transport snapshot; do not open a grant."""
     health = runtime.coordinator.api.parameter_transport_health() or {}
     relay = runtime.vbus_coordinator
+    sessions = health.get("recent_sessions", ())
+    outcome = None
+    if sessions and sessions[-1].get("deferred"):
+        outcome = "deferred"
+    elif health.get("recent_outcomes"):
+        outcome = "failed" if health["recent_outcomes"][-1][1] else "successful"
     total = health.get("sessions", 0)
     timings = {
         phase: {
@@ -1593,11 +1599,7 @@ def vbus_communication_summary(runtime):
         "release_unconfirmed_sessions": health.get("release_unconfirmed_sessions"),
         "release_recoveries": health.get("release_recoveries"),
         "last_failure": health.get("last_failure"),
-        "last_session_outcome": (
-            "failed" if health["recent_outcomes"][-1][1] else "successful"
-        )
-        if health.get("recent_outcomes")
-        else None,
+        "last_session_outcome": outcome,
         "last_session_finished_at": health.get("last_session_finished_at"),
         "capture_batch_limit": (
             BATCH_SIZE if relay and relay.data and relay.data.controller else None

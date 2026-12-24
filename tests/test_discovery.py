@@ -164,6 +164,30 @@ class PacketCatalogTests(unittest.TestCase):
 
 
 class CommunicationDiagnosticsTests(unittest.TestCase):
+    def test_budget_deferred_session_is_not_reported_as_previous_failure(self):
+        health = {
+            "sessions": 2,
+            "failed_sessions": 1,
+            "recent_outcomes": (("2026-12-24T10:00:00+00:00", True),),
+            "recent_sessions": ({"success": False, "deferred": True},),
+            "last_session_finished_at": "2026-12-24T10:00:10+00:00",
+        }
+        runtime = SimpleNamespace(
+            vbus_coordinator=None,
+            coordinator=SimpleNamespace(
+                api=SimpleNamespace(
+                    parameter_transport_health=lambda: health,
+                    parameter_timing=dict,
+                )
+            ),
+        )
+        summary = diagnostics.vbus_communication_summary(runtime)
+        self.assertEqual(summary["last_session_outcome"], "deferred")
+        self.assertEqual(
+            summary["last_session_finished_at"], health["last_session_finished_at"]
+        )
+        self.assertEqual(summary["failed_sessions"], 1)
+
     def test_error_rates_require_completed_evidence(self):
         empty = diagnostics.communication_error_rates(0, 0, ())
         self.assertIsNone(empty["error_rate_percent"])
