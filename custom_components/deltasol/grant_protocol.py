@@ -41,6 +41,8 @@ def transport_requires_control_recovery(health):
         and receipt.get("operation") == "read"
         and receipt.get("physical_grants") == 0
         and receipt.get("entry_uncertain") is False
+        and "acquisition_censored_interval" in receipt
+        and receipt["acquisition_censored_interval"] is None
         and failure.get("phase") in ("connect", "handshake", "acquire")
     )
 

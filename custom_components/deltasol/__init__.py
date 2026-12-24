@@ -6484,7 +6484,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         self._prioritize_control_recovery()
                         if not restoring:
                             return result
-                    elif recovering_controls:
+                    elif recovering_controls and not health.get(
+                        "consecutive_transport_failures", 0
+                    ):
                         # Known missing controls are now P1 restoration,
                         # not P0 commands.
                         self._control_recovery = False

@@ -289,6 +289,7 @@ class GrantProtocolTests(unittest.TestCase):
         for field, value in (
             ("physical_grants", 1),
             ("entry_uncertain", True),
+            ("acquisition_censored_interval", (90, 100)),
             ("request_kind", None),
             ("operation", "mutation"),
             ("failure", {"phase": "response"}),
@@ -300,6 +301,20 @@ class GrantProtocolTests(unittest.TestCase):
                         {**health, "recent_sessions": (changed,)}
                     )
                 )
+        self.assertTrue(
+            protocol.transport_requires_control_recovery(
+                {
+                    **health,
+                    "recent_sessions": (
+                        {
+                            key: value
+                            for key, value in receipt.items()
+                            if key != "acquisition_censored_interval"
+                        },
+                    ),
+                }
+            )
+        )
         for field in ("physical_recovery_pending", "post_write_recovery"):
             self.assertTrue(
                 protocol.transport_requires_control_recovery({**health, field: True})
@@ -317,6 +332,7 @@ class GrantProtocolTests(unittest.TestCase):
 
     def test_confirmed_return_after_lost_entry_preserves_censored_budget(self):
         session = vbus.VBusSession(Mock())
+        self.transport._failure_streak = 1
         session.acquisition_stats = {
             "master_address": 0x7112,
             "confirmed_grants": 0,
@@ -338,6 +354,7 @@ class GrantProtocolTests(unittest.TestCase):
             self.assertFalse(receipt["entry_uncertain"])
             self.assertEqual(receipt["acquisition_censored_interval"], (90, 100))
             self.assertEqual(receipt["physical_grants"], 0)
+            self.assertTrue(protocol.transport_requires_control_recovery(health))
             self.assertEqual(receipt["occupied_seconds"], 0)
             self.assertTrue(self.transport.communication_load()["censored"])
             self.assertIsNone(self.transport.load_history())

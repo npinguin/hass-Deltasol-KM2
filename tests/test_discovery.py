@@ -2334,6 +2334,7 @@ class VBusPerformanceTests(unittest.TestCase):
                                                 "operation": "read",
                                                 "physical_grants": 0,
                                                 "entry_uncertain": False,
+                                                "acquisition_censored_interval": None,
                                                 "failure": {"phase": "acquire"},
                                             }
                                         ],

@@ -17890,6 +17890,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "uncertain_entry",
             "no_entry_now",
             "no_entry_partial",
+            "already_recovering",
         ):
             with self.subTest(scenario=scenario):
                 snapshot = SimpleNamespace(
@@ -17920,6 +17921,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             "operation": "read",
                             "physical_grants": 0,
                             "entry_uncertain": scenario == "uncertain_entry",
+                            "acquisition_censored_interval": None,
                             "failure": {"phase": "acquire"},
                         },
                     ),
@@ -17941,7 +17943,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         parameter_transport_health=Mock(
                             return_value=no_entry_health
                             if scenario
-                            in ("no_entry", "no_entry_new_hard", "uncertain_entry")
+                            in (
+                                "no_entry",
+                                "no_entry_new_hard",
+                                "uncertain_entry",
+                                "already_recovering",
+                            )
                             else {"consecutive_transport_failures": 1}
                             if scenario == "hard_fault"
                             else {}
@@ -17963,7 +17970,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     else {"old"},
                     _pending_weekly_owners=set(),
                     _pending_relay_recovery=set(),
-                    _control_recovery=False,
+                    _control_recovery=scenario == "already_recovering",
                     _inventory_revision=0,
                     _capture_waiting=scenario == "capture",
                     _capture_turn=asyncio.Event(),
@@ -18031,7 +18038,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         {"old", "new"}
                         if scenario in ("new_hard", "no_entry_new_hard")
                         else {"old"}
-                        if scenario in ("hard_fault", "old_layout", "uncertain_entry")
+                        if scenario
+                        in (
+                            "hard_fault",
+                            "old_layout",
+                            "uncertain_entry",
+                            "already_recovering",
+                        )
                         else {"operating"},
                     )
                 if scenario == "no_entry":
@@ -18046,6 +18059,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(owner._control_recovery)
                     owner._prioritize_control_recovery.assert_not_called()
                 if scenario == "uncertain_entry":
+                    self.assertTrue(owner._control_recovery)
+                if scenario == "already_recovering":
                     self.assertTrue(owner._control_recovery)
                 self.assertIn("old", owner._pending_names)
                 self.assertIsNotNone(owner._local_refusal_scope)
