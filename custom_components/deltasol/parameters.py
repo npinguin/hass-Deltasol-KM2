@@ -8714,6 +8714,19 @@ class RelayParameters:
             physical_count and real_session and session.release_failed is True
         )
         entry_uncertain = bool(real_session and session.acquisition_uncertain)
+        acquisition_censored = (
+            session.acquisition_censored_interval if real_session else None
+        )
+        if acquisition_censored is not None:
+            now = monotonic()
+            self._load_censored = (
+                *(
+                    (start, end)
+                    for start, end in self._load_censored
+                    if end > now - LOAD_WINDOW_SECONDS
+                ),
+                acquisition_censored,
+            )
         if occupied_censored or entry_uncertain:
             master = (
                 session.acquisition_stats.get("master_address")
@@ -8817,6 +8830,7 @@ class RelayParameters:
                     "observed_occupied_intervals": grants,
                     "occupied_censored": occupied_censored,
                     "entry_uncertain": entry_uncertain,
+                    "acquisition_censored_interval": acquisition_censored,
                     "operation": "mutation" if mutation else "read",
                     "reused_connection": reused,
                     "success": error is None,

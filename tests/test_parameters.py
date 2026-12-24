@@ -2595,6 +2595,9 @@ class ParameterTests(unittest.TestCase):
         self.session.read.return_value = 12345
         self.session.read_capabilities.return_value = 0xAE
         self.session.post_write_recovery = False
+        self.session.acquisition_uncertain = False
+        self.session.acquisition_dispatched_at = None
+        self.session.acquisition_censored_interval = None
         self.values = {"Schema": (86, 0), NAME: (2019, 2), SPEED: (2015, 0)}
         self.session.read_parameters.side_effect = self.read_parameters
         self.session.read_parameter_observations.side_effect = self.observe_parameters

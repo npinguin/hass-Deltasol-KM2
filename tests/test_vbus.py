@@ -1778,6 +1778,9 @@ class VBusTests(unittest.TestCase):
         self.assertIn("acquisition_recovery", session.phase_seconds)
         self.assertNotIn("operation", session.phase_seconds)
         self.assertFalse(session.acquisition_uncertain)
+        start, end = session.acquisition_censored_interval
+        self.assertEqual(start, session.acquisition_dispatched_at)
+        self.assertGreaterEqual(end, start)
 
     def test_uncertain_acquisition_requires_positive_recovery(self):
         conn = Mock()
@@ -1790,6 +1793,7 @@ class VBusTests(unittest.TestCase):
             self.fail("An unconfirmed acquisition cannot enter")
         self.assertTrue(session.acquisition_uncertain)
         self.assertIsNotNone(session.acquisition_dispatched_at)
+        self.assertIsNone(session.acquisition_censored_interval)
         self.assertEqual(session.acquisition_stats["recovery_confirmation"], None)
         self.assertEqual(session.release_attempts, 0)
 

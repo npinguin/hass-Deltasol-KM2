@@ -376,6 +376,7 @@ class VBusSession:
         self.acquisition_stats = None
         self.acquisition_uncertain = False
         self.acquisition_dispatched_at = None
+        self.acquisition_censored_interval = None
         self._acquiring = False
 
     def start_reader(self, on_activity=None):
@@ -1290,6 +1291,11 @@ class VBusSession:
                 self.acquisition_stats["recovery_confirmation"] = (
                     self.release_confirmation
                 )
+                if self.acquisition_dispatched_at is not None:
+                    self.acquisition_censored_interval = (
+                        self.acquisition_dispatched_at,
+                        monotonic(),
+                    )
             finally:
                 self.phase_seconds["acquisition_recovery"] = (
                     monotonic() - recovery_started

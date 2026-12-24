@@ -190,6 +190,37 @@ class GrantProtocolTests(unittest.TestCase):
             self.assertFalse(self.transport.communication_load()["censored"])
             self.assertEqual(self.transport.load_wait(candidate_cost=60), 0)
 
+    def test_confirmed_return_after_lost_entry_preserves_censored_budget(self):
+        session = vbus.VBusSession(Mock())
+        session.acquisition_stats = {
+            "master_address": 0x7112,
+            "confirmed_grants": 0,
+            "recovery_confirmation": "controller_live_packet",
+        }
+        session.acquisition_dispatched_at = 90
+        session.acquisition_censored_interval = (90, 100)
+        with patch.object(parameters, "monotonic", return_value=100):
+            self.transport._record_session(
+                session,
+                vbus.VBusTransientError("VBus bus acquisition failed", "acquire"),
+                10,
+                0,
+                0,
+            )
+            health = self.transport.transport_health()
+            receipt = health["recent_sessions"][-1]
+            self.assertFalse(health["physical_recovery_pending"])
+            self.assertFalse(receipt["entry_uncertain"])
+            self.assertEqual(receipt["acquisition_censored_interval"], (90, 100))
+            self.assertEqual(receipt["physical_grants"], 0)
+            self.assertEqual(receipt["occupied_seconds"], 0)
+            self.assertTrue(self.transport.communication_load()["censored"])
+            self.assertIsNone(self.transport.load_history())
+            self.assertGreater(self.transport.load_wait(candidate_cost=60), 0)
+        with patch.object(parameters, "monotonic", return_value=160):
+            self.assertEqual(self.transport.load_history(), ())
+            self.assertFalse(self.transport.communication_load()["censored"])
+
     def test_capacity_projection_cannot_certify_unknown_work(self):
         self.assertEqual(
             self.cycle.projection(
