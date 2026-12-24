@@ -2,6 +2,7 @@
 
 import importlib
 import importlib.util
+import itertools
 import sys
 import types
 import unittest
@@ -101,6 +102,76 @@ class GrantProtocolTests(unittest.TestCase):
             self.assertEqual(cursor, (self.cycle.phase, self.cycle.positions))
         self.assertEqual(set(services), kinds)
         self.assertEqual(services[:3], ["operating", "measurement", "static"])
+
+    def test_fair_cursor_is_work_conserving_and_has_no_starvation_cycle(self):
+        phases = (
+            ("operating", "foreground", "promoted_measurement"),
+            ("measurement", "promoted_static"),
+            ("static", "inventory", "capture", "calibration"),
+        )
+        kinds = tuple(kind for phase in phases for kind in phase)
+        states = tuple(itertools.product(range(3), range(3), range(2), range(4)))
+        masks = tuple(
+            frozenset(kind for bit, kind in enumerate(kinds) if mask & (1 << bit))
+            for mask in range(1 << len(kinds))
+        )
+        transitions = {}
+        cursor = protocol.GrantCycle()
+        for phase, p1, p2, p3 in states:
+            positions = (p1, p2, p3)
+            for mask, eligible in enumerate(masks):
+                cursor.phase, cursor.positions = phase, positions
+                expected = next(
+                    (
+                        group[(positions[index] + step) % len(group)]
+                        for offset in range(3)
+                        for index in ((phase + offset) % 3,)
+                        for group in (phases[index],)
+                        for step in range(len(group))
+                        if group[(positions[index] + step) % len(group)] in eligible
+                    ),
+                    None,
+                )
+                selected = cursor.choose(eligible)
+                self.assertEqual(selected, expected)
+                if selected is not None:
+                    cursor._advance(selected)
+                    transitions[((phase, p1, p2, p3), mask)] = (
+                        selected,
+                        (cursor.phase, *cursor.positions),
+                    )
+
+        def maximum_bound(graph, target):
+            visiting = set()
+            lengths = {}
+
+            def bound(state):
+                if state in lengths:
+                    return lengths[state]
+                self.assertNotIn(state, visiting, f"starvation cycle for {target}")
+                visiting.add(state)
+                lengths[state] = 1 + max(
+                    (bound(following) for following in graph[state]), default=0
+                )
+                visiting.remove(state)
+                return lengths[state]
+
+            return max(bound(state) for state in states)
+
+        for target in kinds:
+            bit = 1 << kinds.index(target)
+            graph = {
+                state: {
+                    following
+                    for mask in range(len(masks))
+                    if mask & bit
+                    for selected, following in (transitions[(state, mask)],)
+                    if selected != target
+                }
+                for state in states
+            }
+            phase = next(index for index, group in enumerate(phases) if target in group)
+            self.assertLessEqual(maximum_bound(graph, target), (9, 6, 12)[phase])
 
     def test_event_removes_only_eligible_demand_without_spending_turn(self):
         self.receipt("operating")
