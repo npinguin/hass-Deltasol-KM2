@@ -4287,9 +4287,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         ):
             plan = self._ordinary_plan_identity(snapshot, requests, selected)
             if plan is not None:
-                identity, members, eligible = plan
+                identity, measurement_members, eligible = plan
                 competing[selected] = [self.api.parameter_qualified_cost(identity)]
-                if eligible - members:
+                if eligible - measurement_members:
                     competing[selected].append(None)
 
         def gap_after(_kind, _occupied, service):

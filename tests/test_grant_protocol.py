@@ -1687,8 +1687,8 @@ class GrantProtocolTests(unittest.TestCase):
         snapshot = types.SimpleNamespace(
             controller=controller,
             changeset=7,
-            configuration={"first": types.SimpleNamespace(setting=setting)},
-            observation_times={"first": now - timedelta(seconds=30)},
+            configuration={"operating-member": types.SimpleNamespace(setting=setting)},
+            observation_times={"operating-member": now - timedelta(seconds=30)},
         )
         scope = parameters.RefreshScope(names=frozenset({setting.name}), routine=True)
         physical = identity(controller, 7, catalog, plans, False)
@@ -1730,8 +1730,8 @@ class GrantProtocolTests(unittest.TestCase):
             _measurement_first_due={"first": (("context",), 90)},
             _grant_cycle=protocol.GrantCycle(phase=1),
             _operating_targets={
-                "first": parameters.OperatingTarget(
-                    snapshot.observation_times["first"],
+                "operating-member": parameters.OperatingTarget(
+                    snapshot.observation_times["operating-member"],
                     now + timedelta(seconds=15),
                     now,
                     ("first",),
@@ -1754,6 +1754,18 @@ class GrantProtocolTests(unittest.TestCase):
         result = project(coordinator, snapshot, requests, now)
         self.assertEqual(result["status"], "estimated")
         self.assertEqual(result["projected_finish_seconds"], 15)
+        self.assertEqual(result["fallback_target_shortfall_seconds"], 0)
+        target = coordinator._operating_targets["operating-member"]
+        coordinator._operating_targets["operating-member"] = replace(
+            target, due_monotonic=110
+        )
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)[
+                "fallback_target_shortfall_seconds"
+            ],
+            5,
+        )
+        coordinator._operating_targets["operating-member"] = target
         api.parameter_qualified_cost.assert_any_call(physical)
         planned_state = coordinator._due_measurement_plans.call_args.kwargs
         self.assertIsNot(planned_state["retries"], coordinator._measurement_retries)
