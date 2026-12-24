@@ -488,13 +488,41 @@ class GrantProtocolTests(unittest.TestCase):
         second = parameters.Setting("HC2_Betriebsart", 200, "B", "switch", True)
         snapshot = parameters.RelayDiscovery(
             None,
-            {"relay": None},
+            {
+                "relay": types.SimpleNamespace(
+                    controller="controller",
+                    device="controller",
+                    group="relay",
+                    number=1,
+                    index=10,
+                    speed_control=False,
+                    registration_source="controller",
+                )
+            },
             {},
             controller="controller",
             changeset=1,
             configuration={
-                "first": types.SimpleNamespace(setting=first),
-                "second": types.SimpleNamespace(setting=second),
+                "first": types.SimpleNamespace(
+                    setting=first,
+                    controller="controller",
+                    device="controller",
+                    owners=(),
+                    active_owners=(),
+                    program_reference=None,
+                    reference_context=(),
+                    assignment_observations=(),
+                ),
+                "second": types.SimpleNamespace(
+                    setting=second,
+                    controller="controller",
+                    device="controller",
+                    owners=(),
+                    active_owners=(),
+                    program_reference=None,
+                    reference_context=(),
+                    assignment_observations=(),
+                ),
             },
             observation_times={"first": base, "second": base, "relay": base},
         )
@@ -552,6 +580,28 @@ class GrantProtocolTests(unittest.TestCase):
             ).relays
         )
         replacement = replace(snapshot, changeset=2)
+        targets = anchor(owner, replacement, now=earlier_clock)
+        self.assertTrue(targets["second"].latched)
+        targets = anchor(owner, replacement, now=base + timedelta(seconds=24))
+        self.assertTrue(targets["relay"].latched)
+        replacement.capabilities["relay"] = types.SimpleNamespace(
+            **{**vars(replacement.capabilities["relay"]), "index": 11}
+        )
+        targets = anchor(owner, replacement, now=earlier_clock)
+        self.assertFalse(targets["relay"].latched)
+        self.assertTrue(targets["second"].latched)
+        changed_setting = replace(second, index=201)
+        replacement.configuration["second"] = types.SimpleNamespace(
+            **{
+                **vars(replacement.configuration["second"]),
+                "setting": changed_setting,
+            }
+        )
+        targets = anchor(owner, replacement, now=earlier_clock)
+        self.assertFalse(targets["second"].latched)
+        targets = anchor(owner, replacement, now=due)
+        self.assertTrue(targets["second"].latched)
+        replacement = replace(replacement, controller="another controller")
         targets = anchor(owner, replacement, now=earlier_clock)
         self.assertFalse(targets["second"].latched)
 

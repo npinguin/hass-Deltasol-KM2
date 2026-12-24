@@ -1121,6 +1121,7 @@ class OperatingTarget:
     observation_at: datetime
     due_at: datetime
     eligible_at: datetime
+    contract: tuple
     latched: bool = False
 
 

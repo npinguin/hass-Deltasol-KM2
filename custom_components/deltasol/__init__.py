@@ -4054,7 +4054,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         interval = self._operational_refresh_interval()
         lead = self._operational_refresh_lead()
         ids = self._operating_ids(snapshot)
-        context = (snapshot.controller, snapshot.changeset)
+        context = snapshot.controller
         if context != self._operating_target_context:
             self._operating_targets.clear()
             self._operating_target_context = context
@@ -4066,11 +4066,42 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             stamp = snapshot.observation_times.get(uid)
             if stamp is None:
                 continue
+            cap = snapshot.configuration.get(uid)
+            if cap is not None:
+                contract = (
+                    "setting",
+                    cap.controller,
+                    cap.device,
+                    cap.setting.observation_contract,
+                    cap.owners,
+                    cap.active_owners,
+                    cap.program_reference,
+                    cap.reference_context,
+                    cap.assignment_observations,
+                )
+            else:
+                cap = snapshot.capabilities[uid]
+                contract = (
+                    "relay",
+                    cap.controller,
+                    cap.device,
+                    cap.group,
+                    cap.number,
+                    cap.index,
+                    cap.speed_control,
+                    cap.registration_source,
+                )
             target = targets.get(uid)
-            if target is None or target.observation_at != stamp:
+            if (
+                target is None
+                or target.observation_at != stamp
+                or target.contract != contract
+            ):
                 due = stamp + interval
                 eligible = due - lead
-                targets[uid] = OperatingTarget(stamp, due, eligible, now >= eligible)
+                targets[uid] = OperatingTarget(
+                    stamp, due, eligible, contract, now >= eligible
+                )
             elif not target.latched and now >= target.eligible_at:
                 targets[uid] = replace(target, latched=True)
         return targets
