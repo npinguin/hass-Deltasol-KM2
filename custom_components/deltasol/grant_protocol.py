@@ -317,10 +317,13 @@ class GrantCycle:
         Unknown cost stops the projection. No future arrival/event or
         projected interval can change actual transport admission. Mandatory
         grants precede ordinary selection without changing its cursor. The
-        target may be any ordinary kind. When exact target member sets are
-        supplied, return each member's own slice finish and resource floor;
-        members beyond an unknown plan remain unqualified.
+        target may be any ordinary kind and must not also appear in requests.
+        When exact target member sets are supplied, return each member's own
+        slice finish and resource floor; members beyond an unknown plan remain
+        unqualified.
         """
+        if target_kind in requests:
+            raise ValueError("Target work must not also appear in requests")
         hard = list(mandatory)
         if self.shared_wait is not None and (current_wait is None or hard):
             return None

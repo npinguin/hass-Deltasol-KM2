@@ -1083,6 +1083,17 @@ class GrantProtocolTests(unittest.TestCase):
             ),
             {"batch": (11, 12)},
         )
+        with self.assertRaisesRegex(ValueError, "Target work"):
+            self.cycle.projection(
+                {"measurement": [None]},
+                [(2, 3)],
+                1,
+                None,
+                (),
+                100,
+                100,
+                target_kind="measurement",
+            )
 
     def test_operating_member_due_latches_until_its_own_new_observation(self):
         from dataclasses import replace
