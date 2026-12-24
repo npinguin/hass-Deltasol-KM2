@@ -107,7 +107,7 @@ from .discovery import (
     capture_identity,
     performance_parameters,
 )
-from .grant_protocol import GrantCycle, GrantNotReady
+from .grant_protocol import GrantCycle, GrantNotReady, plan_identity
 from .parameters import (
     OBSERVED_MODES,
     STATIC_PROPERTY_REFRESH_INTERVAL,
@@ -154,7 +154,7 @@ UNRESOLVED_MEASUREMENT_RETRY_SECONDS = 30
 # Retain the proven provisional operating target until the actual complete
 # operating cohort provides its measured interval. These are scheduling
 # targets, not permission to bypass the serialized transport or load cap.
-OPERATIONAL_REFRESH_INTERVAL = timedelta(seconds=MIN_SCAN_INTERVAL)
+OPERATIONAL_REFRESH_INTERVAL = timedelta(seconds=15)
 OPERATIONAL_REFRESH_LEAD = timedelta(seconds=3.5)
 INVENTORY_REFRESH_INTERVAL = timedelta(seconds=900)
 
@@ -3741,6 +3741,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self.runtime = runtime
         self.api = telemetry.api
         self._lock = asyncio.Lock()
+        self._local_refusal_scope = None
+        self._post_write_transport_cap = None
         self._grant_cycle = GrantCycle(coordinator=self)
         self.api.bind_parameter_grant_owner(self)
         self.closing = False
@@ -3756,11 +3758,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._protocol_test_result = None
         self._observations_restored = False
         self._observations_rebind_pending = True
-        self._routine_priority = None
         self._queued_actions = 0
         self._capture_waiting = False
-        self._capture_granted_since_turn = False
-        self._capture_handoff = False
         self._capture_turn = asyncio.Event()
         self._pending_names = set()
         self._pending_relay_recovery = set()
@@ -3773,6 +3772,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._hardware_refresh_after = None
         self._inventory_revision = 0
         self._measurement_retries = {}
+        self._operating_targets = {}
+        self._operating_target_context = None
         self._operating_timing_context = None
         self._operating_timing_pending = set()
         self._operating_timing_elapsed = 0.0
@@ -3782,7 +3783,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self.static_refresh_interval = telemetry.static_refresh_interval
         self.structural_refresh_interval = telemetry.structural_refresh_interval
         self._commissioning = False
-        self._background_next = 0
         self.last_relay_action = None
         self.recent_relay_actions = ()
         self._pending_relay_actions = {}
@@ -3793,21 +3793,24 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=MIN_SCAN_INTERVAL),
         )
 
-    def has_priority_control_work(self, *, allow_measurements=False, attempted=None):
-        """Keep new control demand ahead of lower-priority reads.
+    def has_priority_control_work(self, *, attempted=None):
+        """Keep actual hard work ahead of ordinary kinds.
 
-        Only the same local recovery turn may admit one P2 read after the
-        exact scope already received its grant. P3 never uses this exception.
+        An exact already-attempted locally refused scope may yield a fair
+        ordinary opportunity, but never hides newly arrived hard demand.
         """
-        if not allow_measurements or self._routine_priority != "measurement":
-            attempted = None
+        if attempted is None and self._local_refusal_scope is not None:
+            controller, layout, scope = self._local_refusal_scope
+            if self.data and (self.data.controller, self.data.changeset) == (
+                controller,
+                layout,
+            ):
+                attempted = scope
         names = attempted.names if attempted is not None else ()
         owners = attempted.owners if attempted is not None else ()
         relays = attempted.recovery_relays if attempted is not None else ()
         return bool(
             getattr(self, "_queued_actions", 0)
-            or self._routine_priority == "control"
-            or (self._routine_priority == "measurement" and not allow_measurements)
             or self._control_recovery
             or self._pending_relay_recovery.difference(relays)
             or self._pending_names.difference(names)
@@ -3823,6 +3826,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         ).difference(relays)
                     )
                     or self.data.restoration_read_names(
+                        first_attempt=True,
                         inventory=self.telemetry.observed_inventory,
                         catalog=self._configuration_catalog(),
                         priority="P1",
@@ -3990,9 +3994,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if not renewed:
             return
         if metrics["deferred"] and not (self._operating_timing_pending - renewed):
-            # A deferred turn must not establish the completed boundary.
-            # Keep prior confirmed slices, but require a completed read turn
-            # to finish the cohort rather than accepting a deferred result.
+            # A deferred turn cannot establish the completed cohort boundary.
             return
         # Count only the exact, positively renewed operating properties.
         # A load-budget deferral can split a cohort across refreshes; retain
@@ -4022,6 +4024,25 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._operating_timing_pending = set(ids)
         self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
 
+    def _anchor_operating_targets(self, snapshot):
+        """Keep each exact successful observation's planned age independent."""
+        interval = self._operational_refresh_interval()
+        lead = self._operational_refresh_lead()
+        ids = self._operating_ids(snapshot)
+        context = (snapshot.controller, snapshot.changeset)
+        if context != self._operating_target_context:
+            self._operating_targets.clear()
+            self._operating_target_context = context
+        targets = self._operating_targets
+        for uid in tuple(targets):
+            if uid not in ids:
+                targets.pop(uid)
+        for uid in ids:
+            stamp = snapshot.observation_times.get(uid)
+            if stamp is not None and (uid not in targets or targets[uid][0] != stamp):
+                targets[uid] = (stamp, stamp + interval - lead)
+        return targets
+
     def _operational_refresh_interval(self):
         minimum = timedelta(seconds=getattr(self, "operational_minimum_seconds", 0))
         if len(self._operating_timing_cycles) == 2:
@@ -4037,7 +4058,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         """Start before expiry, using the existing bounded scheduling margin."""
         if len(self._operating_timing_cycles) == 2:
             return min(
-                OPERATIONAL_REFRESH_LEAD,
                 self._operational_refresh_interval() - timedelta(seconds=1),
                 timedelta(
                     seconds=max(cost for _, cost in self._operating_timing_cycles)
@@ -4059,6 +4079,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             now,
             self._operational_refresh_interval(),
             lead=self._operational_refresh_lead(),
+            planned=self._anchor_operating_targets(result),
         )
         # Static reads have their own age-based deadline. Keep the existing
         # bounded polling floor for an overdue optional backlog.
@@ -4106,6 +4127,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL
             ).total_seconds() - (monotonic() - self._last_full_attempt)
             interval = min(interval, remaining)
+        if self._ordinary_requests(result, now=now):
+            interval = min(
+                interval,
+                max(
+                    1,
+                    self.api.parameter_cooldown_remaining(self._background_read_gap()),
+                ),
+            )
         test = self.runtime.performance_test
         if test.due(now):
             # Manual and automatic calibration use identical dispatch cadence,
@@ -4426,9 +4455,78 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # run_parameter_job drains a canceled worker before returning.
             # Account only its actual receipt, including semantic supersession.
             after = self.api.parameter_transport_health() or {}
-            self._grant_cycle.observe(kind, before, after, plan_identity, permit=permit)
+            served = self._grant_cycle.observe(
+                kind, before, after, plan_identity, permit=permit
+            )
+            if served and kind is not None:
+                self._local_refusal_scope = None
             if self._capture_waiting:
                 self._capture_turn.set()
+
+    async def _async_read_ordinary(self, kind, prepare, admission, *, gap, wakeup=None):
+        """Run an exact read and at most one separately admitted resync.
+
+        prepare() derives the live physical operation. It may withdraw the
+        demand entirely; cancellation, hard preemption, layout or source
+        supersession cannot turn the old attempt into new read authority.
+        """
+        continuation = None
+        original = None
+        generation = None
+        failure = None
+
+        def candidate():
+            plan = prepare()
+            return plan[0] if plan else None
+
+        while True:
+            async with parameter_read_slot(
+                self._lock,
+                self.api,
+                gap,
+                wakeup=wakeup,
+                budgeted=True,
+                defer_budget=True,
+                admission=lambda wait, continuation=continuation: admission(
+                    wait, continuation
+                ),
+                plan_identity=candidate,
+            ) as admitted:
+                if not admitted:
+                    if failure is not None:
+                        raise failure
+                    return None
+                plan = prepare()
+                if plan is None:
+                    if failure is not None:
+                        raise failure
+                    return None
+                if continuation is not None:
+                    if id(self.data) != generation or plan[0] != original[0]:
+                        raise failure
+                    plan = original
+                else:
+                    original = plan
+                    generation = id(self.data)
+                identity, operation, args = plan
+                try:
+                    return await self._async_physical_grant(
+                        kind,
+                        operation,
+                        *args,
+                        plan_identity=identity,
+                        scope=identity,
+                        continuation=continuation,
+                    )
+                except GrantNotReady:
+                    pass
+                except VBusTransientError as error:
+                    if continuation is not None or error.read_resync is None:
+                        raise
+                    failure = error
+                    continuation = error.read_resync
+            # The async owner has been released before any second admission.
+            await asyncio.sleep(0)
 
     async def _async_hard_grant(self, operation, *args, guard=None, **authority):
         """A hard continuation retains logical action, not physical ownership."""
@@ -4452,6 +4550,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     ):
         """Record source renewal evidence for the last positively released write."""
         before = self.api.parameter_transport_health() or {}
+        self._post_write_transport_cap = capability
         baseline = self.telemetry.post_write_packet_baseline(capability)
 
         def guard():
@@ -4919,8 +5018,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         *,
         http_failed=False,
         attempted=None,
-        baseline=None,
-        completed_operating=False,
+        selected_kind="measurement",
     ):
         """Return exact still-current demand served by a completed read grant."""
         if getattr(self.runtime, "command_only", False):
@@ -4928,17 +5026,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         telemetry = self.telemetry
 
         def control_pending():
-            if attempted is None and not completed_operating:
-                return self.has_priority_control_work(allow_measurements=True)
-            health = self.api.parameter_transport_health() or {}
-            return (
-                self.data is not baseline
-                or health.get("consecutive_transport_failures", 0)
-                or health.get("post_write_recovery", False)
-                or self.has_priority_control_work(
-                    allow_measurements=True, attempted=attempted
-                )
-            )
+            return self._ordinary_kind(self.data, attempted=attempted) != selected_kind
 
         if (
             identity is None
@@ -4970,19 +5058,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if not missing:
             return {}
         changeset = self.data.changeset
-        # The existing retry owner records exact refusals separately from
-        # unresolved lookups. Offer one oldest first refusal ahead of fresh P2.
-        retries = getattr(self, "_measurement_retries", {})
-        promoted = (
-            [
-                key
-                for key in missing
-                if len(retries.get(key, ())) == 5 and retries[key][-2] == 1
-            ]
-            if not http_failed
-            else []
-        )
-        if promoted:
+        retries = self._measurement_retries
+        promoted = self._promoted_measurements(missing) if not http_failed else set()
+        if selected_kind == "promoted_measurement":
+            if not promoted:
+                return {}
             key = min(
                 promoted,
                 key=lambda key: (
@@ -4991,6 +5071,22 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 ),
             )
             missing = {key: missing[key]}
+        else:
+            missing = {
+                key: plan for key, plan in missing.items() if key not in promoted
+            }
+        # Bound actual unique words without splitting a required semantic plan.
+        bounded = {}
+        words = set()
+        for key, plan in missing.items():
+            members = set(plan[1])
+            if words and len(words | members) > 16:
+                continue
+            bounded[key] = plan
+            words.update(members)
+        missing = bounded
+        if not missing:
+            return {}
         prior_observations = {
             key: telemetry.telemetry_observations[key] for key in missing
         }
@@ -5011,7 +5107,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 and telemetry.telemetry_observations.get(key) == prior_observations[key]
             }
 
-        def admit_measurement(wait):
+        def admit_measurement(wait, continuation):
             if (
                 self.runtime.closing
                 or telemetry.last_update_success == http_failed
@@ -5022,103 +5118,85 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 return False
             if http_failed:
                 return telemetry.http_revision == revision
-            if control_pending():
-                return False
-            # Ordinary P2 cannot consume the remaining P1 interval in a
-            # transport wait. A completed healthy bounded P1 cohort gives
-            # one P2 read its fair turn, even if another ordinary operating
-            # cohort has aged. Explicit recovery/action demand still wins.
-            # Keep the existing transport gap and load admission.
-            return (
-                attempted is not None
-                or completed_operating
-                or (
-                    self.data.operational_deadline(
-                        datetime.now(UTC), self._operational_refresh_interval()
-                    )
-                    > wait
-                )
-            )
+            if continuation is not None:
+                return not self.has_priority_control_work(attempted=attempted)
+            return not control_pending()
 
-        try:
-            async with parameter_read_slot(
-                self._lock,
-                self.api,
-                None if http_failed else self._background_read_gap,
-                budgeted=not http_failed,
-                defer_budget=not http_failed,
-                admission=admit_measurement,
-            ) as admitted:
-                if not admitted:
-                    return {}
-                self._check_open()
-                if (
-                    self.runtime.closing
-                    or telemetry.last_update_success == http_failed
-                    or not self.data
-                    or self.data.controller != identity
-                    or self.data.changeset != changeset
-                    or (http_failed and telemetry.http_revision != revision)
-                    or (not http_failed and control_pending())
-                ):
-                    return {}
-                if not http_failed:
-                    # An unrelated HTTP poll while waiting for the bus does not
-                    # supersede this exact demand. Recovered routes do.
-                    live = telemetry.data or {}
-                    missing = still_missing(missing, live)
-                    if not missing:
-                        return {}
-                # One bounded read grant; never read superseded components.
-                names = dict(
-                    component
-                    for _, components in missing.values()
-                    for component in components
-                )
-                stable = telemetry_read_guards(missing.values())
-                if http_failed:
-                    observed = await self._async_physical_grant(
-                        "measurement",
-                        self.api.read_temperatures_during_http_failure,
+        prepared_missing = {}
+
+        def prepare():
+            nonlocal prepared_missing
+            if (
+                not self.data
+                or self.data.controller != identity
+                or self.data.changeset != changeset
+            ):
+                return None
+            live = telemetry.data or {}
+            current = missing if http_failed else still_missing(missing, live)
+            if not current:
+                return None
+            prepared_missing = current
+            names = dict(
+                component
+                for _, components in current.values()
+                for component in components
+            )
+            stable = telemetry_read_guards(current.values())
+            physical = plan_identity(
+                "measurement",
+                identity,
+                changeset,
+                tuple(sorted((str(key), plan) for key, plan in current.items())),
+                id(catalog),
+                http_failed,
+            )
+            if http_failed:
+                return (
+                    physical,
+                    self.api.read_temperatures_during_http_failure,
+                    (
                         telemetry.historical_data,
                         identity,
                         names,
                         changeset,
                         catalog,
                         stable or None,
-                    )
-                else:
-                    read = self.api.read_configuration_batch
-                    catalogue_kinds = (
-                        "output_percent",
-                        "heating_target",
-                        "heating_reason",
-                        "specialized_input",
-                    )
-                    if any(kind in catalogue_kinds for kind, _ in missing.values()):
-                        # Catalogue-index measurements must not change the
-                        # lookup contract of a sibling legacy measurement.
-                        semantic_names = {
-                            name
-                            for kind, components in missing.values()
-                            if kind not in catalogue_kinds
-                            for name, _ in components
-                        }
-                        read = partial(
-                            read, catalog=catalog, semantic_names=semantic_names
-                        )
-                    observed = await self._async_physical_grant(
-                        "promoted_measurement" if promoted else "measurement",
-                        read,
-                        live,
-                        identity,
-                        names,
-                        changeset,
-                        None,
-                        stable or None,
-                    )
+                    ),
+                )
+            read = self.api.read_configuration_batch
+            catalogue_kinds = (
+                "output_percent",
+                "heating_target",
+                "heating_reason",
+                "specialized_input",
+            )
+            if any(kind in catalogue_kinds for kind, _ in current.values()):
+                semantic_names = {
+                    name
+                    for kind, components in current.values()
+                    if kind not in catalogue_kinds
+                    for name, _ in components
+                }
+                read = partial(read, catalog=catalog, semantic_names=semantic_names)
+            return (
+                physical,
+                read,
+                (live, identity, names, changeset, None, stable or None),
+            )
+
+        try:
+            observed = await self._async_read_ordinary(
+                selected_kind,
+                prepare,
+                admit_measurement,
+                gap=None if http_failed else self._background_read_gap,
+            )
+            if observed is None:
+                return {}
         except VBusError:
             observed = {}
+        missing = prepared_missing
         # A newer poll is not necessarily a newer measurement. A long grant
         # can span several identical cached HTTP packets.
         if (
@@ -5188,111 +5266,158 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if all(name in observed for name, _ in plan[1])
         }
 
-    def _optional_read_block_reason(
-        self,
-        snapshot,
-        wait=0,
-        *,
-        measurement_pending=None,
-        health=None,
-        operating_served=False,
-        request="BACKGROUND",
-    ):
-        """One live read admission for capture, calibration and property work."""
-        if self.has_priority_control_work():
-            return "control_work_pending"
-        if health is None:
-            health = self.api.parameter_transport_health() or {}
+    def _ordinary_requests(self, snapshot, *, now=None):
+        """Derive runnable exact work from the existing observation owners.
+
+        This is a projection, not a second request queue. In particular a
+        source event can withdraw a missing measurement before acquisition.
+        """
+        if (
+            snapshot is None
+            or not snapshot.controller
+            or not self.telemetry.last_update_success
+            or getattr(self.runtime, "command_only", False)
+        ):
+            return {}
+        now = now or datetime.now(UTC)
+        disabled = disabled_static_setting_names(
+            snapshot,
+            er.async_entries_for_config_entry(
+                er.async_get(self.hass), self.telemetry.entry_id
+            ),
+            dr.async_get(self.hass),
+            self.telemetry.entry_id,
+        )
+        resumed = {
+            name
+            for name, reason in snapshot.property_reasons.items()
+            if reason == "monitoring_disabled" and name not in disabled
+        }
+        live = self.telemetry.observed_inventory
+        catalog = self._configuration_catalog()
+        restored_static = snapshot.restoration_read_names(
+            first_attempt=True,
+            inventory=live,
+            catalog=catalog,
+            resumed_names=resumed,
+            priority="P3",
+        )
+        due = snapshot.due_scope(
+            now,
+            self._operational_refresh_interval(),
+            self.static_refresh_interval,
+            lead=self._operational_refresh_lead(),
+            excluded_names=disabled,
+            restored_static=restored_static,
+            planned=self._anchor_operating_targets(snapshot),
+        )
+        objects, retry_names = snapshot.failed_recovery_scope(
+            disabled, inventory=live, catalog=catalog, resumed_names=resumed
+        )
+        promoted_names, promoted_objects = (
+            snapshot.first_refused_read_retry(
+                disabled,
+                inventory=live,
+                catalog=catalog,
+                resumed_names=resumed,
+                operating_names=retry_names,
+            )
+            if snapshot.retry_counts
+            else (frozenset(), frozenset())
+        )
+        requests = {}
+        operating = (due.names - due.static_names) | retry_names
+        if operating or due.relays:
+            requests["operating"] = RefreshScope(
+                names=operating,
+                relays=due.relays,
+                monitoring_disabled=disabled,
+                routine=True,
+            )
+        static = due.static_names - retry_names - promoted_names
+        if static or any(
+            cap.setting.name in disabled for cap in snapshot.configuration.values()
+        ):
+            requests["static"] = RefreshScope(
+                names=static, monitoring_disabled=disabled, routine=True
+            )
+        if promoted_names:
+            requests["promoted_static"] = RefreshScope(
+                names=promoted_names,
+                monitoring_disabled=disabled,
+                routine=True,
+            )
+        full_due = (
+            self._last_full_attempt is None
+            or snapshot.inventory_rotation_pending(self._hardware_refresh_after)
+            or monotonic() - self._last_full_attempt
+            >= self.structural_refresh_interval.total_seconds()
+        )
+        rotate = full_due
+        hardware_only = snapshot.hardware_pending and not rotate
+        objects = objects - promoted_objects
+        boundary = self._hardware_refresh_after or now
+        if rotate or hardware_only or objects:
+            requests["inventory"] = RefreshScope(
+                objects=objects,
+                relays=(
+                    rotate
+                    and snapshot.inventory_cursor is None
+                    and snapshot.inventory_pending is None
+                    and (
+                        not snapshot.capabilities
+                        or (
+                            not snapshot.selector_coverage["pending"]
+                            and not snapshot.cached_selectors
+                        )
+                    )
+                ),
+                rotate_inventory=rotate,
+                hardware_only=hardware_only,
+                hardware_refresh_after=boundary if rotate or hardware_only else None,
+                selector_renew_after=boundary if rotate else None,
+                monitoring_disabled=disabled,
+                routine=True,
+            )
+        _, missing, _ = self._due_measurement_plans(
+            snapshot.controller, self.telemetry.data or {}, catalog, http_failed=False
+        )
+        promoted = self._promoted_measurements(missing)
+        if promoted:
+            requests["promoted_measurement"] = None
+        if missing.keys() - promoted:
+            requests["measurement"] = None
+        if self._capture_waiting:
+            requests["foreground" if self.runtime.capture_foreground else "capture"] = (
+                None
+            )
+        if (
+            self.runtime.performance_test.due(now)
+            and not self._calibration_block_reason(snapshot)
+            and self.runtime.performance_test.peek_plan(snapshot, live, now)
+        ):
+            requests["calibration"] = None
+        return requests
+
+    def _promoted_measurements(self, missing):
+        retries = self._measurement_retries
+        return {
+            key
+            for key in missing
+            if len(retries.get(key, ())) == 5 and retries[key][-2] == 1
+        }
+
+    def _ordinary_kind(self, snapshot, *, attempted=None, requests=None):
+        """Only actual healthy ordinary receipts may advance the fair cursor."""
+        if self.has_priority_control_work(attempted=attempted):
+            return None
+        health = self.api.parameter_transport_health() or {}
         if health.get("consecutive_transport_failures", 0) or health.get(
             "post_write_recovery", False
         ):
-            return "transport_fault"
-        if (
-            not snapshot
-            or not snapshot.controller
-            or not self.telemetry.last_update_success
-        ):
-            return "http_not_current"
-        # A waiting capture may reserve one eligible grant, not its entire
-        # task. Capture itself uses this same policy without reserving itself.
-        if (
-            request == "BACKGROUND"
-            or (request == "RETRY_P2" and self.runtime.capture_foreground)
-        ) and self._capture_reserved():
-            return "capture_turn"
-        if not operating_served and (
-            snapshot.operational_deadline(
-                datetime.now(UTC), self._operational_refresh_interval()
-            )
-            <= wait
-        ):
-            return "control_work_pending"
-        # A manual backup is P1, not optional P3. Admit one manual grant
-        # between ordinary coordinator turns before P2; after that grant,
-        # still-needed P2 has priority until ordinary work earns another turn.
-        # Automatic capture and other P3 reads never receive this exception.
-        if request == "MANUAL_BACKUP" and not self._capture_granted_since_turn:
             return None
-        if measurement_pending is None:
-            pending = self._due_measurement_plans(
-                snapshot.controller,
-                self.telemetry.data or {},
-                self._configuration_catalog(),
-                http_failed=False,
-            )[1]
-        else:
-            pending = measurement_pending()
-        if pending:
-            return "measurement_work_pending"
-        if request in ("AUTO_CAPTURE", "MANUAL_BACKUP") and getattr(
-            snapshot, "retry_counts", {}
-        ):
-            # A capture is independent of the routine coroutine; consult
-            # the same exact P2 retry debt before reserving its P3 turn.
-            disabled = disabled_static_setting_names(
-                snapshot,
-                er.async_entries_for_config_entry(
-                    er.async_get(self.hass), self.telemetry.entry_id
-                ),
-                dr.async_get(self.hass),
-                self.telemetry.entry_id,
-            )
-            resumed = {
-                name
-                for name, reason in snapshot.property_reasons.items()
-                if reason == "monitoring_disabled" and name not in disabled
-            }
-            retry_names, _ = snapshot.first_refused_read_retry(
-                disabled,
-                inventory=self.telemetry.observed_inventory,
-                catalog=self._configuration_catalog(),
-                resumed_names=resumed,
-            )
-            if retry_names:
-                return "measurement_work_pending"
-        return None
-
-    def _capture_reserved(self):
-        """Reserve only an eligible grant, never a blocked capture's lifetime."""
-        return (
-            self._capture_waiting
-            and (
-                self._capture_handoff
-                or self._capture_turn.is_set()
-                or (
-                    self.runtime.capture_foreground
-                    and not self._capture_granted_since_turn
-                )
-            )
-            and not self._optional_read_block_reason(
-                self.data,
-                operating_served=self._capture_handoff,
-                request=(
-                    "MANUAL_BACKUP"
-                    if self.runtime.capture_foreground
-                    else "AUTO_CAPTURE"
-                ),
-            )
+        return self._grant_cycle.choose(
+            self._ordinary_requests(snapshot) if requests is None else requests
         )
 
     def _calibration_block_reason(self, snapshot):
@@ -5395,61 +5520,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     test.finish("entry_unloaded", datetime.now(UTC))
                 test.commissioning_status = "deferred"
 
-    async def _async_performance_cycle(
-        self,
-        snapshot,
-        expected_snapshot,
-        *,
-        operating_served=False,
-        measurement_pending=None,
-    ):
-        """Use measured spare operational capacity for adjacent optional probes."""
-        test = self.runtime.performance_test
-        if not test.due(datetime.now(UTC)):
-            return
-        consumed = False
-        # The first grant may establish adjacency without contributing a gap
-        # sample. Use one more already-planned workload grant only if needed.
-        for index in range(PERFORMANCE_REPEATS + 1):
-            if index:
-                if index == PERFORMANCE_REPEATS and all(
-                    test._timing_sample(sample)
-                    for sample in test.samples[-PERFORMANCE_REPEATS:]
-                ):
-                    break
-                # A repeat is not entitled to another grant simply because
-                # a benchmark is running. Preserve the existing observation
-                # deadline and leave the owner available to foreground work.
-                if not test.active:
-                    break
-                sample = test.samples[-1]
-                gap = sample.get("timing", {}).get(
-                    "candidate", self._background_read_gap()
-                )
-                estimate = (sample["elapsed_seconds"] + gap) * 1.15
-                remaining = snapshot.operational_deadline(
-                    datetime.now(UTC), self._operational_refresh_interval()
-                )
-                if estimate >= remaining:
-                    break
-                await asyncio.sleep(0)
-            previous = test.latest
-            before = len(test.samples)
-            consumed |= bool(
-                await self._async_performance_step(
-                    snapshot,
-                    expected_snapshot,
-                    **(
-                        {"operating_served": True}
-                        if operating_served and index == 0
-                        else {}
-                    ),
-                    measurement_pending=measurement_pending,
-                )
-            )
-            if test.latest is not previous or len(test.samples) <= before:
-                break
-        return consumed
+    async def _async_performance_cycle(self, snapshot, expected_snapshot):
+        """Offer one probe only; a subsequent probe must win selection again."""
+        return await self._async_performance_step(snapshot, expected_snapshot)
 
     def _complete_performance(self, snapshot, candidate, transport):
         test = self.runtime.performance_test
@@ -5471,8 +5544,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         expected_snapshot,
         *,
         commissioning=False,
-        operating_served=False,
-        measurement_pending=None,
     ):
         """One bounded benchmark grant through the existing parameter owner."""
         if getattr(self.runtime, "command_only", False):
@@ -5510,14 +5581,27 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 admission_reason = "context_changed"
             elif reason := self._calibration_block_reason(snapshot):
                 admission_reason = reason
-            else:
-                admission_reason = self._optional_read_block_reason(
-                    snapshot,
-                    wait,
-                    operating_served=operating_served,
-                    measurement_pending=measurement_pending,
-                )
+            elif self._ordinary_kind(snapshot) != "calibration":
+                admission_reason = "ordinary_grant_owed"
             return admission_reason is None
+
+        def probe_identity(names):
+            return plan_identity(
+                "calibration",
+                snapshot.controller,
+                snapshot.changeset,
+                tuple(sorted(names.items())),
+                candidate,
+            )
+
+        def candidate_identity():
+            return probe_identity(
+                test.peek_plan(
+                    snapshot,
+                    device_inventory(self.telemetry.data or {}),
+                    datetime.now(UTC),
+                )
+            )
 
         async with parameter_read_slot(
             self._lock,
@@ -5526,6 +5610,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             budgeted=True,
             defer_budget=True,
             admission=admit_probe,
+            plan_identity=candidate_identity,
             **({"probe_gap": candidate} if candidate is not None else {}),
         ) as admitted:
             if not admitted:
@@ -5572,7 +5657,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     names,
                     snapshot.changeset,
                     *(() if candidate is None else (None, None, candidate)),
+                    plan_identity=probe_identity(names),
                 )
+            except GrantNotReady:
+                test.wait_reason = "transport_wait"
+                return
             except VBusTransientError as caught:
                 error = caught
                 reason = "transport_fault"
@@ -5770,17 +5859,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         self.telemetry.observed_inventory
                     )
                 )
-            if (
-                self._capture_reserved()
-                and self.last_update_success
-                and self.data
-                and self.data.controller
-                == find_profile(self.telemetry.observed_inventory)[1]
-                and self.api.parameter_load_wait() <= 0
-            ):
-                # One eligible capture grant, not permission to hide due
-                # operational or measurement traffic behind its task.
-                return self.data
             # A replaced controller or temporarily missing local archive can
             # recover on normal polling. No additional VBus session is opened.
             if (
@@ -5812,58 +5890,49 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._prioritize_control_recovery()
                 self.update_interval = timedelta(seconds=MIN_SCAN_INTERVAL)
                 raise UpdateFailed("Controller telemetry is unavailable")
-            inventory_backlog = (
-                previous is not None
-                and previous.inventory_rotation_pending(
-                    getattr(self, "_hardware_refresh_after", None)
-                )
-            )
-            # Commissioning may keep adjacent probe grants only while no
-            # actual higher-priority or unfinished inventory demand exists.
-            # Use the same backlog and retry-aware P2 planner as routine
-            # admission below, not an unconditional early return.
-            if (
-                self._commissioning
-                and self.last_update_success
-                and same_owner
-                and not self.has_priority_control_work()
-                and not inventory_backlog
-                and not previous.hardware_pending
-                and previous.operational_deadline(
-                    datetime.now(UTC),
-                    self._operational_refresh_interval(),
-                    lead=self._operational_refresh_lead(),
-                )
-                > 0
-                and not self._due_measurement_plans(
-                    identity,
-                    self.telemetry.data or {},
-                    self._configuration_catalog(),
-                    http_failed=False,
-                )[1]
-            ):
-                return previous
             self._sync_transport_timing(previous)
+            health = self.api.parameter_transport_health() or {}
+            if same_owner and health.get("post_write_recovery", False):
+                capability = self._post_write_transport_cap
+                if capability is not None and (
+                    capability.controller,
+                    capability.changeset,
+                ) == (previous.controller, previous.changeset):
+                    if hasattr(capability, "setting"):
+                        self._pending_names.add(capability.setting.name)
+                    else:
+                        self._pending_relay_recovery.add(capability.unique_id)
+                else:
+                    self._control_recovery = True
+            elif same_owner and health.get("consecutive_transport_failures", 0):
+                self._control_recovery = True
             inventory_revision = self._inventory_revision
-            names = self._pending_names.copy()
-            owners = self._pending_weekly_owners.copy()
+            was_current = self.last_update_success
+            refusal_requests = None
+            refusal_kind = None
+            if (
+                same_owner
+                and was_current
+                and not self.initial_refresh
+                and self._local_refusal_scope is not None
+                and (previous.controller, previous.changeset)
+                == self._local_refusal_scope[:2]
+                and not getattr(self.runtime, "command_only", False)
+            ):
+                refusal_requests = self._ordinary_requests(previous)
+                refusal_kind = self._ordinary_kind(previous, requests=refusal_requests)
+            names = self._pending_names.copy() if refusal_kind is None else set()
+            owners = (
+                self._pending_weekly_owners.copy() if refusal_kind is None else set()
+            )
             requested_names = names.copy()
             requested_owners = owners.copy()
-            self._pending_names.clear()
-            self._pending_weekly_owners.clear()
-            was_current = self.last_update_success
-            # Recovery is a normal coordinator refresh, not a second scheduler.
-            # The deadline tracks attempts, not completion. An interrupted scan
-            # retains its outstanding objects for targeted recovery.
-            full_due = (
-                self._last_full_attempt is None
-                or inventory_backlog
-                or monotonic() - self._last_full_attempt
-                >= getattr(
-                    self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL
-                ).total_seconds()
-            )
+            if refusal_kind is None:
+                self._pending_names.clear()
+                self._pending_weekly_owners.clear()
             scope = None
+            kind = None
+            routine = False
             skip_discovery = False
             if same_owner:
                 if self.initial_refresh:
@@ -5895,13 +5964,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._control_recovery = False
                 self._pending_relay_recovery.clear()
                 if previous and previous.controller:
+                    self._grant_cycle = GrantCycle(coordinator=self)
+                    self._local_refusal_scope = None
+                    self._post_write_transport_cap = None
                     # A different positively observed owner must not inherit
                     # the original owner's pending configuration demands.
                     names.clear()
                     owners.clear()
                     requested_names.clear()
                     requested_owners.clear()
-            recovery = self._pending_relay_recovery.copy()
+            recovery = (
+                self._pending_relay_recovery.copy() if refusal_kind is None else set()
+            )
             if same_owner and len(recovery) > 1:
                 recovery = previous.recovery_relay_batch(
                     recovery, self.telemetry.observed_inventory
@@ -5913,7 +5987,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._control_recovery = False
             recovering_controls = False
             restoring_controls = False
-            if same_owner and recovery:
+            if refusal_kind is not None:
+                kind = refusal_kind
+                scope = refusal_requests[kind]
+                routine = True
+            elif same_owner and recovery:
                 # An uncertain action is recovered before any broad scan. Do not
                 # restore unrelated stale capabilities from the old snapshot.
                 recovering_controls = True
@@ -5970,153 +6048,29 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # properties are recovery work, not static rotation. The existing
                     # scoped planner still verifies every live contract.
                     restoring_controls = True
-                    self._routine_priority = "control"
                     scope = RefreshScope(
                         names=frozenset(restored_names - disabled),
                         monitoring_disabled=disabled,
                     )
                 else:
-                    # Even when full inventory was explicitly invalidated or
-                    # has never completed, a verified current owner continues
-                    # bounded turns, not another unscoped bootstrap.
-                    # Fixed ordering: P1 due work, P2 missing measurements, then
-                    # bounded optional grants. Calibration need not already be
-                    # active or have a timed HTTP source to receive a P3 turn.
-                    now = datetime.now(UTC)
-                    operating_interval = self._operational_refresh_interval()
-                    inventory_admitted = (
-                        full_due or previous.hardware_pending
-                    ) and not (self.api.parameter_transport_health() or {}).get(
-                        "post_write_recovery", False
-                    )
-                    rotate = full_due and inventory_admitted
-                    hardware_only = inventory_admitted and not full_due
-                    if rotate and self._hardware_refresh_after is None:
-                        self._hardware_refresh_after = now
-                    lead = self._operational_refresh_lead()
-                    due = previous.due_scope(
-                        now,
-                        operating_interval,
-                        getattr(
-                            self,
-                            "static_refresh_interval",
-                            STATIC_PROPERTY_REFRESH_INTERVAL,
-                        ),
-                        lead=lead,
-                        excluded_names=disabled,
-                        restored_static=previous.restoration_read_names(
-                            first_attempt=True,
-                            inventory=self.telemetry.observed_inventory,
-                            catalog=self._configuration_catalog(),
-                            resumed_names=resumed,
-                            priority="P3",
-                        ),
-                    )
-                    # Retry only necessary names in P1. The existing bounded
-                    # failed-object rotation belongs to P3.
-                    objects, retry_names = previous.failed_recovery_scope(
-                        disabled,
-                        inventory=self.telemetry.observed_inventory,
-                        catalog=self._configuration_catalog(),
-                        resumed_names=resumed,
-                    )
-                    promoted_names, promoted_objects = (
-                        previous.first_refused_read_retry(
-                            disabled,
-                            inventory=self.telemetry.observed_inventory,
-                            catalog=self._configuration_catalog(),
-                            resumed_names=resumed,
-                            operating_names=retry_names,
-                        )
-                        if getattr(previous, "retry_counts", {})
-                        else (frozenset(), frozenset())
-                    )
-                    scope = RefreshScope(
-                        objects=objects - promoted_objects,
-                        names=due.names | retry_names,
-                        relays=due.relays
-                        or (
-                            rotate
-                            and previous.inventory_cursor is None
-                            and previous.inventory_pending is None
-                            and (
-                                not previous.capabilities
-                                or (
-                                    not previous.selector_coverage["pending"]
-                                    and not previous.cached_selectors
-                                )
-                            )
-                        ),
-                        rotate_inventory=rotate,
-                        hardware_only=hardware_only,
-                        hardware_refresh_after=(
-                            self._hardware_refresh_after
-                            if rotate or hardware_only
-                            else None
-                        ),
-                        # Keep a fixed boundary until every structural
-                        # selector has received its bounded read attempt.
-                        # Actual freshness remains measured per observation.
-                        selector_renew_after=(
-                            self._hardware_refresh_after if rotate else None
-                        ),
-                        monitoring_disabled=disabled,
-                        routine=True,
-                    )
-                    skip_discovery = (
-                        not scope.names
-                        and not scope.relays
-                        and not scope.objects
-                        and not scope.rotate_inventory
-                        and not scope.hardware_only
-                        and not any(
-                            cap.setting.name in disabled
-                            for cap in previous.configuration.values()
-                        )
-                    )
-
-            # Separate semantic work once. An empty operating scope is not a
-            # second execution path: it simply has no P1 grant to perform.
-            background = {}
-            background_kinds = ("calibration", "static", "inventory")
-            background_order = (
-                background_kinds[self._background_next :]
-                + background_kinds[: self._background_next]
-            )
-            routine = bool(scope and scope.routine)
-            timing_scope = None
-            if routine:
-                static_names = due.static_names - retry_names - promoted_names
-                operating_names = scope.names - static_names - promoted_names
-                if static_names:
-                    background["static"] = RefreshScope(
-                        names=static_names,
-                        monitoring_disabled=disabled,
-                        routine=True,
-                    )
-                if scope.rotate_inventory or scope.hardware_only or scope.objects:
-                    background["inventory"] = replace(
-                        scope,
-                        names=frozenset(),
-                        relays=scope.relays and not due.relays,
-                    )
-                if (
-                    not background
-                    and not skip_discovery
-                    and not (operating_names or due.relays)
-                ):
-                    # Monitoring disable may withdraw a live observation even
-                    # when no property is due. Reuse the existing read scope.
-                    background["static"] = scope
-                scope = RefreshScope(
-                    names=operating_names,
-                    relays=due.relays,
-                    monitoring_disabled=disabled,
-                    routine=True,
-                )
-                skip_discovery = not (operating_names or due.relays)
-                timing_scope = None if skip_discovery else scope
-                self._routine_priority = "measurement" if skip_discovery else "control"
+                    requests = self._ordinary_requests(previous)
+                    kind = self._ordinary_kind(previous, requests=requests)
+                    scope = requests.get(kind)
+                    if scope and scope.rotate_inventory:
+                        self._hardware_refresh_after = scope.hardware_refresh_after
+                    routine = True
+                    skip_discovery = scope is None
+            if not (
+                same_owner
+                and was_current
+                and not recovering_controls
+                and not restoring_controls
+                and not names
+                and not owners
+            ):
+                routine = False
+                kind = None
+            timing_scope = scope if kind == "operating" else None
         expected_snapshot = previous
 
         def guard():
@@ -6153,71 +6107,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             expected_snapshot = self.data
             self._notify_progress(previous_snapshot)
 
-        # A fair opportunity is evidence of an actual healthy ordinary grant,
-        # not a timer, wakeup, or a request that never entered the bus.
-        operating_served = False
-        optional_grant_boundary = 0
-        probe_consumed = False
         try:
-            # This turn already owns P2 before P3. If independent HTTP or
-            # passive evidence changes while the bus is in use, recheck
-            # eligible measurement demand before another optional grant.
-            # Do not repeat P2 on every P3 grant or start another scheduler.
-            measurement_source = None
-            measurement_served = {}
-            pending_measurements = False
-
-            def current_measurement_source():
-                return (
-                    self.telemetry.data,
-                    frozenset(getattr(self.telemetry, "passive_keys", ())),
-                    frozenset(getattr(self.telemetry, "stale_http_keys", ())),
-                    getattr(self.telemetry, "telemetry_observations", None),
-                    self._configuration_catalog(),
-                    self.data.changeset,
-                )
-
-            async def measurement_before_inventory(*, completed_operating=False):
-                nonlocal measurement_source, measurement_served
-                if completed_operating:
-                    receipt = await self._async_refresh_missing_measurements(
-                        identity, baseline=self.data, completed_operating=True
-                    )
-                else:
-                    receipt = await self._async_refresh_missing_measurements(identity)
-                measurement_served = receipt or {}
-                measurement_source = None
-
-            def measurement_pending():
-                nonlocal measurement_source, pending_measurements
-                source = current_measurement_source()
-                # Snapshot identity is a memoization key only. Service is
-                # evidence about exact current demand, not the HTTP container.
-                if (
-                    measurement_source is not None
-                    and source[0] is measurement_source[0]
-                    and source[1:3] == measurement_source[1:3]
-                    and source[3] is measurement_source[3]
-                    and source[4] is measurement_source[4]
-                    and source[5] == measurement_source[5]
-                    and not getattr(self, "_measurement_retries", {})
-                ):
-                    return pending_measurements
-                _, due, context = self._due_measurement_plans(
-                    identity,
-                    source[0] or {},
-                    source[4],
-                    http_failed=False,
-                )
-                observations = source[3] or {}
-                pending_measurements = any(
-                    measurement_served.get(key)
-                    != (context, plan, observations.get(key))
-                    for key, plan in due.items()
-                )
-                measurement_source = source
-                return pending_measurements
-
             grant_metrics = {
                 "sessions": 0,
                 "elapsed_seconds": 0.0,
@@ -6227,87 +6117,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 "deferred": False,
             }
 
-            def fair_optional_grant():
-                return (
-                    operating_served
-                    and not probe_consumed
-                    and not self._capture_granted_since_turn
-                    and grant_metrics["sessions"] == optional_grant_boundary
-                )
-
-            promoted_pending = False
-
-            def lower_priority_pending():
-                return promoted_pending or measurement_pending()
-
-            def inventory_admission(*, wait=0, request="BACKGROUND"):
-                return not self._optional_read_block_reason(
-                    self.data,
-                    wait,
-                    measurement_pending=(
-                        measurement_pending
-                        if request == "RETRY_P2"
-                        else lower_priority_pending
-                    ),
-                    operating_served=fair_optional_grant(),
-                    request=request,
-                )
-
-            background_advanced = False
-
-            def advance_background(kind):
-                nonlocal background_advanced
-                if not background_advanced:
-                    self._background_next = (background_kinds.index(kind) + 1) % len(
-                        background_kinds
-                    )
-                    background_advanced = True
-
-            async def offer_calibration():
-                """One eligible calibration opportunity in the same P3 order."""
-                nonlocal probe_consumed
-                if (
-                    not test.due(datetime.now(UTC))
-                    or self._commissioning
-                    or getattr(self.runtime, "command_only", False)
-                ):
-                    return
-                async with self._lock:
-                    guard()
-                probe_consumed = (
-                    await self._async_performance_cycle(
-                        self.data,
-                        expected_snapshot,
-                        **({"operating_served": True} if fair_optional_grant() else {}),
-                        measurement_pending=lower_priority_pending,
-                    )
-                    is True
-                )
-                if probe_consumed and not (
-                    self.api.parameter_transport_health() or {}
-                ).get("consecutive_transport_failures", 0):
-                    advance_background("calibration")
-
             async def read_scope(
-                active_scope, baseline, *, inventory_only=False, request="BACKGROUND"
+                active_scope, baseline, *, ordinary_kind=None, attempted=None
             ):
-                def admit(*, wait=0):
-                    return inventory_admission(wait=wait, request=request)
+                def admit(*, wait=0, continuation=None):
+                    if continuation is not None:
+                        return not self.has_priority_control_work(attempted=attempted)
+                    return (
+                        self._ordinary_kind(self.data, attempted=attempted)
+                        == ordinary_kind
+                    )
 
-                kind = None
-                if active_scope and active_scope.routine:
-                    if request == "RETRY_P2":
-                        kind = "promoted_static"
-                    elif inventory_only:
-                        kind = (
-                            "inventory"
-                            if active_scope.rotate_inventory
-                            or active_scope.hardware_only
-                            or active_scope.objects
-                            else "static"
-                        )
-                    else:
-                        kind = "operating"
                 return await refresh_relay_modes(
                     self.telemetry,
                     self._lock,
@@ -6320,19 +6140,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     scope=active_scope,
                     background_gap=(
                         self._background_read_gap
-                        if was_current
-                        and not self.initial_refresh
-                        and not restoring_controls
-                        and (
-                            (active_scope and active_scope.routine)
-                            or (
-                                active_scope
-                                and active_scope.control_recovery
-                                and not active_scope.recovery_relays
-                                and not requested_names
-                                and not requested_owners
-                            )
-                            or (not recovering_controls and not names and not owners)
+                        if ordinary_kind
+                        or (
+                            was_current
+                            and not self.initial_refresh
+                            and not restoring_controls
+                            and active_scope
+                            and active_scope.control_recovery
+                            and not active_scope.recovery_relays
+                            and not requested_names
+                            and not requested_owners
                         )
                         else None
                     ),
@@ -6341,20 +6158,53 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         if was_current and not self.initial_refresh
                         else None
                     ),
-                    grant_metrics=(
-                        grant_metrics if active_scope and active_scope.routine else None
-                    ),
+                    grant_metrics=grant_metrics,
                     dispatch=partial(
                         self._async_physical_grant,
-                        kind,
-                        hard_reason=None if kind is not None else "control_recovery",
+                        ordinary_kind,
+                        hard_reason=(
+                            None
+                            if ordinary_kind
+                            else "dependency"
+                            if active_scope
+                            and (active_scope.names or active_scope.owners)
+                            else "control_recovery"
+                        ),
                         controller=identity,
                         changeset=getattr(baseline, "changeset", None),
                     ),
-                    **({"admission": admit} if inventory_only else {}),
+                    **(
+                        {"admission": admit, "one_physical_grant": True}
+                        if ordinary_kind
+                        else {}
+                    ),
                 )
 
-            result = self.data if skip_discovery else await read_scope(scope, previous)
+            async def ordinary_turn(selected, selected_scope, *, attempted=None):
+                if selected in ("measurement", "promoted_measurement"):
+                    await self._async_refresh_missing_measurements(
+                        identity, attempted=attempted, selected_kind=selected
+                    )
+                elif selected == "calibration":
+                    await self._async_performance_cycle(self.data, expected_snapshot)
+                elif selected in ("foreground", "capture"):
+                    self._capture_turn.set()
+                elif selected_scope is not None:
+                    return await read_scope(
+                        selected_scope,
+                        expected_snapshot,
+                        ordinary_kind=selected,
+                        attempted=attempted,
+                    )
+                return self.data
+
+            result = (
+                await ordinary_turn(kind, scope)
+                if routine
+                else self.data
+                if skip_discovery
+                else await read_scope(scope, previous)
+            )
             dependency_baseline = None
             local_priority = bool(
                 scope
@@ -6394,7 +6244,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             # the controller and the released bus grant are healthy. Give
             # the existing due-control planner a turn after that priority
             # read, rather than starving independently observed siblings.
-            fair_scope = None
             needs_fair_turn = bool(
                 scope
                 and not scope.routine
@@ -6426,241 +6275,59 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     )
                 )
             )
-            if needs_fair_turn:
-                async with self._lock:
-                    guard()
-                    health = self.api.parameter_transport_health() or {}
-                    if not health.get("consecutive_transport_failures", 0):
-                        disabled = disabled_settings(result)
-                        due = result.due_scope(
-                            datetime.now(UTC),
-                            self._operational_refresh_interval(),
-                            getattr(
-                                self,
-                                "static_refresh_interval",
-                                STATIC_PROPERTY_REFRESH_INTERVAL,
-                            ),
-                            lead=self._operational_refresh_lead(),
-                            excluded_names=disabled,
-                        )
-                        operating_names = due.names - due.static_names
-                        if operating_names or due.relays:
-                            publish_progress(result)
-                            result = self.data
-                            fair_scope = RefreshScope(
-                                names=operating_names,
-                                relays=due.relays,
-                                monitoring_disabled=disabled,
-                                routine=True,
-                            )
-                if fair_scope:
-                    result = await read_scope(fair_scope, expected_snapshot)
-            operating_served = bool(
-                timing_scope is not None
-                and grant_metrics["sessions"]
-                and not grant_metrics["faulted"]
-            )
-            completed_operating = operating_served and not grant_metrics["deferred"]
-            optional_grant_boundary = grant_metrics["sessions"]
-            if (
-                operating_served
-                and self._capture_waiting
-                and not self._capture_granted_since_turn
-            ):
-                self._capture_handoff = True
-                self._capture_turn.set()
-            if routine:
-                # The same boundary applies with or without a P1 grant. Commit
-                # only actual observations before considering P2, then offer
-                # each P3 workload through one ordered execution pass.
-                async with self._lock:
-                    guard()
-                    # No operating grant means no new health result to
-                    # reconcile. Let the independent P2 owner consider its
-                    # actual eligibility, then check current health.
-                    routine_ready = timing_scope is None or not (
-                        grant_metrics["deferred"]
-                        or (self.api.parameter_transport_health() or {}).get(
-                            "consecutive_transport_failures", 0
-                        )
-                    )
-                    if result is not self.data:
-                        publish_progress(result)
-                        result = self.data
-                    if timing_scope is not None:
-                        self._observe_operating_timing(
-                            previous, result, timing_scope, grant_metrics
-                        )
-                        timing_scope = None
-                    self._routine_priority = "measurement" if routine_ready else None
-                if routine_ready:
-                    try:
-                        await measurement_before_inventory(
-                            completed_operating=completed_operating
-                        )
-                    finally:
-                        self._routine_priority = None
-                    async with self._lock:
-                        guard()
-                        if (self.api.parameter_transport_health() or {}).get(
-                            "consecutive_transport_failures", 0
-                        ):
-                            raise VBusTransientError(
-                                "Controller parameter access is unavailable",
-                                "availability",
-                            )
-
-                # One exact optional refusal gets its P2 opportunity without
-                # reopening the entire failed native object. Recheck the live
-                # binding after all preceding operating/measurement grants.
-                if routine_ready and promoted_names:
-                    async with self._lock:
-                        guard()
-                        current_names, _ = self.data.first_refused_read_retry(
-                            disabled,
-                            inventory=self.telemetry.observed_inventory,
-                            catalog=self._configuration_catalog(),
-                            resumed_names=resumed,
-                            operating_names=retry_names,
-                        )
-                        promoted_pending = current_names == promoted_names
-                    if promoted_pending and inventory_admission(request="RETRY_P2"):
-                        before = grant_metrics["sessions"]
-                        result = await read_scope(
-                            RefreshScope(
-                                names=promoted_names,
-                                monitoring_disabled=disabled,
-                                routine=True,
-                            ),
-                            expected_snapshot,
-                            inventory_only=True,
-                            request="RETRY_P2",
-                        )
-                        async with self._lock:
-                            guard()
-                            if result is not self.data:
-                                publish_progress(result)
-                                result = self.data
-                            promoted_pending = grant_metrics[
-                                "sessions"
-                            ] == before or any(
-                                self.data.retry_counts.get(name) == 1
-                                for name in promoted_names
-                            )
-
-                # A scope may require multiple physical grants, each admitted
-                # by the existing read slot. Offer one bounded property scope
-                # and the distinct calibration opportunity in rotation order.
-                property_scope = False
-                for kind in background_order:
-                    if kind == "calibration":
-                        await offer_calibration()
-                        continue
-                    if property_scope or not routine_ready or kind not in background:
-                        continue
-                    async with self._lock:
-                        guard()
-                        if not inventory_admission():
-                            continue
-                        before = grant_metrics["sessions"]
-                    scope = background[kind]
-                    result = await read_scope(
-                        scope, expected_snapshot, inventory_only=True
-                    )
-                    property_scope = True
-                    if not grant_metrics["faulted"] and (
-                        grant_metrics["sessions"] > before
-                        or not grant_metrics["deferred"]
-                    ):
-                        advance_background(kind)
-                    async with self._lock:
-                        guard()
-                        if result is not self.data:
-                            publish_progress(result)
-                            result = self.data
-
-            local_measurement_scope = None
             async with self._lock:
                 guard()
-                self._routine_priority = None
                 if result.controller is None and self.data and self.data.controller:
-                    # Missing/ambiguous telemetry is not a new empty installation.
                     raise VBusError("Controller parameter access is unavailable")
                 if result is not self.data:
                     result = result.reconcile(self.data)
+                    publish_progress(result, reconciled=True)
+                    result = self.data
                 health = self.api.parameter_transport_health() or {}
                 if timing_scope is not None:
                     self._observe_operating_timing(
                         previous, result, timing_scope, grant_metrics
                     )
-                # A completed restoration is not ongoing P1 demand. Publish
-                # its exact readback first, then let the existing P2 admission
-                # recheck current owner, pending controls and remaining deadline.
-                # This avoids losing an entire refresh cycle after re-enabling
-                # monitoring while preserving control priority.
-                restored_for_measurement = bool(
-                    restoring_controls
-                    and not grant_metrics["deferred"]
-                    and not grant_metrics["faulted"]
-                    and not health.get("consecutive_transport_failures", 0)
-                    and not health.get("post_write_recovery", False)
-                )
-                if restored_for_measurement and result is not self.data:
-                    publish_progress(result, reconciled=True)
-                    result = self.data
-                if restored_for_measurement:
-                    restored_for_measurement = not self.has_priority_control_work()
-                optional = (
-                    not recovering_controls
-                    and (not restoring_controls or restored_for_measurement)
-                    and not grant_metrics["deferred"]
-                    and not health.get("consecutive_transport_failures", 0)
-                )
+                attempted = None
                 if (
-                    local_priority
-                    and needs_fair_turn
-                    and not grant_metrics["deferred"]
-                    and not grant_metrics["faulted"]
+                    needs_fair_turn
+                    and any(
+                        receipt.get("healthy_grant")
+                        and receipt.get("physical_grants") == 1
+                        for receipt in health.get("recent_sessions", ())[
+                            -grant_metrics["sessions"] :
+                        ]
+                    )
+                    and grant_metrics["sessions"] > 0
                     and not health.get("consecutive_transport_failures", 0)
                     and not health.get("post_write_recovery", False)
                 ):
-                    if result is not self.data:
-                        publish_progress(result, reconciled=True)
-                        result = self.data
-                    local_measurement_scope = RefreshScope(
+                    attempted = RefreshScope(
                         recovery_relays=scope.recovery_relays,
-                        names=(
-                            frozenset(requested_names)
-                            if dependency_baseline is not None
-                            else scope.names
-                        ),
-                        owners=(
-                            frozenset(requested_owners)
-                            if dependency_baseline is not None
-                            else scope.owners
-                        ),
+                        names=frozenset(requested_names) | scope.names,
+                        owners=frozenset(requested_owners) | scope.owners,
                     )
-            if local_measurement_scope is not None:
-                self._routine_priority = "measurement"
-                try:
-                    await self._async_refresh_missing_measurements(
-                        identity, attempted=local_measurement_scope, baseline=result
-                    )
-                finally:
-                    self._routine_priority = None
-            if (
-                optional
-                and not routine
-                and not getattr(self.runtime, "command_only", False)
-                and not names
-                and not owners
-                and not recovery
-            ):
-                await self._async_refresh_missing_measurements(identity)
+                    self._local_refusal_scope = (identity, result.changeset, attempted)
+                followup = (
+                    self._ordinary_kind(result, attempted=attempted)
+                    if not routine
+                    and attempted is not None
+                    and not getattr(self.runtime, "command_only", False)
+                    else None
+                )
+                followup_scope = (
+                    self._ordinary_requests(result).get(followup) if followup else None
+                )
+            if followup:
+                # The exact locally refused recovery remains pending. Its one
+                # ordinary opportunity uses the same class cursor as all work.
+                result = await ordinary_turn(
+                    followup, followup_scope, attempted=attempted
+                )
 
             async with self._lock:
                 guard()
-                if scope is None:
+                if scope is None and not routine:
                     self._hardware_refresh_after = (
                         getattr(result, "hardware_refresh_after", None)
                         if self.initial_refresh
@@ -6934,22 +6601,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # Retry read-only recovery, never replay the command.
                 raise UpdateFailed(str(error)) from error
         finally:
-            self._routine_priority = None
             self.initial_refresh = False
             if self._capture_waiting:
-                # On a healthy ordinary turn the next grant has an earned
-                # handoff, even if a later ordinary cohort is already due.
-                # The event itself is only a wakeup, not grant authority.
-                if (
-                    operating_served
-                    and not grant_metrics["faulted"]
-                    and not probe_consumed
-                    and grant_metrics["sessions"] == optional_grant_boundary
-                    and not self._capture_granted_since_turn
-                ):
-                    self._capture_handoff = True
                 self._capture_turn.set()
-            self._capture_granted_since_turn = False
 
     async def async_read_configuration_batch(self, capture, names):
         """Admit one bounded capture grant through the same owner."""
@@ -6960,12 +6614,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return await self._async_capture_grant(capture, names)
         finally:
             self._capture_waiting = False
-            self._capture_handoff = False
             self._capture_turn.clear()
             capture.grant_wait_reason = None
 
     async def _async_capture_grant(self, capture, names):
-        request = "MANUAL_BACKUP" if self.runtime.capture_foreground else "AUTO_CAPTURE"
         while not self.runtime.stop_capture:
             if not self.telemetry.last_update_success:
                 # An actual HTTP outage is not merely waiting for a grant.
@@ -6974,24 +6626,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     "Controller telemetry is unavailable", "telemetry"
                 )
 
-            def admission_reason(wait=0):
-                # Record the same actual policy decision, not a second model
-                # used by tests to calculate expected grant order.
+            kind = "foreground" if self.runtime.capture_foreground else "capture"
+
+            def admission_reason(wait=0, kind=kind):
                 if self.has_priority_control_work():
                     return "control_work_pending"
                 if not self.last_update_success:
                     return None
-                reason = self._optional_read_block_reason(
-                    self.data,
-                    wait,
-                    operating_served=self._capture_handoff,
-                    request=request,
-                )
-                return (
-                    "operational_refresh_due"
-                    if reason == "control_work_pending"
-                    else reason
-                )
+                selected = self._ordinary_kind(self.data)
+                return None if selected == kind else "ordinary_grant_owed"
 
             reason = admission_reason()
             if reason:
@@ -7019,68 +6662,71 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     raise VBusTransientError(
                         "Controller parameter access is unavailable", "availability"
                     )
-            async with parameter_read_slot(
-                self._lock,
-                self.api,
-                self._background_read_gap,
-                wakeup=self.runtime.capture_wakeup,
-                budgeted=True,
-                defer_budget=True,
-                admission=lambda wait: (
-                    self.last_update_success and not admission_reason(wait)
-                ),
-            ) as admitted:
+
+            def prepare():
+                self._check_open()
+                if (self.data.controller, self.data.changeset) != (
+                    capture.controller,
+                    capture.changeset,
+                ):
+                    raise VBusError("Configuration capture context changed")
+                packed = {
+                    name: capture.packed_days[name]
+                    for name in names
+                    if name in capture.packed_days
+                }
+                physical = plan_identity(
+                    "capture",
+                    capture.controller,
+                    capture.changeset,
+                    tuple(sorted(names.items())),
+                    tuple(sorted(packed.items())),
+                    id(capture.catalog),
+                )
+                return (
+                    physical,
+                    partial(self.api.read_configuration_batch, catalog=capture.catalog),
+                    (
+                        self.telemetry.data,
+                        capture.controller,
+                        names,
+                        capture.changeset,
+                        packed,
+                    ),
+                )
+
+            def admit_capture(wait, continuation):
+                if (
+                    self.runtime.stop_capture
+                    or not self.telemetry.last_update_success
+                    or not self.last_update_success
+                ):
+                    return False
+                if continuation is not None:
+                    return not self.has_priority_control_work()
+                return not admission_reason(wait)
+
+            try:
+                result = await self._async_read_ordinary(
+                    kind,
+                    prepare,
+                    admit_capture,
+                    gap=self._background_read_gap,
+                    wakeup=self.runtime.capture_wakeup,
+                )
+                if result is not None:
+                    capture.grant_wait_reason = None
+                    return result
                 if self.runtime.stop_capture:
                     return None
-                if not admitted:
-                    # Re-evaluate outside the owner. Never mistake a budget
-                    # or changed priority for a completed/aborted capture.
-                    capture.grant_wait_reason = admission_reason() or (
-                        "communication_load_limit"
-                        if self.api.parameter_load_wait() > 0
-                        else "transport_wait"
-                    )
-                    self._capture_turn.clear()
-                else:
-                    capture.grant_wait_reason = None
-                    self._capture_handoff = False
-                    self._check_open()
-                    if not self.telemetry.last_update_success:
-                        raise VBusTransientError(
-                            "Controller telemetry is unavailable", "telemetry"
-                        )
-                    before = self.api.parameter_transport_health() or {}
-                    try:
-                        return await self._async_physical_grant(
-                            "foreground"
-                            if self.runtime.capture_foreground
-                            else "capture",
-                            partial(
-                                self.api.read_configuration_batch,
-                                catalog=capture.catalog,
-                            ),
-                            self.telemetry.data,
-                            capture.controller,
-                            names,
-                            capture.changeset,
-                            {
-                                name: capture.packed_days[name]
-                                for name in names
-                                if name in capture.packed_days
-                            },
-                        )
-                    except VBusError as error:
-                        if _parameter_grant_failed(error):
-                            # A secondary failure does not invalidate a verified
-                            # control, but must yield the next grant to recovery.
-                            self._request_control_recovery()
-                        elif ERROR_CODES.get(str(error)) == "authentication":
-                            self.async_set_update_error(error)
-                        raise
-                    finally:
-                        after = self.api.parameter_transport_health() or {}
-                        if after.get("sessions", 0) > before.get("sessions", 0):
-                            self._capture_granted_since_turn = True
+                capture.grant_wait_reason = admission_reason() or "transport_wait"
+                self._capture_turn.clear()
+            except VBusError as error:
+                if _parameter_grant_failed(error):
+                    self._request_control_recovery()
+                elif ERROR_CODES.get(str(error)) == "authentication":
+                    self.async_set_update_error(error)
+                raise
             try:
                 await asyncio.wait_for(
                     self._capture_turn.wait(),
@@ -7118,6 +6764,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
     ):
         """Native entities and reviewed actions use one validated owner."""
         try:
+            self._local_refusal_scope = None
             self._queued_actions += 1
             try:
                 await self._async_set_configuration(
@@ -7380,6 +7027,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         cancelled = False
         failure_reason = None
         try:
+            self._local_refusal_scope = None
             self._queued_actions += 1
             try:
                 await self._async_set_mode(unique_id, option, timing=timing)
@@ -7513,19 +7161,40 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         ):
             self.async_set_update_error(error)
             return
-        if unique_id in self.data.known_settings:
+        if hasattr(capability, "setting"):
             setting = capability.setting
             timer = setting.timer_reference
-            names, _, owners = self.data.affected_configuration(
-                setting.name, timer_owner=timer.name if timer else None
+            changed = setting.name
+            owners = set(capability.owners)
+            if timer:
+                owners.add(timer.name)
+        else:
+            changed = capability.name
+            owners = set()
+        names = {changed}
+        while True:
+            dependent, _, affected_owners = self.data.affected_configuration(
+                *names, timer_owners=owners
             )
-            names.add(setting.name)
-            owners.update(capability.owners)
+            updated_names = names | dependent
+            updated_owners = owners | affected_owners
+            if updated_names == names and updated_owners == owners:
+                break
+            names, owners = updated_names, updated_owners
+        if hasattr(capability, "setting"):
             snapshot = self.data.invalidate_configuration(names)
         else:
-            names, _, owners = self.data.affected_configuration(capability.name)
+            names.remove(changed)
             self._pending_relay_recovery.add(unique_id)
             snapshot = self.data.invalidate_relay(unique_id, names)
+        blocked = {unique_id} | {
+            uid
+            for uid, cap in self.data.known_settings.items()
+            if cap.setting.name in names
+        }
+        snapshot = replace(
+            snapshot, unverified_bindings=snapshot.unverified_bindings | blocked
+        )
         self._pending_names.update(names)
         self._pending_weekly_owners.update(owners)
         if (

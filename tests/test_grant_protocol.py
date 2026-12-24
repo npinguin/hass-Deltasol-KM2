@@ -6,7 +6,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from time import sleep
 from unittest.mock import Mock, patch
 
@@ -113,17 +113,28 @@ class GrantProtocolTests(unittest.TestCase):
 
     def test_cost_requires_two_compatible_timely_actual_grants(self):
         self.assertEqual(self.transport.candidate_cost("A"), 60)
+        self.assertIsNone(self.transport.qualified_cost("A"))
         self.receipt("operating", identity="A")
         self.receipt("operating", identity="B")
         self.assertEqual(self.transport.candidate_cost("A"), 60)
+        self.assertIsNone(self.transport.qualified_cost("A"))
         self.receipt("operating", identity="A", intervals=((97, 99),))
         self.assertEqual(self.transport.candidate_cost("A"), 2)
-        self.assertEqual(self.cycle.cost("operating", "A"), (2, 2))
+        self.assertEqual(self.transport.qualified_cost("A"), (2, 2))
+        old_context = ("A", self.transport._cost_context())
+        self.assertEqual(self.cycle.cost("operating", old_context), (2, 2))
         self.assertEqual(self.transport.candidate_cost("B"), 60)
         self.transport.configure_timing(
             {"report": "changed", "gap": 1.5, "idle": 2, "load_fraction": 0.5}
         )
         self.assertEqual(self.transport.candidate_cost("A"), 60)
+        self.assertIsNone(self.transport.qualified_cost("A"))
+        new_context = ("A", self.transport._cost_context())
+        self.assertIsNone(self.cycle.cost("operating", new_context))
+        self.receipt("operating", identity="A")
+        self.assertIsNone(self.cycle.cost("operating", new_context))
+        self.receipt("operating", identity="A")
+        self.assertEqual(self.cycle.cost("operating", new_context), (1, 2))
 
     def test_large_candidate_does_not_borrow_preceding_small_cost(self):
         self.transport._load_observation = (((90, 99),), 0.1)
@@ -134,13 +145,64 @@ class GrantProtocolTests(unittest.TestCase):
                 self.transport.load_wait(candidate_cost=60), 59, places=3
             )
 
+    def test_impossible_occupancy_cannot_qualify_timing(self):
+        self.receipt("operating", identity="A", intervals=((96, 99),))
+        self.receipt("operating", identity="A")
+        context = ("A", self.transport._cost_context())
+        self.assertIsNone(self.transport.qualified_cost("A"))
+        self.assertEqual(self.transport.candidate_cost("A"), 60)
+        self.assertIsNone(self.cycle.cost("operating", context))
+
+    def test_budget_wait_does_not_add_a_minimum_delay(self):
+        wait = protocol.rolling_wait(((40, 40.005),), 100, 0.5, 30)
+        self.assertGreater(wait, 0.004)
+        self.assertLess(wait, 0.006)
+
+    def test_uncertain_entry_is_not_a_physical_grant_or_qualified_history(self):
+        session = vbus.VBusSession(Mock())
+        session.acquisition_stats = {"master_address": 0x7112, "confirmed_grants": 0}
+        session.acquisition_uncertain = True
+        session.acquisition_dispatched_at = 90
+        with patch.object(parameters, "monotonic", return_value=100):
+            self.transport._record_session(
+                session,
+                vbus.VBusTransientError("VBus bus acquisition failed", "acquire"),
+                10,
+                0,
+                0,
+            )
+            health = self.transport.transport_health()
+            receipt = health["recent_sessions"][-1]
+            self.assertTrue(receipt["entry_uncertain"])
+            self.assertEqual(receipt["physical_grants"], 0)
+            self.assertEqual(receipt["occupied_seconds"], 0)
+            self.assertTrue(health["physical_recovery_pending"])
+            self.assertIsNone(self.transport.load_history())
+            self.transport._confirm_physical_recovery(0x7112)
+            self.assertFalse(
+                self.transport.transport_health()["physical_recovery_pending"]
+            )
+            self.assertTrue(self.transport.communication_load()["censored"])
+            self.assertIsNone(self.transport.load_history())
+            self.assertGreater(self.transport.load_wait(candidate_cost=60), 0)
+        with patch.object(parameters, "monotonic", return_value=160):
+            self.assertEqual(self.transport.load_history(), ())
+            self.assertFalse(self.transport.communication_load()["censored"])
+            self.assertEqual(self.transport.load_wait(candidate_cost=60), 0)
+
     def test_capacity_projection_cannot_certify_unknown_work(self):
+        self.assertEqual(
+            self.cycle.projection(
+                {"measurement": [None]}, [(1, 2)], 1, None, (), 100, 100
+            ),
+            (2, 2),
+        )
+        self.receipt("operating")
         self.assertIsNone(
             self.cycle.projection(
                 {"measurement": [None]}, [(1, 2)], 1, None, (), 100, 100
             )
         )
-        self.receipt("operating")
         service, period = self.cycle.projection(
             {"measurement": [(2, 3)], "static": [(2, 3)]},
             [(2, 3), (2, 3)],
@@ -153,7 +215,137 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertGreaterEqual(service, 15)
         self.assertGreaterEqual(period, 40)
 
-    def permit(self, owner, attempt, *, continuation=None, generation=1):
+    def test_capacity_projection_rejects_invalid_evidence_and_keeps_history(self):
+        for cost, gap, load, history in (
+            ((float("nan"), 2), 1, None, ()),
+            ((2, float("inf")), 1, None, ()),
+            ((3, 2), 1, None, ()),
+            ((1, 2), -1, None, ()),
+            ((1, 2), 1, 0, ()),
+            ((1, 2), 1, 0.2, ((99, 101),)),
+        ):
+            with self.subTest(cost=cost, gap=gap, load=load, history=history):
+                self.assertIsNone(
+                    self.cycle.projection({}, [cost], gap, load, history, 100, 100)
+                )
+        self.assertIsNone(
+            self.cycle.projection(
+                {"unrecognized": [(1, 2)]}, [(1, 2)], 1, None, (), 100, 100
+            )
+        )
+        history = ((90, 99),)
+        expected = self.cycle.projection({}, [(5, 5)], 1, 0.2, history, 100, 100)
+        self.assertGreater(expected[0], 50)
+        self.assertEqual(
+            self.cycle.projection({}, [(5, 5)], 1, 0.2, iter(history), 100, 100),
+            expected,
+        )
+
+    def test_capacity_projection_keeps_each_members_exact_slice_finish(self):
+        requests = {"measurement": [(2, 3)], "static": [(2, 3)]}
+        operating = [(2, 3), (2, 3)]
+        groups = ({"A", "C"}, {"B"})
+        self.assertEqual(
+            self.cycle.projection(
+                requests, operating, 1, 0.2, (), 100, 100, operating_members=groups
+            ),
+            {"A": (3, 10), "C": (3, 10), "B": (15, 40)},
+        )
+        self.assertEqual(
+            self.cycle.projection(
+                {"measurement": [None]},
+                operating,
+                1,
+                None,
+                (),
+                100,
+                100,
+                operating_members=groups,
+            ),
+            {"A": (3, 3), "C": (3, 3), "B": None},
+        )
+        self.assertEqual(
+            self.cycle.projection(
+                {},
+                [(1, 2), (1, 2)],
+                1,
+                None,
+                (),
+                100,
+                100,
+                operating_members=((), {"A"}),
+            ),
+            {"A": (5, 5)},
+        )
+        self.assertIsNone(
+            self.cycle.projection(
+                {}, operating, 1, None, (), 100, 100, operating_members=({"A"}, {"A"})
+            )
+        )
+
+    def test_capacity_projection_counts_hard_grants_without_resetting_cursor(self):
+        self.receipt("operating")
+        cursor = self.cycle.phase, self.cycle.positions
+        self.assertEqual(
+            self.cycle.projection(
+                {"measurement": [(2, 3)]},
+                [(1, 2)],
+                1,
+                0.2,
+                (),
+                100,
+                100,
+                operating_members=({"A"},),
+                mandatory=((2, 3),),
+            ),
+            {"A": (10, 25)},
+        )
+        self.assertEqual(cursor, (self.cycle.phase, self.cycle.positions))
+        self.assertEqual(
+            self.cycle.projection(
+                {"measurement": [(2, 3)]},
+                [(1, 2)],
+                1,
+                0.2,
+                (),
+                100,
+                100,
+                operating_members=({"A"},),
+                mandatory=((2, 3),),
+                gap_after=lambda kind, _occupied, _service: 0.5 if kind is None else 2,
+            ),
+            {"A": (10.5, 25)},
+        )
+        self.assertEqual(
+            self.cycle.projection(
+                {},
+                [(1, 2)],
+                1,
+                None,
+                (),
+                100,
+                100,
+                operating_members=({"A"},),
+                mandatory=(None,),
+            ),
+            {"A": None},
+        )
+
+    def permit(
+        self, owner, attempt, *, continuation=None, generation=1, kind="operating"
+    ):
+        base, effective = {
+            "operating": ("P1", "P1"),
+            "foreground": ("P1", "P1"),
+            "promoted_measurement": ("P2", "P1"),
+            "measurement": ("P2", "P2"),
+            "promoted_static": ("P3", "P2"),
+            "static": ("P3", "P3"),
+            "inventory": ("P3", "P3"),
+            "capture": ("P3", "P3"),
+            "calibration": ("P3", "P3"),
+            None: ("P0", "P0"),
+        }[kind]
         return protocol.GrantPermit(
             protocol.GrantAuthority(
                 attempt_id=attempt,
@@ -162,9 +354,9 @@ class GrantProtocolTests(unittest.TestCase):
                 controller="test-controller",
                 changeset=123,
                 scope=("relay",),
-                kind="operating",
-                base_priority="P1",
-                effective_priority="P1",
+                kind=kind,
+                base_priority=base,
+                effective_priority=effective,
                 generation=generation,
                 continuation=continuation,
             )
@@ -183,6 +375,82 @@ class GrantProtocolTests(unittest.TestCase):
         with self.assertRaises(protocol.GrantPermitViolation):
             self.transport.execute_permitted(permit, callback)
         callback.assert_called_once()
+
+    def test_nine_eligible_kinds_use_actual_peer_grants(self):
+        self.cycle = protocol.GrantCycle(coordinator=self.coordinator)
+        spec = importlib.util.spec_from_file_location(
+            "_grant_protocol_fair_peer", Path(__file__).with_name("qualify_ha.py")
+        )
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with fixture.VBusServer(("127.0.0.1", 0), fixture.VBusHandler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            owner = parameters.RelayParameters("127.0.0.1", "local-test")
+            owner.bind_grant_owner(self.coordinator)
+            peer = fixture.Peer
+            try:
+                with (
+                    patch.object(vbus, "VBUS_PORT", server.server_address[1]),
+                    patch.object(peer, "keep_connected", True),
+                ):
+
+                    def read():
+                        return owner._read_only_session(
+                            0x7112,
+                            lambda session: session.read(0x7112, fixture.RELAY),
+                            probe_gap=0,
+                        )
+
+                    eligible = set().union(*protocol.ORDINARY_KINDS)
+                    served = []
+                    for sequence in range(12):
+                        if sequence == 3:
+                            cursor = self.cycle.phase, self.cycle.positions
+                            hard = self.permit(owner, "hard", kind=None)
+                            sleep(owner.cooldown_remaining(probe_gap=0))
+                            before = owner.transport_health()
+                            grants = peer.grants
+                            self.assertEqual(
+                                owner.execute_permitted(hard, read), peer.mode
+                            )
+                            self.assertEqual(peer.grants, grants + 1)
+                            self.assertTrue(
+                                self.cycle.observe(
+                                    None, before, owner.transport_health(), permit=hard
+                                )
+                            )
+                            self.assertEqual(
+                                cursor, (self.cycle.phase, self.cycle.positions)
+                            )
+                        selected = self.cycle.choose(eligible)
+                        permit = self.permit(owner, f"fair-{sequence}", kind=selected)
+                        sleep(owner.cooldown_remaining(probe_gap=0))
+                        before = owner.transport_health()
+                        grants = peer.grants
+                        self.assertEqual(
+                            owner.execute_permitted(permit, read), peer.mode
+                        )
+                        self.assertEqual(peer.grants, grants + 1)
+                        after = owner.transport_health()
+                        self.assertTrue(
+                            self.cycle.observe(selected, before, after, permit=permit)
+                        )
+                        self.assertFalse(
+                            self.cycle.observe(selected, before, after, permit=permit)
+                        )
+                        served.append(selected)
+                    self.assertEqual(set(served), eligible)
+                    self.assertEqual(served[:3], ["operating", "measurement", "static"])
+                    for kinds, bound in zip(
+                        protocol.ORDINARY_KINDS, (9, 6, 12), strict=True
+                    ):
+                        for kind in kinds:
+                            self.assertLess(served.index(kind), bound)
+            finally:
+                owner.close()
+                server.shutdown()
+                thread.join(2)
 
     def test_actual_wire_has_one_permit_and_separate_fresh_resync(self):
         self.cycle = protocol.GrantCycle(coordinator=self.coordinator)
@@ -225,6 +493,18 @@ class GrantProtocolTests(unittest.TestCase):
                     health = owner.transport_health()
                     self.assertEqual(
                         health["recent_sessions"][-1]["permit_id"], "double"
+                    )
+                    self.assertIs(
+                        permit.disposition, owner._health["recent_sessions"][-1]
+                    )
+                    unrelated = dict(permit.disposition)
+                    self.assertFalse(
+                        self.cycle.observe(
+                            "operating",
+                            {"sessions": 0},
+                            {"recent_sessions": [unrelated]},
+                            permit=permit,
+                        )
                     )
                     self.assertEqual(health["physical_grants"], 1)
                     self.assertTrue(permit.attempted)
@@ -282,6 +562,59 @@ class GrantProtocolTests(unittest.TestCase):
                     self.assertFalse(deferred.attempted)
                     self.assertFalse(continuation.attempted)
                     self.assertEqual(peer.grants, before + 1)
+                    self.assertEqual(
+                        owner.transport_health()["sessions"], lost["sessions"]
+                    )
+                    self.assertEqual(deferred.disposition["permit_id"], "deferred")
+                    self.assertFalse(deferred.disposition["acquisition_attempted"])
+                    self.assertEqual(deferred.disposition["physical_grants"], 0)
+                    self.assertEqual(deferred.disposition["occupied_seconds"], 0)
+                    self.assertFalse(deferred.disposition["healthy_grant"])
+                    self.assertEqual(deferred.disposition["failure"], "grant_not_ready")
+                    self.assertFalse(
+                        self.cycle.observe(
+                            "operating", lost, owner.transport_health(), permit=deferred
+                        )
+                    )
+
+                    preflight = self.permit(owner, "preflight")
+
+                    def reject_before_session():
+                        raise vbus.VBusError("preflight rejected")
+
+                    with self.assertRaisesRegex(vbus.VBusError, "preflight rejected"):
+                        owner.execute_permitted(preflight, reject_before_session)
+                    self.assertFalse(preflight.attempted)
+                    self.assertEqual(
+                        preflight.disposition["failure"], "pre_entry_exception"
+                    )
+                    self.assertIsNone(preflight.disposition["operation"])
+                    self.assertEqual(
+                        owner.transport_health()["sessions"], lost["sessions"]
+                    )
+
+                    stopped = self.permit(owner, "stopped")
+                    stop = Event()
+                    stop.set()
+
+                    def stopped_read():
+                        with owner._session(
+                            0x7112, reuse=True, probe_gap=0, test_stop=stop
+                        ):
+                            self.fail("A stopped test must not enter")
+
+                    with (
+                        patch.object(owner, "cooldown_remaining", return_value=0),
+                        self.assertRaises(vbus.VBusError),
+                    ):
+                        owner.execute_permitted(stopped, stopped_read)
+                    self.assertFalse(stopped.attempted)
+                    self.assertEqual(
+                        stopped.disposition["failure"], "protocol_test_stopped"
+                    )
+                    self.assertEqual(
+                        owner.transport_health()["sessions"], lost["sessions"]
+                    )
 
                     wrong = self.permit(
                         owner, "stale", continuation=continuation, generation=2
@@ -322,3 +655,83 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertEqual(const.timing_option({key: 0}, key), 0)
         self.assertEqual(const.timing_option({key: 5}, key), 5)
         self.assertEqual(const.timing_option({key: 2}, key), 15)
+
+    def test_unconfirmed_release_requires_recovery_before_next_grant(self):
+        spec = importlib.util.spec_from_file_location(
+            "_grant_recovery_peer", Path(__file__).with_name("qualify_ha.py")
+        )
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with fixture.VBusServer(("127.0.0.1", 0), fixture.VBusHandler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            owner = parameters.RelayParameters(
+                "127.0.0.1", "local-test", maximum_load=20
+            )
+            owner.bind_grant_owner(self.coordinator)
+            peer = fixture.Peer
+            try:
+                with (
+                    patch.object(vbus, "VBUS_PORT", server.server_address[1]),
+                    patch.object(peer, "keep_connected", True),
+                    patch.object(peer, "failed_release_sessions", 1),
+                ):
+
+                    def read():
+                        return owner._read_only_session(
+                            0x7112,
+                            lambda session: session.read(0x7112, fixture.RELAY),
+                            probe_gap=0,
+                        )
+
+                    failed = self.permit(owner, "release-failed")
+                    with self.assertRaises(vbus.VBusTransientError):
+                        owner.execute_permitted(failed, read)
+                    receipt = failed.disposition
+                    self.assertTrue(receipt["occupied_censored"])
+                    self.assertTrue(receipt["observed_occupied_intervals"])
+                    self.assertEqual(receipt["grant_intervals"], ())
+                    self.assertTrue(
+                        owner.transport_health()["physical_recovery_pending"]
+                    )
+                    self.assertIsNone(owner.load_history())
+                    with self.assertRaises(vbus.VBusError):
+                        owner._confirm_physical_recovery(0x7113)
+                    self.assertTrue(
+                        owner.transport_health()["physical_recovery_pending"]
+                    )
+
+                    sleep(owner.cooldown_remaining())
+                    before = peer.grants
+                    prior_health = owner.transport_health()
+                    deferred = self.permit(owner, "ordinary-after-fault")
+                    with self.assertRaises(protocol.GrantNotReady):
+                        owner.execute_permitted(deferred, read)
+                    self.assertEqual(peer.grants, before)
+                    self.assertFalse(
+                        owner.transport_health()["physical_recovery_pending"]
+                    )
+                    self.assertEqual(deferred.disposition["physical_grants"], 0)
+                    self.assertTrue(deferred.disposition["deferred"])
+                    self.assertIsNone(deferred.disposition["failure"])
+                    self.assertEqual(
+                        owner.transport_health()["failed_sessions"],
+                        prior_health["failed_sessions"],
+                    )
+                    self.assertEqual(
+                        owner.transport_health()["failure_counts"],
+                        prior_health["failure_counts"],
+                    )
+                    self.assertTrue(owner.communication_load()["censored"])
+                    self.assertIsNone(owner.load_history())
+                    self.assertGreater(owner.load_wait(candidate_cost=60), 0)
+
+                    sleep(owner.cooldown_remaining())
+                    hard = self.permit(owner, "hard-after-recovery", kind=None)
+                    self.assertEqual(owner.execute_permitted(hard, read), peer.mode)
+                    self.assertEqual(peer.grants, before + 1)
+                    self.assertTrue(hard.disposition["healthy_grant"])
+            finally:
+                owner.close()
+                server.shutdown()
+                thread.join(2)

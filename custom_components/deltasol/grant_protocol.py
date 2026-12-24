@@ -7,6 +7,7 @@ coordinator owns the cursor; the transport records physical dispositions.
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from hashlib import sha256
 from math import isfinite
 
 ORDINARY_KINDS = (
@@ -14,6 +15,11 @@ ORDINARY_KINDS = (
     ("measurement", "promoted_static"),
     ("static", "inventory", "capture", "calibration"),
 )
+
+
+def plan_identity(*parts):
+    """Opaque compatibility key for an exact bounded physical plan."""
+    return sha256(repr(parts).encode()).hexdigest()
 
 
 class GrantPermitViolation(RuntimeError):
@@ -76,6 +82,7 @@ class GrantPermit:
     bound: bool = field(default=False, init=False)
     session_claimed: bool = field(default=False, init=False)
     attempted: bool = field(default=False, init=False)
+    disposition: dict | None = field(default=None, init=False)
 
     def claim_session(self, transport, *, mutation=False):
         if self.session_claimed or self.authority.transport is not transport:
@@ -97,6 +104,12 @@ class GrantPermit:
             resync.validate(self.authority)
             resync.attempted = True
         self.attempted = True
+
+    def finish(self, disposition):
+        """Retain the transport's one terminal disposition on this permit."""
+        if self.disposition is not None:
+            raise GrantPermitViolation("Grant permit already has a disposition")
+        self.disposition = disposition
 
 
 _active_permit = ContextVar("active_vbus_grant_permit", default=None)
@@ -161,6 +174,8 @@ class GrantCycle:
             not permit.attempted
             or permit.authority.coordinator is not self.coordinator
             or permit.authority.kind != kind
+            or permit.disposition is None
+            or any(row is not permit.disposition for row in receipts)
             or any(
                 row.get("permit_id") != permit.authority.attempt_id for row in receipts
             )
@@ -176,15 +191,24 @@ class GrantCycle:
             return False
         if kind is not None:
             row = physical[0]
-            key = (kind, scope_identity)
-            if scope_identity is not None and row["occupied_seconds"] > 0:
-                evidence = self.samples.pop(key, ())
-                self.samples[key] = (
-                    *evidence[-1:],
-                    (row["occupied_seconds"], row["phase_seconds"]["session"]),
-                )
-                if len(self.samples) > 32:
-                    self.samples.pop(next(iter(self.samples)))
+            context = row.get("plan_identity")
+            if (
+                scope_identity is not None
+                and isinstance(context, tuple)
+                and len(context) == 2
+                and context[0] == scope_identity
+            ):
+                occupied = row["occupied_seconds"]
+                service = row["phase_seconds"]["session"]
+                if (
+                    all(isfinite(value) and value > 0 for value in (occupied, service))
+                    and occupied <= service
+                ):
+                    key = (kind, context)
+                    evidence = self.samples.pop(key, ())
+                    self.samples[key] = (*evidence[-1:], (occupied, service))
+                    if len(self.samples) > 32:
+                        self.samples.pop(next(iter(self.samples)))
             self._advance(kind)
         return True
 
@@ -198,42 +222,112 @@ class GrantCycle:
         self.positions = tuple(positions)
         self.phase = (phase + 1) % len(ORDINARY_KINDS)
 
-    def cost(self, kind, scope_identity):
-        evidence = self.samples.get((kind, scope_identity), ())
+    def cost(self, kind, plan_context):
+        evidence = self.samples.get((kind, plan_context), ())
         if len(evidence) != 2:
             return None
         return tuple(max(values) for values in zip(*evidence, strict=True))
 
-    def projection(self, requests, operating, gap, load, history, now, available):
+    def projection(
+        self,
+        requests,
+        operating,
+        gap,
+        load,
+        history,
+        now,
+        available,
+        *,
+        operating_members=None,
+        mandatory=(),
+        gap_after=None,
+    ):
         """Finite projection of actual compatible bounded plans.
 
         Unknown cost stops the projection. No future arrival/event or
-        projected interval can change actual transport admission.
+        projected interval can change actual transport admission. Mandatory
+        grants precede ordinary selection without changing its cursor. When
+        exact member sets are supplied, return each member's own slice finish
+        and resource floor; members beyond an unknown plan remain unqualified.
         """
         state = GrantCycle(self.phase, self.positions)
         pending = {kind: list(costs) for kind, costs in requests.items()}
         pending["operating"] = list(operating)
-        if not operating or any(
-            cost is None for costs in pending.values() for cost in costs
+        hard = list(mandatory)
+        intervals = list(history)
+        members = None
+        if operating_members is not None:
+            groups = tuple(frozenset(group) for group in operating_members)
+            if len(groups) != len(pending["operating"]) or not any(groups):
+                return None
+            all_members = [member for group in groups for member in group]
+            if len(set(all_members)) != len(all_members):
+                return None
+            members = dict.fromkeys(all_members)
+        if (
+            not pending["operating"]
+            or set(pending).difference(*ORDINARY_KINDS)
+            or not all(isfinite(value) for value in (gap, now, available))
+            or gap < 0
+            or (load is not None and (not isfinite(load) or not 0 < load <= 1))
+            or any(
+                not all(isfinite(value) for value in (start, end))
+                or start > end
+                or end > now
+                for start, end in intervals
+            )
         ):
             return None
         elapsed = now
         occupied_total = 0
-        intervals = list(history)
-        while pending.get("operating"):
-            kind = state.choose(k for k, costs in pending.items() if costs)
-            occupied, service = pending[kind].pop(0)
+        operating_index = 0
+        while hard or pending.get("operating"):
+            kind = (
+                None
+                if hard
+                else state.choose(k for k, costs in pending.items() if costs)
+            )
+            if kind is None and not hard:
+                return members
+            cost = hard.pop(0) if hard else pending[kind].pop(0)
+            if cost is None:
+                return members
+            occupied, service = cost
+            if (
+                not all(isfinite(value) and value > 0 for value in cost)
+                or occupied > service
+            ):
+                return members
             elapsed = max(elapsed, available)
-            if load is not None:
+            if kind is not None and load is not None:
                 elapsed += rolling_wait(intervals, elapsed, load, occupied)
             end = elapsed + service
+            if not isfinite(end):
+                return members
             intervals.append((end - occupied, end))
             occupied_total += occupied
-            state._advance(kind)
+            period = max(end - now, occupied_total / load if load else 0)
+            if not isfinite(period):
+                return members
+            if kind == "operating" and members is not None:
+                for member in groups[operating_index]:
+                    members[member] = (end - now, period)
+                operating_index += 1
+            if kind is not None:
+                state._advance(kind)
             elapsed = end
-            available = end + gap
+            if hard or pending.get("operating"):
+                next_gap = gap_after(kind, occupied, service) if gap_after else gap
+                if next_gap is None or not isfinite(next_gap) or next_gap < 0:
+                    return members
+                available = end + next_gap
+                if not isfinite(available):
+                    return members
+        if members is not None:
+            return members
         elapsed = elapsed - now
-        return elapsed, max(elapsed, occupied_total / load if load else 0)
+        period = max(elapsed, occupied_total / load if load else 0)
+        return (elapsed, period) if isfinite(period) else None
 
 
 def rolling_wait(intervals, now, load, cost, window=60):
@@ -254,7 +348,7 @@ def rolling_wait(intervals, now, load, cost, window=60):
             low = middle
         else:
             high = middle
-    return max(0.01, high - now)
+    return max(0, high - now)
 
 
 def compatible_cost(receipts, identity):
@@ -266,8 +360,12 @@ def compatible_cost(receipts, identity):
     ][-2:]
     if len(samples) != 2:
         return None
-    occupied = max(row["occupied_seconds"] for row in samples)
-    elapsed = max(row["phase_seconds"]["session"] for row in samples)
-    if not all(isfinite(value) and value > 0 for value in (occupied, elapsed)):
+    costs = [
+        (row["occupied_seconds"], row["phase_seconds"]["session"]) for row in samples
+    ]
+    if any(
+        not all(isfinite(value) and value > 0 for value in cost) or cost[0] > cost[1]
+        for cost in costs
+    ):
         return None
-    return occupied, elapsed
+    return tuple(max(values) for values in zip(*costs, strict=True))

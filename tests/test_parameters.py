@@ -24,6 +24,7 @@ package.__path__ = [
 sys.modules[PACKAGE] = package
 parameters = importlib.import_module(f"{PACKAGE}.parameters")
 parameters_configuration = importlib.import_module(f"{PACKAGE}.configuration")
+grant_protocol = importlib.import_module(f"{PACKAGE}.grant_protocol")
 bx_plus = importlib.import_module(f"{PACKAGE}.bx_plus")
 
 NAME = "Relais_Regler_R4_Handbetrieb"
@@ -1152,7 +1153,10 @@ class ParameterTests(unittest.TestCase):
             replace(removed, group_status={}).reconcile(removed).command_binding(uid)
         )
         reverified = replace(
-            removed, capabilities={uid: cap}, group_status={}
+            removed,
+            capabilities={uid: cap},
+            group_status={},
+            observation_times={uid: stamp + timedelta(seconds=1)},
         ).reconcile(removed)
         self.assertEqual(reverified.command_binding(uid), cap)
 
@@ -1195,8 +1199,8 @@ class ParameterTests(unittest.TestCase):
         live = replace(
             restored,
             capabilities={first: caps[0]},
-            observed_at=stamp,
-            observation_times={first: stamp},
+            observed_at=stamp + timedelta(seconds=1),
+            observation_times={first: stamp + timedelta(seconds=1)},
         ).reconcile(restored)
         self.assertEqual(live.command_binding(first), caps[0])
         self.assertIsNone(live.command_binding(second))
@@ -1287,6 +1291,9 @@ class ParameterTests(unittest.TestCase):
                     missing,
                     configuration=snapshot.configuration,
                     property_reasons={},
+                    observation_times=dict.fromkeys(
+                        snapshot.configuration, stamp + timedelta(seconds=1)
+                    ),
                 ).reconcile(missing)
                 for cap in caps:
                     self.assertEqual(restored.command_binding(cap.unique_id), cap)
@@ -1746,6 +1753,7 @@ class ParameterTests(unittest.TestCase):
                 inventory,
                 reasons=reasons,
             )
+            observed = datetime.now(UTC)
             return parameters.RelayDiscovery(
                 profile,
                 {},
@@ -1754,7 +1762,8 @@ class ParameterTests(unittest.TestCase):
                 changeset=profile.configuration_changeset,
                 configuration=caps,
                 property_reasons=reasons,
-                observed_at=datetime.now(UTC),
+                observed_at=observed,
+                observation_times=dict.fromkeys(caps, observed),
             ).reconcile(previous)
 
         current = read()
@@ -6639,6 +6648,62 @@ class ParameterTests(unittest.TestCase):
                 )
         self.session.write_verified.assert_not_called()
 
+    def test_fixed_relay_withdraws_speed_controls_at_the_relay_checkpoint(self):
+        self.session.read.return_value = 0x2734DABC
+        self.activate_modules()
+        settings = bx_plus.BX_PLUS_PUMP_SETTINGS[10:12]
+        role = settings[0].optional_role
+        self.values[role.name] = (role.index, 2)
+        for setting, value in zip(settings, (30, 80), strict=True):
+            self.values[setting.name] = (setting.index, value)
+        data = {**telemetry(), **module(1)}
+        hints = {role.name: parameters.ParameterObservation(role.index, 2, "read")}
+        initial = self.api.discover(data, hints)
+        uids = {
+            cap.unique_id
+            for cap in initial.configuration.values()
+            if cap.setting.name in {setting.name for setting in settings}
+        }
+        self.assertEqual(len(uids), 2)
+        self.assertTrue(all(initial.command_binding(uid) for uid in uids))
+        self.values[M1_SPEED] = (2169, 0)
+        batches = self.api.discovery_batches(
+            data,
+            hints,
+            previous=initial,
+            scope=parameters.RefreshScope(relays=True, routine=True),
+            progressive=True,
+        )
+        try:
+            checkpoint = batches.send(next(batches)())
+            self.assertIsInstance(checkpoint, parameters.RelayDiscovery)
+            checkpoint = checkpoint.reconcile(initial)
+            self.assertFalse(checkpoint.capabilities[M1_UID].speed_control)
+            for uid in uids:
+                self.assertIsNone(checkpoint.command_binding(uid))
+                self.assertEqual(
+                    checkpoint.property_reasons[
+                        initial.configuration[uid].setting.name
+                    ],
+                    "inactive",
+                )
+                self.assertEqual(
+                    checkpoint.last_observation(uid), initial.last_observation(uid)
+                )
+            self.assertEqual(
+                checkpoint.command_binding(UID), initial.command_binding(UID)
+            )
+        finally:
+            batches.close()
+        self.values[M1_SPEED] = (2169, 1)
+        restored = self.api.discover(
+            data,
+            hints,
+            previous=checkpoint,
+            scope=parameters.RefreshScope(relays=True, routine=True),
+        ).reconcile(checkpoint)
+        self.assertTrue(all(restored.command_binding(uid) for uid in uids))
+
     def test_pump_speed_requires_registered_speed_controlled_pump_and_pair(self):
         self.session.read.return_value = 0x2734DABC
         self.activate_modules()
@@ -9894,6 +9959,83 @@ class ParameterTests(unittest.TestCase):
                 ) as grants,
                 patch.object(parameters, "SETTINGS_PER_GRANT", 1),
             ):
+                predicted = self.api.planned_discovery_grants(
+                    telemetry(), previous=initial, scope=scope
+                )
+                self.assertEqual(
+                    [members for _, members in predicted],
+                    [(first,), (second,)],
+                )
+                expanded_inventory = {**telemetry(), **module(1)}
+                expanded = self.api.planned_discovery_grants(
+                    expanded_inventory, previous=initial, scope=scope
+                )
+                self.assertEqual(
+                    [members for _, members in expanded],
+                    [members for _, members in predicted],
+                )
+                self.assertNotEqual(
+                    [identity for identity, _ in expanded],
+                    [identity for identity, _ in predicted],
+                )
+
+                def header_identity(live):
+                    batches = self.api.discovery_batches(
+                        live, previous=initial, scope=replace(scope, relays=True)
+                    )
+                    try:
+                        return next(batches).grant_identity
+                    finally:
+                        batches.close()
+
+                self.assertNotEqual(
+                    header_identity(telemetry()), header_identity(expanded_inventory)
+                )
+                self.assertIsNone(
+                    self.api.planned_discovery_grants(
+                        telemetry(), previous=initial, scope=replace(scope, relays=True)
+                    )
+                )
+                missing = replace(scope, names=frozenset({"Missing"}), routine=False)
+                layout_only = self.api.planned_discovery_grants(
+                    telemetry(), previous=initial, scope=missing
+                )
+                self.assertEqual(len(layout_only), 1)
+                self.assertEqual(layout_only[0][1], ())
+                self.assertEqual(
+                    self.api.planned_discovery_grants(
+                        telemetry(),
+                        previous=initial,
+                        scope=replace(missing, routine=True),
+                    ),
+                    (),
+                )
+                self.assertIsNone(
+                    self.api.planned_discovery_grants({}, previous=initial, scope=scope)
+                )
+                grants.assert_not_called()
+                session.read.assert_not_called()
+                session.resolve.assert_not_called()
+
+                batches = self.api.discovery_batches(
+                    telemetry(), previous=initial, scope=scope
+                )
+                try:
+                    operation = next(batches)
+                    operation = batches.send(operation())
+                    actual = []
+                    while True:
+                        actual.append(operation.grant_identity)
+                        try:
+                            operation = batches.send(operation())
+                        except StopIteration:
+                            break
+                finally:
+                    batches.close()
+                self.assertEqual(actual, [identity for identity, _ in predicted])
+                grants.reset_mock()
+                session.read.reset_mock()
+                session.resolve.reset_mock()
                 current = self.api.discover(
                     telemetry(), previous=initial, scope=scope
                 ).reconcile(initial)
@@ -14243,6 +14385,119 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_uncertain_write_blocks_dependents_until_each_is_verified(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_invalidate_uncertain_control"
+        )
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        setting = parameters.Setting("Example", 100, "Example", "switch", True)
+        dependent = replace(
+            setting,
+            name="Dependent",
+            index=101,
+            dependencies=(parameters.Dependency("Example", 100, (1,)),),
+        )
+        unrelated = replace(setting, name="Unrelated", index=102)
+        shared = replace(setting, name="SharedOwner", index=103)
+        cascade = replace(
+            setting,
+            name="Cascade",
+            index=104,
+            dependencies=(parameters.Dependency("Dependent", 101, (1,)),),
+        )
+        target, dependent_cap, sibling, shared_cap, cascade_cap = (
+            parameters.ConfigurationCapability(row, identity, identity, 123, 1)
+            for row in (setting, dependent, unrelated, shared, cascade)
+        )
+        target = replace(target, owners=("Timer",))
+        shared_cap = replace(shared_cap, owners=("Timer",))
+        caps = (target, dependent_cap, sibling, shared_cap, cascade_cap)
+        stamp = datetime.now(UTC)
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=identity,
+            changeset=123,
+            configuration={cap.unique_id: cap for cap in caps},
+            observed_at=stamp,
+            observation_times={cap.unique_id: stamp for cap in caps},
+        )
+        owner = SimpleNamespace(
+            data=snapshot,
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
+            _pending_relay_recovery=set(),
+            _publish_action=Mock(),
+            _request_control_recovery=Mock(),
+            last_update_success=True,
+            telemetry=SimpleNamespace(last_update_success=True, observed_inventory=()),
+        )
+        namespace = {
+            "replace": replace,
+            "find_profile": Mock(return_value=(None, identity)),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        namespace["_invalidate_uncertain_control"](
+            owner, target.unique_id, target, parameters.VBusError("uncertain")
+        )
+        pending = owner._publish_action.call_args.args[0]
+        self.assertIsNone(pending.command_binding(target.unique_id))
+        self.assertIsNone(pending.command_binding(dependent_cap.unique_id))
+        self.assertIsNone(pending.command_binding(shared_cap.unique_id))
+        self.assertIsNone(pending.command_binding(cascade_cap.unique_id))
+        self.assertEqual(pending.command_binding(sibling.unique_id), sibling)
+        self.assertEqual(
+            owner._pending_names, {"Example", "Dependent", "SharedOwner", "Cascade"}
+        )
+        self.assertEqual(owner._pending_weekly_owners, {"Timer"})
+        stale = replace(
+            pending,
+            configuration={**pending.configuration, target.unique_id: target},
+            observation_times={**pending.observation_times, target.unique_id: stamp},
+        ).reconcile(pending)
+        self.assertIsNone(stale.command_binding(target.unique_id))
+        for cap in (target, dependent_cap, shared_cap, cascade_cap):
+            pending = replace(
+                pending,
+                configuration={**pending.configuration, cap.unique_id: cap},
+                observation_times={
+                    **pending.observation_times,
+                    cap.unique_id: stamp + timedelta(seconds=1),
+                },
+            ).reconcile(pending)
+            self.assertEqual(pending.command_binding(cap.unique_id), cap)
+            if cap is target:
+                self.assertIsNone(pending.command_binding(dependent_cap.unique_id))
+                self.assertIsNone(pending.command_binding(shared_cap.unique_id))
+                self.assertIsNone(pending.command_binding(cascade_cap.unique_id))
+        owner.data = replace(
+            snapshot,
+            configuration={
+                uid: cap
+                for uid, cap in snapshot.configuration.items()
+                if uid != target.unique_id
+            },
+        )
+        namespace["_invalidate_uncertain_control"](
+            owner, target.unique_id, target, parameters.VBusError("uncertain")
+        )
+        pending = owner._publish_action.call_args.args[0]
+        self.assertIn(target.unique_id, pending.unverified_bindings)
+        self.assertIsNone(pending.command_binding(dependent_cap.unique_id))
+        self.assertIsNone(pending.command_binding(shared_cap.unique_id))
+        self.assertEqual(pending.command_binding(sibling.unique_id), sibling)
+
     async def test_protocol_run_retains_evidence_for_reconnected_owner(self):
         from uuid import uuid4
 
@@ -14431,6 +14686,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 )
                 namespace = {
                     "asyncio": asyncio,
+                    "replace": replace,
                     "HomeAssistantError": ValueError,
                     "VBusError": parameters.VBusError,
                     "VBusTransientError": parameters.VBusTransientError,
@@ -14537,6 +14793,19 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         snapshot.last_observation(sibling.unique_id),
                     )
                     self.assertEqual(published.last_observation(uid)[0], capability)
+                    self.assertIsNone(published.command_binding(uid))
+                    self.assertEqual(
+                        published.command_binding(sibling.unique_id), sibling
+                    )
+                    reverified = replace(
+                        published,
+                        configuration={**published.configuration, uid: confirmed},
+                        observation_times={
+                            **published.observation_times,
+                            uid: stamp + timedelta(seconds=1),
+                        },
+                    ).reconcile(published)
+                    self.assertEqual(reverified.command_binding(uid), confirmed)
                     coordinator.async_set_update_error.assert_not_called()
                     coordinator._async_confirm_action_dependencies.assert_not_called()
                 else:
@@ -14861,6 +15130,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 owner._async_post_write_recovery = AsyncMock()
                 namespace = {
                     "asyncio": asyncio,
+                    "replace": replace,
                     "HomeAssistantError": ValueError,
                     "VBusError": parameters.VBusError,
                     "VBusTransientError": parameters.VBusTransientError,
@@ -14912,6 +15182,19 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         verified if fault == "module" else capability,
                     )
                     self.assertEqual(published.capabilities[sibling.unique_id], sibling)
+                    self.assertIsNone(published.command_binding(uid))
+                    self.assertEqual(
+                        published.command_binding(sibling.unique_id), sibling
+                    )
+                    reverified = replace(
+                        published,
+                        capabilities={**published.capabilities, uid: verified},
+                        observation_times={
+                            **published.observation_times,
+                            uid: stamp + timedelta(seconds=1),
+                        },
+                    ).reconcile(published)
+                    self.assertEqual(reverified.command_binding(uid), verified)
                     self.assertEqual(
                         published.last_observation(sibling.unique_id),
                         snapshot.last_observation(sibling.unique_id),
@@ -15299,21 +15582,27 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "_async_refresh_missing_measurements"
-        )
+            and node.name
+            in ("_async_refresh_missing_measurements", "_async_read_ordinary")
+        ]
         namespace = {
             "datetime": datetime,
             "UTC": UTC,
             "parameter_read_slot": parameters.parameter_read_slot,
+            "asyncio": asyncio,
+            "plan_identity": grant_protocol.plan_identity,
+            "GrantNotReady": grant_protocol.GrantNotReady,
+            "VBusTransientError": parameters.VBusTransientError,
             "VBusError": parameters.VBusError,
             "find_profile": lambda inventory: (None, inventory),
+            "telemetry_read_guards": lambda plans: {},
         }
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
         )
         for condition in ("deadline", "priority_during_wait", "owner_during_wait"):
@@ -15330,6 +15619,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     last_update_success=True,
                     http_revision=1,
                     data={},
+                    observed_inventory=identity,
                     fallback_keys=set(),
                     telemetry_observations={"T": (object(), object())},
                     withdraw_parameter_fallbacks=Mock(),
@@ -15341,12 +15631,28 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _lock=asyncio.Lock(),
                     api=SimpleNamespace(
                         parameter_cooldown_remaining=Mock(side_effect=[2, 0]),
+                        parameter_candidate_cost=Mock(return_value=1),
+                        read_configuration_batch=Mock(),
                         parameter_load_wait=Mock(return_value=0),
                     ),
                     has_priority_control_work=Mock(return_value=False),
+                    _measurement_retries={},
+                    _promoted_measurements=Mock(return_value=set()),
+                    _ordinary_kind=Mock(
+                        return_value=(
+                            "operating" if condition == "deadline" else "measurement"
+                        )
+                    ),
                     _configuration_catalog=Mock(return_value=None),
                     _due_measurement_plans=Mock(
-                        return_value=({"T": 1}, {"T": 1}, None)
+                        return_value=(
+                            {"T": ("temperature_scalar", (("T", 225),))},
+                            {"T": ("temperature_scalar", (("T", 225),))},
+                            None,
+                        )
+                    ),
+                    _measurement_plans=Mock(
+                        return_value={"T": ("temperature_scalar", (("T", 225),))}
                     ),
                     _background_read_gap=Mock(return_value=2),
                     _operational_refresh_interval=Mock(
@@ -15355,10 +15661,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _check_open=Mock(),
                 )
 
+                owner._async_read_ordinary = types.MethodType(
+                    namespace["_async_read_ordinary"], owner
+                )
+
                 async def wait_for_bus(_delay, owner=owner, condition=condition):
                     self.assertFalse(owner._lock.locked())
                     if condition == "priority_during_wait":
-                        owner.has_priority_control_work.return_value = True
+                        owner._ordinary_kind.return_value = None
                     elif condition == "owner_during_wait":
                         owner.data = None
 
@@ -15380,12 +15690,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "_async_refresh_missing_measurements"
-        )
+            and node.name
+            in ("_async_refresh_missing_measurements", "_async_read_ordinary")
+        ]
         plan = ("temperature_scalar", (("Sensor_Regler_S1_Wert_C", 225),))
         for condition in (
             "ordinary",
@@ -15431,6 +15742,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     "partial": partial,
                     "UTC": UTC,
                     "parameter_read_slot": parameters.parameter_read_slot,
+                    "asyncio": asyncio,
+                    "plan_identity": grant_protocol.plan_identity,
+                    "GrantNotReady": grant_protocol.GrantNotReady,
+                    "VBusTransientError": parameters.VBusTransientError,
                     "VBusError": parameters.VBusError,
                     "find_profile": lambda inventory: (None, inventory),
                     "run_parameter_job": read,
@@ -15441,7 +15756,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 }
                 exec(  # noqa: S102
                     compile(
-                        ast.Module(body=[method], type_ignores=[]), str(path), "exec"
+                        ast.Module(body=methods, type_ignores=[]), str(path), "exec"
                     ),
                     namespace,
                 )
@@ -15453,6 +15768,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     hass=object(),
                     api=SimpleNamespace(
                         parameter_cooldown_remaining=Mock(side_effect=[2, 0]),
+                        parameter_candidate_cost=Mock(return_value=1),
                         parameter_load_wait=Mock(
                             return_value=1 if condition == "load_wait" else 0
                         ),
@@ -15460,6 +15776,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         read_configuration_batch=Mock(),
                     ),
                     has_priority_control_work=Mock(return_value=False),
+                    _measurement_retries={},
+                    _promoted_measurements=Mock(return_value=set()),
+                    _ordinary_kind=Mock(
+                        return_value=(
+                            "operating" if condition == "ordinary" else "measurement"
+                        )
+                    ),
                     _configuration_catalog=Mock(return_value=catalogue),
                     _due_measurement_plans=Mock(return_value=(plans, plans, None)),
                     _measurement_plans=Mock(return_value=plans),
@@ -15477,13 +15800,18 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
                 owner._async_physical_grant = physical
 
+                owner._async_read_ordinary = types.MethodType(
+                    namespace["_async_read_ordinary"], owner
+                )
+
                 async def wait_for_bus(_delay, owner=owner, condition=condition):
                     self.assertFalse(owner._lock.locked())
                     if condition == "new_action":
-                        owner.has_priority_control_work.return_value = True
+                        owner._ordinary_kind.return_value = None
                     elif condition == "new_owner":
                         owner.data = None
                     elif condition == "fault":
+                        owner._ordinary_kind.return_value = None
                         owner.api.parameter_transport_health.return_value = {
                             "consecutive_transport_failures": 1
                         }
@@ -15492,8 +15820,6 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     entered = await namespace["_async_refresh_missing_measurements"](
                         owner,
                         identity,
-                        baseline=snapshot,
-                        completed_operating=condition != "ordinary",
                     )
                 self.assertEqual(bool(entered), condition in ("completed", "mixed"))
                 if entered:
@@ -15553,8 +15879,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "_parameter_grant_failed",
             "has_priority_control_work",
             "_calibration_block_reason",
-            "_optional_read_block_reason",
-            "_capture_reserved",
+            "_ordinary_requests",
+            "_ordinary_kind",
+            "_promoted_measurements",
             "RefreshSuperseded",
         }
         methods = [
@@ -15569,6 +15896,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             selector_plan = None
             incomplete = False
             cached_hardware = frozenset()
+            recovery_setting_names = Mock(return_value=set())
             returning_relay_recovery = (
                 parameters.RelayDiscovery.returning_relay_recovery
             )
@@ -15581,29 +15909,32 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
             def __init__(self, **kwargs):
                 kwargs.setdefault("retained_relays", {})
+                kwargs.setdefault("retry_counts", {})
                 super().__init__(**kwargs)
 
-        snapshot = RefreshSnapshot(
-            controller=identity,
-            changeset=123,
-            cached_selectors=frozenset(),
-            cached_hardware=frozenset(),
-            selector_coverage={"pending": 0},
-            inventory_cursor=None,
-            inventory_pending=None,
-            hardware_pending=False,
-            failed_objects=(),
-            property_reasons={},
-            configuration={},
-            capabilities={},
-            known_relays={},
-            group_status={},
-            restoration_read_names=Mock(return_value=set()),
-            failed_recovery_scope=Mock(return_value=(frozenset(), frozenset())),
-            due_scope=Mock(return_value=parameters.RefreshScope()),
-        )
-        snapshot.reconcile = Mock(return_value=snapshot)
-        newer = SimpleNamespace(controller=identity)
+        def fresh_snapshot():
+            snapshot = RefreshSnapshot(
+                controller=identity,
+                changeset=123,
+                cached_selectors=frozenset(),
+                cached_hardware=frozenset(),
+                selector_coverage={"pending": 0},
+                inventory_cursor=None,
+                inventory_pending=None,
+                hardware_pending=False,
+                failed_objects=(),
+                property_reasons={},
+                configuration={},
+                capabilities={},
+                known_relays={},
+                group_status={},
+                restoration_read_names=Mock(return_value=set()),
+                failed_recovery_scope=Mock(return_value=(frozenset(), frozenset())),
+                due_scope=Mock(return_value=parameters.RefreshScope()),
+            )
+            snapshot.reconcile = Mock(return_value=snapshot)
+            return snapshot
+
         namespace = {
             "asyncio": asyncio,
             "partial": partial,
@@ -15619,6 +15950,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "DISCOVERY_BATCH_GAP_SECONDS": 5,
             "FAILED_OBJECTS_PER_REFRESH": 1,
             "RefreshScope": parameters.RefreshScope,
+            "GrantCycle": grant_protocol.GrantCycle,
             "VBusError": parameters.VBusError,
             "VBusTransientError": parameters.VBusTransientError,
             "ConfigurationWriteUncertain": parameters.ConfigurationWriteUncertain,
@@ -15638,10 +15970,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         class RelayOwner(SimpleNamespace):
             has_priority_control_work = namespace["has_priority_control_work"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
-            _optional_read_block_reason = namespace["_optional_read_block_reason"]
-            _capture_reserved = namespace["_capture_reserved"]
+            _ordinary_requests = namespace["_ordinary_requests"]
+            _ordinary_kind = namespace["_ordinary_kind"]
+            _promoted_measurements = namespace["_promoted_measurements"]
 
             _async_physical_grant = AsyncMock()
+            _anchor_operating_targets = Mock(return_value={})
             _configuration_hints = Mock(return_value={})
 
             def _notify_progress(self, _previous):
@@ -15725,6 +16059,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "post_write_pending",
         ):
             with self.subTest(phase=phase):
+                snapshot = fresh_snapshot()
+                newer = SimpleNamespace(controller=identity)
+                namespace["refresh_relay_modes"] = AsyncMock(return_value=snapshot)
                 snapshot.operational_deadline = Mock(return_value=30)
                 owner = RelayOwner(
                     _lock=asyncio.Lock(),
@@ -15737,6 +16074,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             active=False,
                             live_timing_context=None,
                             due=Mock(return_value=False),
+                            peek_plan=Mock(return_value={"Schema": 86}),
                         ),
                     ),
                     telemetry=TelemetryOwner(
@@ -15759,11 +16097,15 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     last_exception=None,
                     initial_refresh=False,
                     _observations_restored=True,
-                    _routine_priority=None,
+                    _local_refusal_scope=None,
+                    _post_write_transport_cap=None,
+                    _grant_cycle=importlib.import_module(
+                        f"{PACKAGE}.grant_protocol"
+                    ).GrantCycle(),
+                    _measurement_retries={},
+                    static_refresh_interval=timedelta(seconds=60),
+                    structural_refresh_interval=timedelta(seconds=60),
                     _capture_waiting=False,
-                    _capture_handoff=False,
-                    _capture_granted_since_turn=False,
-                    _background_next=0,
                     _post_write=None,
                     _post_write_ready=Mock(return_value=True),
                     _capture_turn=asyncio.Event(),
@@ -15785,6 +16127,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _check_open=Mock(),
                     _prioritize_control_recovery=Mock(),
                     _next_refresh_interval=Mock(return_value=timedelta(seconds=5)),
+                    _recovery_interval=Mock(return_value=timedelta(seconds=1)),
                     _sync_transport_timing=Mock(),
                     _observe_operating_timing=Mock(),
                     _background_read_gap=Mock(return_value=5),
@@ -15855,8 +16198,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._configuration_hints = Mock(return_value={})
                     owner._recovery_interval = Mock(return_value=timedelta(seconds=1))
                     capture = phase == "capture_arrives_during_p2"
+                    owner._due_measurement_plans.return_value = (
+                        {},
+                        {"S1": ("temperature_scalar", (("S1", 225),))},
+                        None,
+                    )
 
-                    async def arrive(_identity, owner=owner, capture=capture):
+                    async def arrive(_identity, owner=owner, capture=capture, **kwargs):
                         if capture:
                             owner._capture_waiting = True
                             owner.runtime.capture_foreground = True
@@ -15887,8 +16235,16 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     # a due operational read. Preserve its exact cursor.
                     baseline.inventory_cursor = "remaining"
                     during_p2 = phase == "operating_deadline_during_p2"
+                    if during_p2:
+                        owner._due_measurement_plans.return_value = (
+                            {},
+                            {"S1": ("temperature_scalar", (("S1", 225),))},
+                            None,
+                        )
 
-                    async def measure(*_, during_p2=during_p2, baseline=baseline):
+                    async def measure(
+                        *_, during_p2=during_p2, baseline=baseline, **kwargs
+                    ):
                         if during_p2:
                             baseline.operational_deadline.return_value = 0
 
@@ -15899,6 +16255,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         # A released P3 grant consumed the remaining time.
                         # No additional grant may enter on the stale plan.
                         baseline.operational_deadline.return_value = 0
+                        baseline.due_scope.return_value = parameters.RefreshScope(
+                            names=frozenset({"operating"})
+                        )
                         self.assertFalse(kwargs["admission"]())
                         kwargs["grant_metrics"]["deferred"] = True
                         return baseline
@@ -15948,6 +16307,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     during_p2 = phase == "http_loss_during_p2"
                     healthy = phase == "healthy_http_during_p3"
                     eligible = {"S1": ("temperature_scalar", (("S1", 225),))}
+                    if during_p2:
+                        owner._due_measurement_plans.return_value = ({}, eligible, None)
 
                     def change_source(
                         phase=phase, owner=owner, healthy=healthy, eligible=eligible
@@ -15963,7 +16324,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         )
 
                     async def measure(
-                        *_, during_p2=during_p2, change_source=change_source
+                        *_, during_p2=during_p2, change_source=change_source, **kwargs
                     ):
                         if during_p2:
                             change_source()
@@ -15982,12 +16343,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(kwargs["admission"](), healthy)
                         if not healthy:
                             kwargs["grant_metrics"]["deferred"] = True
-                        # Repeated unchanged evidence must not replan P2.
+                        # Revalidation must preserve the admitted kind.
                         else:
                             plans = owner._due_measurement_plans.call_count
                             self.assertTrue(kwargs["admission"]())
                             self.assertEqual(
-                                owner._due_measurement_plans.call_count, plans
+                                owner._due_measurement_plans.call_count, plans + 1
                             )
                         return baseline
 
@@ -15999,7 +16360,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(baseline.inventory_cursor, "remaining")
                     self.assertEqual(owner._last_full_attempt, 0)
                     self.assertFalse(owner._control_recovery)
-                    owner._async_refresh_missing_measurements.assert_awaited_once()
+                    if during_p2:
+                        owner._async_refresh_missing_measurements.assert_awaited_once()
+                    else:
+                        owner._async_refresh_missing_measurements.assert_not_awaited()
                     if not healthy:
                         owner._async_performance_cycle.assert_not_awaited()
                     continue
@@ -16025,9 +16389,37 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         static_names=frozenset({"static"}),
                     )
                     order = []
+                    owner._due_measurement_plans.return_value = (
+                        {},
+                        {"T": ("wire", "source", 1)},
+                        None,
+                    )
+                    receipts = [0]
 
-                    async def measure(*_, order=order):
+                    def complete_grant(kind, receipts=receipts, owner=owner):
+                        receipts[0] += 1
+                        attempt = receipts[0]
+                        self.assertTrue(
+                            owner._grant_cycle.observe(
+                                kind,
+                                {"sessions": attempt - 1},
+                                {
+                                    "recent_sessions": [
+                                        {
+                                            "attempt_id": attempt,
+                                            "physical_grants": 1,
+                                            "healthy_grant": True,
+                                        }
+                                    ]
+                                },
+                            )
+                        )
+
+                    async def measure(
+                        *_, order=order, complete_grant=complete_grant, **kwargs
+                    ):
                         order.append("P2")
+                        complete_grant("measurement")
 
                     async def read_static(
                         *_,
@@ -16035,13 +16427,20 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         baseline=baseline,
                         rotate=rotate,
                         resume=resume,
+                        complete_grant=complete_grant,
                         **kwargs,
                     ):
                         selected = kwargs["scope"]
                         if selected.names == {"operating"}:
                             self.assertFalse(selected.rotate_inventory)
-                            self.assertNotIn("admission", kwargs)
+                            self.assertTrue(kwargs["admission"]())
                             order.append("P1")
+                            complete_grant("operating")
+                        elif selected.rotate_inventory:
+                            self.assertFalse(selected.names)
+                            self.assertTrue(kwargs["admission"]())
+                            order.append("inventory")
+                            complete_grant("inventory")
                         else:
                             self.assertEqual(selected.names, {"static"})
                             self.assertFalse(selected.rotate_inventory)
@@ -16052,15 +16451,16 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                                 )
                             self.assertTrue(kwargs["admission"]())
                             order.append("P3")
+                            complete_grant("static")
                         return baseline
 
                     owner._async_refresh_missing_measurements.side_effect = measure
                     read = AsyncMock(side_effect=read_static)
                     namespace["refresh_relay_modes"] = read
-                    self.assertIs(await refresh(owner), baseline)
-                    self.assertEqual(
-                        order, ["P1", "P2", "P3"] if mixed else ["P2", "P3"]
-                    )
+                    expected = ["P1", "P2", "P3"] if mixed else ["P2", "P3"]
+                    for _ in expected:
+                        self.assertIs(await refresh(owner), baseline)
+                    self.assertEqual(order, expected)
                     if mixed:
                         owner._observe_operating_timing.assert_called_once()
                         self.assertEqual(
@@ -16073,27 +16473,15 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(baseline.inventory_cursor, "remaining")
                         self.assertEqual(owner._last_full_attempt, 0)
 
-                        # The next optional property turn resumes the independent
-                        # structural cohort, even while static demand remains.
-                        async def read_inventory(*_, baseline=baseline, **kwargs):
-                            selected = kwargs["scope"]
-                            if selected.names == {"operating"}:
-                                self.assertFalse(selected.rotate_inventory)
-                            else:
-                                self.assertTrue(selected.rotate_inventory)
-                                self.assertFalse(selected.names)
-                                self.assertTrue(kwargs["admission"]())
-                            return baseline
-
                         if resume:
                             self.assertEqual(
                                 baseline.inventory_pending,
                                 (frozenset({"deferred"}), "next"),
                             )
-                        namespace["refresh_relay_modes"] = AsyncMock(
-                            side_effect=read_inventory
-                        )
-                        self.assertIs(await refresh(owner), baseline)
+                        next_round = ["P1", "P2"] if mixed else ["P2"]
+                        for _ in [*next_round, "inventory"]:
+                            self.assertIs(await refresh(owner), baseline)
+                        self.assertEqual(order, [*expected, *next_round, "inventory"])
                         self.assertTrue(
                             namespace["refresh_relay_modes"]
                             .call_args.kwargs["scope"]
@@ -16144,50 +16532,74 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._async_refresh_missing_measurements.assert_awaited_once()
                     self.assertEqual(baseline.inventory_cursor, "remaining")
 
-                    # Next existing turn: actual read attempt gives P3 its turn.
-                    # A different HTTP dictionary is not unserved demand.
-                    async def measure(*_, owner=owner):
+                    # The next turn completes P2; an unrelated HTTP change
+                    # cannot turn the same observation into new demand.
+                    async def measure(*_, owner=owner, **_kwargs):
                         owner.telemetry.data = {"unrelated": object()}
+                        owner._due_measurement_plans.return_value = ({}, {}, None)
+                        self.assertTrue(
+                            owner._grant_cycle.observe(
+                                "measurement",
+                                {"sessions": 0},
+                                {
+                                    "recent_sessions": [
+                                        {
+                                            "attempt_id": 1,
+                                            "physical_grants": 1,
+                                            "healthy_grant": True,
+                                        }
+                                    ]
+                                },
+                            )
+                        )
                         return {"T": (None, 1, None)}
 
                     owner._async_refresh_missing_measurements.side_effect = measure
                     owner._async_refresh_missing_measurements.reset_mock()
                     self.assertIs(await refresh(owner), baseline)
-                    read.assert_awaited_once()
+                    read.assert_not_awaited()
                     owner._async_refresh_missing_measurements.assert_awaited_once()
-                    # Both P3 callers must consult the same served-demand
-                    # receipt rather than independently blocking on the P2 plan.
-                    read.reset_mock()
                     owner._async_refresh_missing_measurements.reset_mock()
-                    owner.runtime.performance_test.due.return_value = True
 
-                    async def probe(*_, owner=owner, **kwargs):
-                        pending = kwargs["measurement_pending"]
-                        self.assertFalse(pending())
-                        # Same exact P2 demand after another unrelated HTTP poll
-                        # remains served for both calibration and inventory.
+                    async def inventory(*_, owner=owner, baseline=baseline, **kwargs):
+                        self.assertTrue(kwargs["admission"]())
                         owner.telemetry.data = {"another": object()}
-                        self.assertFalse(pending())
-                        # New semantic demand immediately preempts the next grant.
-                        owner.telemetry.data = {"changed": object()}
-                        owner._due_measurement_plans.return_value = (
-                            {"T": 2},
-                            {"T": 2},
-                            None,
+                        self.assertTrue(kwargs["admission"]())
+                        self.assertTrue(
+                            owner._grant_cycle.observe(
+                                "inventory",
+                                {"sessions": 1},
+                                {
+                                    "recent_sessions": [
+                                        {
+                                            "attempt_id": 2,
+                                            "physical_grants": 1,
+                                            "healthy_grant": True,
+                                        }
+                                    ]
+                                },
+                            )
                         )
-                        self.assertTrue(pending())
-                        owner.telemetry.data = {"restored": object()}
-                        owner._due_measurement_plans.return_value = (
-                            {"T": 1},
-                            {"T": 1},
-                            None,
-                        )
-                        self.assertFalse(pending())
+                        baseline.inventory_cursor = None
+                        return baseline
 
-                    owner._async_performance_cycle.side_effect = probe
+                    read.side_effect = inventory
+                    self.assertIs(await refresh(owner), baseline)
+                    read.assert_awaited_once()
+                    owner._async_refresh_missing_measurements.assert_not_awaited()
+                    owner.runtime.performance_test.due.return_value = True
                     self.assertIs(await refresh(owner), baseline)
                     owner._async_performance_cycle.assert_awaited_once()
-                    read.assert_awaited_once()
+                    owner._async_refresh_missing_measurements.assert_not_awaited()
+                    owner.runtime.performance_test.due.return_value = False
+                    owner.telemetry.data = {"changed": object()}
+                    owner._due_measurement_plans.return_value = (
+                        {"T": 2},
+                        {"T": 2},
+                        None,
+                    )
+                    owner._async_refresh_missing_measurements.side_effect = None
+                    self.assertIs(await refresh(owner), baseline)
                     owner._async_refresh_missing_measurements.assert_awaited_once()
                     continue
                 if phase in ("p1_publish_before_p2", "p1_completed_due_p2"):
@@ -16201,6 +16613,18 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner.data = baseline
 
                     actual_grant = phase == "p1_completed_due_p2"
+                    updated.due_scope = Mock(
+                        return_value=(
+                            parameters.RefreshScope(names=frozenset({"operating"}))
+                            if actual_grant
+                            else parameters.RefreshScope()
+                        )
+                    )
+                    owner._due_measurement_plans.return_value = (
+                        {},
+                        {"S1": ("temperature_scalar", (("S1", 225),))},
+                        None,
+                    )
 
                     async def measure(
                         _identity,
@@ -16211,20 +16635,35 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     ):
                         self.assertIs(owner.data, updated)
                         owner.async_update_listeners.assert_called_once()
-                        if actual_grant:
-                            self.assertEqual(
-                                kwargs,
-                                {"baseline": updated, "completed_operating": True},
-                            )
-                        else:
-                            self.assertEqual(kwargs, {})
+                        self.assertEqual(
+                            kwargs, {"attempted": None, "selected_kind": "measurement"}
+                        )
 
                     async def complete_control(
-                        *_, actual_grant=actual_grant, updated=updated, **kwargs
+                        *_,
+                        actual_grant=actual_grant,
+                        updated=updated,
+                        owner=owner,
+                        **kwargs,
                     ):
                         if actual_grant:
                             kwargs["grant_metrics"]["sessions"] = 1
                             updated.operational_deadline.return_value = 0
+                            self.assertTrue(
+                                owner._grant_cycle.observe(
+                                    "operating",
+                                    {"sessions": 0},
+                                    {
+                                        "recent_sessions": [
+                                            {
+                                                "attempt_id": 1,
+                                                "physical_grants": 1,
+                                                "healthy_grant": True,
+                                            }
+                                        ]
+                                    },
+                                )
+                            )
                         return updated
 
                     owner._async_refresh_missing_measurements.side_effect = measure
@@ -16232,6 +16671,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     namespace["refresh_relay_modes"] = read
                     self.assertIs(await refresh(owner), updated)
                     self.assertEqual(read.await_count, 1)
+                    owner._async_refresh_missing_measurements.assert_not_awaited()
+                    self.assertIs(await refresh(owner), updated)
                     owner._async_refresh_missing_measurements.assert_awaited_once()
                     continue
                 if phase.startswith("http_outage"):
@@ -16386,7 +16827,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     health.return_value = {"consecutive_transport_failures": 0}
                     result = snapshot
                     if phase == "recovered_changed_layout":
-                        result = RefreshSnapshot(controller=identity, changeset=124)
+                        result = fresh_snapshot()
+                        result.changeset = 124
                         result.reconcile = Mock(return_value=result)
                     read = AsyncMock(return_value=result)
                     namespace["refresh_relay_modes"] = read
@@ -16537,7 +16979,17 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(owner._pending_relay_recovery)
                     continue
                 if phase in ("local_refusal", "local_refusal_with_dependencies"):
-                    health.return_value = {"consecutive_transport_failures": 0}
+                    health.return_value = {
+                        "consecutive_transport_failures": 0,
+                        "recent_sessions": [
+                            {
+                                "attempt_id": 1,
+                                "permit_id": "refused-recovery",
+                                "physical_grants": 1,
+                                "healthy_grant": True,
+                            }
+                        ],
+                    }
                     owner._pending_relay_recovery.add("refused")
                     dependencies = phase == "local_refusal_with_dependencies"
                     if dependencies:
@@ -16571,7 +17023,26 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         return_value={"unresolved"} if dependencies else set()
                     )
                     result.unresolved_weekly_owners = Mock(return_value=set())
-                    read = AsyncMock(side_effect=[result] * (3 if dependencies else 2))
+
+                    async def released_read(
+                        *_args, owner=owner, result=result, **kwargs
+                    ):
+                        kwargs["grant_metrics"]["sessions"] += 1
+                        if kwargs["scope"].routine:
+                            receipt = {
+                                "attempt_id": 1,
+                                "physical_grants": 1,
+                                "healthy_grant": True,
+                            }
+                            self.assertTrue(
+                                owner._grant_cycle.observe(
+                                    "operating", {}, {"recent_sessions": [receipt]}
+                                )
+                            )
+                            owner._local_refusal_scope = None
+                        return result
+
+                    read = AsyncMock(side_effect=released_read)
                     namespace["refresh_relay_modes"] = read
                     self.assertIs(await refresh(owner), result)
                     first, *middle, second = read.await_args_list
@@ -16597,13 +17068,20 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(owner._pending_relay_recovery, {"refused"})
                     self.assertFalse(owner._control_recovery)
                     self.assertTrue(owner.last_update_success)
+                    owner._async_refresh_missing_measurements.assert_not_awaited()
+                    owner._due_measurement_plans.return_value = (
+                        {},
+                        {"T": ("temperature_scalar", (("T", 225),))},
+                        None,
+                    )
+                    self.assertIs(await refresh(owner), result)
                     owner._async_refresh_missing_measurements.assert_awaited_once()
                     attempt = owner._async_refresh_missing_measurements.call_args.kwargs
-                    self.assertIs(attempt["baseline"], result)
+                    self.assertEqual(attempt["selected_kind"], "measurement")
                     self.assertEqual(attempt["attempted"].recovery_relays, {"refused"})
                     self.assertEqual(
                         attempt["attempted"].names,
-                        {"target", "unresolved"} if dependencies else set(),
+                        {"unresolved"} if dependencies else set(),
                     )
                     owner._async_performance_cycle.assert_not_awaited()
                     continue
@@ -16630,7 +17108,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         return_value={"weekly"} if partial_result else set()
                     )
 
-                    async def read_priority(*_, owner=owner, **kwargs):
+                    async def read_priority(
+                        *_, owner=owner, snapshot=snapshot, **kwargs
+                    ):
                         self.assertEqual(kwargs["scope"].names, {"target"})
                         self.assertEqual(kwargs["scope"].owners, {"weekly"})
                         self.assertTrue(owner.has_priority_control_work())
@@ -16678,7 +17158,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     expected = (restored - {"disabled"}) | {"resumed"}
 
                     async def restore(
-                        *_, owner=owner, expected=expected, phase=phase, **kwargs
+                        *_,
+                        owner=owner,
+                        expected=expected,
+                        phase=phase,
+                        snapshot=snapshot,
+                        **kwargs,
                     ):
                         scope = kwargs["scope"]
                         self.assertEqual(scope.names, expected)
@@ -16713,20 +17198,37 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         owner._async_refresh_missing_measurements.assert_not_awaited()
                         self.assertTrue(owner.has_priority_control_work())
                         continue
-                    # Completed P1 restoration can give P2 a normal turn;
-                    # the read itself revalidates the live priority/deadline.
-                    owner._async_refresh_missing_measurements.assert_awaited_once()
-                    owner._async_refresh_missing_measurements.reset_mock()
-                    # A following admitted inventory turn still restores P2
-                    # before P3, without starting another scheduler.
+                    # Completed restoration leaves P2 to the next turn.
+                    owner._async_refresh_missing_measurements.assert_not_awaited()
                     owner._last_full_attempt = 0.0
                     snapshot.due_scope.return_value = parameters.RefreshScope()
+                    owner._due_measurement_plans.return_value = (
+                        {},
+                        {"S1": ("temperature_scalar", (("S1", 225),))},
+                        None,
+                    )
                     order = []
 
-                    async def measure(*_, order=order):
+                    async def measure(*_, order=order, owner=owner, **kwargs):
                         order.append("P2")
+                        owner._due_measurement_plans.return_value = ({}, {}, None)
+                        self.assertTrue(
+                            owner._grant_cycle.observe(
+                                "measurement",
+                                {"sessions": 0},
+                                {
+                                    "recent_sessions": [
+                                        {
+                                            "attempt_id": 1,
+                                            "physical_grants": 1,
+                                            "healthy_grant": True,
+                                        }
+                                    ]
+                                },
+                            )
+                        )
 
-                    async def inventory(*_, order=order, **kwargs):
+                    async def inventory(*_, order=order, snapshot=snapshot, **kwargs):
                         self.assertTrue(kwargs["scope"].routine)
                         self.assertTrue(kwargs["scope"].rotate_inventory)
                         order.append("P3")
@@ -16734,6 +17236,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
                     owner._async_refresh_missing_measurements.side_effect = measure
                     namespace["refresh_relay_modes"] = AsyncMock(side_effect=inventory)
+                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertEqual(order, ["P2"])
+                    namespace["refresh_relay_modes"].assert_not_awaited()
                     self.assertIs(await refresh(owner), snapshot)
                     self.assertEqual(order, ["P2", "P3"])
                     owner._async_refresh_missing_measurements.assert_awaited_once()
@@ -16745,8 +17250,31 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     owner._configuration_hints = Mock(return_value={})
                     snapshot.due_scope.return_value = parameters.RefreshScope()
                     owner.telemetry.update_interval = timedelta(seconds=60)
+                    owner._due_measurement_plans.return_value = (
+                        {},
+                        {"S1": ("temperature_scalar", (("S1", 225),))},
+                        None,
+                    )
 
-                    async def finish_inventory(*_, **kwargs):
+                    async def measure(*_, owner=owner, **kwargs):
+                        owner._due_measurement_plans.return_value = ({}, {}, None)
+                        self.assertTrue(
+                            owner._grant_cycle.observe(
+                                "measurement",
+                                {"sessions": 0},
+                                {
+                                    "recent_sessions": [
+                                        {
+                                            "attempt_id": 1,
+                                            "physical_grants": 1,
+                                            "healthy_grant": True,
+                                        }
+                                    ]
+                                },
+                            )
+                        )
+
+                    async def finish_inventory(*_, snapshot=snapshot, **kwargs):
                         self.assertTrue(kwargs["scope"].rotate_inventory)
                         snapshot.inventory_cursor = None
                         return snapshot
@@ -16754,6 +17282,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     namespace["refresh_relay_modes"] = AsyncMock(
                         side_effect=finish_inventory
                     )
+                    owner._async_refresh_missing_measurements.side_effect = measure
+                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertEqual(snapshot.inventory_cursor, "remaining")
+                    namespace["refresh_relay_modes"].assert_not_awaited()
                     self.assertIs(await refresh(owner), snapshot)
                     self.assertEqual(owner._last_full_attempt, 100)
                     owner._async_refresh_missing_measurements.assert_awaited_once()
@@ -16773,7 +17305,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     snapshot.due_scope.return_value = parameters.RefreshScope()
 
                     async def finish_hardware(
-                        *_, owner=owner, faulted=faulted, **kwargs
+                        *_, owner=owner, faulted=faulted, snapshot=snapshot, **kwargs
                     ):
                         self.assertTrue(kwargs["scope"].hardware_only)
                         kwargs["grant_metrics"]["faulted"] = faulted
@@ -16806,7 +17338,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     )
                     order = []
 
-                    async def hardware_read(*_, order=order, **kwargs):
+                    async def hardware_read(
+                        *_, order=order, snapshot=snapshot, owner=owner, **kwargs
+                    ):
                         scope = kwargs["scope"]
                         self.assertFalse(scope.rotate_inventory)
                         self.assertFalse(scope.relays)
@@ -16817,12 +17351,30 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         else:
                             self.assertEqual(scope.names, {"operating"})
                             order.append("control")
+                            self.assertTrue(
+                                owner._grant_cycle.observe(
+                                    "operating",
+                                    {"sessions": 0},
+                                    {
+                                        "recent_sessions": [
+                                            {
+                                                "attempt_id": 1,
+                                                "physical_grants": 1,
+                                                "healthy_grant": True,
+                                            }
+                                        ]
+                                    },
+                                )
+                            )
                         return snapshot
 
                     namespace["refresh_relay_modes"] = AsyncMock(
                         side_effect=hardware_read
                     )
                     try:
+                        self.assertIs(await refresh(owner), snapshot)
+                        self.assertEqual(order, ["control"])
+                        self.assertTrue(snapshot.hardware_pending)
                         self.assertIs(await refresh(owner), snapshot)
                         self.assertEqual(order, ["control", "hardware"])
                         self.assertEqual(owner._last_full_attempt, 99)
@@ -16913,7 +17465,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         namespace["refresh_relay_modes"] = read
                         try:
                             self.assertIs(await refresh(owner), snapshot)
-                            if measurement_due or inventory_due:
+                            if measurement_due:
                                 owner._async_refresh_missing_measurements.assert_awaited_once()
                             else:
                                 owner._async_refresh_missing_measurements.assert_not_awaited()
@@ -16923,7 +17475,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                                 )
                             else:
                                 read.assert_not_awaited()
-                            owner._async_performance_cycle.assert_not_awaited()
+                            if measurement_due or inventory_due:
+                                owner._async_performance_cycle.assert_not_awaited()
+                            else:
+                                owner._async_performance_cycle.assert_awaited_once()
                         finally:
                             snapshot.selector_coverage = {"pending": 0}
                             snapshot.capabilities = {}
@@ -16952,25 +17507,76 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             "relay": snapshot.known_relays["relay"]
                         }
                         order = []
-                        active = test.active and not owner._commissioning
                         preempted = phase == "timed_active_pending_preempted"
                         p2_first = phase == "timed_active_pending_p2_first"
                         if p2_first:
                             snapshot.due_scope.return_value = parameters.RefreshScope()
+                        if preempted:
+                            owner._grant_cycle.positions = (0, 0, 3)
+                        owner._due_measurement_plans.return_value = (
+                            {},
+                            {"T": ("temperature_scalar", (("T", 225),))},
+                            None,
+                        )
+                        receipts = [0]
 
-                        async def measure(*_, order=order):
+                        def complete(kind, owner=owner, receipts=receipts):
+                            receipts[0] += 1
+                            attempt = receipts[0]
+                            self.assertTrue(
+                                owner._grant_cycle.observe(
+                                    kind,
+                                    {"sessions": attempt - 1},
+                                    {
+                                        "recent_sessions": [
+                                            {
+                                                "attempt_id": attempt,
+                                                "physical_grants": 1,
+                                                "healthy_grant": True,
+                                            }
+                                        ]
+                                    },
+                                )
+                            )
+
+                        async def measure(
+                            *_, order=order, owner=owner, complete=complete, **kwargs
+                        ):
                             order.append("P2")
+                            owner._due_measurement_plans.return_value = ({}, {}, None)
+                            complete("measurement")
 
-                        async def probe(*_, order=order, preempted=preempted, **kwargs):
+                        async def probe(
+                            *_,
+                            order=order,
+                            preempted=preempted,
+                            snapshot=snapshot,
+                            complete=complete,
+                            test=test,
+                            **kwargs,
+                        ):
                             order.append("calibration")
+                            complete("calibration")
+                            test.due.return_value = False
                             if preempted:
                                 snapshot.operational_deadline.side_effect = None
                                 snapshot.operational_deadline.return_value = 0
+                                snapshot.due_scope.return_value = (
+                                    parameters.RefreshScope(
+                                        names=frozenset({"operating"})
+                                    )
+                                )
 
                         owner._async_refresh_missing_measurements.side_effect = measure
                         owner._async_performance_cycle.side_effect = probe
 
-                        async def pending_read(*_, order=order, **kwargs):
+                        async def pending_read(
+                            *_,
+                            order=order,
+                            snapshot=snapshot,
+                            complete=complete,
+                            **kwargs,
+                        ):
                             selected = kwargs["scope"]
                             if selected.rotate_inventory:
                                 order.append("P3")
@@ -16982,36 +17588,42 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                                 snapshot.selector_coverage["cached"] = len(
                                     snapshot.cached_selectors
                                 )
+                                complete("inventory")
                             elif "operating" in selected.names:
                                 order.append("P1")
+                                snapshot.due_scope.return_value = (
+                                    parameters.RefreshScope()
+                                )
+                                complete("operating")
                             return snapshot
 
                         namespace["refresh_relay_modes"] = AsyncMock(
                             side_effect=pending_read
                         )
                         try:
-                            self.assertIs(await refresh(owner), snapshot)
-                            if active:
-                                self.assertEqual(
-                                    order,
-                                    ([] if p2_first else ["P1"])
-                                    + ["P2", "calibration"]
-                                    + ([] if preempted else ["P3"]),
+                            expected = (
+                                ([] if p2_first else ["P1"])
+                                + ["P2"]
+                                + (
+                                    ["calibration"]
+                                    if preempted
+                                    else ["P3", "calibration"]
                                 )
-                            else:
-                                self.assertIn("P1", order)
-                                self.assertIn("P3", order)
-                                self.assertLess(order.index("P1"), order.index("P3"))
+                            )
+                            for _ in expected:
+                                self.assertIs(await refresh(owner), snapshot)
+                            self.assertEqual(order, expected)
                             self.assertEqual(
                                 snapshot.selector_coverage["pending"]
                                 + snapshot.selector_coverage["cached"],
                                 2 if preempted else 1,
                             )
                             self.assertIsNone(owner._last_full_attempt)
-                            if owner._commissioning:
-                                owner._async_performance_cycle.assert_not_awaited()
-                            else:
-                                owner._async_performance_cycle.assert_awaited_once()
+                            owner._async_performance_cycle.assert_awaited_once()
+                            if preempted:
+                                self.assertIs(await refresh(owner), snapshot)
+                                self.assertIs(await refresh(owner), snapshot)
+                                self.assertEqual(order, [*expected, "P1", "P3"])
                         finally:
                             snapshot.selector_coverage = {"pending": 0}
                             snapshot.cached_selectors = frozenset()
@@ -17024,20 +17636,33 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         order = []
                         owner._due_measurement_plans.return_value = ({}, {"T": 1}, None)
 
-                        async def mixed_read(*_, owner=owner, order=order, **kwargs):
+                        async def mixed_read(
+                            *_, owner=owner, order=order, snapshot=snapshot, **kwargs
+                        ):
                             selected = kwargs["scope"]
                             order.append("P3" if selected.rotate_inventory else "P1")
-                            kwargs["grant_metrics"]["sessions"] += (
-                                3 if selected.rotate_inventory else 1
-                            )
+                            kwargs["grant_metrics"]["sessions"] += 1
                             self.assertEqual(
                                 selected.names,
                                 set() if selected.rotate_inventory else {"operating"},
                             )
-                            self.assertEqual(
-                                owner.has_priority_control_work(),
-                                not selected.rotate_inventory,
-                            )
+                            self.assertFalse(owner.has_priority_control_work())
+                            if not selected.rotate_inventory:
+                                self.assertTrue(
+                                    owner._grant_cycle.observe(
+                                        "operating",
+                                        {"sessions": 0},
+                                        {
+                                            "recent_sessions": [
+                                                {
+                                                    "attempt_id": 1,
+                                                    "physical_grants": 1,
+                                                    "healthy_grant": True,
+                                                }
+                                            ]
+                                        },
+                                    )
+                                )
                             return snapshot
 
                         async def measurement(
@@ -17045,12 +17670,25 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         ):
                             self.assertEqual(
                                 kwargs,
-                                {"baseline": owner.data, "completed_operating": True},
+                                {"attempted": None, "selected_kind": "measurement"},
                             )
                             order.append("P2")
-                            self.assertTrue(owner.has_priority_control_work())
-                            self.assertFalse(
-                                owner.has_priority_control_work(allow_measurements=True)
+                            self.assertFalse(owner.has_priority_control_work())
+                            owner._due_measurement_plans.return_value = ({}, {}, None)
+                            self.assertTrue(
+                                owner._grant_cycle.observe(
+                                    "measurement",
+                                    {"sessions": 1},
+                                    {
+                                        "recent_sessions": [
+                                            {
+                                                "attempt_id": 2,
+                                                "physical_grants": 1,
+                                                "healthy_grant": True,
+                                            }
+                                        ]
+                                    },
+                                )
                             )
                             return {"T": (None, 1, None)}
 
@@ -17069,6 +17707,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             measurement
                         )
                         self.assertIs(await refresh(owner), snapshot)
+                        self.assertEqual(order, ["P1", "P1 timing"])
+                        self.assertIs(await refresh(owner), snapshot)
+                        self.assertEqual(order, ["P1", "P1 timing", "P2"])
+                        self.assertIs(await refresh(owner), snapshot)
                         self.assertEqual(order, ["P1", "P1 timing", "P2", "P3"])
                         self.assertEqual(
                             snapshot.due_scope.call_args.kwargs["lead"], timedelta(0)
@@ -17076,10 +17718,31 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         # Preserve completed operating scope, timing and
                         # inventory; do not assert private planner call counts.
                         self.assertEqual(owner._last_full_attempt, 100)
-                        self.assertIsNone(owner._routine_priority)
                         continue
-                    read = AsyncMock(return_value=snapshot)
+
+                    async def timed_read(*_, owner=owner, snapshot=snapshot, **kwargs):
+                        if not kwargs["scope"].rotate_inventory:
+                            self.assertTrue(
+                                owner._grant_cycle.observe(
+                                    "operating",
+                                    {"sessions": 0},
+                                    {
+                                        "recent_sessions": [
+                                            {
+                                                "attempt_id": 1,
+                                                "physical_grants": 1,
+                                                "healthy_grant": True,
+                                            }
+                                        ]
+                                    },
+                                )
+                            )
+                        return snapshot
+
+                    read = AsyncMock(side_effect=timed_read)
                     namespace["refresh_relay_modes"] = read
+                    self.assertIs(await refresh(owner), snapshot)
+                    self.assertEqual(read.await_count, 1)
                     self.assertIs(await refresh(owner), snapshot)
                     # Preserve bounded scope and no loss of current controls.
                     # Calibration's independent native wire test now proves
@@ -17094,6 +17757,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(owner._last_full_attempt, 100)
                     continue
                 if phase == "real_fault":
+                    namespace["refresh_relay_modes"] = AsyncMock(
+                        side_effect=parameters.VBusTransientError(
+                            "parameter access", "response"
+                        )
+                    )
                     with self.assertRaisesRegex(RuntimeError, "parameter access"):
                         await refresh(owner)
                     owner._prioritize_control_recovery.assert_called_once()
@@ -17114,8 +17782,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     finish_action = asyncio.Event()
 
                     async def no_grant(
-                        _identity, started=fallback_started, action=action_started
+                        _identity,
+                        started=fallback_started,
+                        action=action_started,
+                        health=health,
+                        **_kwargs,
                     ):
+                        health.reset_mock()
                         started.set()
                         await action.wait()
 
@@ -17124,6 +17797,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         health=health,
                         started=action_started,
                         finish=finish_action,
+                        newer=newer,
                     ):
                         async with owner._lock:
                             started.set()
@@ -17132,10 +17806,17 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             health.return_value = {"consecutive_transport_failures": 0}
 
                     owner._async_refresh_missing_measurements.side_effect = no_grant
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner._due_measurement_plans.return_value = (
+                        {},
+                        {"T": ("temperature_scalar", (("T", 225),))},
+                        None,
+                    )
+                    owner._grant_cycle.phase = 1
                     task = asyncio.create_task(refresh(owner))
-                    await fallback_started.wait()
+                    await asyncio.wait_for(fallback_started.wait(), timeout=1)
                     command = asyncio.create_task(action())
-                    await action_started.wait()
+                    await asyncio.wait_for(action_started.wait(), timeout=1)
                     try:
                         await asyncio.sleep(0)
                         health.assert_not_called()
@@ -17145,6 +17826,156 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         await command
                     self.assertIs(await task, newer)
                 owner._prioritize_control_recovery.assert_not_called()
+
+    async def test_refused_recovery_preserves_deferred_ordinary_opportunity(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name
+            in ("_async_update_data", "has_priority_control_work", "_ordinary_kind")
+        ]
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        namespace = {
+            "asyncio": asyncio,
+            "partial": partial,
+            "datetime": datetime,
+            "UTC": UTC,
+            "timedelta": timedelta,
+            "monotonic": lambda: 100,
+            "MIN_SCAN_INTERVAL": 5,
+            "RefreshScope": parameters.RefreshScope,
+            "VBusError": parameters.VBusError,
+            "VBusTransientError": parameters.VBusTransientError,
+            "UpdateFailed": RuntimeError,
+            "find_profile": Mock(return_value=(None, identity)),
+            "disabled_static_setting_names": Mock(return_value=frozenset()),
+            "_parameter_grant_failed": Mock(return_value=False),
+            "er": Mock(),
+            "dr": Mock(),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+
+        class Owner(SimpleNamespace):
+            has_priority_control_work = namespace["has_priority_control_work"]
+            _ordinary_kind = namespace["_ordinary_kind"]
+
+        for scenario in ("deferred", "capture", "new_hard", "hard_fault", "old_layout"):
+            with self.subTest(scenario=scenario):
+                snapshot = SimpleNamespace(
+                    controller=identity,
+                    changeset=123,
+                    property_reasons={},
+                    capabilities={},
+                    configuration={},
+                    recovery_setting_names=Mock(return_value=set()),
+                    returning_relay_recovery=Mock(return_value=set()),
+                    restoration_read_names=Mock(return_value=set()),
+                    unresolved_control_reads=Mock(return_value={"old"}),
+                    unresolved_weekly_owners=Mock(return_value=set()),
+                )
+                snapshot.reconcile = Mock(return_value=snapshot)
+                refused = parameters.RefreshScope(names=frozenset({"old"}))
+                ordinary = parameters.RefreshScope(
+                    names=frozenset({"operating"}), routine=True
+                )
+                selected = "capture" if scenario == "capture" else "operating"
+                owner = Owner(
+                    _lock=asyncio.Lock(),
+                    closing=False,
+                    runtime=SimpleNamespace(
+                        closing=False,
+                        performance_test=SimpleNamespace(active=False),
+                    ),
+                    telemetry=SimpleNamespace(
+                        last_update_success=True,
+                        observed_inventory=(),
+                        entry_id="test",
+                    ),
+                    api=SimpleNamespace(
+                        parameter_transport_health=Mock(
+                            return_value={"consecutive_transport_failures": 1}
+                            if scenario == "hard_fault"
+                            else {}
+                        ),
+                    ),
+                    data=snapshot,
+                    last_update_success=True,
+                    initial_refresh=False,
+                    _observations_restored=True,
+                    _local_refusal_scope=(
+                        identity,
+                        122 if scenario == "old_layout" else 123,
+                        refused,
+                    ),
+                    _post_write_transport_cap=None,
+                    _grant_cycle=grant_protocol.GrantCycle(),
+                    _pending_names={"old", "new"}
+                    if scenario == "new_hard"
+                    else {"old"},
+                    _pending_weekly_owners=set(),
+                    _pending_relay_recovery=set(),
+                    _control_recovery=False,
+                    _inventory_revision=0,
+                    _capture_waiting=scenario == "capture",
+                    _capture_turn=asyncio.Event(),
+                    _ordinary_requests=Mock(
+                        return_value={
+                            selected: None if selected == "capture" else ordinary
+                        }
+                    ),
+                    _post_write_ready=Mock(),
+                    _async_restore_initial_observations=AsyncMock(),
+                    _sync_transport_timing=Mock(),
+                    _prioritize_control_recovery=Mock(),
+                    _configuration_catalog=Mock(return_value=object()),
+                    _configuration_hints=Mock(return_value={}),
+                    _check_open=Mock(),
+                    _background_read_gap=Mock(return_value=1),
+                    _async_physical_grant=AsyncMock(),
+                    _observe_operating_timing=Mock(),
+                    _notify_progress=Mock(),
+                    _next_refresh_interval=Mock(return_value=timedelta(seconds=5)),
+                    _recovery_interval=Mock(return_value=timedelta(seconds=1)),
+                )
+                owner.hass = object()
+
+                async def read(*_args, scenario=scenario, snapshot=snapshot, **kwargs):
+                    if scenario == "deferred":
+                        kwargs["grant_metrics"]["deferred"] = True
+                    return snapshot
+
+                reader = AsyncMock(side_effect=read)
+                namespace["refresh_relay_modes"] = reader
+                await namespace["_async_update_data"](owner)
+                if scenario == "capture":
+                    reader.assert_not_awaited()
+                    self.assertTrue(owner._capture_turn.is_set())
+                else:
+                    reader.assert_awaited_once()
+                    scope = reader.await_args.kwargs["scope"]
+                    self.assertEqual(
+                        scope.names,
+                        {"old", "new"}
+                        if scenario == "new_hard"
+                        else {"old"}
+                        if scenario in ("hard_fault", "old_layout")
+                        else {"operating"},
+                    )
+                self.assertIn("old", owner._pending_names)
+                self.assertIsNotNone(owner._local_refusal_scope)
+                if scenario == "deferred":
+                    await namespace["_async_update_data"](owner)
+                    self.assertEqual(reader.await_count, 2)
+                    self.assertEqual(reader.await_args.kwargs["scope"], ordinary)
+                    self.assertEqual(owner._pending_names, {"old"})
 
     def test_attempted_local_scope_does_not_hide_new_priority_work(self):
         path = (
@@ -17169,7 +18000,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             recovery_relays=frozenset({"relay"}),
         )
         owner = SimpleNamespace(
-            _routine_priority="measurement",
+            _local_refusal_scope=None,
             _control_recovery=False,
             _pending_names={"target"},
             _pending_weekly_owners={"weekly"},
@@ -17183,11 +18014,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             _configuration_catalog=Mock(return_value=None),
         )
         self.assertTrue(pending(owner))
-        self.assertFalse(pending(owner, allow_measurements=True, attempted=attempted))
+        self.assertFalse(pending(owner, attempted=attempted))
+        owner._queued_actions = 1
         self.assertTrue(pending(owner, attempted=attempted))
-        owner._routine_priority = None
-        self.assertTrue(pending(owner, allow_measurements=True, attempted=attempted))
-        owner._routine_priority = "measurement"
+        owner._queued_actions = 0
         for field in (
             "_pending_names",
             "_pending_weekly_owners",
@@ -17195,15 +18025,13 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(field=field):
                 getattr(owner, field).add("new")
-                self.assertTrue(
-                    pending(owner, allow_measurements=True, attempted=attempted)
-                )
+                self.assertTrue(pending(owner, attempted=attempted))
                 getattr(owner, field).remove("new")
         owner._control_recovery = True
-        self.assertTrue(pending(owner, allow_measurements=True, attempted=attempted))
+        self.assertTrue(pending(owner, attempted=attempted))
         owner._control_recovery = False
         owner.data.restoration_read_names.return_value = {"new"}
-        self.assertTrue(pending(owner, allow_measurements=True, attempted=attempted))
+        self.assertTrue(pending(owner, attempted=attempted))
 
     def test_operating_timing_uses_completed_scoped_evidence(self):
         from math import ceil
@@ -17821,7 +18649,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
-            and node.name in ("_async_capture_grant", "_optional_read_block_reason")
+            and node.name in ("_async_capture_grant", "_async_read_ordinary")
         ]
         read = AsyncMock()
         namespace = {
@@ -17833,6 +18661,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "VBusTransientError": parameters.VBusTransientError,
             "run_parameter_job": read,
             "partial": partial,
+            "plan_identity": grant_protocol.plan_identity,
+            "GrantNotReady": grant_protocol.GrantNotReady,
         }
         exec(  # noqa: S102
             compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
@@ -17875,7 +18705,6 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         # without waiting for the old periodic priority recheck.
         namespace["parameter_read_slot"] = parameters.parameter_read_slot
         coordinator._capture_turn = asyncio.Event()
-        coordinator._capture_handoff = False
         coordinator.runtime.capture_wakeup = asyncio.Event()
         coordinator.telemetry.last_update_success = True
         coordinator.telemetry.data = {}
@@ -17885,20 +18714,19 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         coordinator._background_read_gap = Mock(return_value=0)
         coordinator.hass = object()
         coordinator.data = SimpleNamespace(
-            controller="owner", operational_deadline=Mock(return_value=30)
+            controller="owner", changeset=1, operational_deadline=Mock(return_value=30)
         )
         coordinator._operational_refresh_interval = Mock(
             return_value=timedelta(seconds=30)
         )
         coordinator._configuration_catalog = Mock(return_value=None)
         coordinator._due_measurement_plans = Mock(return_value=({}, {}, None))
-        coordinator._optional_read_block_reason = types.MethodType(
-            namespace["_optional_read_block_reason"], coordinator
-        )
+        coordinator._ordinary_kind = Mock(return_value="capture")
         coordinator.api = SimpleNamespace(
             parameter_transport_health=Mock(return_value={}),
             parameter_cooldown_remaining=Mock(return_value=0),
             parameter_load_wait=Mock(return_value=0),
+            parameter_candidate_cost=Mock(return_value=1),
             read_configuration_batch=Mock(),
         )
 
@@ -17906,6 +18734,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             return await read(coordinator.hass, operation, *args)
 
         coordinator._async_physical_grant = physical
+        coordinator._async_read_ordinary = types.MethodType(
+            namespace["_async_read_ordinary"], coordinator
+        )
         capture = SimpleNamespace(
             controller="owner", changeset=1, packed_days={}, catalog=None
         )
@@ -18396,6 +19227,36 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIs(result, snapshot)
         self.assertEqual(order, ["first", snapshot, "second"])
+
+    async def test_local_plan_is_not_dispatched_as_a_physical_attempt(self):
+        source = self.coordinator(Mock())
+        order = []
+
+        def local_plan():
+            order.append("plan")
+            return "planned"
+
+        def physical():
+            order.append("grant")
+            return "observed"
+
+        physical.grant_identity = "exact-plan"
+
+        def batches(*args, **kwargs):
+            self.assertEqual((yield local_plan), "planned")
+            self.assertEqual((yield physical), "observed")
+            return "complete"
+
+        async def dispatch(operation, **authority):
+            self.assertEqual(authority["plan_identity"], "exact-plan")
+            return operation()
+
+        source.api.relay_discovery_batches = batches
+        dispatched = AsyncMock(side_effect=dispatch)
+        result = await parameters.refresh_relay_modes(source, dispatch=dispatched)
+        self.assertEqual(result, "complete")
+        self.assertEqual(order, ["plan", "grant"])
+        dispatched.assert_awaited_once()
 
     async def test_budget_deferral_does_not_wait_or_consume_a_grant(self):
         source = self.coordinator(Mock())

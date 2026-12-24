@@ -350,6 +350,7 @@ class VBusSession:
         # The existing transport owner may bind a one-attempt admission
         # guard; the wire layer does not depend on coordinator state.
         self.grant_attempt_guard = None
+        self.grant_recovery_guard = None
         self.reset_operation_metrics()
 
     def reset_operation_metrics(self):
@@ -373,6 +374,8 @@ class VBusSession:
         self.release_offer = None
         self.release_failed = False
         self.acquisition_stats = None
+        self.acquisition_uncertain = False
+        self.acquisition_dispatched_at = None
         self._acquiring = False
 
     def start_reader(self, on_activity=None):
@@ -977,6 +980,8 @@ class VBusSession:
                 transmitting=True,
             ) as wait:
                 try:
+                    if acquisition:
+                        self.acquisition_dispatched_at = monotonic()
                     self._send_frame(frame, timeout)
                 except (OSError, VBusError) as error:
                     if mutating:
@@ -1254,6 +1259,8 @@ class VBusSession:
                 if self.post_write_recovery
                 else BUS_OFFER_SECONDS,
             )
+            if self.grant_recovery_guard is not None:
+                self.grant_recovery_guard(master)
         except (OSError, VBusError) as error:
             raise VBusTransientError(
                 "VBus bus acquisition failed", "acquire"
@@ -1278,7 +1285,7 @@ class VBusSession:
             try:
                 self._wait_for_master(master, CONTROLLER_INACTIVITY_SECONDS)
             except (OSError, VBusError):
-                pass
+                self.acquisition_uncertain = self.acquisition_dispatched_at is not None
             else:
                 self.acquisition_stats["recovery_confirmation"] = (
                     self.release_confirmation

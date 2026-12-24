@@ -92,6 +92,9 @@ from .grant_protocol import (
     permit_execution,
     rolling_wait,
 )
+from .grant_protocol import (
+    plan_identity as physical_plan_identity,
+)
 from .vbus import (
     BUS_OFFER_SECONDS,
     CONTROLLER_INACTIVITY_SECONDS,
@@ -3692,9 +3695,7 @@ class RelayDiscovery:
             or cap.changeset != self.changeset
         ):
             return None
-        if uid in self.unverified_bindings and (
-            uid not in self.capabilities and uid not in self.configuration
-        ):
+        if uid in self.unverified_bindings:
             return None
         return None if self._binding_disproved(cap) else cap
 
@@ -3990,10 +3991,10 @@ class RelayDiscovery:
                 unresolved.remove(name)
         return unresolved
 
-    def affected_configuration(self, *names, timer_owner=None):
+    def affected_configuration(self, *names, timer_owner=None, timer_owners=()):
         """Find affected properties once for a set of changed native names."""
         changed = set(names)
-        if not changed and not timer_owner:
+        if not changed and not timer_owner and not timer_owners:
             return set(), set(), set()
         contracts = ()
         owners = set()
@@ -4007,6 +4008,7 @@ class RelayDiscovery:
                 owners.update(self.profile.affected_weekly_owners(self.changeset, name))
         if timer_owner:
             owners.add(timer_owner)
+        owners.update(timer_owners)
         dependents = {setting.name for setting in contracts} - changed
         objects = {setting.object_key(self.controller.address) for setting in contracts}
         for cap in self.known_settings.values():
@@ -4629,7 +4631,9 @@ class RelayDiscovery:
             unverified_bindings=self.unverified_bindings.union(relays, settings),
         )
 
-    def operational_deadline(self, now, interval, *, lead=NO_REFRESH_LEAD):
+    def operational_deadline(
+        self, now, interval, *, lead=NO_REFRESH_LEAD, planned=None
+    ):
         """Seconds until the oldest live operational read should start."""
         uids = (
             *self.capabilities,
@@ -4645,7 +4649,11 @@ class RelayDiscovery:
             stamp = self.observation_times.get(uid)
             if stamp is None:
                 return 0
-            remaining = min(remaining, (stamp + interval - lead - now).total_seconds())
+            anchor = (planned or {}).get(uid)
+            eligible = (
+                anchor[1] if anchor and anchor[0] == stamp else stamp + interval - lead
+            )
+            remaining = min(remaining, (eligible - now).total_seconds())
         return max(0, remaining)
 
     def static_deadline(self, now, interval):
@@ -4673,6 +4681,7 @@ class RelayDiscovery:
         lead=NO_REFRESH_LEAD,
         excluded_names=(),
         restored_static=(),
+        planned=None,
     ):
         """Schedule observed properties by age, reserving capacity for static reads."""
         operational = {}
@@ -4684,7 +4693,13 @@ class RelayDiscovery:
             stamp = self.observation_times.get(uid)
             urgent = is_operating_control(setting)
             deadline = interval - lead if urgent else static_interval
-            if stamp is None or now - stamp >= deadline:
+            anchor = (planned or {}).get(uid) if urgent else None
+            eligible = (
+                anchor[1]
+                if anchor and anchor[0] == stamp
+                else (stamp + deadline if stamp else None)
+            )
+            if stamp is None or now >= eligible:
                 age_key = stamp.timestamp() if stamp else float("-inf")
                 candidates = operational if urgent else static
                 candidates[setting.name] = min(
@@ -4717,7 +4732,12 @@ class RelayDiscovery:
         )
         relays = any(
             (stamp := self.observation_times.get(uid)) is None
-            or now - stamp >= interval - lead
+            or now
+            >= (
+                anchor[1]
+                if (anchor := (planned or {}).get(uid)) and anchor[0] == stamp
+                else stamp + interval - lead
+            )
             for uid in self.capabilities
         )
         return RefreshScope(
@@ -4977,6 +4997,19 @@ class RelayDiscovery:
             times = {uid: previous.observation_times.get(uid) for uid in live}
             if verified_uid in times:
                 times[verified_uid] = datetime.now(UTC)
+        unverified = self.unverified_bindings | previous.unverified_bindings | withdrawn
+        verified = {
+            uid
+            for uid in live & unverified
+            if uid == verified_uid
+            or (
+                (stamp := times.get(uid)) is not None
+                and (
+                    (prior := previous.last_observation(uid)[1]) is None
+                    or stamp > prior
+                )
+            )
+        }
         return replace(
             self,
             retained_module_flags={
@@ -4998,9 +5031,7 @@ class RelayDiscovery:
                 previous.configuration, previous.retained_settings, self.configuration
             ),
             observation_times=times,
-            unverified_bindings=(
-                self.unverified_bindings | previous.unverified_bindings | withdrawn
-            ).difference(live),
+            unverified_bindings=unverified.difference(verified),
         )
 
 
@@ -7863,6 +7894,7 @@ async def parameter_read_slot(
     budgeted=False,
     defer_budget=False,
     admission=None,
+    plan_identity=None,
 ):
     """Wait outside the owner; recheck optional work before waiting or entry."""
     while True:
@@ -7886,8 +7918,21 @@ async def parameter_read_slot(
                     if gap or callable(minimum_gap)
                     else 0
                 )
+            if admission is not None and not admission(delay):
+                yield False
+                return
             if budgeted:
-                budget_delay = api.parameter_load_wait()
+                budget_delay = (
+                    api.parameter_load_wait(
+                        candidate_cost=api.parameter_candidate_cost(
+                            plan_identity()
+                            if callable(plan_identity)
+                            else plan_identity
+                        )
+                    )
+                    if plan_identity is not None
+                    else api.parameter_load_wait()
+                )
                 if defer_budget and budget_delay > 0:
                     yield False
                     return
@@ -7923,11 +7968,17 @@ async def refresh_relay_modes(
     grant_metrics=None,
     admission=None,
     dispatch=None,
+    one_physical_grant=False,
 ):
     """Serialize each read and its observation commit, yielding between grants."""
     owner = lock if lock is not None else nullcontext()
+    physical_attempted = False
 
     async def read(operation):
+        nonlocal physical_attempted
+        plan = getattr(operation, "grant_identity", None)
+        if one_physical_grant and physical_attempted and plan is not None:
+            raise ReadDeferred
         spacing = 0
 
         def current_gap():
@@ -7939,7 +7990,11 @@ async def refresh_relay_modes(
         def check_admission(wait):
             if guard is not None:
                 guard()
-            return admission(wait=wait)
+            return (
+                admission(wait=wait, continuation=continuation)
+                if one_physical_grant
+                else admission(wait=wait)
+            )
 
         attempts = 1 if initial or interrupt_on_failure else RELAY_READ_ATTEMPTS
         continuation = None
@@ -7949,10 +8004,14 @@ async def refresh_relay_modes(
                 async with parameter_read_slot(
                     owner,
                     telemetry.api,
-                    current_gap if callable(background_gap) else background_gap,
-                    budgeted=background_gap is not None,
+                    0
+                    if dispatch is not None and plan is None
+                    else (current_gap if callable(background_gap) else background_gap),
+                    budgeted=background_gap is not None
+                    and (dispatch is None or plan is not None),
                     defer_budget=bool(scope and scope.routine and progress),
                     admission=check_admission if admission is not None else None,
+                    plan_identity=plan,
                 ) as admitted:
                     if not admitted:
                         raise ReadDeferred
@@ -7966,8 +8025,12 @@ async def refresh_relay_modes(
                         before = telemetry.api.parameter_transport_health() or {}
                         started = monotonic()
                     try:
+                        if dispatch is not None and plan is None:
+                            return await run_parameter_job(telemetry.hass, operation)
                         if dispatch is not None:
-                            return await dispatch(operation, continuation=continuation)
+                            return await dispatch(
+                                operation, continuation=continuation, plan_identity=plan
+                            )
                         return await run_parameter_job(telemetry.hass, operation)
                     finally:
                         if grant_metrics is not None:
@@ -7978,6 +8041,7 @@ async def refresh_relay_modes(
                                 "sessions", 0
                             )
                             if sessions > 0:
+                                physical_attempted = True
                                 grant_metrics["sessions"] += sessions
                                 if callable(background_gap):
                                     grant_metrics["spacing_seconds"] = (
@@ -8216,6 +8280,8 @@ class RelayParameters:
         )
         self._load_started = monotonic()
         self._load_observation = ((), 0.0)
+        self._load_censored = ()
+        self._unresolved_grant = None
         self._rejected_timing = None
         self._failure_streak = 0
         self._health = {
@@ -8234,6 +8300,7 @@ class RelayParameters:
             "release_deadline_misses": 0,
             "release_unconfirmed_sessions": 0,
             "release_recoveries": 0,
+            "physical_recovery_pending": False,
             "recent_sessions": (),
             "occupied_grant_seconds": 0.0,
             "read_resync_attempts": 0,
@@ -8394,6 +8461,12 @@ class RelayParameters:
                 else None
             ),
             "basis": "own_grants_including_release_verification",
+            "censored": bool(
+                self._unresolved_grant
+                or any(
+                    end > now - LOAD_WINDOW_SECONDS for _, end in self._load_censored
+                )
+            ),
         }
 
     def bind_grant_owner(self, coordinator):
@@ -8410,7 +8483,29 @@ class RelayParameters:
         if permit.authority.transport is not self:
             raise GrantPermitViolation("Grant permit belongs to a different transport")
         with permit_execution(permit):
-            return operation(*args, **kwargs)
+            completed = False
+            try:
+                result = operation(*args, **kwargs)
+                completed = True
+                return result
+            finally:
+                if permit.disposition is None:
+                    if permit.attempted:
+                        raise GrantPermitViolation(
+                            "Physical attempt has no terminal disposition"
+                        )
+                    identity = permit.authority.plan_identity
+                    context = (
+                        (identity, self._cost_context())
+                        if identity is not None
+                        else None
+                    )
+                    self._record_no_entry(
+                        permit,
+                        context,
+                        None,
+                        "no_entry" if completed else "pre_entry_exception",
+                    )
 
     def _cost_context(self):
         timing = self._timing_profile
@@ -8422,16 +8517,20 @@ class RelayParameters:
             self._post_write_recovery,
         )
 
+    def qualified_cost(self, identity):
+        """Return separate occupied and service costs only for compatible evidence."""
+        return compatible_cost(
+            self._health["recent_sessions"],
+            (identity, self._cost_context()),
+        )
+
     def candidate_cost(self, identity):
         """Conservative ordinary admission for the exact compatible plan.
 
         Unknown cost is not zero: the existing drained-budget exception
         permits a single bounded grant so it can establish real evidence.
         """
-        estimate = compatible_cost(
-            self._health["recent_sessions"],
-            (identity, self._cost_context()),
-        )
+        estimate = self.qualified_cost(identity)
         return estimate[0] if estimate is not None else LOAD_WINDOW_SECONDS
 
     def load_wait(self, *, candidate_cost=None):
@@ -8442,15 +8541,53 @@ class RelayParameters:
         """
         intervals, last_cost = self._load_observation
         target = self._load_target()
-        if target is None or not intervals:
+        if target is None:
+            return 0
+        now = monotonic()
+        intervals = (
+            *intervals,
+            *(
+                (start, end)
+                for start, end in self._load_censored
+                if end > now - LOAD_WINDOW_SECONDS
+            ),
+        )
+        if not intervals:
             return 0
         # Exact candidate estimate; unknown native cost is conservatively
         # represented by a full window from candidate_cost().
         cost = last_cost if candidate_cost is None else candidate_cost
-        return rolling_wait(intervals, monotonic(), target, cost, LOAD_WINDOW_SECONDS)
+        return rolling_wait(intervals, now, target, cost, LOAD_WINDOW_SECONDS)
 
     def load_history(self):
+        if self._unresolved_grant is not None or any(
+            end > monotonic() - LOAD_WINDOW_SECONDS for _, end in self._load_censored
+        ):
+            return None
         return self._load_observation[0]
+
+    def _confirm_physical_recovery(self, master):
+        if self._unresolved_grant is None:
+            return
+        expected, since = self._unresolved_grant
+        if expected is None or expected != master:
+            raise VBusError("VBus recovery owner is not confirmed")
+        now = monotonic()
+        self._load_censored = (
+            *(
+                (start, end)
+                for start, end in self._load_censored
+                if end > now - LOAD_WINDOW_SECONDS
+            ),
+            (since, now),
+        )
+        self._unresolved_grant = None
+        self._health = {**self._health, "physical_recovery_pending": False}
+        permit = active_permit()
+        if permit is not None and permit.authority.kind is not None:
+            cost = self.candidate_cost(permit.authority.plan_identity)
+            if self.load_wait(candidate_cost=cost) > 0:
+                raise GrantNotReady("Communication budget changed after recovery")
 
     def cooldown_remaining(self, minimum_gap=0, *, probe_gap=None):
         # Only a successful, positively released read may bypass its
@@ -8557,7 +8694,8 @@ class RelayParameters:
             }
         counts = dict(previous["failure_counts"])
         failure = previous["last_failure"]
-        if error is not None:
+        deferred = isinstance(error, GrantNotReady)
+        if error is not None and not deferred:
             code = ERROR_CODES.get(str(error), "parameter_error")
             counts[code] = counts.get(code, 0) + 1
             failure = {
@@ -8572,6 +8710,24 @@ class RelayParameters:
             else None
         )
         physical_count = len(grants)
+        occupied_censored = bool(
+            physical_count and real_session and session.release_failed is True
+        )
+        entry_uncertain = bool(real_session and session.acquisition_uncertain)
+        if occupied_censored or entry_uncertain:
+            master = (
+                session.acquisition_stats.get("master_address")
+                if isinstance(session.acquisition_stats, dict)
+                else None
+            )
+            since = (
+                grants[-1][1]
+                if occupied_censored
+                else session.acquisition_dispatched_at
+            )
+            if since is None:
+                raise GrantPermitViolation("Uncertain physical entry has no time bound")
+            self._unresolved_grant = (master, since)
         # A successful connection or plan is not a grant. A safely released
         # refusal is a completed physical turn, but a response/transport
         # exception and late/unconfirmed release never earn that credit.
@@ -8610,7 +8766,7 @@ class RelayParameters:
             ),
             "last_failed_wire_trace": (
                 wire
-                if error is not None and wire is not None
+                if error is not None and not deferred and wire is not None
                 else previous.get("last_failed_wire_trace")
             ),
             "last_successful_mutation_wire_trace": (
@@ -8625,13 +8781,19 @@ class RelayParameters:
             "last_session_started_at": previous["active_session_started_at"],
             "last_session_finished_at": finished_at,
             "recent_outcomes": (
-                *previous.get("recent_outcomes", ())[-99:],
-                (finished_at, error is not None),
+                previous.get("recent_outcomes", ())
+                if deferred
+                else (
+                    *previous.get("recent_outcomes", ())[-99:],
+                    (finished_at, error is not None),
+                )
             ),
             "last_acquisition": acquisition or previous["last_acquisition"],
             "last_failed_acquisition": (
                 acquisition
-                if acquisition is not None and not acquisition["confirmed_grants"]
+                if acquisition is not None
+                and not deferred
+                and not acquisition["confirmed_grants"]
                 else previous["last_failed_acquisition"]
             ),
             "recent_sessions": (
@@ -8651,11 +8813,15 @@ class RelayParameters:
                     "physical_grants": physical_count,
                     "healthy_grant": healthy_grant,
                     "occupied_seconds": occupied,
-                    "grant_intervals": grants,
+                    "grant_intervals": () if occupied_censored else grants,
+                    "observed_occupied_intervals": grants,
+                    "occupied_censored": occupied_censored,
+                    "entry_uncertain": entry_uncertain,
                     "operation": "mutation" if mutation else "read",
                     "reused_connection": reused,
                     "success": error is None,
-                    "failure": failure if error is not None else None,
+                    "deferred": deferred,
+                    "failure": failure if error is not None and not deferred else None,
                     "acquisition": acquisition,
                     "read_requests": session.read_requests if real_session else 0,
                     "lookup_requests": session.lookup_requests if real_session else 0,
@@ -8696,7 +8862,8 @@ class RelayParameters:
             "reused_connections": previous["reused_connections"] + int(reused),
             "occupied_grant_seconds": previous["occupied_grant_seconds"] + occupied,
             "successful_sessions": previous["successful_sessions"] + (error is None),
-            "failed_sessions": previous["failed_sessions"] + (error is not None),
+            "failed_sessions": previous["failed_sessions"]
+            + (error is not None and not deferred),
             "release_attempts": previous["release_attempts"]
             + (session.release_attempts if real_session else 0),
             "release_failures": previous["release_failures"]
@@ -8711,6 +8878,7 @@ class RelayParameters:
             + int(real_session and session.release_failed is True),
             "release_recoveries": previous["release_recoveries"]
             + (session.release_recoveries if real_session else 0),
+            "physical_recovery_pending": self._unresolved_grant is not None,
             "read_resync_attempts": previous["read_resync_attempts"]
             + (session.read_resync_attempts if real_session else 0),
             "read_resync_successes": previous["read_resync_successes"]
@@ -8730,6 +8898,32 @@ class RelayParameters:
             "consecutive_transport_failures": self._failure_streak,
             "cooldown_seconds": self._cooldown(),
         }
+        if permit is not None:
+            permit.finish(self._health["recent_sessions"][-1])
+
+    @staticmethod
+    def _record_no_entry(permit, plan_context, mutation, reason):
+        permit.finish(
+            {
+                "permit_id": permit.authority.attempt_id,
+                "base_priority": permit.authority.base_priority,
+                "effective_priority": permit.authority.effective_priority,
+                "request_kind": permit.authority.kind,
+                "hard_reason": permit.authority.hard_reason,
+                "plan_identity": plan_context,
+                "acquisition_attempted": False,
+                "physical_grants": 0,
+                "healthy_grant": False,
+                "occupied_seconds": 0.0,
+                "occupied_censored": False,
+                "entry_uncertain": False,
+                "operation": (
+                    None if mutation is None else "mutation" if mutation else "read"
+                ),
+                "success": False,
+                "failure": reason,
+            }
+        )
 
     @contextmanager
     def _session(
@@ -8779,6 +8973,9 @@ class RelayParameters:
             if permit is not None:
                 permit.claim_session(self, mutation=mutation)
                 if delay > 0:
+                    self._record_no_entry(
+                        permit, plan_context, mutation, "grant_not_ready"
+                    )
                     raise GrantNotReady("Grant opportunity changed before entry")
 
             if delay > 0:
@@ -8788,6 +8985,10 @@ class RelayParameters:
                 else:
                     sleep(delay)
             if test_stop is not None and test_stop.is_set():
+                if permit is not None:
+                    self._record_no_entry(
+                        permit, plan_context, mutation, "protocol_test_stopped"
+                    )
                 raise VBusError("Protocol test stopped")
             started = monotonic()
             inter_grant = (
@@ -8833,6 +9034,7 @@ class RelayParameters:
                 if reused:
                     session.reset_operation_metrics()
                 session.grant_attempt_guard = permit.claim_attempt if permit else None
+                session.grant_recovery_guard = self._confirm_physical_recovery
                 if test_trace is not None:
                     session.begin_test_trace(address, test_index)
                 if test_stop is not None and test_stop.is_set():
@@ -8865,6 +9067,7 @@ class RelayParameters:
             finally:
                 if session is not None:
                     session.grant_attempt_guard = None
+                    session.grant_recovery_guard = None
                 if session is not None and (self.fresh_grants or raw_test):
                     # A dispatched mutation may slow the next grant even on a
                     # fresh socket. Never clear this evidence on transport error.
@@ -9028,6 +9231,37 @@ class RelayParameters:
         finally:
             batches.close()
 
+    def planned_discovery_grants(
+        self, telemetry, *, configuration_hints=None, catalog=None, previous, scope
+    ):
+        """Describe currently decidable property grants without entering VBus."""
+        batches = self.discovery_batches(
+            telemetry,
+            configuration_hints=configuration_hints,
+            catalog=catalog,
+            previous=previous,
+            scope=scope,
+            describe_plan=True,
+        )
+        try:
+            try:
+                operation = next(batches)
+            except StopIteration as finished:
+                return () if finished.value and finished.value.controller else None
+            if getattr(operation, "grant_identity", None) is not None:
+                return None
+            try:
+                operation = batches.send(operation())
+            except StopIteration:
+                return ()
+            sequence = getattr(operation, "grant_sequence", None)
+            if sequence is not None:
+                return sequence
+            identity = getattr(operation, "grant_identity", None)
+            return ((identity, ()),) if identity is not None else None
+        finally:
+            batches.close()
+
     def discovery_batches(
         self,
         telemetry,
@@ -9039,6 +9273,7 @@ class RelayParameters:
         progressive=False,
         interrupt_on_failure=False,
         bootstrap=False,
+        describe_plan=False,
     ):
         """Plan successive dependency-complete grants for the existing owner."""
         inventory = device_inventory(telemetry)
@@ -9053,6 +9288,7 @@ class RelayParameters:
             if device.serial == controller.serial
             and find_device(inventory, device.address) == device
         }
+        owner_context = tuple(sorted(physical_owners.items()))
 
         def observed_contracts(contracts):
             return tuple(
@@ -9563,6 +9799,7 @@ class RelayParameters:
                         registered = source is not None
                     if registered:
                         status = {**status, group.key: "not_observed_or_ambiguous"}
+            relay_inactive = set()
             if scope.relays or capabilities != previous.capabilities:
                 # A local controller action or withdrawn registration can
                 # invalidate pump properties. Revalidate known dependencies.
@@ -9580,6 +9817,10 @@ class RelayParameters:
                     dependents, _, affected_owners = previous.affected_configuration(
                         capability.name
                     )
+                    if current is not None and relay_stamp is not None:
+                        relay_inactive.update(
+                            previous._inactive_relay_dependents(current, dependents)
+                        )
                     names.update(dependents)
                     owner_names.update(affected_owners)
             if observed_flags:
@@ -9974,6 +10215,7 @@ class RelayParameters:
                         (unobserved_names & known_names) - suspended,
                         "module_not_observed",
                     ),
+                    **dict.fromkeys(relay_inactive, "inactive"),
                     **dict.fromkeys(detached, "inactive"),
                 },
             )
@@ -10214,6 +10456,27 @@ class RelayParameters:
                 read_scoped if scoped else read,
             )
         )
+        if not local_plan:
+            operation.grant_identity = physical_plan_identity(
+                "discovery-header",
+                controller,
+                previous.changeset if previous else None,
+                (
+                    tuple(sorted(scope.names)),
+                    tuple(sorted(scope.owners)),
+                    tuple(sorted(scope.objects, key=repr)),
+                    scope.relays,
+                    scope.hardware_only,
+                    scope.rotate_inventory,
+                    tuple(sorted(scope.recovery_relays)),
+                    tuple(sorted(scope.monitoring_disabled)),
+                )
+                if scope
+                else None,
+                profile.address,
+                owner_context,
+                id(catalog),
+            )
         try:
             snapshot, settings, hints, completed = yield operation
         except ReadDeferred:
@@ -10319,9 +10582,13 @@ class RelayParameters:
         if local_plan and not scope.routine and not grants:
             # An explicit read demand must establish live layout even when
             # selection yields no properties. Do not execute the plan again.
-            yield partial(
+            layout_read = partial(
                 self._read_only_session, profile.address, verify_scoped_layout
             )
+            layout_read.grant_identity = physical_plan_identity(
+                "layout", controller, changeset
+            )
+            yield layout_read
 
         def grant_objects(batch):
             return tuple(
@@ -10468,6 +10735,22 @@ class RelayParameters:
 
         if progressive and grants and completed is None and not local_plan:
             yield checkpoint()
+
+        def settings_plan(batch, weekly_read):
+            return physical_plan_identity(
+                "settings",
+                controller,
+                changeset,
+                tuple(batch),
+                weekly_read,
+                owner_context,
+                tuple(sorted(hints.items())) if weekly_read else (),
+                tuple(sorted(known_weekly_owners.get(batch[0].weekly_slot, ())))
+                if weekly_read
+                else (),
+                id(catalog),
+            )
+
         for index, (batch, weekly_read) in enumerate(grants):
             pending_names.difference_update(setting.name for setting in batch)
             allocation = {}
@@ -10476,11 +10759,21 @@ class RelayParameters:
                     _, observed, quality, stamp, allocation = completed
                     completed = None
                 else:
-                    observed, quality, allocation = yield partial(
+                    operation = partial(
                         self._read_only_session,
                         profile.address,
                         partial(checked_read, batch=batch, weekly=weekly_read),
                     )
+                    operation.grant_identity = settings_plan(batch, weekly_read)
+                    if describe_plan:
+                        operation.grant_sequence = tuple(
+                            (
+                                settings_plan(pending, weekly),
+                                tuple(pending),
+                            )
+                            for pending, weekly in grants[index:]
+                        )
+                    observed, quality, allocation = yield operation
                     stamp = datetime.now(UTC)
             except ReadDeferred:
                 pending_names.update(setting.name for setting in batch)

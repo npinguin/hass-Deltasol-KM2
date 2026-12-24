@@ -1777,6 +1777,39 @@ class VBusTests(unittest.TestCase):
         self.assertIn("grant_confirmation", session.phase_seconds)
         self.assertIn("acquisition_recovery", session.phase_seconds)
         self.assertNotIn("operation", session.phase_seconds)
+        self.assertFalse(session.acquisition_uncertain)
+
+    def test_uncertain_acquisition_requires_positive_recovery(self):
+        conn = Mock()
+        conn.recv.side_effect = [response(0x0500), TimeoutError(), TimeoutError()]
+        session = vbus.VBusSession(conn)
+        with (
+            self.assertRaisesRegex(vbus.VBusTransientError, "acquisition"),
+            session.bus(ADDRESS),
+        ):
+            self.fail("An unconfirmed acquisition cannot enter")
+        self.assertTrue(session.acquisition_uncertain)
+        self.assertIsNotNone(session.acquisition_dispatched_at)
+        self.assertEqual(session.acquisition_stats["recovery_confirmation"], None)
+        self.assertEqual(session.release_attempts, 0)
+
+    def test_recovery_guard_runs_after_offer_before_transmission(self):
+        conn = Mock()
+        conn.recv.side_effect = [
+            response(0x0500),
+            response(0x0100, 0, 12345),
+            live_packet(),
+        ]
+        session = vbus.VBusSession(conn)
+
+        def verify(master):
+            self.assertEqual(master, ADDRESS)
+            conn.sendall.assert_not_called()
+
+        session.grant_recovery_guard = Mock(side_effect=verify)
+        with session.bus(ADDRESS):
+            pass
+        session.grant_recovery_guard.assert_called_once_with(ADDRESS)
 
     def test_recovery_lookup_and_read_use_one_request_for_delayed_replies(self):
         conn = Mock()

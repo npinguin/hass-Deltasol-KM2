@@ -463,7 +463,7 @@ class HttpTimingTests(unittest.TestCase):
         owner = SimpleNamespace(
             _post_write=None,
             _control_recovery=False,
-            _routine_priority=None,
+            _local_refusal_scope=None,
             _pending_relay_recovery=set(),
             _pending_names=set(),
             _pending_weekly_owners=set(),
@@ -2261,8 +2261,6 @@ class VBusPerformanceTests(unittest.TestCase):
             in (
                 "_async_performance_step",
                 "_calibration_block_reason",
-                "_optional_read_block_reason",
-                "_capture_reserved",
             )
         ]
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
@@ -2289,6 +2287,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 api = SimpleNamespace(
                     parameter_timing=MagicMock(return_value=transport),
                     parameter_cooldown_remaining=MagicMock(return_value=0),
+                    parameter_candidate_cost=MagicMock(return_value=1),
                     parameter_load_wait=MagicMock(return_value=0),
                     parameter_transport_health=MagicMock(
                         side_effect=[
@@ -2336,6 +2335,12 @@ class VBusPerformanceTests(unittest.TestCase):
                     "UTC": UTC,
                     "monotonic": perf_counter,
                     "parameter_read_slot": parameters.parameter_read_slot,
+                    "plan_identity": importlib.import_module(
+                        f"{PACKAGE}.grant_protocol"
+                    ).plan_identity,
+                    "GrantNotReady": importlib.import_module(
+                        f"{PACKAGE}.grant_protocol"
+                    ).GrantNotReady,
                     "device_inventory": lambda data: self.inventory,
                     "find_profile": MagicMock(
                         side_effect=[
@@ -2360,12 +2365,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 owner._calibration_block_reason = types.MethodType(
                     namespace["_calibration_block_reason"], owner
                 )
-                owner._optional_read_block_reason = types.MethodType(
-                    namespace["_optional_read_block_reason"], owner
-                )
-                owner._capture_reserved = types.MethodType(
-                    namespace["_capture_reserved"], owner
-                )
+                owner._ordinary_kind = MagicMock(return_value="calibration")
 
                 async def physical(
                     _kind, operation, *args, read=read, owner=owner, **_authority
@@ -2374,7 +2374,6 @@ class VBusPerformanceTests(unittest.TestCase):
 
                 owner._async_physical_grant = physical
                 owner._capture_waiting = False
-                owner._capture_handoff = False
                 asyncio.run(
                     namespace["_async_performance_step"](owner, snapshot, snapshot)
                 )
@@ -2398,8 +2397,6 @@ class VBusPerformanceTests(unittest.TestCase):
             in (
                 "_async_performance_step",
                 "_calibration_block_reason",
-                "_optional_read_block_reason",
-                "_capture_reserved",
                 "_complete_performance",
                 "_sync_transport_timing",
                 "_operating_timing_key",
@@ -2440,6 +2437,7 @@ class VBusPerformanceTests(unittest.TestCase):
             product_details={},
             parameter_timing=lambda: dict(transport),
             parameter_cooldown_remaining=MagicMock(return_value=0),
+            parameter_candidate_cost=MagicMock(return_value=1),
             parameter_load_wait=MagicMock(return_value=0),
             parameter_transport_health=lambda: dict(health),
             configure_parameter_timing=MagicMock(side_effect=configure),
@@ -2450,6 +2448,12 @@ class VBusPerformanceTests(unittest.TestCase):
             "UTC": UTC,
             "monotonic": lambda: next(clock),
             "parameter_read_slot": parameters.parameter_read_slot,
+            "plan_identity": importlib.import_module(
+                f"{PACKAGE}.grant_protocol"
+            ).plan_identity,
+            "GrantNotReady": importlib.import_module(
+                f"{PACKAGE}.grant_protocol"
+            ).GrantNotReady,
             "device_inventory": lambda data: self.inventory,
             "find_profile": MagicMock(return_value=(None, snapshot.controller)),
             "performance_parameters": discovery.performance_parameters,
@@ -2468,10 +2472,8 @@ class VBusPerformanceTests(unittest.TestCase):
             _operating_timing_key = namespace["_operating_timing_key"]
             _complete_performance = namespace["_complete_performance"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
-            _optional_read_block_reason = namespace["_optional_read_block_reason"]
-            _capture_reserved = namespace["_capture_reserved"]
+            _ordinary_kind = MagicMock(return_value="calibration")
             _capture_waiting = False
-            _capture_handoff = False
 
         owner = Owner(
             runtime=SimpleNamespace(
@@ -3031,6 +3033,8 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 update_interval=timedelta(seconds=5), observed_inventory=()
             ),
             _configuration_catalog=MagicMock(return_value=None),
+            _ordinary_requests=MagicMock(return_value={}),
+            _anchor_operating_targets=MagicMock(return_value={}),
             api=SimpleNamespace(
                 parameter_cooldown_remaining=MagicMock(return_value=2),
                 parameter_load_wait=MagicMock(return_value=0),
@@ -3164,7 +3168,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         interval = namespace["_operational_refresh_interval"]
         lead = namespace["_operational_refresh_lead"]
         gap = namespace["_background_read_gap"]
-        self.assertEqual(interval(owner), timedelta(seconds=5))
+        self.assertEqual(interval(owner), timedelta(seconds=15))
         self.assertEqual(lead(owner), timedelta(seconds=3.5))
         self.assertEqual(gap(owner), 1.5)
         timing.return_value["cooldown_seconds"] = 10
@@ -3411,7 +3415,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             diagnostics.operating_cycle_evidence(owner)["status"], "not_measured"
         )
 
-    async def test_optional_probe_repeats_respect_operational_deadline(self):
+    async def test_optional_probe_offer_needs_new_selection_per_grant(self):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
@@ -3435,7 +3439,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
         )
-        for remaining, expected in ((30, 4), (2, 1)):
+        for remaining, expected in ((30, 1), (2, 1)):
             with self.subTest(remaining=remaining):
                 fixture = VBusPerformanceTests()
                 fixture.setUp()
@@ -3447,7 +3451,6 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 async def step(
                     observed, expected_snapshot, test=test, fixture=fixture, **kwargs
                 ):
-                    self.assertIsNone(kwargs["measurement_pending"])
                     names = test.plan(observed, fixture.inventory, fixture.now)
                     fixture.observe(test, names)
 
@@ -3471,12 +3474,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
-            and node.name
-            in (
-                "_async_performance_step",
-                "_optional_read_block_reason",
-                "_capture_reserved",
-            )
+            and node.name in ("_async_performance_step",)
         ]
         from datetime import timedelta
 
@@ -3485,6 +3483,12 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             "datetime": datetime,
             "UTC": UTC,
             "parameter_read_slot": parameters.parameter_read_slot,
+            "plan_identity": importlib.import_module(
+                f"{PACKAGE}.grant_protocol"
+            ).plan_identity,
+            "GrantNotReady": importlib.import_module(
+                f"{PACKAGE}.grant_protocol"
+            ).GrantNotReady,
             "device_inventory": lambda data: data,
             "find_profile": lambda inventory: (None, inventory["controller"]),
         }
@@ -3494,17 +3498,17 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         )
         for condition, expected in (
             ("eligible", None),
-            ("due_control", "control_work_pending"),
-            ("wait_exceeds_deadline", "control_work_pending"),
-            ("due_measurement", "measurement_work_pending"),
+            ("due_control", "ordinary_grant_owed"),
+            ("wait_exceeds_deadline", None),
+            ("due_measurement", "ordinary_grant_owed"),
             ("changed_snapshot", "context_changed"),
             ("load_limit", "communication_load_limit"),
             ("eligible_after_wait", None),
-            ("deadline_during_wait", "control_work_pending"),
-            ("measurement_during_wait", "measurement_work_pending"),
+            ("deadline_during_wait", "ordinary_grant_owed"),
+            ("measurement_during_wait", "ordinary_grant_owed"),
             ("context_during_wait", "context_changed"),
-            ("startup_wait_exceeds_deadline", "control_work_pending"),
-            ("startup_deadline_during_wait", "control_work_pending"),
+            ("startup_wait_exceeds_deadline", None),
+            ("startup_deadline_during_wait", "ordinary_grant_owed"),
             ("startup_eligible_after_wait", None),
         ):
             with self.subTest(condition=condition):
@@ -3516,9 +3520,11 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     "deadline_during_wait",
                     "measurement_during_wait",
                     "context_during_wait",
+                    "wait_exceeds_deadline",
                 )
                 snapshot = SimpleNamespace(
                     controller=identity,
+                    changeset=1,
                     operational_deadline=MagicMock(
                         return_value=0 if condition == "due_control" else 3
                     ),
@@ -3527,6 +3533,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     due=MagicMock(return_value=True),
                     wait_reason=None,
                     plan=MagicMock(return_value={}),
+                    peek_plan=MagicMock(return_value={}),
                 )
                 owner = SimpleNamespace(
                     _lock=asyncio.Lock(),
@@ -3537,6 +3544,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     api=SimpleNamespace(
                         parameter_timing=MagicMock(return_value={}),
+                        parameter_candidate_cost=MagicMock(return_value=1),
                         parameter_load_wait=MagicMock(
                             return_value=1 if condition == "load_limit" else 0
                         ),
@@ -3562,14 +3570,14 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     ),
                 )
 
-                owner._optional_read_block_reason = types.MethodType(
-                    namespace["_optional_read_block_reason"], owner
-                )
-                owner._capture_reserved = types.MethodType(
-                    namespace["_capture_reserved"], owner
+                owner._ordinary_kind = MagicMock(
+                    return_value="operating"
+                    if condition == "due_control"
+                    else "measurement"
+                    if condition == "due_measurement"
+                    else "calibration"
                 )
                 owner._capture_waiting = False
-                owner._capture_handoff = False
                 owner.has_priority_control_work = MagicMock(return_value=False)
                 owner.api.parameter_transport_health = MagicMock(return_value={})
 
@@ -3580,9 +3588,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     # recheck new demand before opening a benchmark grant.
                     self.assertFalse(owner._lock.locked())
                     if condition == "deadline_during_wait":
-                        snapshot.operational_deadline.return_value = 0
+                        owner._ordinary_kind.return_value = "operating"
                     elif condition == "measurement_during_wait":
-                        owner._due_measurement_plans.return_value = ({}, {"T": 1}, None)
+                        owner._ordinary_kind.return_value = "measurement"
                     elif condition == "context_during_wait":
                         owner.data = object()
 
@@ -3703,7 +3711,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     _post_write=None,
                     _control_recovery=False,
                     _observations_restored=True,
-                    _routine_priority=None,
+                    _local_refusal_scope=None,
                     _pending_relay_recovery=set(),
                     _pending_names={"pending"} if condition == "pending" else set(),
                     _pending_weekly_owners=set(),

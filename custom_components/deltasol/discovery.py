@@ -1484,6 +1484,26 @@ class VBusPerformanceTest:
             len(self.stages()) * PERFORMANCE_REPEATS
         )
 
+    def peek_plan(self, snapshot, inventory, now):
+        """Describe the exact next probe without consuming calibration state."""
+        current = performance_parameters(snapshot, inventory)
+        identity = (snapshot.controller, snapshot.changeset)
+        context = self.profile_context(*identity)
+        if self.active:
+            if (
+                self.identity != identity
+                or self.active_profile_context != context
+                or not set(self.parameters) <= set(current)
+                or self.workload_complete
+            ):
+                return {}
+            size = self.stages()[len(self.samples) // PERFORMANCE_REPEATS]
+            return dict(self.parameters[:size])
+        if not self.due(now) or not current:
+            return {}
+        workload = self.recovery_workload(snapshot.controller, context, current)
+        return dict(workload[:1])
+
     def plan(self, snapshot, inventory, now):
         """One cumulative, repeatable batch, never an unverified parameter scan."""
         current = performance_parameters(snapshot, inventory)
