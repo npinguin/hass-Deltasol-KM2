@@ -1154,15 +1154,21 @@ class VBusPerformanceTest:
             return timing
         return None
 
-    def probe_candidate(self, snapshot, minimum, idle_limit):
-        """Begin at zero; only a measured timing fault widens the trial."""
+    def peek_probe_candidate(self, snapshot, minimum, idle_limit):
+        """Describe the current trial without changing retry evidence."""
         context = self.profile_context(snapshot.controller, snapshot.changeset)
         if not context:
             return None
-        if context != self.retry_probe_context:
-            self.clear_probe_retry()
-        candidate = max(minimum, self.retry_probe_gap or 0)
+        retry = self.retry_probe_gap if context == self.retry_probe_context else None
+        candidate = max(minimum, retry or 0)
         return candidate if candidate < min(5, idle_limit) else None
+
+    def probe_candidate(self, snapshot, minimum, idle_limit):
+        """Begin at zero; only a measured timing fault widens the trial."""
+        context = self.profile_context(snapshot.controller, snapshot.changeset)
+        if context and context != self.retry_probe_context:
+            self.clear_probe_retry()
+        return self.peek_probe_candidate(snapshot, minimum, idle_limit)
 
     def retry_after_timing_fault(self, snapshot, candidate, now=None):
         """Queue one larger trial after ordinary fault recovery, never a write retry."""

@@ -2270,6 +2270,30 @@ class VBusPerformanceTests(unittest.TestCase):
         test.reconcile_live_context(replacement, "prior", self.now)
         self.assertEqual(test.probe_candidate(replacement, 0, 10), 0)
 
+    def test_probe_preview_preserves_retry_evidence_across_context_changes(self):
+        test = discovery.VBusPerformanceTest()
+        test.retry_after_timing_fault(self.snapshot, 0)
+        test.confirming_probe_gap = 0.1
+        evidence = (
+            test.retry_probe_context,
+            test.retry_probe_gap,
+            test.confirming_probe_gap,
+        )
+        self.assertEqual(test.peek_probe_candidate(self.snapshot, 0, 10), 0.05)
+        replacement = SimpleNamespace(**vars(self.snapshot))
+        replacement.changeset += 1
+        self.assertEqual(test.peek_probe_candidate(replacement, 0, 10), 0)
+        self.assertIsNone(test.peek_probe_candidate(replacement, 5, 10))
+        self.assertEqual(
+            (test.retry_probe_context, test.retry_probe_gap, test.confirming_probe_gap),
+            evidence,
+        )
+        self.assertEqual(test.probe_candidate(replacement, 0, 10), 0)
+        self.assertEqual(
+            (test.retry_probe_context, test.retry_probe_gap, test.confirming_probe_gap),
+            (None, None, None),
+        )
+
     def test_failed_timed_grant_without_sample_widens_after_recovery(self):
         # Exercise the actual coordinator's fault branch, not only the gap
         # ladder in isolation. No completed adjacent grant is available.
