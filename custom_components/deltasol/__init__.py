@@ -262,6 +262,8 @@ async def async_setup_entry(
         runtime = getattr(config_entry, "runtime_data", None)
         if runtime and runtime.coordinator is coordinator:
             runtime.closing = True
+            if runtime.vbus_coordinator:
+                runtime.vbus_coordinator.api.wake_parameter_offer()
             coordinator.stop_passive_publication()
             task = runtime.passive_catalog_task
             if task is not None and not task.done():
@@ -352,6 +354,7 @@ async def _async_setup_coordinator(hass, config_entry, coordinator):
         relay = runtime.vbus_coordinator
         if relay:
             relay.closing = True
+            relay.api.wake_parameter_offer()
             relay.stop_protocol_test()
         if runtime.observation_task:
             await asyncio.gather(runtime.observation_task, return_exceptions=True)
@@ -551,6 +554,8 @@ async def async_unload_entry(
     # Unload platforms and return result
     runtime = config_entry.runtime_data
     runtime.closing = True
+    if runtime.vbus_coordinator:
+        runtime.vbus_coordinator.api.wake_parameter_offer()
     runtime.coordinator.stop_passive_publication()
     if runtime.passive_catalog_task and not runtime.passive_catalog_task.done():
         runtime.passive_catalog_task.cancel()
@@ -4992,6 +4997,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
     async def async_close(self):
         self.closing = True
+        self.api.wake_parameter_offer()
         self.stop_protocol_test()
         task = self._protocol_test_task
         if task is not None:

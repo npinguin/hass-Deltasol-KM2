@@ -660,17 +660,21 @@ class GrantProtocolTests(unittest.TestCase):
         methods = [
             node
             for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
-            if isinstance(node, ast.FunctionDef)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and node.name
             in (
                 "_ordinary_entry_guard",
                 "_prioritize_control_recovery",
                 "async_telemetry_updated",
+                "async_unload_entry",
             )
         ]
         namespace = {
             "GrantNotReady": protocol.GrantNotReady,
             "callback": lambda method: method,
+            "HomeAssistant": object,
+            "DeltasolConfigEntry": object,
+            "asyncio": asyncio,
         }
         exec(  # noqa: S102
             compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"),
@@ -689,6 +693,7 @@ class GrantProtocolTests(unittest.TestCase):
             data=None,
             _post_write_ready=Mock(),
             async_update_listeners=Mock(),
+            stop_protocol_test=Mock(),
         )
         guard = types.MethodType(namespace["_ordinary_entry_guard"], self.coordinator)
         prioritize = types.MethodType(
@@ -890,6 +895,69 @@ class GrantProtocolTests(unittest.TestCase):
                     self.coordinator._control_recovery = False
 
                     sleep(owner.cooldown_remaining(probe_gap=0))
+                    peer.offer_waiting.clear()
+                    peer.offer_release.clear()
+                    peer.hold_next_offer = True
+                    unload_wait = self.permit(owner, "unload-wait", entry_guard=guard)
+                    unload_attempt = Event()
+                    claim_unload = unload_wait.claim_attempt
+
+                    def observe_unload_attempt():
+                        claim_unload()
+                        unload_attempt.set()
+
+                    unload_wait.claim_attempt = observe_unload_attempt
+                    unload_outcome = {}
+                    worker = Thread(target=run, args=(unload_wait, unload_outcome))
+                    worker.start()
+                    try:
+                        self.assertTrue(peer.offer_waiting.wait(5))
+                        self.assertTrue(unload_attempt.wait(5))
+
+                        async def unload_while_held():
+                            runtime = self.coordinator.runtime
+                            runtime.coordinator = types.SimpleNamespace(
+                                stop_passive_publication=Mock()
+                            )
+                            runtime.vbus_coordinator = self.coordinator
+                            runtime.passive_catalog_task = None
+                            runtime.capture_task = None
+                            runtime.parameter_start_task = (
+                                asyncio.get_running_loop().create_future()
+                            )
+                            entry = types.SimpleNamespace(runtime_data=runtime)
+                            wake_count = (
+                                self.coordinator.api.wake_parameter_offer.call_count
+                            )
+                            task = asyncio.create_task(
+                                namespace["async_unload_entry"](None, entry)
+                            )
+                            try:
+                                await asyncio.sleep(0)
+                                self.assertTrue(runtime.closing)
+                                self.assertEqual(
+                                    self.coordinator.api.wake_parameter_offer.call_count,
+                                    wake_count + 1,
+                                )
+                                await asyncio.to_thread(worker.join, 2)
+                                self.assertFalse(worker.is_alive())
+                            finally:
+                                task.cancel()
+                                await asyncio.gather(task, return_exceptions=True)
+
+                        asyncio.run(unload_while_held())
+                    finally:
+                        peer.offer_release.set()
+                        worker.join(10)
+                    self.assertIsInstance(
+                        unload_outcome.get("error"), protocol.GrantNotReady
+                    )
+                    self.assertEqual(unload_wait.disposition["physical_grants"], 0)
+                    self.assertEqual(peer.grants, grants_before + 3)
+                    self.coordinator.runtime.closing = False
+                    self.coordinator.closing = False
+
+                    sleep(owner.cooldown_remaining(probe_gap=0))
                     confirm_recovery = owner._confirm_physical_recovery
 
                     def queue_at_offer(master):
@@ -923,6 +991,8 @@ class GrantProtocolTests(unittest.TestCase):
                     try:
                         self.assertTrue(peer.offer_waiting.wait(5))
                         self.coordinator._queued_actions = 1
+                        self.coordinator.runtime.closing = True
+                        self.coordinator.closing = True
                         owner.wake_offer_wait()
                         worker.join(0.1)
                         self.assertTrue(worker.is_alive())
@@ -933,6 +1003,8 @@ class GrantProtocolTests(unittest.TestCase):
                     self.assertEqual(entered_outcome.get("value"), peer.mode)
                     self.assertTrue(entered.disposition["healthy_grant"])
                     self.assertEqual(peer.grants, grants_before + 4)
+                    self.coordinator.runtime.closing = False
+                    self.coordinator.closing = False
                     sleep(owner.cooldown_remaining(probe_gap=0))
                     hard = self.permit(owner, "hard-after-entry", kind=None)
                     self.assertEqual(owner.execute_permitted(hard, read), peer.mode)
@@ -942,6 +1014,42 @@ class GrantProtocolTests(unittest.TestCase):
                 owner.close()
                 server.shutdown()
                 server_thread.join(2)
+
+    def test_direct_owner_close_wakes_before_draining(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "async_close"
+        )
+        events = []
+
+        async def run_job(*_args):
+            events.append("drain")
+
+        namespace = {"asyncio": asyncio, "run_parameter_job": run_job}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        coordinator = types.SimpleNamespace(
+            closing=False,
+            api=types.SimpleNamespace(
+                wake_parameter_offer=Mock(side_effect=lambda: events.append("wake")),
+                close_parameter_connection=Mock(),
+                parameter_cooldown_remaining=Mock(return_value=0),
+            ),
+            stop_protocol_test=Mock(),
+            _protocol_test_task=None,
+            _lock=asyncio.Lock(),
+            hass=object(),
+        )
+        asyncio.run(namespace["async_close"](coordinator))
+        self.assertTrue(coordinator.closing)
+        self.assertEqual(events, ["wake", "drain"])
 
     def test_coordinator_binds_entry_guard_only_to_ordinary_grants(self):
         source = (
