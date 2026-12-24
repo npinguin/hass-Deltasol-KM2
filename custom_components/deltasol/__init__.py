@@ -107,7 +107,12 @@ from .discovery import (
     capture_identity,
     performance_parameters,
 )
-from .grant_protocol import GrantCycle, GrantNotReady, plan_identity
+from .grant_protocol import (
+    GrantCycle,
+    GrantNotReady,
+    plan_identity,
+    transport_requires_control_recovery,
+)
 from .parameters import (
     OBSERVED_MODES,
     STATIC_PROPERTY_REFRESH_INTERVAL,
@@ -5419,9 +5424,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if self.has_priority_control_work(attempted=attempted):
             return None
         health = self.api.parameter_transport_health() or {}
-        if health.get("consecutive_transport_failures", 0) or health.get(
-            "post_write_recovery", False
-        ):
+        if transport_requires_control_recovery(health):
             return None
         return self._grant_cycle.choose(
             self._ordinary_requests(snapshot) if requests is None else requests
@@ -5743,10 +5746,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     test.request()
                 elif test.latest and test.latest["status"] == "complete":
                     self._complete_performance(snapshot, candidate, transport)
-            if _parameter_grant_failed(error) or after.get(
-                "consecutive_transport_failures", 0
+            safe_no_entry = bool(
+                after.get("sessions", 0) > before.get("sessions", 0)
+                and after.get("consecutive_transport_failures", 0)
+                and not transport_requires_control_recovery(after)
+            )
+            if transport_requires_control_recovery(after) or (
+                _parameter_grant_failed(error) and not safe_no_entry
             ):
                 self._prioritize_control_recovery()
+            elif error is not None and safe_no_entry:
+                _LOGGER.warning("Ordinary VBus grant did not enter: %s", error)
             elif error is not None:
                 raise UpdateFailed(str(error)) from error
             return after.get("sessions", 0) > before.get("sessions", 0)
@@ -5911,7 +5921,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         self._pending_relay_recovery.add(capability.unique_id)
                 else:
                     self._control_recovery = True
-            elif same_owner and health.get("consecutive_transport_failures", 0):
+            elif same_owner and transport_requires_control_recovery(health):
                 self._control_recovery = True
             inventory_revision = self._inventory_revision
             was_current = self.last_update_success
@@ -6470,7 +6480,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # while a later grant fails. Recover controls before scans.
                     health = self.api.parameter_transport_health() or {}
                     restoring = recovering_controls and not scoped_demand
-                    if health.get("consecutive_transport_failures", 0):
+                    if transport_requires_control_recovery(health):
                         self._prioritize_control_recovery()
                         if not restoring:
                             return result
@@ -6556,6 +6566,22 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         # Never replace its actual transport error with the
                         # internal supersession marker from an older read plan.
                         error = self.last_exception
+                if (
+                    routine
+                    and same_identity
+                    and not identity_missing
+                    and self.last_update_success
+                    and self.data is expected_snapshot
+                    and _parameter_grant_failed(error)
+                    and grant_metrics["sessions"] > 0
+                    and (
+                        failure_health := self.api.parameter_transport_health() or {}
+                    ).get("consecutive_transport_failures", 0)
+                    and not transport_requires_control_recovery(failure_health)
+                ):
+                    _LOGGER.warning("Ordinary VBus grant did not enter: %s", error)
+                    self.update_interval = self._next_refresh_interval(self.data)
+                    return self.data
                 self.telemetry.withdraw_parameter_fallbacks()
                 if (
                     previous

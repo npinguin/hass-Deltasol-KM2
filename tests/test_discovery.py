@@ -2288,12 +2288,13 @@ class VBusPerformanceTests(unittest.TestCase):
             )
         ]
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
-        for phase, current, widen in (
-            ("acquire", True, True),
-            ("response", True, True),
-            ("release", True, True),
-            ("connect", True, False),
-            ("response", False, False),
+        for phase, current, widen, no_entry in (
+            ("acquire", True, True, False),
+            ("response", True, True, False),
+            ("release", True, True, False),
+            ("connect", True, False, False),
+            ("response", False, False, False),
+            ("acquire", True, True, True),
         ):
             with self.subTest(phase=phase, current=current):
                 test = discovery.VBusPerformanceTest(periodic=False)
@@ -2319,7 +2320,28 @@ class VBusPerformanceTests(unittest.TestCase):
                             {},  # eligibility under the owner
                             {},  # common read admission
                             {},  # pre-grant snapshot
-                            {"failed_sessions": 1, "consecutive_transport_failures": 1},
+                            {
+                                "sessions": 1,
+                                "failed_sessions": 1,
+                                "consecutive_transport_failures": 1,
+                                **(
+                                    {
+                                        "physical_recovery_pending": False,
+                                        "post_write_recovery": False,
+                                        "recent_sessions": [
+                                            {
+                                                "request_kind": "calibration",
+                                                "operation": "read",
+                                                "physical_grants": 0,
+                                                "entry_uncertain": False,
+                                                "failure": {"phase": "acquire"},
+                                            }
+                                        ],
+                                    }
+                                    if no_entry
+                                    else {}
+                                ),
+                            },
                         ]
                     ),
                     read_configuration_batch=MagicMock(),
@@ -2378,6 +2400,9 @@ class VBusPerformanceTests(unittest.TestCase):
                     "VBusTransientError": vbus.VBusTransientError,
                     "VBusError": vbus.VBusError,
                     "_parameter_grant_failed": lambda error: True,
+                    "transport_requires_control_recovery": importlib.import_module(
+                        f"{PACKAGE}.grant_protocol"
+                    ).transport_requires_control_recovery,
                     "_LOGGER": logging.getLogger(__name__),
                 }
                 exec(  # noqa: S102
@@ -2405,7 +2430,10 @@ class VBusPerformanceTests(unittest.TestCase):
                 self.assertNotIn("timing", test.latest["samples"][0])
                 self.assertTrue(test.requested)
                 self.assertEqual(test.retry_probe_gap, 0.05 if widen else None)
-                owner._prioritize_control_recovery.assert_called_once()
+                if no_entry:
+                    owner._prioritize_control_recovery.assert_not_called()
+                else:
+                    owner._prioritize_control_recovery.assert_called_once()
                 read.assert_awaited_once()
 
     def test_vbus_workload_defers_optional_http_trial_and_seals_once(self):
@@ -2485,6 +2513,9 @@ class VBusPerformanceTests(unittest.TestCase):
             "VBusTransientError": vbus.VBusTransientError,
             "VBusError": vbus.VBusError,
             "_parameter_grant_failed": lambda error: False,
+            "transport_requires_control_recovery": importlib.import_module(
+                f"{PACKAGE}.grant_protocol"
+            ).transport_requires_control_recovery,
         }
         exec(  # noqa: S102
             compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),

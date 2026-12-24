@@ -17,6 +17,34 @@ ORDINARY_KINDS = (
 )
 
 
+def transport_requires_control_recovery(health):
+    """Distinguish a proven ordinary no-entry fault from shared uncertainty."""
+    if health.get("physical_recovery_pending") or health.get("post_write_recovery"):
+        return True
+    if not health.get("consecutive_transport_failures"):
+        return False
+    receipt = next(
+        (
+            row
+            for row in reversed(health.get("recent_sessions", ()))
+            if not row.get("deferred")
+        ),
+        None,
+    )
+    if receipt is None:
+        return True
+    failure = receipt.get("failure") or {}
+    return not (
+        health.get("physical_recovery_pending") is False
+        and health.get("post_write_recovery") is False
+        and receipt.get("request_kind") in set().union(*ORDINARY_KINDS)
+        and receipt.get("operation") == "read"
+        and receipt.get("physical_grants") == 0
+        and receipt.get("entry_uncertain") is False
+        and failure.get("phase") in ("connect", "handshake", "acquire")
+    )
+
+
 def plan_identity(*parts):
     """Opaque compatibility key for an exact bounded physical plan."""
     return sha256(repr(parts).encode()).hexdigest()

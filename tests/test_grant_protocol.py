@@ -261,6 +261,60 @@ class GrantProtocolTests(unittest.TestCase):
             self.assertFalse(self.transport.communication_load()["censored"])
             self.assertEqual(self.transport.load_wait(candidate_cost=60), 0)
 
+    def test_only_proven_ordinary_no_entry_avoids_control_recovery(self):
+        permit = self.permit(self.transport, "no-entry", kind="measurement")
+        session = vbus.VBusSession(Mock())
+        session.acquisition_stats = {"master_address": 0x7112, "confirmed_grants": 0}
+        self.transport._failure_streak = 1
+        with (
+            patch.object(parameters, "monotonic", return_value=100),
+            protocol.permit_execution(permit),
+        ):
+            self.transport._record_session(
+                session,
+                vbus.VBusTransientError("VBus bus acquisition failed", "acquire"),
+                1,
+                0,
+                0,
+            )
+        health = self.transport.transport_health()
+        self.assertFalse(protocol.transport_requires_control_recovery(health))
+        receipt = health["recent_sessions"][-1]
+        deferred = {"deferred": True, "failure": None}
+        self.assertFalse(
+            protocol.transport_requires_control_recovery(
+                {**health, "recent_sessions": (receipt, deferred)}
+            )
+        )
+        for field, value in (
+            ("physical_grants", 1),
+            ("entry_uncertain", True),
+            ("request_kind", None),
+            ("operation", "mutation"),
+            ("failure", {"phase": "response"}),
+        ):
+            with self.subTest(field=field):
+                changed = {**receipt, field: value}
+                self.assertTrue(
+                    protocol.transport_requires_control_recovery(
+                        {**health, "recent_sessions": (changed,)}
+                    )
+                )
+        for field in ("physical_recovery_pending", "post_write_recovery"):
+            self.assertTrue(
+                protocol.transport_requires_control_recovery({**health, field: True})
+            )
+        self.assertTrue(
+            protocol.transport_requires_control_recovery(
+                {"consecutive_transport_failures": 1}
+            )
+        )
+        self.assertTrue(
+            protocol.transport_requires_control_recovery(
+                {**health, "recent_sessions": (deferred,)}
+            )
+        )
+
     def test_confirmed_return_after_lost_entry_preserves_censored_budget(self):
         session = vbus.VBusSession(Mock())
         session.acquisition_stats = {

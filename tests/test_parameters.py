@@ -15954,6 +15954,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "FAILED_OBJECTS_PER_REFRESH": 1,
             "RefreshScope": parameters.RefreshScope,
             "GrantCycle": grant_protocol.GrantCycle,
+            "transport_requires_control_recovery": (
+                grant_protocol.transport_requires_control_recovery
+            ),
+            "_LOGGER": Mock(),
             "VBusError": parameters.VBusError,
             "VBusTransientError": parameters.VBusTransientError,
             "ConfigurationWriteUncertain": parameters.ConfigurationWriteUncertain,
@@ -17858,6 +17862,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "find_profile": Mock(return_value=(None, identity)),
             "disabled_static_setting_names": Mock(return_value=frozenset()),
             "_parameter_grant_failed": Mock(return_value=False),
+            "transport_requires_control_recovery": (
+                grant_protocol.transport_requires_control_recovery
+            ),
+            "RefreshSuperseded": type("RefreshSuperseded", (parameters.VBusError,), {}),
+            "_LOGGER": Mock(),
             "er": Mock(),
             "dr": Mock(),
         }
@@ -17870,7 +17879,18 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             has_priority_control_work = namespace["has_priority_control_work"]
             _ordinary_kind = namespace["_ordinary_kind"]
 
-        for scenario in ("deferred", "capture", "new_hard", "hard_fault", "old_layout"):
+        for scenario in (
+            "deferred",
+            "capture",
+            "new_hard",
+            "hard_fault",
+            "old_layout",
+            "no_entry",
+            "no_entry_new_hard",
+            "uncertain_entry",
+            "no_entry_now",
+            "no_entry_partial",
+        ):
             with self.subTest(scenario=scenario):
                 snapshot = SimpleNamespace(
                     controller=identity,
@@ -17890,6 +17910,20 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     names=frozenset({"operating"}), routine=True
                 )
                 selected = "capture" if scenario == "capture" else "operating"
+                no_entry_health = {
+                    "consecutive_transport_failures": 1,
+                    "physical_recovery_pending": scenario == "uncertain_entry",
+                    "post_write_recovery": False,
+                    "recent_sessions": (
+                        {
+                            "request_kind": "measurement",
+                            "operation": "read",
+                            "physical_grants": 0,
+                            "entry_uncertain": scenario == "uncertain_entry",
+                            "failure": {"phase": "acquire"},
+                        },
+                    ),
+                }
                 owner = Owner(
                     _lock=asyncio.Lock(),
                     closing=False,
@@ -17901,10 +17935,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         last_update_success=True,
                         observed_inventory=(),
                         entry_id="test",
+                        withdraw_parameter_fallbacks=Mock(),
                     ),
                     api=SimpleNamespace(
                         parameter_transport_health=Mock(
-                            return_value={"consecutive_transport_failures": 1}
+                            return_value=no_entry_health
+                            if scenario
+                            in ("no_entry", "no_entry_new_hard", "uncertain_entry")
+                            else {"consecutive_transport_failures": 1}
                             if scenario == "hard_fault"
                             else {}
                         ),
@@ -17921,7 +17959,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _post_write_transport_cap=None,
                     _grant_cycle=grant_protocol.GrantCycle(),
                     _pending_names={"old", "new"}
-                    if scenario == "new_hard"
+                    if scenario in ("new_hard", "no_entry_new_hard")
                     else {"old"},
                     _pending_weekly_owners=set(),
                     _pending_relay_recovery=set(),
@@ -17950,13 +17988,37 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 )
                 owner.hass = object()
 
-                async def read(*_args, scenario=scenario, snapshot=snapshot, **kwargs):
+                async def read(
+                    *_args,
+                    scenario=scenario,
+                    snapshot=snapshot,
+                    owner=owner,
+                    no_entry_health=no_entry_health,
+                    **kwargs,
+                ):
                     if scenario == "deferred":
                         kwargs["grant_metrics"]["deferred"] = True
+                    if scenario == "no_entry_now":
+                        owner.api.parameter_transport_health.return_value = (
+                            no_entry_health
+                        )
+                        kwargs["grant_metrics"]["sessions"] = 1
+                        raise parameters.VBusTransientError(
+                            "VBus bus acquisition failed", "acquire"
+                        )
+                    if scenario == "no_entry_partial":
+                        owner.api.parameter_transport_health.return_value = (
+                            no_entry_health
+                        )
+                        kwargs["grant_metrics"]["faulted"] = True
+                        kwargs["grant_metrics"]["sessions"] = 1
                     return snapshot
 
                 reader = AsyncMock(side_effect=read)
                 namespace["refresh_relay_modes"] = reader
+                namespace["_parameter_grant_failed"].return_value = (
+                    scenario == "no_entry_now"
+                )
                 await namespace["_async_update_data"](owner)
                 if scenario == "capture":
                     reader.assert_not_awaited()
@@ -17967,11 +18029,24 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         scope.names,
                         {"old", "new"}
-                        if scenario == "new_hard"
+                        if scenario in ("new_hard", "no_entry_new_hard")
                         else {"old"}
-                        if scenario in ("hard_fault", "old_layout")
+                        if scenario in ("hard_fault", "old_layout", "uncertain_entry")
                         else {"operating"},
                     )
+                if scenario == "no_entry":
+                    self.assertFalse(owner._control_recovery)
+                    owner._prioritize_control_recovery.assert_not_called()
+                if scenario == "no_entry_now":
+                    self.assertFalse(owner._control_recovery)
+                    owner._prioritize_control_recovery.assert_not_called()
+                    owner.telemetry.withdraw_parameter_fallbacks.assert_not_called()
+                    namespace["_LOGGER"].warning.assert_called()
+                if scenario == "no_entry_partial":
+                    self.assertFalse(owner._control_recovery)
+                    owner._prioritize_control_recovery.assert_not_called()
+                if scenario == "uncertain_entry":
+                    self.assertTrue(owner._control_recovery)
                 self.assertIn("old", owner._pending_names)
                 self.assertIsNotNone(owner._local_refusal_scope)
                 if scenario == "deferred":
