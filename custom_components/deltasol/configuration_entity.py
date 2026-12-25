@@ -792,11 +792,11 @@ class ConfigurationEntity(CoordinatorEntity):
 
     @callback
     def _handle_coordinator_update(self):
-        self._reconcile_meter_owner()
         projection = self._control_projection(changed_only=True)
-        if projection is not None and control_publication_changed(
-            self, projection=projection
-        ):
+        if projection is None:
+            return
+        self._reconcile_meter_owner()
+        if control_publication_changed(self, projection=projection):
             super()._handle_coordinator_update()
 
     @property

@@ -5366,6 +5366,75 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertTrue(changed(entity))
         self.assertFalse(changed(entity))
 
+    def test_meter_reconciliation_is_gated_by_changed_control_inputs(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        owner = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "ConfigurationEntity"
+        )
+        method = next(
+            node
+            for node in owner.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_handle_coordinator_update"
+        )
+
+        class BaseEntity:
+            def _handle_coordinator_update(self):
+                self.events.append("publish")
+
+        publication_changed = Mock()
+        namespace = {
+            "BaseEntity": BaseEntity,
+            "callback": lambda fn: fn,
+            "control_publication_changed": publication_changed,
+        }
+        test_class = ast.ClassDef(
+            name="TestConfigurationEntity",
+            bases=[ast.Name(id="BaseEntity", ctx=ast.Load())],
+            keywords=[],
+            body=[method],
+            decorator_list=[],
+        )
+        exec(  # noqa: S102
+            compile(
+                ast.fix_missing_locations(
+                    ast.Module(body=[test_class], type_ignores=[])
+                ),
+                str(path),
+                "exec",
+            ),
+            namespace,
+        )
+        entity = namespace["TestConfigurationEntity"]()
+        entity.events = []
+        entity._control_projection = Mock(return_value=None)
+        entity._reconcile_meter_owner = Mock(
+            side_effect=lambda: entity.events.append("reconcile")
+        )
+
+        entity._handle_coordinator_update()
+        entity._reconcile_meter_owner.assert_not_called()
+        publication_changed.assert_not_called()
+        self.assertEqual(entity.events, [])
+
+        projection = (object(), object(), {})
+        entity._control_projection.return_value = projection
+        publication_changed.return_value = False
+        entity._handle_coordinator_update()
+        entity._reconcile_meter_owner.assert_called_once_with()
+        publication_changed.assert_called_once_with(entity, projection=projection)
+        self.assertEqual(entity.events, ["reconcile"])
+
+        publication_changed.reset_mock()
+        publication_changed.return_value = True
+        entity._control_projection.return_value = (object(), object(), {})
+        entity._handle_coordinator_update()
+        self.assertEqual(entity.events, ["reconcile", "reconcile", "publish"])
+        self.assertEqual(entity._reconcile_meter_owner.call_count, 2)
+
     def test_native_control_projection_resolves_binding_once(self):
         for filename, cls in (
             ("configuration_entity.py", "ConfigurationEntity"),
