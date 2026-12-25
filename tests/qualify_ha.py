@@ -14701,6 +14701,7 @@ async def await_native_control_recovery(
     )
     seen_sessions = set()
     service_ledger = {}
+    semantic_members = {}
     trace = Peer.cadence_trace
     owns_trace = trace is None
     if owns_trace:
@@ -14762,6 +14763,35 @@ async def await_native_control_recovery(
             completion = session.get("semantic_completion")
             if not isinstance(completion, dict):
                 completion = {}
+            plan_context = session.get("plan_identity")
+            plan = (
+                plan_context[0]
+                if isinstance(plan_context, (tuple, list)) and plan_context
+                else None
+            )
+            for member in set(completion.get("expected_members") or ()):
+                evidence = semantic_members.setdefault(
+                    member,
+                    {
+                        "expected_grants": 0,
+                        "completed_grants": 0,
+                        "physical_grants": 0,
+                        "request_kinds": {},
+                        "plan_identities": {},
+                    },
+                )
+                evidence["expected_grants"] += 1
+                evidence["completed_grants"] += member in set(
+                    completion.get("completed_members") or ()
+                )
+                evidence["physical_grants"] += session.get("physical_grants") or 0
+                for field, value in (
+                    ("request_kinds", session.get("request_kind")),
+                    ("plan_identities", plan),
+                ):
+                    if value is not None:
+                        counts = evidence[field]
+                        counts[value] = counts.get(value, 0) + 1
             phase_seconds = session.get("phase_seconds")
             if not isinstance(phase_seconds, dict):
                 phase_seconds = {}
@@ -15060,6 +15090,7 @@ async def await_native_control_recovery(
                         "property_reason": snapshot.property_reasons.get(name),
                         "retry_count": snapshot.retry_counts.get(name, 0),
                         "suspended": snapshot.discovery_suspended(name),
+                        "semantic_member_receipts": [],
                         "observed_at": (
                             snapshot.last_observation(uid)[1].isoformat()
                             if snapshot.last_observation(uid)[1]
@@ -15067,6 +15098,47 @@ async def await_native_control_recovery(
                         ),
                     }
                 )
+            if snapshot.profile is not None:
+                from custom_components.deltasol.grant_protocol import plan_identity
+
+                for item in missing_details:
+                    capability = snapshot.known_settings.get(item["uid"])
+                    if capability is None:
+                        continue
+                    item["semantic_member_receipts"] = []
+                    for setting in current_contracts:
+                        if (
+                            setting.name != item["name"]
+                            or setting.observation_contract
+                            != capability.setting.observation_contract
+                        ):
+                            continue
+                        member = plan_identity(
+                            "setting_member_completion",
+                            snapshot.controller,
+                            snapshot.changeset,
+                            setting.object_key(snapshot.profile.address),
+                            setting.name,
+                            setting.index,
+                            tuple(sorted(setting.expected.items())),
+                            setting.observation_contract,
+                        )
+                        item["semantic_member_receipts"].append(
+                            {
+                                "index": setting.index,
+                                "member_identity": member,
+                                **semantic_members.get(
+                                    member,
+                                    {
+                                        "expected_grants": 0,
+                                        "completed_grants": 0,
+                                        "physical_grants": 0,
+                                        "request_kinds": {},
+                                        "plan_identities": {},
+                                    },
+                                ),
+                            }
+                        )
             requests = relay._ordinary_requests_for_interval(
                 snapshot,
                 now=datetime.now(UTC),
@@ -16874,7 +16946,6 @@ async def paired_control_recovery(hass, entry, registry, cohort):
         await await_native_control_recovery(
             relay, {MAIN_R1_UID}, observed_after=observation_boundary
         )
-        await hass.async_block_till_done()
         snapshot = relay.data
         manual_state = hass.states.get(manual)
         observed_at = snapshot.last_observation(MAIN_R1_UID)[1]
