@@ -14339,6 +14339,7 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
         output_registry = getattr(profile, "native_output_registry", None)
         outputs = output_registry() if callable(output_registry) else {}
         input_layout = getattr(snapshot, "input_layout", {})
+        rotation = getattr(snapshot, "inventory_rotation_pending", None)
         input_names = (name for name, row in input_layout.items() if row[4] is not None)
         module_flags = getattr(snapshot, "module_flags", {})
         pending_modules = getattr(snapshot, "pending_module_registry", None)
