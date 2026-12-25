@@ -7140,7 +7140,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 snapshot if reconciled else snapshot.reconcile(previous_snapshot)
             )
             expected_snapshot = self.data
-            self._notify_progress(previous_snapshot)
+            # Routine turns admit one grant; the coordinator publishes its
+            # final snapshot after this update returns.
+            if not routine:
+                self._notify_progress(previous_snapshot)
 
         try:
             grant_metrics = {

@@ -16949,6 +16949,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     read = AsyncMock(side_effect=complete_control)
                     namespace["refresh_relay_modes"] = read
                     self.assertIs(await refresh(owner), updated)
+                    # Directly invoking the update method omits HA's final
+                    # listener publication for this one-grant routine turn.
+                    owner.async_update_listeners()
                     self.assertEqual(read.await_count, 1)
                     owner._async_refresh_missing_measurements.assert_not_awaited()
                     self.assertIs(await refresh(owner), updated)
@@ -18154,6 +18157,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         for scenario in (
             "deferred",
             "capture",
+            "routine_progress",
             "new_hard",
             "hard_fault",
             "old_layout",
@@ -18231,15 +18235,23 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     initial_refresh=False,
                     _observations_restored=True,
                     _local_refusal_scope=(
-                        identity,
-                        122 if scenario == "old_layout" else 123,
-                        refused,
+                        None
+                        if scenario == "routine_progress"
+                        else (
+                            identity,
+                            122 if scenario == "old_layout" else 123,
+                            refused,
+                        )
                     ),
                     _post_write_transport_cap=None,
                     _grant_cycle=grant_protocol.GrantCycle(),
-                    _pending_names={"old", "new"}
-                    if scenario in ("new_hard", "no_entry_new_hard")
-                    else {"old"},
+                    _pending_names=(
+                        set()
+                        if scenario == "routine_progress"
+                        else {"old", "new"}
+                        if scenario in ("new_hard", "no_entry_new_hard")
+                        else {"old"}
+                    ),
                     _pending_weekly_owners=set(),
                     _pending_relay_recovery=set(),
                     _control_recovery=scenario == "already_recovering",
@@ -18266,6 +18278,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     _recovery_interval=Mock(return_value=timedelta(seconds=1)),
                 )
                 owner.hass = object()
+                if scenario == "routine_progress":
+                    owner._ordinary_kind = Mock(return_value="operating")
 
                 async def read(
                     *_args,
@@ -18291,6 +18305,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         )
                         kwargs["grant_metrics"]["faulted"] = True
                         kwargs["grant_metrics"]["sessions"] = 1
+                    if scenario == "routine_progress":
+                        kwargs["progress"](snapshot)
                     return snapshot
 
                 reader = AsyncMock(side_effect=read)
@@ -18334,8 +18350,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(owner._control_recovery)
                 if scenario == "already_recovering":
                     self.assertTrue(owner._control_recovery)
-                self.assertIn("old", owner._pending_names)
-                self.assertIsNotNone(owner._local_refusal_scope)
+                if scenario == "routine_progress":
+                    self.assertTrue(reader.await_args.kwargs["one_physical_grant"])
+                    self.assertTrue(reader.await_args.kwargs["scope"].routine)
+                    owner._notify_progress.assert_not_called()
+                    self.assertIs(owner.data, snapshot)
+                else:
+                    self.assertIn("old", owner._pending_names)
+                    self.assertIsNotNone(owner._local_refusal_scope)
                 if scenario == "deferred":
                     await namespace["_async_update_data"](owner)
                     self.assertEqual(reader.await_count, 2)
