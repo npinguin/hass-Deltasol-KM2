@@ -16343,6 +16343,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self, **kwargs):
                 kwargs.setdefault("retained_relays", {})
                 kwargs.setdefault("retry_counts", {})
+                kwargs.setdefault("hardware_refresh_after", None)
                 super().__init__(**kwargs)
 
         def fresh_snapshot():

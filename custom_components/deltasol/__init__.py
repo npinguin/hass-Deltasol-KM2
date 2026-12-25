@@ -6074,16 +6074,24 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 monitoring_disabled=disabled,
                 routine=True,
             )
+        boundary = self._hardware_refresh_after
+        if boundary is None:
+            saved_boundary = snapshot.hardware_refresh_after
+            boundary = (
+                saved_boundary
+                if saved_boundary is not None
+                and snapshot.inventory_rotation_pending(saved_boundary)
+                else now
+            )
         full_due = (
             self._last_full_attempt is None
-            or snapshot.inventory_rotation_pending(self._hardware_refresh_after)
+            or snapshot.inventory_rotation_pending(boundary)
             or monotonic() - self._last_full_attempt
             >= self.structural_refresh_interval.total_seconds()
         )
         rotate = full_due
         hardware_only = snapshot.hardware_pending and not rotate
         objects = objects - promoted_objects
-        boundary = self._hardware_refresh_after or now
         if rotate or hardware_only or objects:
             requests["inventory"] = RefreshScope(
                 objects=objects,

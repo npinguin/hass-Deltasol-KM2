@@ -2749,6 +2749,105 @@ class GrantProtocolTests(unittest.TestCase):
             },
         )
 
+    def test_inventory_rotation_keeps_its_existing_cohort_boundary(self):
+        from datetime import UTC, datetime, timedelta
+
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_ordinary_requests_for_interval"
+        )
+        namespace = {
+            "RefreshScope": parameters.RefreshScope,
+            "datetime": datetime,
+            "UTC": UTC,
+            "timedelta": timedelta,
+            "monotonic": lambda: 100,
+            "disabled_static_setting_names": Mock(return_value=set()),
+            "er": types.SimpleNamespace(
+                async_get=Mock(),
+                async_entries_for_config_entry=Mock(return_value=()),
+            ),
+            "dr": types.SimpleNamespace(async_get=Mock()),
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+
+        def inventory_request(saved_boundary, *, pending):
+            snapshot = types.SimpleNamespace(
+                controller=object(),
+                property_reasons={},
+                retry_counts={},
+                configuration={},
+                capabilities={},
+                inventory_cursor=None,
+                inventory_pending=None,
+                cached_selectors=frozenset(),
+                selector_coverage={"pending": 0},
+                hardware_pending=False,
+                hardware_refresh_after=saved_boundary,
+                restoration_read_names=Mock(return_value=frozenset()),
+                due_scope=Mock(
+                    return_value=types.SimpleNamespace(
+                        names=frozenset(),
+                        static_names=frozenset(),
+                        relays=False,
+                    )
+                ),
+                failed_recovery_scope=Mock(return_value=(set(), set())),
+                inventory_rotation_pending=Mock(return_value=pending),
+            )
+            coordinator = types.SimpleNamespace(
+                telemetry=types.SimpleNamespace(
+                    last_update_success=True,
+                    observed_inventory=(),
+                    entry_id="entry",
+                    data={},
+                ),
+                runtime=types.SimpleNamespace(command_only=False),
+                hass=object(),
+                static_refresh_interval=timedelta(minutes=5),
+                structural_refresh_interval=timedelta(minutes=15),
+                _last_full_attempt=None,
+                _hardware_refresh_after=None,
+                _capture_waiting=False,
+                _grant_cycle=types.SimpleNamespace(shared_wait=None),
+                _configuration_catalog=Mock(return_value=None),
+                _anchor_operating_targets=Mock(return_value={}),
+                _operational_refresh_interval=Mock(return_value=timedelta(seconds=15)),
+                _operational_refresh_lead=Mock(return_value=timedelta(seconds=3)),
+                _due_measurement_plans=Mock(return_value=(None, {}, None)),
+                _promoted_measurements=Mock(return_value=set()),
+            )
+            coordinator.runtime.performance_test = types.SimpleNamespace(
+                due=Mock(return_value=False)
+            )
+            requests = namespace["_ordinary_requests_for_interval"](
+                coordinator,
+                snapshot,
+                now=now,
+                interval=timedelta(seconds=15),
+                lead=timedelta(seconds=3),
+            )
+            return requests["inventory"]
+
+        saved_boundary = now - timedelta(seconds=30)
+        ongoing = inventory_request(saved_boundary, pending=True)
+        self.assertEqual(ongoing.hardware_refresh_after, saved_boundary)
+        self.assertEqual(ongoing.selector_renew_after, saved_boundary)
+
+        next_cycle = inventory_request(saved_boundary, pending=False)
+        self.assertEqual(next_cycle.hardware_refresh_after, now)
+        self.assertEqual(next_cycle.selector_renew_after, now)
+
     def test_capacity_projection_counts_hard_grants_without_resetting_cursor(self):
         self.receipt("operating")
         cursor = self.cycle.phase, self.cycle.positions
