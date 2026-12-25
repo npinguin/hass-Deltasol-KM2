@@ -14368,14 +14368,10 @@ async def await_native_control_recovery(
                 "P1_runnable": sorted(p1),
                 "P3_runnable": sorted(p3),
                 "P1_known": sorted(
-                    snapshot.restoration_read_names(
-                        first_attempt=True, priority="P1"
-                    )
+                    snapshot.restoration_read_names(first_attempt=True, priority="P1")
                 ),
                 "P3_known": sorted(
-                    snapshot.restoration_read_names(
-                        first_attempt=True, priority="P3"
-                    )
+                    snapshot.restoration_read_names(first_attempt=True, priority="P3")
                 ),
             }
             from custom_components.deltasol.configuration import (
@@ -14400,9 +14396,7 @@ async def await_native_control_recovery(
                         {
                             "uid": uid,
                             "kind": (
-                                "relay"
-                                if uid in snapshot.known_relays
-                                else "unknown"
+                                "relay" if uid in snapshot.known_relays else "unknown"
                             ),
                         }
                     )
