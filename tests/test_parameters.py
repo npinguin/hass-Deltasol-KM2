@@ -3760,6 +3760,19 @@ class ParameterTests(unittest.TestCase):
         self.assertIn(("input", name), restored.cached_hardware)
         self.assertEqual(restored.inventory_reconciled_at, stamp)
         self.assertEqual(restored.hardware_refresh_after, boundary)
+        legacy_checkpoint = json.loads(
+            json.dumps(previous.inventory_checkpoint(reconciled_at=stamp))
+        )
+        legacy_checkpoint["rotation"].pop("hardware_refresh_after")
+        restored_legacy = parameters.RelayDiscovery.restore_inventory(
+            legacy_checkpoint,
+            profile,
+            controller,
+            profile.configuration_changeset,
+            catalog,
+        )
+        self.assertEqual(restored_legacy.inventory_reconciled_at, stamp)
+        self.assertIsNone(restored_legacy.hardware_refresh_after)
         for invalid_boundary in (
             boundary.replace(tzinfo=None),
             stamp + timedelta(minutes=1),
