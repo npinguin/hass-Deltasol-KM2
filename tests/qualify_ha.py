@@ -14552,12 +14552,28 @@ async def trace_asyncio_tasks(label, interval=15):
             if task is current or task.done():
                 continue
             coroutine = task.get_coro()
+            awaitable = coroutine
+            await_chain = []
+            for _ in range(16):
+                frame = getattr(awaitable, "cr_frame", None) or getattr(
+                    awaitable, "gi_frame", None
+                )
+                if frame is not None:
+                    await_chain.append(f"{frame.f_code.co_name}:{frame.f_lineno}")
+                awaited = getattr(awaitable, "cr_await", None) or getattr(
+                    awaitable, "gi_yieldfrom", None
+                )
+                if awaited is None:
+                    break
+                awaitable = awaited
+            await_chain.append(type(awaitable).__name__)
             tasks.append(
                 {
                     "name": task.get_name(),
                     "coroutine": getattr(
                         coroutine, "__qualname__", type(coroutine).__name__
                     ),
+                    "await_chain": await_chain,
                     "stack": [
                         f"{frame.f_code.co_name}:{frame.f_lineno}"
                         for frame in task.get_stack(limit=4)
