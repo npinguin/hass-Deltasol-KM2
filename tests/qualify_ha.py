@@ -14347,6 +14347,30 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
         outputs = output_registry() if callable(output_registry) else {}
         input_layout = getattr(snapshot, "input_layout", {})
         rotation = getattr(snapshot, "inventory_rotation_pending", None)
+        selector_plan = getattr(snapshot, "selector_plan", None)
+        selector_hints = getattr(snapshot, "selector_hints", {})
+        selector_times = getattr(snapshot, "selector_observation_times", {})
+        cached_selectors = getattr(snapshot, "cached_selectors", ()) or ()
+        boundary = getattr(relay, "_hardware_refresh_after", None)
+        structural = getattr(selector_plan, "structural", ()) or ()
+        structural_pending = [
+            {
+                "name": name,
+                "index": index,
+                "status": getattr(selector_hints.get(name), "status", None),
+                "observed_at": repr(selector_times.get(name)),
+                "cached": name in cached_selectors,
+            }
+            for name, index in structural
+            if (
+                name not in selector_hints
+                or name in cached_selectors
+                or selector_times.get(name) is None
+                or (boundary is not None and selector_times[name] < boundary)
+            )
+        ]
+        pending_inventory = getattr(snapshot, "inventory_pending", None)
+        pending_names = pending_inventory[0] if pending_inventory is not None else ()
         input_names = (name for name, row in input_layout.items() if row[4] is not None)
         module_flags = getattr(snapshot, "module_flags", {})
         pending_modules = getattr(snapshot, "pending_module_registry", None)
@@ -14410,10 +14434,18 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
             ),
             "hardware_pending": getattr(snapshot, "hardware_pending", None),
             "inventory_rotation_pending": (
-                rotation(getattr(relay, "_hardware_refresh_after", None))
-                if callable(rotation)
+                rotation(boundary) if callable(rotation) else None
+            ),
+            "inventory_pending_checkpoint_present": pending_inventory is not None,
+            "inventory_pending_name_count": len(pending_names),
+            "structural_selector_count": len(structural),
+            "structural_renewal_pending": (
+                snapshot.structural_renewal_pending(boundary)
+                if callable(getattr(snapshot, "structural_renewal_pending", None))
                 else None
             ),
+            "structural_renewal_pending_count": len(structural_pending),
+            "structural_renewal_pending_sample": structural_pending[:12],
             "inventory_attempted_count": len(attempted),
             "inventory_attempted_sample": sorted(attempted)[:12],
             "incomplete": getattr(snapshot, "incomplete", None),
