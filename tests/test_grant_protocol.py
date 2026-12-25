@@ -3306,7 +3306,7 @@ class GrantProtocolTests(unittest.TestCase):
         )
         scheduled_refreshes = []
 
-        async def request_refresh():
+        async def refresh():
             return None
 
         def create_task(coroutine):
@@ -3322,7 +3322,7 @@ class GrantProtocolTests(unittest.TestCase):
             _check_open=Mock(),
             runtime=types.SimpleNamespace(closing=False),
             closing=False,
-            async_request_refresh=request_refresh,
+            async_refresh=refresh,
             _queued_actions=0,
             _control_recovery=False,
             telemetry=types.SimpleNamespace(last_update_success=True),
