@@ -6811,7 +6811,25 @@ async def qualify(directory, phase):
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
             return
 
-        assert hass.states.get(select).state == "On"
+        relay = vbus_owner(entry.runtime_data)
+        select_state = hass.states.get(select)
+        capability = relay.data.capabilities.get(SELECT_UID)
+        assert select_state and select_state.state == "On", {
+            "phase": phase,
+            "entity_state": select_state.as_dict() if select_state else None,
+            "current_mode": capability.current_option if capability else None,
+            "known_mode": (
+                relay.data.known_relays[SELECT_UID].current_option
+                if SELECT_UID in relay.data.known_relays
+                else None
+            ),
+            "last_observation_at": relay.data.observation_times.get(SELECT_UID),
+            "peer_mode": Peer.mode,
+            "peer_raw_mode": Peer.settings.get(2019),
+            "peer_writes": Peer.writes,
+            "recent_relay_action": relay.last_relay_action,
+            "transport": relay.api.parameter_transport_health(),
+        }
         assert hass.states.get(select).attributes["options"] == ["Auto", "Off", "On"]
         em = registry.async_get_entity_id("select", "deltasol", EM_UID)
         assert em and hass.states.get(em).state == "Auto"
@@ -14313,30 +14331,50 @@ async def await_native_control_recovery(
             if snapshot is not None
             else set()
         )
+        transport = relay.api.parameter_transport_health()
+        details = {
+            "expected_count": len(expected),
+            "missing": sorted(expected - live)[:20],
+            "missing_count": len(expected - live),
+            "current": relay.last_update_success,
+            "last_exception": repr(relay.last_exception)[:500],
+            "live_controls": len(live),
+            "control_recovery": getattr(relay, "_control_recovery", False),
+            "pending_relays": sorted(relay._pending_relay_recovery)[:20],
+            "pending_relays_count": len(relay._pending_relay_recovery),
+            "pending_properties": sorted(relay._pending_names)[:20],
+            "pending_properties_count": len(relay._pending_names),
+            "pending_weekly_owners": sorted(relay._pending_weekly_owners)[:20],
+            "pending_weekly_owners_count": len(relay._pending_weekly_owners),
+            "known_inventory": len(known),
+            "missing_from_known_inventory": sorted(expected - live - known)[:20],
+            "missing_from_known_inventory_count": len(expected - live - known),
+            "inventory_deadline": repr(getattr(relay, "_last_full_attempt", None)),
+            "inventory_cursor": getattr(snapshot, "inventory_cursor", None),
+            "selectors": repr(getattr(snapshot, "selector_coverage", None))[:600],
+            "pending_property_reasons": {
+                name: repr(snapshot.property_reasons.get(name))
+                for name in sorted(relay._pending_names)[:20]
+            }
+            if snapshot is not None
+            else {},
+            "transport": repr(transport)[:1200],
+            "peer": {
+                "grants": Peer.grants,
+                "reads": Peer.reads,
+                "lookups": Peer.lookups,
+                "writes": Peer.writes,
+                "saves": Peer.saves,
+            },
+        }
+        print(
+            "NATIVE_CONTROL_COHORT_RECOVERY_TIMEOUT "
+            + json.dumps(details, sort_keys=True),
+            flush=True,
+        )
         raise AssertionError(
             "Native control cohort did not recover autonomously",
-            {
-                "missing": sorted(expected - live),
-                "current": relay.last_update_success,
-                "last_exception": repr(relay.last_exception),
-                "live_controls": len(live),
-                "control_recovery": getattr(relay, "_control_recovery", False),
-                "pending_relays": sorted(relay._pending_relay_recovery),
-                "pending_properties": sorted(relay._pending_names),
-                "pending_weekly_owners": sorted(relay._pending_weekly_owners),
-                "pending_property_reasons": {
-                    name: snapshot.property_reasons.get(name)
-                    for name in sorted(relay._pending_names)
-                }
-                if snapshot is not None
-                else {},
-                "known_inventory": len(known),
-                "missing_from_known_inventory": sorted(expected - live - known),
-                "inventory_deadline": relay._last_full_attempt,
-                "inventory_cursor": getattr(snapshot, "inventory_cursor", None),
-                "selectors": getattr(snapshot, "selector_coverage", None),
-                "transport": relay.api.parameter_transport_health(),
-            },
+            details,
         ) from error
 
 
