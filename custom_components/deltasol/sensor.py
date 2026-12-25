@@ -1791,8 +1791,21 @@ def register_native_function_entities(entry, async_add_entities):
         last_snapshot = last_current = None
         if not current:
             owners = {}
-        elif stable_ownership and not configuration:
-            owners = last_owners
+        elif stable_ownership:
+            if configuration:
+                owners = native_function_devices(
+                    relay.hass,
+                    entry.entry_id,
+                    controller,
+                    profile,
+                    inventory,
+                    functions,
+                    configuration,
+                    current_owners=last_owners,
+                )
+                invalidate_registration()
+            else:
+                owners = last_owners
         else:
             owners = native_function_devices(
                 relay.hass,

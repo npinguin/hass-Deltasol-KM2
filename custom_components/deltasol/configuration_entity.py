@@ -539,7 +539,15 @@ def current_function_device(coordinator, capability, *, registration=None):
 
 
 def native_function_devices(
-    hass, entry_id, controller, profile, inventory, functions, configuration
+    hass,
+    entry_id,
+    controller,
+    profile,
+    inventory,
+    functions,
+    configuration,
+    *,
+    current_owners=None,
 ):
     """Publish proven function identities in the native registry, not the dashboard.
 
@@ -552,47 +560,49 @@ def native_function_devices(
     if parent_owner is None:
         return {}
     parent, parent_identifier = parent_owner
-    result = {}
-    plan = native_function_device_plan(
-        registry, local, controller, profile, inventory, functions
-    )
-    for slot, (info, target) in plan.items():
-        if functions[slot]["family"] == "heat_meter":
-            # The meter retains its physical VBus identity and gateway link.
-            # Only the verified native default name is reconciled here.
-            if info.get("name") and target.name != info["name"]:
-                target = registry.async_update_device(target.id, name=info["name"])
-            result[slot] = target
-            continue
-        if target is None:
-            target = registry.async_get_or_create(
-                config_entry_id=entry_id,
-                **info,
-                via_device=parent_identifier,
-            )
-        elif target.id == parent.id:
-            continue
-        else:
-            updates = {}
-            if target.via_device_id != parent.id:
-                updates["via_device_id"] = parent.id
-            # A partial arrangement identity may reuse its existing device,
-            # but must not replace an established name with a transient slot
-            # label. The dashboard still projects the current partial identity.
-            if (
-                getattr(target, "name", None) != info.get("name")
-                and info.get("name")
-                and (
-                    functions[slot]["family"] != "arrangement"
-                    or functions[slot]["number"] is not None
+    result = current_owners
+    if result is None:
+        result = {}
+        plan = native_function_device_plan(
+            registry, local, controller, profile, inventory, functions
+        )
+        for slot, (info, target) in plan.items():
+            if functions[slot]["family"] == "heat_meter":
+                # The meter retains its physical VBus identity and gateway link.
+                # Only the verified native default name is reconciled here.
+                if info.get("name") and target.name != info["name"]:
+                    target = registry.async_update_device(target.id, name=info["name"])
+                result[slot] = target
+                continue
+            if target is None:
+                target = registry.async_get_or_create(
+                    config_entry_id=entry_id,
+                    **info,
+                    via_device=parent_identifier,
                 )
-            ):
-                # HA name_by_user is a separate field and is never changed.
-                updates["name"] = info["name"]
-            if updates:
-                target = registry.async_update_device(target.id, **updates)
-        result[slot] = target
-        local.add(target.id)
+            elif target.id == parent.id:
+                continue
+            else:
+                updates = {}
+                if target.via_device_id != parent.id:
+                    updates["via_device_id"] = parent.id
+                # A partial arrangement identity may reuse its existing device,
+                # but must not replace an established name with a transient slot
+                # label. The dashboard still projects the current partial identity.
+                if (
+                    getattr(target, "name", None) != info.get("name")
+                    and info.get("name")
+                    and (
+                        functions[slot]["family"] != "arrangement"
+                        or functions[slot]["number"] is not None
+                    )
+                ):
+                    # HA name_by_user is a separate field and is never changed.
+                    updates["name"] = info["name"]
+                if updates:
+                    target = registry.async_update_device(target.id, **updates)
+            result[slot] = target
+            local.add(target.id)
 
     # Reconcile current native property owners once per structural projection.
     # Preserve the entity's unique ID, command owner, name and history.

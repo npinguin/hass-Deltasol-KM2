@@ -4223,6 +4223,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         relay.data = snapshot({"existing": changed, "new": added})
         callbacks["relay"]()
         self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
+        self.assertEqual(mapper.call_args.kwargs["current_owners"], {})
 
         # A late registry association or device change restores the complete
         # reconciliation scope even without a new parameter snapshot.
@@ -4688,6 +4689,29 @@ class ConfigurationPresentationTests(unittest.TestCase):
         mapper(None, "entry", controller, profile, (controller,), functions, config)
         self.assertEqual(entry.device_id, result["Anlage_Wf1"].id)
         self.assertEqual(entities.async_update_entity.call_count, 2)
+        entry.device_id = parent.id
+        entities.async_update_entity.reset_mock()
+        with patch.dict(
+            namespace,
+            native_function_device_plan=Mock(
+                side_effect=AssertionError("stable ownership must reuse its plan")
+            ),
+        ):
+            reused = mapper(
+                None,
+                "entry",
+                controller,
+                profile,
+                (controller,),
+                functions,
+                config,
+                current_owners=result,
+            )
+        self.assertIs(reused, result)
+        self.assertEqual(entry.device_id, result["Anlage_Wf1"].id)
+        entities.async_update_entity.assert_called_once_with(
+            entry.entity_id, device_id=result["Anlage_Wf1"].id
+        )
 
     def test_native_switch_registration_uses_existing_owner_and_retains_identity(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
