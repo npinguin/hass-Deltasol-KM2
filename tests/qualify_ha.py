@@ -14312,6 +14312,7 @@ async def await_native_control_recovery(
     # native capability set before the shared lifecycle continues.
     expected = set(expected)
     started = time.monotonic()
+    last_progress = started
     peer_before = (Peer.grants, Peer.reads, Peer.lookups)
     try:
         async with asyncio.timeout(timeout):
@@ -14327,6 +14328,39 @@ async def await_native_control_recovery(
                 or not expected
                 <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
             ):
+                now = time.monotonic()
+                if now - last_progress >= 15:
+                    snapshot = relay.data
+                    live = (
+                        snapshot.capabilities.keys() | snapshot.configuration.keys()
+                        if snapshot is not None
+                        else set()
+                    )
+                    transport = relay.api.parameter_transport_health() or {}
+                    progress = {
+                        "elapsed_seconds": round(now - started, 1),
+                        "expected_count": len(expected),
+                        "missing_count": len(expected - live),
+                        "missing_sample": sorted(expected - live)[:12],
+                        "last_update_success": relay.last_update_success,
+                        "control_recovery": getattr(relay, "_control_recovery", False),
+                        "pending_relays": sorted(relay._pending_relay_recovery)[:12],
+                        "pending_properties": sorted(relay._pending_names)[:12],
+                        "load_wait_seconds": relay.api.parameter_load_wait(),
+                        "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+                        "physical_grants": transport.get("physical_grants"),
+                        "healthy_grants": transport.get("healthy_physical_grants"),
+                        "occupied_seconds": transport.get("occupied_grant_seconds"),
+                        "peer_grants_since_wait": Peer.grants - peer_before[0],
+                        "peer_reads_since_wait": Peer.reads - peer_before[1],
+                        "peer_lookups_since_wait": Peer.lookups - peer_before[2],
+                    }
+                    print(
+                        "NATIVE_CONTROL_COHORT_RECOVERY_PROGRESS "
+                        + json.dumps(progress, sort_keys=True),
+                        flush=True,
+                    )
+                    last_progress = now
                 await asyncio.sleep(0.1)
     except TimeoutError as error:
         snapshot = relay.data
@@ -15441,30 +15475,120 @@ async def native_transport_fault_recovery(relay):
     make_relay_observations_due(relay)
     await relay.async_refresh()
     assert relay.last_update_success
+    fault_peer_before = (Peer.grants, Peer.reads, Peer.lookups)
     Peer.failed_release_sessions = 1
     Peer.silent_offers = 1
     make_relay_observations_due(relay)
     await relay.async_refresh()
+    fault_stage = "fault_injection_consumption"
+    fault_started = time.monotonic()
+    last_fault_progress = fault_started
     try:
         async with asyncio.timeout(90):
             while Peer.failed_release_sessions or Peer.silent_offers:
                 # Another eligible grant may precede the injected fault. A
                 # still-healthy cohort does not prove that it was exercised.
+                now = time.monotonic()
+                if now - last_fault_progress >= 15:
+                    transport = relay.api.parameter_transport_health() or {}
+                    progress = {
+                        "elapsed_seconds": round(now - fault_started, 1),
+                        "failed_release_sessions": Peer.failed_release_sessions,
+                        "silent_offers": Peer.silent_offers,
+                        "physical_grants": transport.get("physical_grants"),
+                        "healthy_grants": transport.get("healthy_physical_grants"),
+                        "occupied_seconds": transport.get("occupied_grant_seconds"),
+                        "load_wait_seconds": relay.api.parameter_load_wait(),
+                        "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+                        "peer_grants_since_fault": Peer.grants - fault_peer_before[0],
+                        "peer_reads_since_fault": Peer.reads - fault_peer_before[1],
+                        "peer_lookups_since_fault": Peer.lookups - fault_peer_before[2],
+                    }
+                    print(
+                        "NATIVE_TRANSPORT_FAULT_INJECTION_PROGRESS "
+                        + json.dumps(progress, sort_keys=True),
+                        flush=True,
+                    )
+                    last_fault_progress = now
                 await asyncio.sleep(0.1)
+            fault_stage = "cohort_recovery"
             await await_native_control_recovery(relay, expected)
     except TimeoutError as error:
         missing = expected - (
             relay.data.capabilities.keys() | relay.data.configuration.keys()
         )
+        transport = relay.api.parameter_transport_health() or {}
+        recent_sessions = transport.get("recent_sessions", ())
+        details = {
+            "stage": fault_stage,
+            "elapsed_seconds": round(time.monotonic() - fault_started, 3),
+            "missing": sorted(missing),
+            "missing_count": len(missing),
+            "update_success": relay.last_update_success,
+            "control_recovery": relay._control_recovery,
+            "pending_relays": sorted(relay._pending_relay_recovery),
+            "pending_properties": sorted(relay._pending_names)[:20],
+            "fault_flags": {
+                "failed_release_sessions": Peer.failed_release_sessions,
+                "silent_offers": Peer.silent_offers,
+            },
+            "peer_grants_since_fault": Peer.grants - fault_peer_before[0],
+            "peer_reads_since_fault": Peer.reads - fault_peer_before[1],
+            "peer_lookups_since_fault": Peer.lookups - fault_peer_before[2],
+            "admission_wait": {
+                "load_seconds": relay.api.parameter_load_wait(),
+                "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+            },
+            "transport": {
+                key: transport.get(key)
+                for key in (
+                    "sessions",
+                    "physical_grants",
+                    "healthy_physical_grants",
+                    "read_requests",
+                    "lookup_requests",
+                    "occupied_grant_seconds",
+                    "failed_sessions",
+                    "release_failures",
+                    "release_deadline_misses",
+                    "release_recoveries",
+                    "physical_recovery_pending",
+                    "read_resync_attempts",
+                    "read_resync_successes",
+                )
+            },
+            "recent_sessions": [
+                {
+                    key: session.get(key)
+                    for key in (
+                        "attempt_id",
+                        "base_priority",
+                        "effective_priority",
+                        "request_kind",
+                        "hard_reason",
+                        "physical_grants",
+                        "healthy_grant",
+                        "occupied_seconds",
+                        "success",
+                        "release_confirmation",
+                        "release_deadline_misses",
+                        "release_unconfirmed",
+                        "release_recovered",
+                        "read_requests",
+                        "lookup_requests",
+                    )
+                }
+                for session in recent_sessions[-8:]
+            ],
+        }
+        print(
+            "NATIVE_TRANSPORT_FAULT_RECOVERY_TIMEOUT "
+            + json.dumps(details, sort_keys=True),
+            flush=True,
+        )
         raise AssertionError(
             "Autonomous pre-fault cohort recovery incomplete",
-            {
-                "missing": sorted(missing),
-                "update_success": relay.last_update_success,
-                "control_recovery": relay._control_recovery,
-                "pending_relays": sorted(relay._pending_relay_recovery),
-                "transport": relay.api.parameter_transport_health(),
-            },
+            details,
         ) from error
     assert not Peer.release_silence and not Peer.release_other_first
     assert not Peer.failed_release_sessions and not Peer.silent_offers
