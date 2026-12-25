@@ -3394,6 +3394,7 @@ class GrantProtocolTests(unittest.TestCase):
             return "result"
 
         namespace = {
+            "asyncio": asyncio,
             "GrantNotReady": protocol.GrantNotReady,
             "VBusError": vbus.VBusError,
             "run_parameter_job": execute,
@@ -3437,6 +3438,8 @@ class GrantProtocolTests(unittest.TestCase):
             ),
             _capture_waiting=False,
             _capture_turn=asyncio.Event(),
+            has_priority_control_work=Mock(return_value=False),
+            _ordinary_kind=Mock(return_value="operating"),
         )
         coordinator._ordinary_entry_guard = types.MethodType(
             namespace["_ordinary_entry_guard"], coordinator
@@ -3445,7 +3448,7 @@ class GrantProtocolTests(unittest.TestCase):
             namespace["_hard_entry_guard"], coordinator
         )
         grant = types.MethodType(namespace["_async_physical_grant"], coordinator)
-        asyncio.run(grant("operating", object()))
+        self.assertEqual(asyncio.run(grant("operating", object())), "result")
         self.assertFalse(scheduled_refreshes)
         guard = api.parameter_permit.call_args.kwargs["entry_guard"]
         guard()
@@ -3455,6 +3458,16 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertEqual(len(scheduled_refreshes), 1)
         self.assertTrue(coordinator._capture_turn.is_set())
         coordinator._capture_waiting = False
+        asyncio.run(grant("operating", object()))
+        self.assertEqual(len(scheduled_refreshes), 2)
+        coordinator._ordinary_kind.return_value = None
+        asyncio.run(grant("operating", object()))
+        self.assertEqual(len(scheduled_refreshes), 2)
+        coordinator.has_priority_control_work.return_value = True
+        asyncio.run(grant("operating", object()))
+        self.assertEqual(len(scheduled_refreshes), 3)
+        coordinator.has_priority_control_work.return_value = False
+        coordinator._ordinary_kind.return_value = "operating"
         coordinator._grant_cycle.shared_wait = ("operating", frozenset({"owed"}))
         asyncio.run(grant("operating", object(), plan_identity="physical"))
         self.assertEqual(
