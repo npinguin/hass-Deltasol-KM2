@@ -1638,7 +1638,7 @@ class ConfigurationCapability:
             f"{self.setting.name}_configuration"
         )
 
-    @property
+    @cached_property
     def value(self):
         return self.setting.decode(self.raw)
 

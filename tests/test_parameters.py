@@ -14656,6 +14656,34 @@ class ParameterTests(unittest.TestCase):
 
 
 class ConfigurationChangeTests(unittest.TestCase):
+    def test_capability_decoded_value_is_cached_per_immutable_observation(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        setting = parameters_configuration.Setting(
+            "TemperatureLimit",
+            100,
+            "Temperature limit",
+            "number",
+            True,
+            limits=("0", "100", "1", "1"),
+        )
+        capability = parameters_configuration.ConfigurationCapability(
+            setting, identity, identity, 123, 5
+        )
+        numeric_encoding = catalog.numeric_encoding
+
+        with patch.object(
+            catalog, "numeric_encoding", wraps=numeric_encoding
+        ) as encode:
+            self.assertEqual(capability.value, 5.0)
+            self.assertEqual(capability.value, 5.0)
+            self.assertEqual(encode.call_count, 1)
+
+            updated = replace(capability, raw=6)
+            self.assertEqual(updated.value, 6.0)
+            self.assertEqual(capability.value, 5.0)
+            self.assertEqual(encode.call_count, 2)
+
     def test_exact_original_and_previous_context_survive_json_roundtrip(self):
         setting = parameters_configuration.Setting(
             "Example", 100, "Example", "switch", True
