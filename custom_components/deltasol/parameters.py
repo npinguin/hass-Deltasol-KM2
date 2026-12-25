@@ -84,6 +84,7 @@ from .configuration import (
 )
 from .const import VBUS_LOAD_LIMITS
 from .grant_protocol import (
+    GrantCompletion,
     GrantNotReady,
     GrantPermitViolation,
     ReadResyncContinuation,
@@ -8898,6 +8899,11 @@ class RelayParameters:
                     "plan_identity": plan_identity,
                     "physical_grants": physical_count,
                     "healthy_grant": healthy_grant,
+                    "semantic_completion": (
+                        permit.completion.receipt()
+                        if permit and permit.completion is not None
+                        else None
+                    ),
                     "occupied_seconds": occupied,
                     "grant_intervals": () if occupied_censored else grants,
                     "observed_occupied_intervals": grants,
@@ -9248,7 +9254,6 @@ class RelayParameters:
                             result = operation(session)
                         if retry:
                             session.read_resync_successes += 1
-                        return result
                     except VBusTransientError as error:
                         resync = (
                             error.phase == "response"
@@ -9266,6 +9271,9 @@ class RelayParameters:
                                 )
                         # The failed session closes before another grant.
                         raise
+                if completion := getattr(operation, "semantic_completion", None):
+                    self._confirm_semantic_completion(permit, completion(result))
+                return result
             except VBusTransientError:
                 if not resync or permit is not None:
                     # An admitted native operation returns the exact retry
@@ -9283,7 +9291,46 @@ class RelayParameters:
                 ):
                     result = operation(session)
                 session.read_resync_successes += 1
-                return result
+            if completion := getattr(operation, "semantic_completion", None):
+                self._confirm_semantic_completion(permit, completion(result))
+            return result
+
+    def _confirm_semantic_completion(self, permit, completion):
+        """Attach functional-owner evidence to its already recorded receipt."""
+        if permit is None:
+            return
+        if not isinstance(completion, GrantCompletion):
+            raise GrantPermitViolation("Invalid semantic completion evidence")
+        permit.confirm_completion(completion)
+        disposition = permit.disposition
+        if (
+            disposition is None
+            or disposition.get("physical_grants") != 1
+            or disposition.get("permit_id") != permit.authority.attempt_id
+        ):
+            raise GrantPermitViolation(
+                "Semantic completion has no correlated physical receipt"
+            )
+        attempt_id = disposition["attempt_id"]
+        recent = list(self._health["recent_sessions"])
+        for index, row in enumerate(recent):
+            if row.get("attempt_id") == attempt_id:
+                context = row.get("plan_identity")
+                if (
+                    row.get("permit_id") != permit.authority.attempt_id
+                    or not isinstance(context, tuple)
+                    or context[0] != completion.plan_identity
+                ):
+                    raise GrantPermitViolation(
+                        "Semantic completion does not match its physical receipt"
+                    )
+                recent[index] = {**row, "semantic_completion": completion.receipt()}
+                permit.disposition = recent[index]
+                self._health = {**self._health, "recent_sessions": tuple(recent)}
+                return
+        raise GrantPermitViolation(
+            "Physical receipt expired before semantic completion"
+        )
 
     def discover(
         self,
@@ -10843,6 +10890,43 @@ class RelayParameters:
                 id(catalog),
             )
 
+        def setting_completion(batch, identity, result):
+            expected = {
+                physical_plan_identity(
+                    "setting_member_completion",
+                    controller,
+                    changeset,
+                    setting.object_key(profile.address),
+                    setting.name,
+                    setting.index,
+                    tuple(sorted(setting.expected.items())),
+                    setting.observation_contract,
+                )
+                for setting in batch
+            }
+            completed = set()
+            if isinstance(result, tuple) and len(result) == 3:
+                observed, quality, _ = result
+                for setting in batch:
+                    member = physical_plan_identity(
+                        "setting_member_completion",
+                        controller,
+                        changeset,
+                        setting.object_key(profile.address),
+                        setting.name,
+                        setting.index,
+                        tuple(sorted(setting.expected.items())),
+                        setting.observation_contract,
+                    )
+                    if quality.get(setting.name) == "inactive" or any(
+                        capability.setting == setting
+                        and capability.controller == controller
+                        and capability.changeset == changeset
+                        for capability in observed.values()
+                    ):
+                        completed.add(member)
+            return GrantCompletion(identity, frozenset(expected), frozenset(completed))
+
         for index, (batch, weekly_read) in enumerate(grants):
             pending_names.difference_update(setting.name for setting in batch)
             allocation = {}
@@ -10851,12 +10935,19 @@ class RelayParameters:
                     _, observed, quality, stamp, allocation = completed
                     completed = None
                 else:
+                    identity = settings_plan(batch, weekly_read)
+                    checked_operation = partial(
+                        checked_read, batch=batch, weekly=weekly_read
+                    )
+                    checked_operation.semantic_completion = partial(
+                        setting_completion, batch, identity
+                    )
                     operation = partial(
                         self._read_only_session,
                         profile.address,
-                        partial(checked_read, batch=batch, weekly=weekly_read),
+                        checked_operation,
                     )
-                    operation.grant_identity = settings_plan(batch, weekly_read)
+                    operation.grant_identity = identity
                     if describe_plan:
                         operation.grant_sequence = tuple(
                             (
@@ -11124,6 +11215,7 @@ class RelayParameters:
         *,
         catalog=None,
         semantic_names=(),
+        completion=None,
     ):
         """One bounded read batch; preserve explicit semantic lookup contracts."""
         inventory = device_inventory(telemetry)
@@ -11215,6 +11307,17 @@ class RelayParameters:
                 **({"direct": direct} if direct else {}),
             )
 
+        if completion is not None:
+
+            def semantic_completion(observations):
+                result = dict(observations)
+                result.update(
+                    (name, ParameterObservation(None, None, "not_resolved"))
+                    for name in unresolved
+                )
+                return completion(result)
+
+            read.semantic_completion = semantic_completion
         observations = self._read_only_session(
             profile.address, read, probe_gap=probe_gap
         )

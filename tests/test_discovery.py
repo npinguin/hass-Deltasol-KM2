@@ -22,6 +22,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from math import ceil
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -2415,6 +2416,7 @@ class VBusPerformanceTests(unittest.TestCase):
                     "datetime": datetime,
                     "UTC": UTC,
                     "monotonic": perf_counter,
+                    "partial": partial,
                     "parameter_read_slot": parameters.parameter_read_slot,
                     "plan_identity": importlib.import_module(
                         f"{PACKAGE}.grant_protocol"
@@ -2534,6 +2536,7 @@ class VBusPerformanceTests(unittest.TestCase):
             "datetime": datetime,
             "UTC": UTC,
             "monotonic": lambda: next(clock),
+            "partial": partial,
             "parameter_read_slot": parameters.parameter_read_slot,
             "plan_identity": importlib.import_module(
                 f"{PACKAGE}.grant_protocol"
@@ -3574,6 +3577,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "datetime": datetime,
             "UTC": UTC,
+            "partial": partial,
             "parameter_read_slot": parameters.parameter_read_slot,
             "plan_identity": importlib.import_module(
                 f"{PACKAGE}.grant_protocol"

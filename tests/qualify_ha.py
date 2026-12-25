@@ -14530,7 +14530,12 @@ async def native_transport_fault_recovery(relay):
     make_relay_observations_due(relay)
     await relay.async_refresh()
     try:
-        await await_native_control_recovery(relay, expected)
+        async with asyncio.timeout(90):
+            while Peer.failed_release_sessions or Peer.silent_offers:
+                # Another eligible grant may precede the injected fault. A
+                # still-healthy cohort does not prove that it was exercised.
+                await asyncio.sleep(0.1)
+            await await_native_control_recovery(relay, expected)
     except TimeoutError as error:
         missing = expected - (
             relay.data.capabilities.keys() | relay.data.configuration.keys()

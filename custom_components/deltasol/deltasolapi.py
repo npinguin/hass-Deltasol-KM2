@@ -490,6 +490,7 @@ class DeltasolApi:
         *,
         catalog=None,
         semantic_names=(),
+        completion=None,
     ):
         """Share the same parameter transport and lock as relay operations."""
         if not self.supports_parameter_access:
@@ -504,10 +505,19 @@ class DeltasolApi:
             **({"probe_gap": probe_gap} if probe_gap is not None else {}),
             **({"catalog": catalog} if catalog is not None else {}),
             **({"semantic_names": semantic_names} if semantic_names else {}),
+            **({"completion": completion} if completion is not None else {}),
         )
 
     def read_temperatures_during_http_failure(
-        self, historical, controller, names, changeset, catalog, stable=None
+        self,
+        historical,
+        controller,
+        names,
+        changeset,
+        catalog,
+        stable=None,
+        *,
+        completion=None,
     ):
         """Re-identify the gateway independently of its bulk data service.
 
@@ -556,6 +566,7 @@ class DeltasolApi:
             names,
             changeset,
             **({"stable": stable} if stable else {}),
+            **({"completion": completion} if completion is not None else {}),
         )
 
     def set_configuration(

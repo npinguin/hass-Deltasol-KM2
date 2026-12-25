@@ -108,6 +108,7 @@ from .discovery import (
     performance_parameters,
 )
 from .grant_protocol import (
+    GrantCompletion,
     GrantCycle,
     GrantNotReady,
     plan_identity,
@@ -5445,10 +5446,34 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             physical = measurement_plan_identity(
                 identity, changeset, catalog, current, http_failed
             )
+            completion_members = self._measurement_member_identities(
+                self.data, catalog, current
+            )
+
+            def confirm_measurements(observations):
+                completed = set()
+                for key, plan in current.items():
+                    prior, _ = prior_observations[key]
+                    if (
+                        telemetry_read_observation(
+                            plan, observations, prior.unit, catalog
+                        )
+                        is not None
+                    ):
+                        completed.add(completion_members[key])
+                return GrantCompletion(
+                    physical,
+                    frozenset(completion_members.values()),
+                    frozenset(completed),
+                )
+
             if http_failed:
                 return (
                     physical,
-                    self.api.read_temperatures_during_http_failure,
+                    partial(
+                        self.api.read_temperatures_during_http_failure,
+                        completion=confirm_measurements,
+                    ),
                     (
                         telemetry.historical_data,
                         identity,
@@ -5458,7 +5483,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         stable or None,
                     ),
                 )
-            read = self.api.read_configuration_batch
+            read = partial(
+                self.api.read_configuration_batch,
+                completion=confirm_measurements,
+            )
             catalogue_kinds = (
                 "output_percent",
                 "heating_target",
@@ -6175,6 +6203,24 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 candidate,
             )
 
+        def confirm_calibration(observations):
+            identity = probe_identity(names)
+            expected = {
+                plan_identity("calibration_member", identity, name, index)
+                for name, index in names.items()
+            }
+            completed = {
+                plan_identity("calibration_member", identity, name, index)
+                for name, index in names.items()
+                if (
+                    (row := observations.get(name)) is not None
+                    and row.status == "read"
+                    and row.index == index
+                    and type(row.value) is int
+                )
+            }
+            return GrantCompletion(identity, frozenset(expected), frozenset(completed))
+
         def candidate_identity():
             return probe_identity(
                 test.peek_plan(
@@ -6238,7 +6284,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             try:
                 observations = await self._async_physical_grant(
                     "calibration",
-                    self.api.read_configuration_batch,
+                    partial(
+                        self.api.read_configuration_batch,
+                        completion=confirm_calibration,
+                    ),
                     live,
                     snapshot.controller,
                     names,
@@ -7296,9 +7345,61 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 ):
                     raise VBusError("Configuration capture context changed")
                 physical, packed = capture_read_plan(capture, names)
+                expected = frozenset(names) | frozenset(
+                    dependency
+                    for dependencies in packed.values()
+                    for dependency in dependencies
+                )
+                expected_indices = dict(names)
+                expected_indices.update(
+                    (dependency, index)
+                    for dependencies in packed.values()
+                    for dependency, index in dependencies.items()
+                )
+
+                def confirm_capture(observations):
+                    expected_members = set(expected)
+                    completed = {
+                        name
+                        for name in expected
+                        if (
+                            (row := observations.get(name)) is not None
+                            and row.status == "read"
+                            and row.index == expected_indices[name]
+                        )
+                    }
+                    for name, dependencies in packed.items():
+                        if len(dependencies) != 2 or not all(
+                            (row := observations.get(dependency)) is not None
+                            and row.status == "read"
+                            and row.index == expected_indices[dependency]
+                            and row.value == 1
+                            for dependency in dependencies
+                        ):
+                            continue
+                        row = observations.get(name)
+                        for subindex in (1, 2):
+                            member = plan_identity(
+                                "capture_packed_word", name, subindex
+                            )
+                            expected_members.add(member)
+                            if (
+                                row is not None
+                                and len(row.packed_words) == 3
+                                and row.packed_words[subindex] is not None
+                            ):
+                                completed.add(member)
+                    return GrantCompletion(
+                        physical, frozenset(expected_members), frozenset(completed)
+                    )
+
                 return (
                     physical,
-                    partial(self.api.read_configuration_batch, catalog=capture.catalog),
+                    partial(
+                        self.api.read_configuration_batch,
+                        catalog=capture.catalog,
+                        completion=confirm_capture,
+                    ),
                     (
                         self.telemetry.data,
                         capture.controller,

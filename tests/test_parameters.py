@@ -15681,12 +15681,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             in (
                 "_async_refresh_missing_measurements",
                 "_async_read_ordinary",
+                "_measurement_member_identities",
                 "bounded_measurement_plan",
                 "measurement_plan_identity",
             )
         ]
         namespace = {
             "datetime": datetime,
+            "partial": partial,
             "UTC": UTC,
             "parameter_read_slot": parameters.parameter_read_slot,
             "asyncio": asyncio,
@@ -15762,6 +15764,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 owner._async_read_ordinary = types.MethodType(
                     namespace["_async_read_ordinary"], owner
                 )
+                owner._measurement_member_identities = types.MethodType(
+                    namespace["_measurement_member_identities"], owner
+                )
 
                 async def wait_for_bus(_delay, owner=owner, condition=condition):
                     self.assertFalse(owner._lock.locked())
@@ -15796,6 +15801,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             in (
                 "_async_refresh_missing_measurements",
                 "_async_read_ordinary",
+                "_measurement_member_identities",
                 "bounded_measurement_plan",
                 "measurement_plan_identity",
             )
@@ -15908,6 +15914,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 owner._async_read_ordinary = types.MethodType(
                     namespace["_async_read_ordinary"], owner
                 )
+                owner._measurement_member_identities = types.MethodType(
+                    namespace["_measurement_member_identities"], owner
+                )
 
                 async def wait_for_bus(_delay, owner=owner, condition=condition):
                     self.assertFalse(owner._lock.locked())
@@ -15947,17 +15956,28 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         ),
                     )
                     if condition == "mixed":
+                        operation = read.call_args.args[1]
                         self.assertEqual(
-                            read.call_args.args[1].keywords,
+                            operation.func,
+                            owner.api.read_configuration_batch,
+                        )
+                        self.assertEqual(
+                            {
+                                key: operation.keywords[key]
+                                for key in ("catalog", "semantic_names")
+                            },
                             {
                                 "catalog": catalogue,
                                 "semantic_names": {"Sensor_Regler_S1_Wert_C"},
                             },
                         )
+                        self.assertTrue(callable(operation.keywords["completion"]))
                     else:
+                        operation = read.call_args.args[1]
                         self.assertIs(
-                            read.call_args.args[1], owner.api.read_configuration_batch
+                            operation.func, owner.api.read_configuration_batch
                         )
+                        self.assertTrue(callable(operation.keywords["completion"]))
                     publish.assert_called_once_with(
                         plans,
                         outcomes,

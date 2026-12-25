@@ -53,6 +53,29 @@ def plan_identity(*parts):
     return sha256(repr(parts).encode()).hexdigest()
 
 
+@dataclass(frozen=True)
+class GrantCompletion:
+    """Functional-owner evidence for exact members of one physical plan."""
+
+    plan_identity: str
+    expected_members: frozenset[str]
+    completed_members: frozenset[str]
+
+    @property
+    def complete(self):
+        return bool(self.expected_members) and (
+            self.expected_members == self.completed_members
+        )
+
+    def receipt(self):
+        return {
+            "plan_identity": self.plan_identity,
+            "expected_members": tuple(sorted(self.expected_members)),
+            "completed_members": tuple(sorted(self.completed_members)),
+            "complete": self.complete,
+        }
+
+
 class GrantPermitViolation(RuntimeError):
     """An execution tried to exceed its one-use physical grant authority."""
 
@@ -115,6 +138,7 @@ class GrantPermit:
     session_claimed: bool = field(default=False, init=False)
     attempted: bool = field(default=False, init=False)
     disposition: dict | None = field(default=None, init=False)
+    completion: GrantCompletion | None = field(default=None, init=False)
 
     def claim_session(self, transport, *, mutation=False):
         if self.session_claimed or self.authority.transport is not transport:
@@ -155,6 +179,21 @@ class GrantPermit:
         if self.disposition is not None:
             raise GrantPermitViolation("Grant permit already has a disposition")
         self.disposition = disposition
+
+    def confirm_completion(self, completion):
+        """Attach exact owner evidence without changing the physical disposition."""
+        if (
+            self.authority.plan_identity is None
+            or completion.plan_identity != self.authority.plan_identity
+            or not completion.expected_members
+            or not completion.completed_members <= completion.expected_members
+        ):
+            raise GrantPermitViolation(
+                "Semantic completion does not match the exact grant plan"
+            )
+        if self.completion is not None:
+            raise GrantPermitViolation("Grant completion was already confirmed")
+        self.completion = completion
 
 
 _active_permit = ContextVar("active_vbus_grant_permit", default=None)
@@ -279,8 +318,14 @@ class GrantCycle:
             ):
                 occupied = row["occupied_seconds"]
                 service = row["phase_seconds"]["session"]
+                completion = row.get("semantic_completion")
                 if (
-                    all(isfinite(value) and value > 0 for value in (occupied, service))
+                    completion is not None
+                    and completion.get("complete") is True
+                    and completion.get("plan_identity") == scope_identity
+                    and all(
+                        isfinite(value) and value > 0 for value in (occupied, service)
+                    )
                     and occupied <= service
                 ):
                     key = (kind, context)
@@ -461,7 +506,15 @@ def compatible_cost(receipts, identity):
     samples = [
         row
         for row in receipts
-        if row.get("plan_identity") == identity and row.get("healthy_grant")
+        if row.get("plan_identity") == identity
+        and row.get("healthy_grant")
+        and isinstance(identity, tuple)
+        and len(identity) == 2
+        and (
+            (completion := row.get("semantic_completion")) is not None
+            and completion.get("complete") is True
+            and completion.get("plan_identity") == identity[0]
+        )
     ][-2:]
     if len(samples) != 2:
         return None

@@ -65,6 +65,17 @@ entities; neither starts its own polling or owns writes.
 
 The existing [architecture and maintenance contract](docs/RESOL_BX_PLUS_RESEARCH.md#532-deterministic-vbus-request-protocol) is the authoritative scheduling design for PR #59 and 1.3.36. Fixed request types: P0 exact supported writes/readback and uncertain-mutation recovery; P1 due essential operating controls, targeted necessary revalidation and explicit foreground reads/live backup; P2 exact missing measurements/status; P3 automatic discovery/static renewal/capture and calibration. An explicit live capture is distinct from an automatic capture; offline export/compare needs no bus grant. Retained ordinary preferences and failed inventory objects remain P3; retained operating modes/setpoints and their exact known dependencies, or explicit monitoring re-enable, are P1, and explicitly requested action readback stays P0. Use the same bounded oldest-first static cohort for restored and already-live static properties; one failed object must not promote all its siblings. Admit once per bounded legal grant using the existing coordinator, transport load/cooldown and deterministic bounded fairness; do not silently elevate failed requests, monopolize bus access, create independent policies or change write authority. Use the existing fixed archive grant bounds (16 ordinary, four at packed-weekly boundaries), independent of any smaller measured scalar cohort; retain measured spacing/idle, load, exact release, retries and all original deadlines. Expose scalar benchmark sizing as workload evidence, not archive admission authority. Optimize actual demand and publication, not just request order. This owner-approved target supersedes conflicting historical scheduling/classification detail below, preserves all existing safety, scope (RES-01–04 and all 102 requirements), deadlines, identities, native controls and field acceptance obligations, and does not implement RES-05–08. **All functional acceptance, including independent black-box real protocol peer priority/contending workload proof and comparative performance, is DEV work.** Keep prior externally observable native/packaged assertions and deadlines; no source-internal scheduler flags or private method mocks as priority acceptance evidence. Verify/build/publish exact accepted bytes only after DEV success. No runtime completion or qualification is implied by documentation.
 
+The transport owns actual physical occupancy and release evidence; the
+functional owner determines exact positive member and dependency completion.
+The coordinator must use these distinct facts for fairness and compatible
+capacity planning. A healthy release can earn a physical turn without completing the
+requested work or qualifying its cost. Preserve confirmed partial progress;
+never use a partial closure as evidence for a complete one. Unknown future
+work or unqualified cost must not prevent an otherwise legal bounded probe or
+permanently block another eligible request. Project only determinable work and
+replan after actual semantic transitions; an unknown forecast is not a capacity
+guarantee. Full adaptive scheduling and native acceptance remain to be proven.
+
 **Streaming-first target (owner direction, 6 December 2026; #10 / #19).**
 Extend the existing canonical model with passive raw VBus packet streaming.
 For verified multi-client gateways (KM2 first), prefer two dedicated authenticated

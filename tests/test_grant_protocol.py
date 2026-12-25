@@ -10,6 +10,7 @@ import types
 import unittest
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -46,6 +47,7 @@ class GrantProtocolTests(unittest.TestCase):
         identity=None,
         physical_identity=None,
         members=None,
+        complete=True,
     ):
         if identity is None and self.cycle.shared_wait is not None:
             identity = "shared-test-plan"
@@ -67,6 +69,23 @@ class GrantProtocolTests(unittest.TestCase):
                     self.transport._cost_context(),
                 ),
             )
+        recorded_identity = (
+            physical_identity if physical_identity is not None else identity
+        )
+        if recorded_identity is not None:
+            recent = list(self.transport._health["recent_sessions"])
+            expected = frozenset({"test-member"})
+            completed = expected if complete else frozenset()
+            recent[-1] = {
+                **recent[-1],
+                "semantic_completion": protocol.GrantCompletion(
+                    recorded_identity, expected, completed
+                ).receipt(),
+            }
+            self.transport._health = {
+                **self.transport._health,
+                "recent_sessions": tuple(recent),
+            }
         after = self.transport.transport_health()
         if members is None:
             wait = self.cycle.shared_wait
@@ -447,8 +466,10 @@ class GrantProtocolTests(unittest.TestCase):
         ]
         namespace = {
             "asyncio": asyncio,
+            "partial": partial,
             "parameter_read_slot": parameters.parameter_read_slot,
             "plan_identity": protocol.plan_identity,
+            "GrantCompletion": protocol.GrantCompletion,
             "GrantNotReady": protocol.GrantNotReady,
             "VBusError": vbus.VBusError,
             "VBusTransientError": vbus.VBusTransientError,
@@ -1027,6 +1048,230 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertIsNone(self.cycle.cost("operating", new_context))
         self.receipt("operating", identity="A")
         self.assertEqual(self.cycle.cost("operating", new_context), (1, 2))
+
+    def test_partial_completion_does_not_qualify_or_erase_other_plan_cost(self):
+        self.receipt("operating", identity="B")
+        self.receipt("operating", identity="B")
+        self.receipt("operating", identity="A", complete=False)
+        self.assertIsNone(self.transport.qualified_cost("A"))
+        self.assertEqual(self.transport.qualified_cost("B"), (1, 2))
+
+        self.receipt("operating", identity="A")
+        self.assertIsNone(self.transport.qualified_cost("A"))
+        self.receipt("operating", identity="A")
+        self.assertEqual(self.transport.qualified_cost("A"), (1, 2))
+        self.assertEqual(self.transport.qualified_cost("B"), (1, 2))
+
+    def test_owner_completion_is_correlated_after_real_peer_receipt(self):
+        spec = importlib.util.spec_from_file_location(
+            "_grant_protocol_completion_peer", Path(__file__).with_name("qualify_ha.py")
+        )
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with fixture.VBusServer(("127.0.0.1", 0), fixture.VBusHandler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            transport = parameters.RelayParameters("127.0.0.1", "local-test")
+            transport.bind_grant_owner(self.coordinator)
+            cycle = protocol.GrantCycle(coordinator=self.coordinator)
+            plan = "complete-plan"
+            attempts = (
+                (False, frozenset({"first"})),
+                (True, frozenset()),
+                (False, frozenset({"first", "second"})),
+                (False, frozenset({"first", "second"})),
+            )
+            try:
+                with patch.object(vbus, "VBUS_PORT", server.server_address[1]):
+                    for attempt, (refused, completed) in enumerate(attempts):
+                        fixture.Peer.temperature_refused = refused
+                        sleep(transport.cooldown_remaining(probe_gap=0))
+                        permit = protocol.GrantPermit(
+                            protocol.GrantAuthority(
+                                attempt_id=f"completion-{attempt}",
+                                coordinator=self.coordinator,
+                                transport=transport,
+                                controller="test-controller",
+                                changeset=1,
+                                scope=("temperature",),
+                                kind="measurement",
+                                base_priority="P2",
+                                effective_priority="P2",
+                                generation=1,
+                                plan_identity=plan,
+                            )
+                        )
+
+                        def read(session):
+                            try:
+                                return session.read(fixture.ADDRESS, 225)
+                            except vbus.VBusReadRefused:
+                                return None
+
+                        read.semantic_completion = lambda value, completed=completed: (
+                            protocol.GrantCompletion(
+                                plan, frozenset({"first", "second"}), completed
+                            )
+                        )
+                        before = transport.transport_health()
+                        with protocol.permit_execution(permit):
+                            value = transport._read_only_session(
+                                fixture.ADDRESS, read, probe_gap=0
+                            )
+                        after = transport.transport_health()
+                        receipt = after["recent_sessions"][-1]
+                        self.assertEqual(value is None, refused)
+                        self.assertTrue(receipt["healthy_grant"])
+                        self.assertTrue(permit.disposition is receipt)
+                        self.assertEqual(
+                            receipt["semantic_completion"]["complete"],
+                            completed == frozenset({"first", "second"}),
+                        )
+                        self.assertTrue(
+                            cycle.observe(
+                                "measurement", before, after, plan, permit=permit
+                            )
+                        )
+                        self.assertEqual(
+                            transport.qualified_cost(plan) is not None,
+                            attempt == 3,
+                        )
+            finally:
+                fixture.Peer.temperature_refused = False
+                transport.close()
+                server.shutdown()
+                thread.join(2)
+
+    def test_transport_failure_charges_physical_use_without_completion_credit(self):
+        spec = importlib.util.spec_from_file_location(
+            "_grant_protocol_failed_completion_peer",
+            Path(__file__).with_name("qualify_ha.py"),
+        )
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with fixture.VBusServer(("127.0.0.1", 0), fixture.VBusHandler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            transport = parameters.RelayParameters("127.0.0.1", "local-test")
+            transport.bind_grant_owner(self.coordinator)
+            cycle = protocol.GrantCycle(coordinator=self.coordinator)
+            plan = "failed-release-plan"
+            completion_called = False
+            permit = protocol.GrantPermit(
+                protocol.GrantAuthority(
+                    attempt_id="failed-release",
+                    coordinator=self.coordinator,
+                    transport=transport,
+                    controller="test-controller",
+                    changeset=1,
+                    scope=("temperature",),
+                    kind="measurement",
+                    base_priority="P2",
+                    effective_priority="P2",
+                    generation=1,
+                    plan_identity=plan,
+                )
+            )
+            try:
+                with patch.object(vbus, "VBUS_PORT", server.server_address[1]):
+                    fixture.Peer.failed_release_sessions = 1
+
+                    def read(session):
+                        return session.read(fixture.ADDRESS, 225)
+
+                    def confirm(value):
+                        nonlocal completion_called
+                        completion_called = True
+                        return protocol.GrantCompletion(
+                            plan, frozenset({"temperature"}), frozenset({"temperature"})
+                        )
+
+                    read.semantic_completion = confirm
+                    before = transport.transport_health()
+                    with (
+                        protocol.permit_execution(permit),
+                        self.assertRaises(vbus.VBusTransientError),
+                    ):
+                        transport._read_only_session(fixture.ADDRESS, read, probe_gap=0)
+                    after = transport.transport_health()
+                receipt = after["recent_sessions"][-1]
+                self.assertFalse(completion_called)
+                self.assertIsNone(permit.completion)
+                self.assertIs(permit.disposition, receipt)
+                self.assertEqual(receipt["physical_grants"], 1)
+                self.assertFalse(receipt["healthy_grant"])
+                self.assertGreater(receipt["occupied_seconds"], 0)
+                self.assertFalse(
+                    cycle.observe("measurement", before, after, plan, permit=permit)
+                )
+                self.assertIsNone(transport.qualified_cost(plan))
+            finally:
+                fixture.Peer.failed_release_sessions = 0
+                transport.close()
+                server.shutdown()
+                thread.join(2)
+
+    def test_superseded_owner_cannot_qualify_old_plan_cost(self):
+        spec = importlib.util.spec_from_file_location(
+            "_grant_protocol_superseded_completion_peer",
+            Path(__file__).with_name("qualify_ha.py"),
+        )
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with fixture.VBusServer(("127.0.0.1", 0), fixture.VBusHandler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            transport = parameters.RelayParameters("127.0.0.1", "local-test")
+            transport.bind_grant_owner(self.coordinator)
+            cycle = protocol.GrantCycle(coordinator=self.coordinator)
+            old_plan = "old-owner-plan"
+            permit = protocol.GrantPermit(
+                protocol.GrantAuthority(
+                    attempt_id="superseded-owner",
+                    coordinator=self.coordinator,
+                    transport=transport,
+                    controller="test-controller",
+                    changeset=1,
+                    scope=("temperature",),
+                    kind="measurement",
+                    base_priority="P2",
+                    effective_priority="P2",
+                    generation=1,
+                    plan_identity=old_plan,
+                )
+            )
+            try:
+                with patch.object(vbus, "VBUS_PORT", server.server_address[1]):
+
+                    def read(session):
+                        return session.read(fixture.ADDRESS, 225)
+
+                    read.semantic_completion = lambda _: protocol.GrantCompletion(
+                        "new-owner-plan",
+                        frozenset({"temperature"}),
+                        frozenset({"temperature"}),
+                    )
+                    before = transport.transport_health()
+                    with (
+                        protocol.permit_execution(permit),
+                        self.assertRaises(protocol.GrantPermitViolation),
+                    ):
+                        transport._read_only_session(fixture.ADDRESS, read, probe_gap=0)
+                    after = transport.transport_health()
+                receipt = after["recent_sessions"][-1]
+                self.assertTrue(receipt["healthy_grant"])
+                self.assertIsNone(receipt["semantic_completion"])
+                self.assertTrue(
+                    cycle.observe(
+                        "measurement", before, after, old_plan, permit=permit
+                    )
+                )
+                self.assertIsNone(transport.qualified_cost(old_plan))
+                self.assertIsNone(transport.qualified_cost("new-owner-plan"))
+            finally:
+                transport.close()
+                server.shutdown()
+                thread.join(2)
 
     def test_large_candidate_does_not_borrow_preceding_small_cost(self):
         self.transport._load_observation = (((90, 99),), 0.1)
