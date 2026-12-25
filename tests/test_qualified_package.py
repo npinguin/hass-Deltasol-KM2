@@ -578,22 +578,25 @@ class InventoryContinuationTests(unittest.IsolatedAsyncioTestCase):
                 settled = getattr(target, field)
                 setattr(target, field, pending)
 
-                async def refresh(
-                    target=target, field=field, settled=settled, relay=relay
+                async def autonomous_continuation(
+                    _delay, target=target, field=field, settled=settled, relay=relay
                 ):
-                    if relay.async_refresh.await_count == 2:
-                        setattr(target, field, settled)
-                        Peer.sessions += 1
+                    self.assertEqual(relay.async_refresh.await_count, 1)
+                    setattr(target, field, settled)
+                    Peer.sessions += 1
 
-                relay.async_refresh.side_effect = refresh
                 with (
                     patch.object(Peer, "sessions", 0),
-                    patch("qualify_ha.asyncio.sleep", new_callable=AsyncMock),
+                    patch(
+                        "qualify_ha.asyncio.sleep",
+                        new_callable=AsyncMock,
+                        side_effect=autonomous_continuation,
+                    ),
                 ):
                     await refresh_external_inventory(relay, continue_inventory=True)
                     self.assertEqual(Peer.sessions, 1)
                 relay.invalidate_inventory_refresh.assert_not_called()
-                self.assertEqual(relay.async_refresh.await_count, 2)
+                relay.async_refresh.assert_awaited_once()
 
     async def test_continuation_obeys_live_structural_boundary(self):
         relay = self.owner()
@@ -603,7 +606,7 @@ class InventoryContinuationTests(unittest.IsolatedAsyncioTestCase):
         relay.data.inventory_rotation_pending = Mock(side_effect=[True, False])
         with patch("qualify_ha.asyncio.sleep", new_callable=AsyncMock):
             await refresh_external_inventory(relay, continue_inventory=True)
-        self.assertEqual(relay.async_refresh.await_count, 2)
+        relay.async_refresh.assert_awaited_once()
         relay.data.inventory_rotation_pending.assert_called_with(
             relay._hardware_refresh_after
         )
