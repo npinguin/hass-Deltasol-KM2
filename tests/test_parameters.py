@@ -2169,6 +2169,77 @@ class ParameterTests(unittest.TestCase):
                 {old.name},
             )
 
+    def test_unattempted_pending_static_restoration_survives_object_retry(self):
+        setting = parameters_configuration.Setting(
+            "OptionalPreference",
+            100,
+            "Preference",
+            "switch",
+            True,
+            owner_address=0x7112,
+        )
+        inventory = parameters.device_inventory(telemetry())
+        controller = parameters.find_device(inventory, 0x7112)
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            retained_settings={
+                setting.name: (
+                    SimpleNamespace(setting=setting, device=controller),
+                    None,
+                )
+            },
+            failed_objects=(setting.object_key(controller.address),),
+            inventory_pending=(frozenset({setting.name}), None),
+        )
+
+        with patch.object(
+            parameters.ControllerProfile, "settings_for", return_value=(setting,)
+        ):
+            restored = snapshot.restoration_read_names(
+                first_attempt=True,
+                inventory=inventory,
+                priority="P3",
+            )
+            self.assertEqual(restored, {setting.name})
+            due = snapshot.due_scope(
+                datetime.now(UTC),
+                timedelta(seconds=30),
+                timedelta(seconds=60),
+                restored_static=restored,
+            )
+            self.assertIn(setting.name, due.static_names)
+            self.assertFalse(
+                snapshot.restoration_read_names(
+                    first_attempt=True,
+                    inventory=inventory,
+                    priority="P1",
+                )
+            )
+            attempted = replace(
+                snapshot,
+                retry_counts={setting.name: 1},
+                property_reasons={setting.name: "read_refused"},
+            )
+            self.assertFalse(
+                attempted.restoration_read_names(
+                    first_attempt=True,
+                    inventory=inventory,
+                    priority="P3",
+                )
+            )
+            self.assertEqual(
+                attempted.restoration_read_names(
+                    inventory=inventory,
+                    priority="P3",
+                ),
+                {setting.name},
+            )
+
     def test_reenabled_monitoring_respects_current_owner_and_retry(self):
         old = parameters_configuration.Setting(
             "Known", 100, "Known", "switch", True, owner_address=0x7112

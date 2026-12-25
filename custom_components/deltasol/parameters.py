@@ -3845,13 +3845,34 @@ class RelayDiscovery:
             return names - self.property_reasons.keys() if first_attempt else names
         # A retained name can have a different current contract/owner. Do not
         # occupy a turn if none of its current candidates can receive a grant.
-        # First attempts exclude failed objects; eligible retry demand follows
-        # its original class through the bounded failed-object rotation.
+        # A failed object does not prove each member in its unfinished cohort
+        # was attempted. Let exact pending P3 members recover before that scan.
+        pending = (
+            self.inventory_pending[0] if self.inventory_pending is not None else ()
+        )
+
+        def unattempted_pending_p3(setting):
+            reason = self.property_reasons.get(setting.name)
+            return (
+                setting.name in pending
+                and not self.retry_counts.get(setting.name, 0)
+                and (
+                    reason is None
+                    or (
+                        reason == "monitoring_disabled"
+                        and setting.name in resumed_names
+                    )
+                )
+            )
+
         return {
             setting.name
             for setting in self._restoration_candidates(names, inventory, catalog)
-            if not first_attempt
-            or setting.object_key(self.controller.address) not in self.failed_objects
+            if (
+                not first_attempt
+                or setting.object_key(self.controller.address) not in self.failed_objects
+                or (priority == "P3" and unattempted_pending_p3(setting))
+            )
         }
 
     def first_refused_read_retry(
