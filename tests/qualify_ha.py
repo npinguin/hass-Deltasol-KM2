@@ -9625,7 +9625,6 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                         "components": [
                             {"name": name, "index": index} for name, index in plan[1]
                         ],
-                        "observation_status": observation[0].status,
                         "observation_time": (
                             observation[1].isoformat()
                             if observation[1] is not None
