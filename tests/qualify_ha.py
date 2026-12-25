@@ -6759,11 +6759,16 @@ async def qualify(directory, phase):
                 flush=True,
             )
             faulthandler.dump_traceback_later(60, repeat=True, file=sys.stderr)
+            task_trace = asyncio.create_task(
+                trace_asyncio_tasks("NATIVE_PAIRED_ASYNC_TASKS")
+            )
             try:
                 metrics["control_recovery"] = await paired_control_recovery(
                     hass, entry, registry, comparison_ids
                 )
             finally:
+                task_trace.cancel()
+                await asyncio.gather(task_trace, return_exceptions=True)
                 faulthandler.cancel_dump_traceback_later()
             print(
                 f"QUALIFICATION_RECOVERY {phase} "
@@ -14537,6 +14542,34 @@ async def await_relay_response_fault(relay, fault, *, expected_resync=None):
     print(f"NATIVE_CONTRACT actual target relay fault {fault} consumed", flush=True)
 
 
+async def trace_asyncio_tasks(label, interval=15):
+    """Report pending coroutine locations while a native wait is stalled."""
+    current = asyncio.current_task()
+    while True:
+        await asyncio.sleep(interval)
+        tasks = []
+        for task in sorted(asyncio.all_tasks(), key=lambda item: item.get_name()):
+            if task is current or task.done():
+                continue
+            coroutine = task.get_coro()
+            tasks.append(
+                {
+                    "name": task.get_name(),
+                    "coroutine": getattr(
+                        coroutine, "__qualname__", type(coroutine).__name__
+                    ),
+                    "stack": [
+                        f"{frame.f_code.co_name}:{frame.f_lineno}"
+                        for frame in task.get_stack(limit=4)
+                    ],
+                }
+            )
+        print(
+            label + " " + json.dumps({"count": len(tasks), "tasks": tasks[:80]}),
+            flush=True,
+        )
+
+
 async def await_native_control_recovery(
     relay, expected=(), *, timeout=90, require_idle=False, observed_after=None
 ):
@@ -18582,6 +18615,9 @@ async def developer_smoke(directory, phase):
             relay = vbus_owner(runtime)
             started = time.monotonic()
             faulthandler.dump_traceback_later(45, repeat=True, file=sys.stderr)
+            task_trace = asyncio.create_task(
+                trace_asyncio_tasks("NATIVE_RESTART_ASYNC_TASKS")
+            )
             try:
                 print("NATIVE_RESTART_RECOVERY_WAIT_START", flush=True)
                 await await_native_control_recovery(relay, prior["cohort"])
@@ -18603,6 +18639,8 @@ async def developer_smoke(directory, phase):
                 await hass.async_block_till_done()
                 print("NATIVE_RESTART_LISTENERS_WAIT_COMPLETE", flush=True)
             finally:
+                task_trace.cancel()
+                await asyncio.gather(task_trace, return_exceptions=True)
                 faulthandler.cancel_dump_traceback_later()
             # Independent priority oracle: genuine released peer reads, and
             # HA's public state/registry after the real persisted restart.
