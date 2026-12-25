@@ -14178,8 +14178,10 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
 
     try:
         async with asyncio.timeout(90 if changed_indices else 240):
+            # Start the cohort once; the existing coordinator owns all
+            # serialized continuations after each physical receipt.
+            await relay.async_refresh()
             while True:
-                await relay.async_refresh()
                 ledger = record_service()
                 load_wait = relay.api.parameter_load_wait()
                 cooldown_wait = relay.api.parameter_cooldown_remaining()
@@ -14370,6 +14372,27 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
                         ],
                     }
                 )
+        ordinary_requests = (
+            relay._ordinary_requests_for_interval(
+                snapshot,
+                interval=relay._operational_refresh_interval(),
+                lead=relay._operational_refresh_lead(),
+                persist_targets=False,
+            )
+            if snapshot is not None
+            else {}
+        )
+        ordinary_kind = (
+            relay._grant_cycle.preview(
+                ordinary_requests,
+                current_wait=lambda kind: relay._ordinary_wait_members(
+                    snapshot, ordinary_requests, kind
+                ),
+            )
+            if snapshot is not None
+            else None
+        )
+        rotation = getattr(snapshot, "inventory_rotation_pending", None)
         raise InventoryRefreshTimeout(
             "Inventory refresh timed out",
             {
@@ -14384,6 +14407,38 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
                     (getattr(snapshot, "inventory_pending", None) or ((), None))[0]
                 ),
                 "inventory_pending_details": pending_inventory_details,
+                "inventory_refresh_pending": inventory_refresh_pending(
+                    relay, include_controls=continue_inventory
+                ),
+                "hardware_pending": getattr(snapshot, "hardware_pending", None),
+                "inventory_rotation_pending": (
+                    rotation(getattr(relay, "_hardware_refresh_after", None))
+                    if callable(rotation)
+                    else None
+                ),
+                "scheduler": {
+                    "selected_ordinary_kind": ordinary_kind,
+                    "hard_work_pending": relay.has_priority_control_work(),
+                    "ordinary_requests": {
+                        kind: {
+                            "name_count": len(scope.names),
+                            "names": sorted(scope.names)[:8],
+                            "owner_count": len(scope.owners),
+                            "owners": sorted(scope.owners)[:8],
+                            "object_count": len(scope.objects),
+                            "objects": [
+                                repr(item)
+                                for item in sorted(scope.objects, key=repr)[:8]
+                            ],
+                            "relays": scope.relays,
+                            "recovery_relay_count": len(scope.recovery_relays),
+                            "recovery_relays": sorted(scope.recovery_relays)[:8],
+                            "rotate_inventory": scope.rotate_inventory,
+                            "hardware_only": scope.hardware_only,
+                        }
+                        for kind, scope in ordinary_requests.items()
+                    },
+                },
                 "selectors": snapshot.selector_coverage,
                 "failed_objects": snapshot.failed_objects,
                 "pending_names": sorted(relay._pending_names),
@@ -14478,12 +14533,14 @@ async def await_relay_response_fault(relay, fault, *, expected_resync=None):
 
 
 async def await_native_control_recovery(
-    relay, expected=(), *, timeout=90, require_idle=False
+    relay, expected=(), *, timeout=90, require_idle=False, observed_after=None
 ):
     """Observe autonomous HA polling; do not trigger recovery from the test."""
     # The exact predecessor and candidate must regain the same positive
     # native capability set before the shared lifecycle continues.
     expected = set(expected)
+    if observed_after is not None and not expected:
+        raise ValueError("An exact observation boundary requires expected members")
     started = time.monotonic()
     last_progress = started
     last_service_sample = started
@@ -14585,6 +14642,14 @@ async def await_native_control_recovery(
                 or relay.data is None
                 or not expected
                 <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
+                or (
+                    observed_after is not None
+                    and any(
+                        (observed := relay.data.last_observation(uid)[1]) is None
+                        or observed <= observed_after
+                        for uid in expected
+                    )
+                )
             ):
                 now = time.monotonic()
                 if now - last_service_sample >= 1:
@@ -14851,6 +14916,20 @@ async def await_native_control_recovery(
             "missing_from_known_inventory": sorted(missing_ids - known),
             "missing_from_known_inventory_count": len(expected - live - known),
             "inventory_deadline": repr(getattr(relay, "_last_full_attempt", None)),
+            "observed_after": (
+                observed_after.isoformat() if observed_after is not None else None
+            ),
+            "expected_observations": {
+                uid: (
+                    (stamp.isoformat() if stamp is not None else None)
+                    if snapshot is not None
+                    else None
+                )
+                for uid in expected
+                for stamp in (
+                    snapshot.last_observation(uid)[1] if snapshot is not None else None,
+                )
+            },
             "inventory_cursor": getattr(snapshot, "inventory_cursor", None),
             "selector_cursor": getattr(snapshot, "selector_cursor", None),
             "inventory_pending": (
@@ -16380,9 +16459,29 @@ async def paired_control_recovery(hass, entry, registry, cohort):
     try:
         Peer.extra_values[1977] = 1  # independent R1 Min wire value
         Peer.mode = 2  # independent R4 Auto wire value
+        observation_boundary = datetime.now(UTC)
         make_relay_observations_due(relay)
         await relay.async_refresh()
-        assert hass.states.get(manual).state == "Min"
+        await await_native_control_recovery(
+            relay, {MAIN_R1_UID}, observed_after=observation_boundary
+        )
+        await hass.async_block_till_done()
+        snapshot = relay.data
+        manual_state = hass.states.get(manual)
+        observed_at = snapshot.last_observation(MAIN_R1_UID)[1]
+        assert (
+            manual_state is not None
+            and manual_state.state == "Min"
+            and snapshot.capabilities[MAIN_R1_UID].value == 1
+            and observed_at is not None
+            and observed_at > observation_boundary
+        ), {
+            "state": manual_state.state if manual_state is not None else None,
+            "capability": snapshot.capabilities.get(MAIN_R1_UID),
+            "observed_at": observed_at.isoformat() if observed_at else None,
+            "observation_boundary": observation_boundary.isoformat(),
+            "peer_mode": Peer.extra_values[1977],
+        }
         Peer.all_packet_timestamps = True
         Peer.packet_timestamp = int(time.time())
         Peer.snapshot_timestamp = Peer.packet_timestamp
