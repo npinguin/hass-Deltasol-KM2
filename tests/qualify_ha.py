@@ -14267,6 +14267,84 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
             stats.pop("repeated_plan_identities")
         return summary
 
+    def inventory_state(snapshot):
+        parameters = sys.modules.get("custom_components.deltasol.parameters")
+        profile = getattr(snapshot, "profile", None)
+        refresh_after = getattr(snapshot, "hardware_refresh_after", None)
+        cached = getattr(snapshot, "cached_hardware", ())
+        due = getattr(parameters, "hardware_roles_due", None)
+        output_registry = getattr(profile, "native_output_registry", None)
+        outputs = output_registry() if callable(output_registry) else {}
+        input_layout = getattr(snapshot, "input_layout", {})
+        input_names = (
+            (name, row[1]) for name, row in input_layout.items() if row[4] is not None
+        )
+        module_flags = getattr(snapshot, "module_flags", {})
+        pending_modules = getattr(snapshot, "pending_module_registry", None)
+        attempted = getattr(snapshot, "inventory_attempted", ())
+
+        def due_names(names, observations, kind):
+            if not callable(due):
+                return None
+            return sorted(due(names, observations, cached, kind, refresh_after))
+
+        module_rows = (
+            {
+                slot: {
+                    "missing": sorted(
+                        name
+                        for name, _ in flags
+                        if name not in module_flags.get(slot, {})
+                    ),
+                    "observed": sorted(module_flags.get(slot, {})),
+                }
+                for slot, flags in pending_modules.items()
+            }
+            if isinstance(pending_modules, dict)
+            else None
+        )
+        return {
+            "hardware_refresh_after": (
+                refresh_after.isoformat()
+                if hasattr(refresh_after, "isoformat")
+                else repr(refresh_after)
+            ),
+            "coordinator_hardware_refresh_after": repr(
+                getattr(relay, "_hardware_refresh_after", None)
+            ),
+            "input_catalog_status": getattr(snapshot, "input_catalog_status", None),
+            "cached_hardware_count": len(cached),
+            "cached_hardware_sample": sorted(cached)[:12],
+            "pending_module_slots": (
+                sorted(pending_modules) if isinstance(pending_modules, dict) else None
+            ),
+            "pending_module_rows": module_rows,
+            "pending_module_flag_times": (
+                {
+                    slot: repr(getattr(snapshot, "module_flag_times", {}).get(slot))
+                    for slot in pending_modules
+                }
+                if isinstance(pending_modules, dict)
+                else None
+            ),
+            "output_role_count": len(getattr(snapshot, "output_roles", {})),
+            "output_roles_due": due_names(
+                outputs,
+                getattr(snapshot, "output_roles", {}),
+                "output",
+            ),
+            "input_role_count": len(getattr(snapshot, "input_roles", {})),
+            "input_roles_due": due_names(
+                input_names,
+                getattr(snapshot, "input_roles", {}),
+                "input",
+            ),
+            "inventory_attempted_count": len(attempted),
+            "inventory_attempted_sample": sorted(attempted)[:12],
+            "incomplete": getattr(snapshot, "incomplete", None),
+            "failed_object_count": len(getattr(snapshot, "failed_objects", ())),
+        }
+
     try:
         async with asyncio.timeout(90 if changed_indices else 240):
             # Start the cohort once; the existing coordinator owns all
@@ -14361,8 +14439,18 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
                                     if snapshot.inventory_pending is not None
                                     else 0
                                 ),
+                                "inventory_state": inventory_state(snapshot),
                                 "service_ledger": ledger,
                                 "unobserved_attempt_gaps": receipt_gaps,
+                                "unattributed_elapsed_seconds": round(
+                                    now
+                                    - started
+                                    - sum(
+                                        stats["session_seconds"]
+                                        for stats in ledger["by_priority"].values()
+                                    ),
+                                    3,
+                                ),
                                 "load_wait_remaining_seconds": load_wait,
                                 "load_wait_samples": load_wait_samples,
                                 "cooldown_remaining_seconds": cooldown_wait,
@@ -14498,6 +14586,7 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
                     (getattr(snapshot, "inventory_pending", None) or ((), None))[0]
                 ),
                 "inventory_pending_details": pending_inventory_details,
+                "inventory_state": inventory_state(snapshot),
                 "inventory_refresh_pending": inventory_refresh_pending(
                     relay, include_controls=continue_inventory
                 ),
@@ -14543,6 +14632,15 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
                 "transport": relay.api.parameter_transport_health(),
                 "service_ledger": ledger,
                 "unobserved_attempt_gaps": receipt_gaps,
+                "unattributed_elapsed_seconds": round(
+                    time.monotonic()
+                    - started
+                    - sum(
+                        stats["session_seconds"]
+                        for stats in ledger["by_priority"].values()
+                    ),
+                    3,
+                ),
                 "load_wait_samples": load_wait_samples,
                 "maximum_load_wait_remaining_seconds": round(maximum_load_wait, 3),
                 "cooldown_wait_samples": cooldown_wait_samples,
