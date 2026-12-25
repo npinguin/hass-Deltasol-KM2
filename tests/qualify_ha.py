@@ -10119,7 +10119,70 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                             )
                     await refresh_external_inventory(relay)
                     refresh_completed = True
-                    await hass.async_block_till_done()
+                    drain_started = time.monotonic()
+                    drain_loop = asyncio.get_running_loop()
+                    qualification_task = asyncio.current_task()
+
+                    def report_pending_tasks():
+                        pending = []
+                        for task in asyncio.all_tasks(drain_loop):
+                            if task is qualification_task or task.done():
+                                continue
+                            stack = task.get_stack(limit=1)
+                            frame = stack[-1] if stack else None
+                            coroutine = task.get_coro()
+                            pending.append(
+                                {
+                                    "name": task.get_name(),
+                                    "coroutine": getattr(
+                                        coroutine,
+                                        "__qualname__",
+                                        type(coroutine).__name__,
+                                    ),
+                                    "location": (
+                                        {
+                                            "file": Path(frame.f_code.co_filename).name,
+                                            "line": frame.f_lineno,
+                                            "function": frame.f_code.co_name,
+                                        }
+                                        if frame is not None
+                                        else None
+                                    ),
+                                }
+                            )
+                        pending.sort(
+                            key=lambda row: (
+                                row["name"],
+                                row["coroutine"],
+                                row["location"]["line"] if row["location"] else 0,
+                            )
+                        )
+                        print(
+                            "DEVELOPER_DISCOVERY_DRAIN_PENDING "
+                            + json.dumps(
+                                {
+                                    "elapsed_seconds": round(
+                                        time.monotonic() - drain_started, 3
+                                    ),
+                                    "task_count": len(pending),
+                                    "tasks": pending[:24],
+                                },
+                                sort_keys=True,
+                            ),
+                            flush=True,
+                        )
+
+                    drain_watch = drain_loop.call_later(20, report_pending_tasks)
+                    print("DEVELOPER_DISCOVERY_DRAIN start", flush=True)
+                    try:
+                        await hass.async_block_till_done()
+                    finally:
+                        drain_watch.cancel()
+                    print(
+                        "DEVELOPER_DISCOVERY_DRAIN complete "
+                        f"elapsed={time.monotonic() - drain_started:.3f}s",
+                        flush=True,
+                    )
             finally:
                 Peer.cadence_trace = None
                 finished = time.monotonic()
@@ -14276,9 +14339,7 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
         output_registry = getattr(profile, "native_output_registry", None)
         outputs = output_registry() if callable(output_registry) else {}
         input_layout = getattr(snapshot, "input_layout", {})
-        input_names = (
-            (name, row[1]) for name, row in input_layout.items() if row[4] is not None
-        )
+        input_names = (name for name, row in input_layout.items() if row[4] is not None)
         module_flags = getattr(snapshot, "module_flags", {})
         pending_modules = getattr(snapshot, "pending_module_registry", None)
         attempted = getattr(snapshot, "inventory_attempted", ())
@@ -14338,6 +14399,12 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
                 input_names,
                 getattr(snapshot, "input_roles", {}),
                 "input",
+            ),
+            "hardware_pending": getattr(snapshot, "hardware_pending", None),
+            "inventory_rotation_pending": (
+                rotation(getattr(relay, "_hardware_refresh_after", None))
+                if callable(rotation)
+                else None
             ),
             "inventory_attempted_count": len(attempted),
             "inventory_attempted_sample": sorted(attempted)[:12],
