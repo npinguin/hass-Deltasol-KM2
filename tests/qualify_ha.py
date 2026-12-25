@@ -14313,7 +14313,92 @@ async def await_native_control_recovery(
     expected = set(expected)
     started = time.monotonic()
     last_progress = started
+    last_service_sample = started
     peer_before = (Peer.grants, Peer.reads, Peer.lookups)
+    api = getattr(relay, "api", None)
+
+    def transport_health():
+        getter = getattr(api, "parameter_transport_health", None)
+        return getter() or {} if getter is not None else {}
+
+    def admission_wait(method):
+        getter = getattr(api, method, None)
+        return getter() if getter is not None else None
+
+    initial_sessions = transport_health()
+    session_floor = max(
+        (
+            row.get("attempt_id", 0)
+            for row in initial_sessions.get("recent_sessions", ())
+            if type(row.get("attempt_id")) is int
+        ),
+        default=0,
+    )
+    seen_sessions = set()
+    service_ledger = {}
+
+    def record_service(transport):
+        for session in transport.get("recent_sessions", ()):
+            attempt_id = session.get("attempt_id")
+            if (
+                type(attempt_id) is not int
+                or attempt_id <= session_floor
+                or attempt_id in seen_sessions
+            ):
+                continue
+            seen_sessions.add(attempt_id)
+            key = (
+                session.get("base_priority"),
+                session.get("effective_priority"),
+                session.get("request_kind"),
+                session.get("hard_reason"),
+                bool(session.get("healthy_grant")),
+            )
+            totals = service_ledger.setdefault(
+                key,
+                {
+                    "sessions": 0,
+                    "physical_grants": 0,
+                    "occupied_seconds": 0.0,
+                    "service_seconds": 0.0,
+                    "read_requests": 0,
+                    "lookup_requests": 0,
+                    "complete_plans": 0,
+                    "expected_members": 0,
+                    "completed_members": 0,
+                },
+            )
+            completion = session.get("semantic_completion")
+            if not isinstance(completion, dict):
+                completion = {}
+            phase_seconds = session.get("phase_seconds")
+            if not isinstance(phase_seconds, dict):
+                phase_seconds = {}
+            totals["sessions"] += 1
+            totals["physical_grants"] += session.get("physical_grants") or 0
+            totals["occupied_seconds"] += session.get("occupied_seconds") or 0.0
+            totals["service_seconds"] += phase_seconds.get("session") or 0.0
+            totals["read_requests"] += session.get("read_requests") or 0
+            totals["lookup_requests"] += session.get("lookup_requests") or 0
+            totals["complete_plans"] += completion.get("complete") is True
+            totals["expected_members"] += len(completion.get("expected_members") or ())
+            totals["completed_members"] += len(
+                completion.get("completed_members") or ()
+            )
+        return [
+            {
+                "base_priority": key[0],
+                "effective_priority": key[1],
+                "request_kind": key[2],
+                "hard_reason": key[3],
+                "healthy_grant": key[4],
+                **values,
+            }
+            for key, values in sorted(
+                service_ledger.items(), key=lambda item: repr(item[0])
+            )
+        ]
+
     try:
         async with asyncio.timeout(timeout):
             while (
@@ -14329,6 +14414,9 @@ async def await_native_control_recovery(
                 <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
             ):
                 now = time.monotonic()
+                if now - last_service_sample >= 1:
+                    record_service(transport_health())
+                    last_service_sample = now
                 if now - last_progress >= 15:
                     snapshot = relay.data
                     live = (
@@ -14336,7 +14424,7 @@ async def await_native_control_recovery(
                         if snapshot is not None
                         else set()
                     )
-                    transport = relay.api.parameter_transport_health() or {}
+                    transport = transport_health()
                     progress = {
                         "elapsed_seconds": round(now - started, 1),
                         "expected_count": len(expected),
@@ -14346,14 +14434,17 @@ async def await_native_control_recovery(
                         "control_recovery": getattr(relay, "_control_recovery", False),
                         "pending_relays": sorted(relay._pending_relay_recovery)[:12],
                         "pending_properties": sorted(relay._pending_names)[:12],
-                        "load_wait_seconds": relay.api.parameter_load_wait(),
-                        "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+                        "load_wait_seconds": admission_wait("parameter_load_wait"),
+                        "cooldown_seconds": admission_wait(
+                            "parameter_cooldown_remaining"
+                        ),
                         "physical_grants": transport.get("physical_grants"),
                         "healthy_grants": transport.get("healthy_physical_grants"),
                         "occupied_seconds": transport.get("occupied_grant_seconds"),
                         "peer_grants_since_wait": Peer.grants - peer_before[0],
                         "peer_reads_since_wait": Peer.reads - peer_before[1],
                         "peer_lookups_since_wait": Peer.lookups - peer_before[2],
+                        "service_ledger": record_service(transport),
                     }
                     print(
                         "NATIVE_CONTROL_COHORT_RECOVERY_PROGRESS "
@@ -14374,13 +14465,15 @@ async def await_native_control_recovery(
             if snapshot is not None
             else set()
         )
-        transport = relay.api.parameter_transport_health() or {}
+        transport = transport_health()
+        service = record_service(transport)
         trace = Peer.cadence_trace or ()
         trace_origin = trace[0]["start"] if trace else started
         missing_ids = expected - live
         restoration = {}
         missing_details = []
         ordinary_requests = {}
+        pending_selectors = []
         if snapshot is not None:
             from datetime import UTC, datetime
 
@@ -14412,16 +14505,43 @@ async def await_native_control_recovery(
                 is_operating_control,
             )
 
-            current_settings = (
-                {
-                    setting.name: setting
-                    for setting in snapshot.profile.settings_for(
-                        snapshot.changeset, catalog
-                    )
-                }
+            current_contracts = (
+                tuple(snapshot.profile.settings_for(snapshot.changeset, catalog))
                 if snapshot.profile is not None
+                else ()
+            )
+            from custom_components.deltasol.parameters import (
+                scheduled_setting_names,
+            )
+
+            effective_hints = {
+                **relay._configuration_hints(),
+                **snapshot.selector_hints,
+            }
+            currently_scheduled = scheduled_setting_names(
+                current_contracts, effective_hints
+            )
+            selector_names = (
+                dict(snapshot.selector_plan.selectors)
+                if snapshot.selector_plan is not None
                 else {}
             )
+
+            def dependency_state(name, index):
+                row = effective_hints.get(name)
+                return {
+                    "name": name,
+                    "expected_index": index,
+                    "observed_index": getattr(row, "index", None),
+                    "status": getattr(row, "status", "pending"),
+                    "cached": name in snapshot.cached_selectors,
+                }
+
+            pending_selectors = [
+                dependency_state(name, index)
+                for name, index in selector_names.items()
+                if name not in snapshot.selector_hints
+            ]
             inventory_addresses = {device.address for device in inventory}
             for uid in sorted(missing_ids):
                 capability = snapshot.known_settings.get(uid)
@@ -14441,13 +14561,42 @@ async def await_native_control_recovery(
                 if owner is None and snapshot.controller is not None:
                     owner = snapshot.controller.address
                 priority = "P1" if is_operating_control(setting) else "P3"
+                candidates = [
+                    candidate
+                    for candidate in current_contracts
+                    if candidate.name == name
+                ]
+                candidate_details = []
+                for candidate in candidates:
+                    layout = candidate.reference_observation_layout()
+                    candidate_details.append(
+                        {
+                            "index": candidate.index,
+                            "observation_contract_matches": (
+                                candidate.observation_contract
+                                == setting.observation_contract
+                            ),
+                            "scheduled": name in currently_scheduled,
+                            "dependencies": [
+                                dependency_state(dependency, index)
+                                for dependency, index in layout.items()
+                                if dependency != name
+                            ],
+                        }
+                    )
                 missing_details.append(
                     {
                         "uid": uid,
                         "name": name,
                         "priority": priority,
                         "retained": uid in snapshot.retained_settings,
-                        "current_contract": current_settings.get(name) == setting,
+                        "current_observation_contract": any(
+                            candidate.observation_contract
+                            == setting.observation_contract
+                            for candidate in candidates
+                        ),
+                        "currently_scheduled": name in currently_scheduled,
+                        "current_candidates": candidate_details,
                         "owner_address": owner,
                         "owner_present": (
                             owner in inventory_addresses if owner is not None else False
@@ -14540,11 +14689,16 @@ async def await_native_control_recovery(
                 else None
             ),
             "selectors": getattr(snapshot, "selector_coverage", None),
+            "selector_pending_members": pending_selectors,
+            "selector_pending_member_count": len(pending_selectors),
+            "missing_currently_scheduled": sum(
+                item.get("currently_scheduled", False) for item in missing_details
+            ),
             "restoration": restoration,
             "ordinary_requests": ordinary_requests,
             "admission_wait": {
-                "load_seconds": relay.api.parameter_load_wait(),
-                "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+                "load_seconds": admission_wait("parameter_load_wait"),
+                "cooldown_seconds": admission_wait("parameter_cooldown_remaining"),
             },
             "pending_property_reasons": {
                 name: repr(snapshot.property_reasons.get(name))
@@ -14555,6 +14709,7 @@ async def await_native_control_recovery(
             "transport": repr(transport)[:1200],
             "recent_service": recent_service,
             "recent_service_count": len(recent_sessions),
+            "service_ledger": service,
             "recent_sessions": [
                 {
                     key: session.get(key)
