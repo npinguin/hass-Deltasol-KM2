@@ -14135,10 +14135,118 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
     # Full discovery is bounded independently of scoped recovery. Keep
     # every completion predicate and measure real cost, not the watchdog.
     started = time.monotonic()
+    initial_health = relay.api.parameter_transport_health() or {}
+    last_attempt_id = max(
+        (
+            row.get("attempt_id", 0)
+            for row in initial_health.get("recent_sessions", ())
+            if type(row.get("attempt_id")) is int
+        ),
+        default=0,
+    )
+    service_gaps = 0
+    service_ledger = {}
+    load_wait_samples = 0
+    maximum_load_wait = 0.0
+    cooldown_wait_samples = 0
+    maximum_cooldown_wait = 0.0
+    last_progress = started
+
+    def record_service():
+        nonlocal last_attempt_id, service_gaps
+        health = relay.api.parameter_transport_health() or {}
+        sessions = sorted(
+            (
+                row
+                for row in health.get("recent_sessions", ())
+                if type(row.get("attempt_id")) is int
+                and row["attempt_id"] > last_attempt_id
+            ),
+            key=lambda row: row["attempt_id"],
+        )
+        for session in sessions:
+            attempt_id = session["attempt_id"]
+            if attempt_id > last_attempt_id + 1:
+                service_gaps += attempt_id - last_attempt_id - 1
+            last_attempt_id = attempt_id
+            key = (
+                session.get("base_priority"),
+                session.get("effective_priority"),
+                session.get("request_kind"),
+                session.get("hard_reason"),
+                bool(session.get("healthy_grant")),
+            )
+            totals = service_ledger.setdefault(
+                key,
+                {
+                    "sessions": 0,
+                    "physical_grants": 0,
+                    "healthy_grants": 0,
+                    "occupied_seconds": 0.0,
+                    "service_seconds": 0.0,
+                    "cooldown_wait_seconds": 0.0,
+                    "read_requests": 0,
+                    "lookup_requests": 0,
+                    "complete_plans": 0,
+                    "expected_members": 0,
+                    "completed_members": 0,
+                    "semantic_receipt_missing": 0,
+                    "failed_sessions": 0,
+                    "deferred_sessions": 0,
+                    "release_recoveries": 0,
+                },
+            )
+            completion = session.get("semantic_completion")
+            completion = completion if isinstance(completion, dict) else {}
+            phases = session.get("phase_seconds")
+            phases = phases if isinstance(phases, dict) else {}
+            totals["sessions"] += 1
+            totals["physical_grants"] += session.get("physical_grants") or 0
+            totals["healthy_grants"] += bool(session.get("healthy_grant"))
+            totals["occupied_seconds"] += session.get("occupied_seconds") or 0.0
+            totals["service_seconds"] += phases.get("session") or 0.0
+            totals["cooldown_wait_seconds"] += phases.get("cooldown_wait") or 0.0
+            totals["read_requests"] += session.get("read_requests") or 0
+            totals["lookup_requests"] += session.get("lookup_requests") or 0
+            totals["complete_plans"] += completion.get("complete") is True
+            totals["expected_members"] += len(completion.get("expected_members") or ())
+            totals["completed_members"] += len(
+                completion.get("completed_members") or ()
+            )
+            totals["semantic_receipt_missing"] += not bool(completion)
+            totals["failed_sessions"] += bool(
+                session.get("failure") and not session.get("deferred")
+            )
+            totals["deferred_sessions"] += bool(session.get("deferred"))
+            totals["release_recoveries"] += bool(session.get("release_recovered"))
+        return [
+            {
+                "base_priority": key[0],
+                "effective_priority": key[1],
+                "request_kind": key[2],
+                "hard_reason": key[3],
+                "healthy_grant": key[4],
+                **{
+                    name: round(value, 3) if isinstance(value, float) else value
+                    for name, value in totals.items()
+                },
+            }
+            for key, totals in sorted(
+                service_ledger.items(), key=lambda item: repr(item[0])
+            )
+        ]
+
     try:
         async with asyncio.timeout(90 if changed_indices else 240):
             while True:
                 await relay.async_refresh()
+                ledger = record_service()
+                load_wait = relay.api.parameter_load_wait()
+                cooldown_wait = relay.api.parameter_cooldown_remaining()
+                maximum_load_wait = max(maximum_load_wait, load_wait)
+                maximum_cooldown_wait = max(maximum_cooldown_wait, cooldown_wait)
+                load_wait_samples += load_wait > 0
+                cooldown_wait_samples += cooldown_wait > 0
                 if not relay.last_update_success:
                     last_exception = getattr(relay, "last_exception", None)
                     health = relay.api.parameter_transport_health() or {}
@@ -14204,8 +14312,43 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
                 if not pending:
                     break
                 await asyncio.sleep(0.1)
+                now = time.monotonic()
+                if now - last_progress >= 15:
+                    snapshot = relay.data
+                    print(
+                        "NATIVE_INVENTORY_REFRESH_PROGRESS "
+                        + json.dumps(
+                            {
+                                "elapsed_seconds": round(now - started, 1),
+                                "sessions_since_request": Peer.sessions - before,
+                                "selectors": dict(snapshot.selector_coverage),
+                                "inventory_cursor": snapshot.inventory_cursor,
+                                "inventory_pending": (
+                                    len(snapshot.inventory_pending[0])
+                                    if snapshot.inventory_pending is not None
+                                    else 0
+                                ),
+                                "service_ledger": ledger,
+                                "unobserved_attempt_gaps": service_gaps,
+                                "load_wait_remaining_seconds": load_wait,
+                                "load_wait_samples": load_wait_samples,
+                                "cooldown_remaining_seconds": cooldown_wait,
+                                "cooldown_wait_samples": cooldown_wait_samples,
+                                "maximum_load_wait_remaining_seconds": round(
+                                    maximum_load_wait, 3
+                                ),
+                                "maximum_cooldown_remaining_seconds": round(
+                                    maximum_cooldown_wait, 3
+                                ),
+                            },
+                            sort_keys=True,
+                        ),
+                        flush=True,
+                    )
+                    last_progress = now
     except TimeoutError as error:
         snapshot = relay.data
+        ledger = record_service()
         raise InventoryRefreshTimeout(
             "Inventory refresh timed out",
             {
@@ -14245,7 +14388,9 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
         f"NATIVE_INVENTORY {kind} "
         f"elapsed={time.monotonic() - started:.3f}s "
         f"grants={Peer.sessions - before} controls={len(relay.data.configuration)} "
-        f"selectors={relay.data.selector_coverage}",
+        f"selectors={relay.data.selector_coverage} "
+        f"service={json.dumps(record_service(), sort_keys=True)} "
+        f"unobserved_attempt_gaps={service_gaps}",
         flush=True,
     )
 
