@@ -1233,7 +1233,7 @@ class RelayDiscovery:
     cached_hardware: frozenset[tuple[str, str]] = frozenset()
     input_catalog_digest: str | None = None
     inventory_reconciled_at: datetime | None = None
-    # Current full-scan boundary; never serialized or used for command admission.
+    # Current full-scan boundary; restored only with compatible rotation evidence.
     hardware_refresh_after: datetime | None = None
     # Actual completed selector-read timestamps; old checkpoints and capture
     # hints can lack a timestamp. This is provenance, not live authority.
@@ -4112,6 +4112,11 @@ class RelayDiscovery:
                     else None
                 ),
                 "reconciled_at": reconciled_at.isoformat() if reconciled_at else None,
+                "hardware_refresh_after": (
+                    self.hardware_refresh_after.isoformat()
+                    if self.hardware_refresh_after
+                    else None
+                ),
             },
             "hardware": {
                 "modules": {
@@ -4449,11 +4454,21 @@ class RelayDiscovery:
                     reconciled_at.tzinfo is None or reconciled_at > datetime.now(UTC)
                 ):
                     raise ValueError("Invalid rotation timestamp")
+                boundary_stamp = rotation.get("hardware_refresh_after")
+                hardware_refresh_after = (
+                    datetime.fromisoformat(boundary_stamp) if boundary_stamp else None
+                )
+                if hardware_refresh_after is not None and (
+                    hardware_refresh_after.tzinfo is None
+                    or hardware_refresh_after > datetime.now(UTC)
+                ):
+                    raise ValueError("Invalid rotation boundary")
                 snapshot = replace(
                     snapshot,
                     inventory_cursor=cursor,
                     inventory_pending=pending,
                     inventory_reconciled_at=reconciled_at,
+                    hardware_refresh_after=hardware_refresh_after,
                 )
             except (TypeError, ValueError):
                 # Older/incompatible/corrupt progress never suppresses a scan.

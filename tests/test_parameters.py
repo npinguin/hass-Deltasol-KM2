@@ -3738,6 +3738,9 @@ class ParameterTests(unittest.TestCase):
             },
         )
         controller = parameters.DeviceIdentity(0, profile.address, "BX Plus", "gateway")
+        stamp = datetime.now(UTC)
+        boundary = stamp - timedelta(minutes=1)
+        hardware = {**hardware, "hardware_refresh_after": boundary}
         previous = parameters.RelayDiscovery(
             profile,
             {},
@@ -3747,7 +3750,6 @@ class ParameterTests(unittest.TestCase):
             **hardware,
         )
         name = "Sensor_Regler_S1_Type"
-        stamp = datetime.now(UTC)
         stored = json.loads(
             json.dumps(previous.inventory_checkpoint(reconciled_at=stamp))
         )
@@ -3757,11 +3759,33 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(restored.input_roles, {name: hardware["input_roles"][name]})
         self.assertIn(("input", name), restored.cached_hardware)
         self.assertEqual(restored.inventory_reconciled_at, stamp)
+        self.assertEqual(restored.hardware_refresh_after, boundary)
+        for invalid_boundary in (
+            boundary.replace(tzinfo=None),
+            stamp + timedelta(minutes=1),
+        ):
+            with self.subTest(invalid_boundary=invalid_boundary):
+                invalid_checkpoint = json.loads(
+                    json.dumps(previous.inventory_checkpoint(reconciled_at=stamp))
+                )
+                invalid_checkpoint["rotation"][
+                    "hardware_refresh_after"
+                ] = invalid_boundary.isoformat()
+                rejected_boundary = parameters.RelayDiscovery.restore_inventory(
+                    invalid_checkpoint,
+                    profile,
+                    controller,
+                    profile.configuration_changeset,
+                    catalog,
+                )
+                self.assertIsNone(rejected_boundary.inventory_reconciled_at)
+                self.assertIsNone(rejected_boundary.hardware_refresh_after)
         stored["rotation"]["cursor"] = "foreign"
         rejected_rotation = parameters.RelayDiscovery.restore_inventory(
             stored, profile, controller, profile.configuration_changeset, catalog
         )
         self.assertIsNone(rejected_rotation.inventory_reconciled_at)
+        self.assertIsNone(rejected_rotation.hardware_refresh_after)
         self.assertEqual(rejected_rotation.input_roles, restored.input_roles)
         stored["hardware"]["catalog_digest"] = "foreign"
         rejected_archive = parameters.RelayDiscovery.restore_inventory(

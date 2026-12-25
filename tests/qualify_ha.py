@@ -14289,6 +14289,87 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
     except TimeoutError as error:
         snapshot = relay.data
         ledger = record_service()
+        pending_inventory = (
+            snapshot.inventory_pending[0]
+            if snapshot.inventory_pending is not None
+            else ()
+        )
+        pending_inventory_details = []
+        if pending_inventory and snapshot.profile is not None:
+            from custom_components.deltasol.parameters import (
+                scheduled_setting_names,
+            )
+
+            inventory = relay.telemetry.observed_inventory
+            catalog = relay._configuration_catalog()
+            contracts = tuple(
+                snapshot.profile.settings_for(snapshot.changeset, catalog)
+            )
+            hints = {
+                **relay._configuration_hints(),
+                **snapshot.selector_hints,
+            }
+            scheduled = scheduled_setting_names(contracts, hints)
+            inventory_addresses = {device.address for device in inventory}
+
+            def observation_state(name, index):
+                row = hints.get(name)
+                return {
+                    "name": name,
+                    "expected_index": index,
+                    "observed_index": getattr(row, "index", None),
+                    "status": getattr(row, "status", "pending"),
+                }
+
+            for name in sorted(pending_inventory):
+                known = [
+                    capability
+                    for capability in snapshot.known_settings.values()
+                    if capability.setting.name == name
+                ]
+                candidates = [setting for setting in contracts if setting.name == name]
+                pending_inventory_details.append(
+                    {
+                        "name": name,
+                        "scheduled": name in scheduled,
+                        "live": any(
+                            capability.setting.name == name
+                            for capability in snapshot.configuration.values()
+                        ),
+                        "property_reason": snapshot.property_reasons.get(name),
+                        "retry_count": snapshot.retry_counts.get(name, 0),
+                        "suspended": snapshot.discovery_suspended(name),
+                        "known": [
+                            {
+                                "index": capability.setting.index,
+                                "owner_address": capability.device.address,
+                                "owner_present": capability.device.address
+                                in inventory_addresses,
+                                "observation_contract": repr(
+                                    capability.setting.observation_contract
+                                ),
+                            }
+                            for capability in known
+                        ],
+                        "current_candidates": [
+                            {
+                                "index": setting.index,
+                                "owner_address": setting.owner_address,
+                                "observation_contract": repr(
+                                    setting.observation_contract
+                                ),
+                                "dependencies": [
+                                    observation_state(dependency, index)
+                                    for dependency, index in (
+                                        setting.reference_observation_layout().items()
+                                    )
+                                    if dependency != name
+                                ],
+                            }
+                            for setting in candidates
+                        ],
+                    }
+                )
         raise InventoryRefreshTimeout(
             "Inventory refresh timed out",
             {
@@ -14302,6 +14383,7 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
                 "inventory_pending": sorted(
                     (getattr(snapshot, "inventory_pending", None) or ((), None))[0]
                 ),
+                "inventory_pending_details": pending_inventory_details,
                 "selectors": snapshot.selector_coverage,
                 "failed_objects": snapshot.failed_objects,
                 "pending_names": sorted(relay._pending_names),
