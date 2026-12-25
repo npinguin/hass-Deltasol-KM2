@@ -6814,7 +6814,7 @@ async def qualify(directory, phase):
         relay = vbus_owner(entry.runtime_data)
         select_state = hass.states.get(select)
         capability = relay.data.capabilities.get(SELECT_UID)
-        assert select_state and select_state.state == "On", {
+        select_diagnostics = {
             "phase": phase,
             "entity_state": select_state.as_dict() if select_state else None,
             "current_mode": capability.current_option if capability else None,
@@ -6828,8 +6828,15 @@ async def qualify(directory, phase):
             "peer_raw_mode": Peer.settings.get(2019),
             "peer_writes": Peer.writes,
             "recent_relay_action": relay.last_relay_action,
-            "transport": relay.api.parameter_transport_health(),
+            "transport": repr(relay.api.parameter_transport_health())[:1200],
         }
+        if not select_state or select_state.state != "On":
+            print(
+                "NATIVE_UPGRADE_SELECT_STATE_MISMATCH "
+                + json.dumps(select_diagnostics, default=str, sort_keys=True),
+                flush=True,
+            )
+        assert select_state and select_state.state == "On", select_diagnostics
         assert hass.states.get(select).attributes["options"] == ["Auto", "Off", "On"]
         em = registry.async_get_entity_id("select", "deltasol", EM_UID)
         assert em and hass.states.get(em).state == "Auto"
@@ -14304,6 +14311,8 @@ async def await_native_control_recovery(
     # The exact predecessor and candidate must regain the same positive
     # native capability set before the shared lifecycle continues.
     expected = set(expected)
+    started = time.monotonic()
+    peer_before = (Peer.grants, Peer.reads, Peer.lookups)
     try:
         async with asyncio.timeout(timeout):
             while (
@@ -14331,8 +14340,32 @@ async def await_native_control_recovery(
             if snapshot is not None
             else set()
         )
-        transport = relay.api.parameter_transport_health()
+        transport = relay.api.parameter_transport_health() or {}
+        trace = Peer.cadence_trace or ()
+        trace_origin = trace[0]["start"] if trace else started
+        traced_grants = [
+            {
+                "grant": row["grant"],
+                "start_seconds": round(row["start"] - trace_origin, 3),
+                "duration_seconds": (
+                    round(row["end"] - row["start"], 3)
+                    if row["end"] is not None
+                    else None
+                ),
+                "lookup_count": len(row["lookup_hashes"]),
+                "read_indices": sorted({index for _, index in row["read_indices"]})[
+                    :40
+                ],
+                "read_count": len(row["read_indices"]),
+                "refused_indices": sorted(
+                    {index for index, _, refused in row["read_responses"] if refused}
+                )[:20],
+            }
+            for row in trace[-12:]
+        ]
+        recent_sessions = tuple(transport.get("recent_sessions", ()))
         details = {
+            "elapsed_seconds": round(time.monotonic() - started, 3),
             "expected_count": len(expected),
             "missing": sorted(expected - live)[:20],
             "missing_count": len(expected - live),
@@ -14359,10 +14392,42 @@ async def await_native_control_recovery(
             if snapshot is not None
             else {},
             "transport": repr(transport)[:1200],
+            "recent_sessions": [
+                {
+                    key: session.get(key)
+                    for key in (
+                        "base_priority",
+                        "effective_priority",
+                        "request_kind",
+                        "hard_reason",
+                        "healthy_grant",
+                        "semantic_completion",
+                        "occupied_seconds",
+                        "success",
+                    )
+                }
+                for session in recent_sessions[-12:]
+            ],
+            "physical_trace": {
+                "records": len(trace),
+                "completed": sum(row["end"] is not None for row in trace),
+                "occupied_seconds": round(
+                    sum(
+                        row["end"] - row["start"]
+                        for row in trace
+                        if row["end"] is not None
+                    ),
+                    3,
+                ),
+                "last_grants": traced_grants,
+            },
             "peer": {
                 "grants": Peer.grants,
                 "reads": Peer.reads,
                 "lookups": Peer.lookups,
+                "grants_since_wait": Peer.grants - peer_before[0],
+                "reads_since_wait": Peer.reads - peer_before[1],
+                "lookups_since_wait": Peer.lookups - peer_before[2],
                 "writes": Peer.writes,
                 "saves": Peer.saves,
             },
