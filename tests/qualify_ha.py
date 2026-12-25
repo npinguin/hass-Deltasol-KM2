@@ -16711,6 +16711,132 @@ async def paired_control_recovery(hass, entry, registry, cohort):
         for index, (entity, _, raw) in preferences.items()
     )
     preference_trace = []
+    preference_names = {
+        60: "TemperatureHysteresisSelector",
+        56: "AutoSommerWinterzeit",
+    }
+    request_evidence = {
+        "captured_at": None,
+        "scopes": {},
+        "preferences": {},
+        "selected_kind": None,
+        "cursor": None,
+    }
+    original_ordinary_requests = getattr(relay, "_ordinary_requests", None)
+    original_ordinary_kind = getattr(relay, "_ordinary_kind", None)
+
+    def observe_ordinary_requests(snapshot, *args, **kwargs):
+        from custom_components.deltasol.configuration import is_operating_control
+
+        requests = original_ordinary_requests(snapshot, *args, **kwargs)
+        now = datetime.now(UTC)
+        scopes = {}
+        for kind, scope in requests.items():
+            if scope is None:
+                scopes[kind] = None
+                continue
+            scopes[kind] = {
+                "name_count": len(scope.names),
+                "names": sorted(scope.names)[:24],
+                "static_names": sorted(scope.static_names)[:24],
+                "relay_members": sorted(scope.relay_members)[:24],
+                "object_count": len(scope.objects),
+                "objects": [repr(item) for item in sorted(scope.objects, key=repr)[:8]],
+                "rotate_inventory": scope.rotate_inventory,
+                "hardware_only": scope.hardware_only,
+            }
+        preferences_state = {}
+        for uid, capability in snapshot.known_settings.items():
+            name = capability.setting.name
+            if name not in preference_names.values():
+                continue
+            stamp = snapshot.observation_times.get(uid)
+            if uid in snapshot.retained_settings and uid not in snapshot.configuration:
+                stamp = snapshot.retained_settings[uid][1]
+            valid_stamp = stamp is not None and stamp.tzinfo is not None
+            interval = (
+                relay._operational_refresh_interval()
+                if is_operating_control(capability.setting)
+                else relay.static_refresh_interval
+            )
+            due_at = stamp + interval if valid_stamp else None
+            scope_kinds = [
+                kind
+                for kind, scope in requests.items()
+                if scope is not None and name in scope.names
+            ]
+            preferences_state[name] = {
+                "uid": uid,
+                "operating_control": is_operating_control(capability.setting),
+                "observed_at": stamp.isoformat() if stamp is not None else None,
+                "age_seconds": (
+                    round((now - stamp).total_seconds(), 3) if valid_stamp else None
+                ),
+                "due_at": due_at.isoformat() if due_at is not None else None,
+                "due_in_seconds": (
+                    round((due_at - now).total_seconds(), 3)
+                    if due_at is not None
+                    else None
+                ),
+                "current": uid in snapshot.configuration,
+                "retained": uid in snapshot.retained_settings,
+                "reason": snapshot.property_reasons.get(name),
+                "offered_by": scope_kinds,
+                "owners": repr(capability.owners),
+                "active_owners": repr(capability.active_owners),
+            }
+        request_evidence.update(
+            {
+                "captured_at": now.isoformat(),
+                "scopes": scopes,
+                "preferences": preferences_state,
+                "selected_kind": None,
+                "cursor": None,
+            }
+        )
+        return requests
+
+    def observe_ordinary_kind(snapshot, *args, **kwargs):
+        selected = original_ordinary_kind(snapshot, *args, **kwargs)
+        cycle = relay._grant_cycle
+        request_evidence["selected_kind"] = selected
+        request_evidence["cursor"] = {
+            "phase": cycle.phase,
+            "positions": list(cycle.positions),
+            "shared_wait_kind": (
+                cycle.shared_wait[0] if cycle.shared_wait is not None else None
+            ),
+            "shared_wait_member_count": (
+                len(cycle.shared_wait[1]) if cycle.shared_wait is not None else 0
+            ),
+        }
+        return selected
+
+    request_patches = []
+    if callable(original_ordinary_requests):
+        request_patches.append(
+            patch.object(relay, "_ordinary_requests", new=observe_ordinary_requests)
+        )
+    if callable(original_ordinary_kind):
+        request_patches.append(
+            patch.object(relay, "_ordinary_kind", new=observe_ordinary_kind)
+        )
+    request_trace_started = False
+
+    def start_request_trace():
+        nonlocal request_trace_started
+        if not request_trace_started:
+            for request_patch in request_patches:
+                request_patch.start()
+            request_trace_started = bool(request_patches)
+
+    def stop_request_trace():
+        nonlocal request_trace_started
+        if request_trace_started:
+            for request_patch in reversed(request_patches):
+                request_patch.stop()
+            request_trace_started = False
+
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
     # A local controller change on the independent peer establishes a
     # confirmed manual mode in both artifacts without modifying write counts.
@@ -16780,6 +16906,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
         started = time.monotonic()
         assert Peer.cadence_trace is None
         Peer.cadence_trace = preference_trace
+        start_request_trace()
         # This is an observation window, not a production timeout or
         # a claim that the predecessor has to recover within it.
         window = 150
@@ -16819,6 +16946,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                                 ),
                                 "cohort_verified": cohort_verified,
                                 "refresh_done": refresh.done(),
+                                "ordinary_demand": request_evidence,
                             },
                             sort_keys=True,
                         ),
@@ -16941,6 +17069,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         finally:
             Peer.cadence_trace = None
+            stop_request_trace()
 
     # The operating cohort's first recovery ends its latency measurement,
     # not the independent whole-inventory recovery contract. Observe the
@@ -16948,6 +17077,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
     # (not an additional timeout). No refresh or priority flags in this wait.
     assert Peer.cadence_trace is None
     Peer.cadence_trace = preference_trace
+    start_request_trace()
     last_progress = time.monotonic()
     try:
         while True:
@@ -17020,6 +17150,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                             "physical_grants": len(preference_trace),
                             "load_wait_seconds": api.parameter_load_wait(),
                             "cooldown_seconds": (api.parameter_cooldown_remaining()),
+                            "ordinary_demand": request_evidence,
                         },
                         sort_keys=True,
                     ),
@@ -17058,6 +17189,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                 ),
                 "select_readback": select_wire_verified,
                 "select_observed_at": select_observation,
+                "ordinary_demand": request_evidence,
             }
             if (
                 verified_preferences == preferences.keys()
@@ -17082,6 +17214,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
             await asyncio.sleep(0.1)
     finally:
         Peer.cadence_trace = None
+        stop_request_trace()
     return result
 
 
