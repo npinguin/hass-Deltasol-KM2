@@ -3781,9 +3781,9 @@ class ParameterTests(unittest.TestCase):
                 invalid_checkpoint = json.loads(
                     json.dumps(previous.inventory_checkpoint(reconciled_at=stamp))
                 )
-                invalid_checkpoint["rotation"][
-                    "hardware_refresh_after"
-                ] = invalid_boundary.isoformat()
+                invalid_checkpoint["rotation"]["hardware_refresh_after"] = (
+                    invalid_boundary.isoformat()
+                )
                 rejected_boundary = parameters.RelayDiscovery.restore_inventory(
                     invalid_checkpoint,
                     profile,
