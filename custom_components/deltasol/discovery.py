@@ -2206,13 +2206,21 @@ class ConfigurationCapture:
     def next_batch(self):
         # The archive has a different workload from the scalar benchmark.
         # Keep its existing fixed grant bounds, independently of probe size.
-        batch = self.candidates[self.offset : self.offset + BATCH_SIZE]
-        # Extra subindex and allocation reads stay inside the existing bounded
-        # bus scheduling windows, not one long secondary schedule scan.
-        for position, definition in enumerate(batch):
-            if definition.name in self.packed_days:
-                return batch[:position] if position else batch[:4]
-        return batch
+        return next(self.planned_batches(), ())
+
+    def planned_batches(self):
+        """Yield the exact remaining archive batches without advancing capture."""
+        offset = self.offset
+        while offset < len(self.candidates):
+            batch = self.candidates[offset : offset + BATCH_SIZE]
+            # Extra subindex and allocation reads stay inside the existing
+            # bounded bus scheduling windows, not one long secondary scan.
+            for position, definition in enumerate(batch):
+                if definition.name in self.packed_days:
+                    batch = batch[:position] if position else batch[:4]
+                    break
+            yield tuple(batch)
+            offset += len(batch)
 
     def apply(self, batch, observations):
         # Commit a batch only after every non-sensitive result is validated.

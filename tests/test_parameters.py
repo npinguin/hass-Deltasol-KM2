@@ -16005,6 +16005,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "has_priority_control_work",
             "_calibration_block_reason",
             "_ordinary_requests",
+            "_ordinary_requests_for_interval",
             "_ordinary_kind",
             "_promoted_measurements",
             "RefreshSuperseded",
@@ -16100,6 +16101,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             has_priority_control_work = namespace["has_priority_control_work"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
             _ordinary_requests = namespace["_ordinary_requests"]
+            _ordinary_requests_for_interval = namespace[
+                "_ordinary_requests_for_interval"
+            ]
             _ordinary_kind = namespace["_ordinary_kind"]
             _promoted_measurements = namespace["_promoted_measurements"]
 
@@ -16477,7 +16481,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             plans = owner._due_measurement_plans.call_count
                             self.assertTrue(kwargs["admission"]())
                             self.assertEqual(
-                                owner._due_measurement_plans.call_count, plans + 1
+                                owner._due_measurement_plans.call_count, plans + 2
                             )
                         return baseline
 

@@ -3129,6 +3129,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             _configuration_catalog=MagicMock(return_value=None),
             _ordinary_requests=MagicMock(return_value={}),
             _project_next_operating_grant=MagicMock(return_value=None),
+            _operating_targets={},
             _anchor_operating_targets=MagicMock(return_value={}),
             api=SimpleNamespace(
                 parameter_cooldown_remaining=MagicMock(return_value=2),
@@ -4964,6 +4965,9 @@ class DiscoveryTests(unittest.TestCase):
         capture = discovery.ConfigurationCapture(
             parsed, SimpleNamespace(address=0x7112)
         )
+        planned = tuple(tuple(batch) for batch in capture.planned_batches())
+        self.assertEqual(tuple(map(len, planned)), (16, 16, 3))
+        self.assertEqual(capture.offset, 0)
         batch = capture.next_batch()
         self.assertEqual(len(batch), discovery.BATCH_SIZE)
         self.assertEqual(capture.progress_percent, 0)
@@ -4976,6 +4980,7 @@ class DiscoveryTests(unittest.TestCase):
         )
         self.assertEqual(capture.offset, discovery.BATCH_SIZE)
         self.assertEqual(capture.progress_percent, 45.71)
+        self.assertEqual(tuple(map(len, capture.planned_batches())), (16, 3))
         for status in ("recovering", "paused", "incomplete"):
             capture.status = status
             self.assertEqual(capture.progress_percent, 45.71)

@@ -74,7 +74,14 @@ never use a partial closure as evidence for a complete one. Unknown future
 work or unqualified cost must not prevent an otherwise legal bounded probe or
 permanently block another eligible request. Project only determinable work and
 replan after actual semantic transitions; an unknown forecast is not a capacity
-guarantee. Full adaptive scheduling and native acceptance remain to be proven.
+guarantee. The coordinator now feeds exact per-member capacity projections into
+the existing observation planner; unknown members retain the configured/default
+fallback and existing due obligations never move later. A relay header may
+project only its exact currently owned due members; any remaining settings or
+unknown continuation stay explicitly unprojected. Source-level proof does not
+establish native contention fairness or full acceptance. No runtime
+latest-start/latest-finish contract is currently defined; native acceptance and
+watchdog limits are not substitutes for one.
 
 **Streaming-first target (owner direction, 6 December 2026; #10 / #19).**
 Extend the existing canonical model with passive raw VBus packet streaming.

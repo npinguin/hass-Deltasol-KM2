@@ -4099,18 +4099,31 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._operating_timing_pending = set(ids)
         self._operating_timing_elapsed = self._operating_timing_occupied = 0.0
 
-    def _anchor_operating_targets(self, snapshot, *, now=None, clock=None):
+    def _anchor_operating_targets(
+        self,
+        snapshot,
+        *,
+        now=None,
+        clock=None,
+        interval=None,
+        lead=None,
+        member_projection=None,
+        persist=True,
+    ):
         """Keep each exact successful observation's planned age independent."""
         now = now or datetime.now(UTC)
         clock = monotonic() if clock is None else clock
-        interval = self._operational_refresh_interval()
-        lead = self._operational_refresh_lead()
+        interval = interval or self._operational_refresh_interval()
+        lead = lead if lead is not None else self._operational_refresh_lead()
         ids = self._operating_ids(snapshot)
         context = snapshot.controller
+        targets = self._operating_targets if persist else dict(self._operating_targets)
         if context != self._operating_target_context:
-            self._operating_targets.clear()
-            self._operating_target_context = context
-        targets = self._operating_targets
+            if persist:
+                targets.clear()
+                self._operating_target_context = context
+            else:
+                targets = {}
         known = (
             snapshot.capabilities.keys()
             | snapshot.configuration.keys()
@@ -4122,6 +4135,24 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if uid not in known:
                     targets.pop(uid)
         for uid in ids:
+            member_interval, member_lead = interval, lead
+            if member_projection and uid in member_projection:
+                finish, floor = member_projection[uid]
+                minimum = timedelta(
+                    seconds=max(0, getattr(self, "operational_minimum_seconds", 0))
+                )
+                cycles = getattr(self, "_operating_timing_cycles", ())
+                qualified_floor = (
+                    timedelta(seconds=max(target for target, _ in cycles))
+                    if len(cycles) == 2
+                    else timedelta(0)
+                )
+                member_interval = max(
+                    minimum,
+                    qualified_floor,
+                    timedelta(seconds=max(finish, floor)),
+                )
+                member_lead = min(member_interval, timedelta(seconds=finish))
             stamp = snapshot.observation_times.get(uid)
             if stamp is None:
                 continue
@@ -4156,14 +4187,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 or target.observation_at != stamp
                 or target.contract != contract
             ):
-                due = stamp + interval
-                eligible = due - lead
+                due = stamp + member_interval
+                eligible = due - member_lead
                 age = (now - stamp).total_seconds()
                 observed = clock - age if age >= 0 else None
                 due_monotonic = (
                     observed if observed is not None else clock
-                ) + interval.total_seconds()
-                eligible_monotonic = due_monotonic - lead.total_seconds()
+                ) + member_interval.total_seconds()
+                eligible_monotonic = due_monotonic - member_lead.total_seconds()
                 targets[uid] = OperatingTarget(
                     stamp,
                     due,
@@ -4174,8 +4205,41 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     eligible_monotonic,
                     clock >= eligible_monotonic,
                 )
-            elif not target.latched and clock >= target.eligible_monotonic:
-                targets[uid] = replace(target, latched=True)
+            else:
+                due_monotonic = target.due_monotonic
+                eligible_monotonic = target.eligible_monotonic
+                if target.observed_monotonic is not None and not target.latched:
+                    proposed_due = (
+                        target.observed_monotonic + member_interval.total_seconds()
+                    )
+                    proposed_eligible = proposed_due - member_lead.total_seconds()
+                    due_monotonic = min(due_monotonic, proposed_due)
+                    eligible_monotonic = min(eligible_monotonic, proposed_eligible)
+                due_at = target.due_at
+                eligible_at = target.eligible_at
+                if target.observed_monotonic is not None:
+                    due_at = stamp + timedelta(
+                        seconds=due_monotonic - target.observed_monotonic
+                    )
+                    eligible_at = stamp + timedelta(
+                        seconds=eligible_monotonic - target.observed_monotonic
+                    )
+                latched = target.latched or clock >= eligible_monotonic
+                if (
+                    due_monotonic != target.due_monotonic
+                    or eligible_monotonic != target.eligible_monotonic
+                    or due_at != target.due_at
+                    or eligible_at != target.eligible_at
+                    or latched != target.latched
+                ):
+                    targets[uid] = replace(
+                        target,
+                        due_at=due_at,
+                        eligible_at=eligible_at,
+                        due_monotonic=due_monotonic,
+                        eligible_monotonic=eligible_monotonic,
+                        latched=latched,
+                    )
         return targets
 
     def _operational_refresh_interval(self):
@@ -4200,58 +4264,315 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
         return OPERATIONAL_REFRESH_LEAD
 
+    def _operating_projection_grants(self, snapshot, scope, targets):
+        """Map exact operating members to currently decidable physical grants."""
+        if not scope or not (scope.names or scope.relay_members):
+            return None, None, None, "member_scope_unknown"
+        plans = self.api.planned_relay_discovery_grants(
+            self.telemetry.data or {},
+            configuration_hints=self._configuration_hints(),
+            catalog=self._configuration_catalog(),
+            previous=snapshot,
+            scope=scope,
+        )
+        if not plans:
+            return None, None, None, "exact_plan_unknown"
+        eligible = {
+            uid
+            for uid, cap in snapshot.configuration.items()
+            if cap.setting.name in scope.names and is_operating_control(cap.setting)
+        }
+        if scope.relays:
+            _, relay_identities = self._discovery_member_identities(snapshot, scope)
+            relay_members = frozenset(relay_identities)
+            if not relay_members or plans[0][1]:
+                return None, None, None, "member_scope_unknown"
+            eligible.update(relay_members)
+            planned = ((plans[0][0], relay_members),)
+        else:
+            planned = tuple(
+                (
+                    identity,
+                    frozenset(
+                        uid
+                        for uid in eligible
+                        if snapshot.configuration[uid].setting in settings
+                    ),
+                )
+                for identity, settings in plans
+            )
+        members = frozenset().union(*(group for _, group in planned))
+        if not members or (not scope.relays and eligible - members):
+            return None, None, None, "member_scope_unknown"
+        return planned, frozenset(eligible), targets, None
+
     def _recovery_interval(self):
         """Retry at the next safe bus opportunity, not a second fixed delay."""
         return timedelta(seconds=max(1, self.api.parameter_cooldown_remaining()))
 
-    def _project_next_operating_grant(self, snapshot, requests, now):
-        """Forecast only the currently decidable next operating grant."""
+    def _next_operating_projection_plan(self, snapshot, requests, now):
+        """Resolve the known operating closures from their current planner."""
+        clock = monotonic()
+        targets = self._anchor_operating_targets(
+            snapshot, now=now, clock=clock, persist=False
+        )
         scope = requests.get("operating")
         if scope is None:
+            candidates = {
+                uid: target
+                for uid, target in targets.items()
+                if uid in self._operating_ids(snapshot)
+                and target.observation_at == snapshot.observation_times.get(uid)
+            }
+            if not candidates:
+                return None
+            next_due = min(target.eligible_monotonic for target in candidates.values())
+            eligible_at = now + timedelta(seconds=max(0, next_due - clock))
+            disabled = disabled_static_setting_names(
+                snapshot,
+                er.async_entries_for_config_entry(
+                    er.async_get(self.hass), self.telemetry.entry_id
+                ),
+                dr.async_get(self.hass),
+                self.telemetry.entry_id,
+            )
+            due = snapshot.due_scope(
+                eligible_at,
+                self._operational_refresh_interval(),
+                self.static_refresh_interval,
+                lead=self._operational_refresh_lead(),
+                excluded_names=disabled,
+                planned=targets,
+                clock=next_due,
+            )
+            operating_names = frozenset(
+                name
+                for name in due.names
+                if any(
+                    cap.setting.name == name and is_operating_control(cap.setting)
+                    for cap in snapshot.configuration.values()
+                )
+            )
+            scope = RefreshScope(
+                names=operating_names,
+                relays=bool(due.relay_members),
+                relay_members=due.relay_members,
+                routine=True,
+            )
+        if not scope or not (scope.names or scope.relay_members):
             return None
-        result = {
-            "as_of": now.isoformat(),
-            "scope": "next_bounded_operating_grant",
-            "status": "unknown",
-            "guarantee": False,
-            "assumption": "currently_known_demand_only",
-            "oldest_observation_age_seconds": None,
-            "fallback_target_shortfall_seconds": None,
-        }
-        if self.has_priority_control_work():
-            return {**result, "reason": "hard_work_pending"}
-        health = self.api.parameter_transport_health() or {}
-        if transport_requires_control_recovery(health):
-            return {**result, "reason": "transport_recovery"}
-        catalog = self._configuration_catalog()
-        plan = self.api.planned_relay_discovery_grants(
+        planned, eligible, targets, reason = self._operating_projection_grants(
+            snapshot, scope, targets
+        )
+        return None if reason else (planned, eligible, targets)
+
+    def _ordinary_projection_costs(self, snapshot, requests, kind, catalog):
+        """Price only exact remaining plans from each existing workload owner."""
+        if kind in ("operating", "static", "promoted_static", "inventory"):
+            scope = requests.get(kind)
+            if scope is None:
+                return None
+            if not (
+                scope.names
+                or scope.relays
+                or scope.objects
+                or scope.owners
+                or scope.rotate_inventory
+                or scope.hardware_only
+                or scope.recovery_relays
+            ):
+                return ()
+            plans = self.api.planned_relay_discovery_grants(
+                self.telemetry.data or {},
+                configuration_hints=self._configuration_hints(),
+                catalog=catalog,
+                previous=snapshot,
+                scope=scope,
+            )
+            if plans is None:
+                return None
+            if not plans:
+                return None
+            costs = [
+                self.api.parameter_qualified_cost(identity) for identity, _ in plans
+            ]
+            if scope.relays or scope.rotate_inventory or scope.hardware_only:
+                costs.append(None)
+            return costs
+
+        if kind in ("measurement", "promoted_measurement"):
+            retries = dict(self._measurement_retries)
+            _, missing, _ = self._due_measurement_plans(
+                snapshot.controller,
+                self.telemetry.data or {},
+                catalog,
+                http_failed=False,
+                retries=retries,
+                first_due=dict(self._measurement_first_due),
+            )
+            promoted = self._promoted_measurements(missing, retries=retries)
+            missing = self._protected_measurement_plans(
+                snapshot, catalog, missing, promoted, kind
+            )
+            costs = []
+            while missing:
+                plans, remaining = bounded_measurement_plan(missing, promoted, kind)
+                if not plans:
+                    return None
+                identity = measurement_plan_identity(
+                    snapshot.controller,
+                    snapshot.changeset,
+                    catalog,
+                    plans,
+                    False,
+                )
+                costs.append(self.api.parameter_qualified_cost(identity))
+                missing = {
+                    key: plan for key, plan in missing.items() if key not in plans
+                }
+                if not remaining:
+                    break
+            return costs
+
+        if kind in ("foreground", "capture"):
+            current = self._capture_wait_identity(snapshot, kind)
+            capture = self.runtime.capture
+            if current is None or capture is None:
+                return None
+            costs = []
+            first_identity = None
+            for batch in capture.planned_batches():
+                names = {definition.name: definition.index for definition in batch}
+                identity, _ = capture_read_plan(capture, names)
+                if first_identity is None:
+                    first_identity = identity
+                costs.append(self.api.parameter_qualified_cost(identity))
+            return costs if costs and first_identity == current[0] else None
+
+        if kind == "calibration":
+            current = self._calibration_wait_identity(snapshot)
+            if current is None:
+                return None
+            return [
+                self.api.parameter_qualified_cost(current[0]),
+                None,
+            ]
+        return None
+
+    def _mandatory_projection_costs(self, snapshot, catalog):
+        """Project only currently exact hard work; unknown continuations stop."""
+        if self._queued_actions or not self._observations_restored:
+            return None
+        inventory = self.telemetry.observed_inventory
+        relays = set(self._pending_relay_recovery)
+        relays.update(snapshot.returning_relay_recovery(inventory))
+        if relays:
+            batch = (
+                snapshot.recovery_relay_batch(relays, inventory)
+                if len(relays) > 1
+                else relays
+            )
+            if not batch:
+                return None
+            scope = RefreshScope(
+                recovery_relays=frozenset(batch),
+                control_recovery=not self.last_update_success,
+            )
+            more_hard = (
+                len(relays) > len(batch)
+                or bool(self._pending_names or self._pending_weekly_owners)
+                or bool(self._control_recovery and snapshot.recovery_setting_names())
+            )
+        elif self._control_recovery:
+            names = set(self._pending_names)
+            names.update(snapshot.recovery_setting_names())
+            owners = set(self._pending_weekly_owners)
+            if not names and not owners:
+                return None
+            scope = RefreshScope(
+                names=frozenset(names),
+                owners=frozenset(owners),
+                control_recovery=True,
+            )
+            more_hard = False
+        elif self._pending_names or self._pending_weekly_owners:
+            scope = RefreshScope(
+                names=frozenset(self._pending_names),
+                owners=frozenset(self._pending_weekly_owners),
+            )
+            more_hard = self.has_priority_control_work(attempted=scope)
+        else:
+            names = snapshot.restoration_read_names(
+                first_attempt=True,
+                inventory=inventory,
+                catalog=catalog,
+                priority="P1",
+            )
+            if not names:
+                return None
+            scope = RefreshScope(names=frozenset(names))
+            more_hard = self.has_priority_control_work(attempted=scope)
+
+        plans = self.api.planned_relay_discovery_grants(
             self.telemetry.data or {},
             configuration_hints=self._configuration_hints(),
             catalog=catalog,
             previous=snapshot,
             scope=scope,
         )
-        if not plan:
-            return {**result, "reason": "exact_plan_unknown"}
-        members_by_uid = {
-            uid: cap.setting
-            for uid, cap in snapshot.configuration.items()
-            if cap.setting.name in scope.names and is_operating_control(cap.setting)
+        if not plans:
+            return None
+        costs = [self.api.parameter_qualified_cost(identity) for identity, _ in plans]
+        if scope.recovery_relays or more_hard:
+            costs.append(None)
+        return costs
+
+    def _project_next_operating_grant(self, snapshot, requests, now):
+        """Project exact current work ahead of the next operating closure."""
+        result = {
+            "as_of": now.isoformat(),
+            "scope": "next_exact_operating_slice",
+            "status": "unknown",
+            "guarantee": False,
+            "assumption": "currently_known_demand_only",
+            "oldest_observation_age_seconds": None,
+            "fallback_target_shortfall_seconds": None,
+            "projection_complete": False,
         }
-        if scope.relays or scope.names - {
-            setting.name for setting in members_by_uid.values()
-        }:
-            return {**result, "reason": "member_scope_unknown"}
-        identity, settings = plan[0]
-        members = frozenset(
-            uid
-            for uid, setting in members_by_uid.items()
-            if any(setting == planned for planned in settings)
-        )
-        if not members:
+        if snapshot is None or not snapshot.controller:
+            return {**result, "reason": "owner_unknown"}
+        health = self.api.parameter_transport_health() or {}
+        if transport_requires_control_recovery(health):
+            return {**result, "reason": "transport_recovery"}
+        mandatory = ()
+        if self.has_priority_control_work():
+            mandatory = self._mandatory_projection_costs(
+                snapshot, self._configuration_catalog()
+            )
+            if mandatory is None:
+                return {**result, "reason": "hard_work_pending"}
+        scope = requests.get("operating")
+        if scope is None:
+            plan = self._next_operating_projection_plan(snapshot, requests, now)
+            if plan is None:
+                return {**result, "reason": "member_scope_unknown"}
+            planned, eligible, targets = plan
+            members = frozenset().union(*(group for _, group in planned))
+        else:
+            plan = self._operating_projection_grants(
+                snapshot, scope, self._operating_targets
+            )
+            planned, eligible, targets, reason = plan
+            if reason:
+                return {**result, "reason": reason}
+            members = frozenset().union(*(group for _, group in planned))
+        if not planned:
+            return {**result, "reason": "exact_plan_unknown"}
+        identities = [identity for identity, _ in planned]
+        groups = [group for _, group in planned]
+        if len(set().union(*groups)) != sum(map(len, groups)):
             return {**result, "reason": "member_scope_unknown"}
         clock = monotonic()
-        targets = self._operating_targets
         ages = [
             clock - target.observed_monotonic
             for uid in members
@@ -4261,15 +4582,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         ]
         result.update(
             members=len(members),
-            remaining_members=len(members_by_uid.keys() - members),
+            remaining_members=len(eligible - members),
+            projection_complete=not (eligible - members),
             oldest_observation_age_seconds=(
                 max(ages) if len(ages) == len(members) and min(ages) >= 0 else None
             ),
         )
-        cost = self.api.parameter_qualified_cost(identity)
+        target_costs = [
+            self.api.parameter_qualified_cost(identity) for identity in identities
+        ]
         history = self.api.parameter_load_history()
-        if cost is None:
-            return {**result, "reason": "compatible_cost_unknown"}
         if history is None:
             return {**result, "reason": "load_history_unknown"}
         timing = self.api.parameter_timing()
@@ -4277,21 +4599,22 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         load = target / 100 if target is not None else None
         gap = self._background_read_gap()
         available = clock + self.api.parameter_cooldown_remaining(gap)
-        competing = {kind: [None] for kind in requests if kind != "operating"}
 
         def current_wait(kind):
             return self._ordinary_wait_members(snapshot, requests, kind)
 
-        selected = self._grant_cycle.preview(requests, current_wait=current_wait)
-        if selected in ("measurement", "promoted_measurement") and not health.get(
-            "consecutive_transport_failures", 0
-        ):
-            plan = self._ordinary_plan_identity(snapshot, requests, selected)
-            if plan is not None:
-                identity, measurement_members, eligible = plan
-                competing[selected] = [self.api.parameter_qualified_cost(identity)]
-                if eligible - measurement_members:
-                    competing[selected].append(None)
+        competing = {}
+        catalog = self._configuration_catalog()
+        for kind in requests:
+            if kind == "operating":
+                continue
+            candidate_costs = self._ordinary_projection_costs(
+                snapshot, requests, kind, catalog
+            )
+            if candidate_costs is None:
+                competing[kind] = [None]
+            elif candidate_costs:
+                competing[kind] = candidate_costs
 
         def gap_after(_kind, _occupied, service):
             healthy = timing.get("healthy_cooldown_seconds")
@@ -4305,19 +4628,38 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
         projected = self._grant_cycle.projection(
             competing,
-            [cost],
+            target_costs,
             gap,
             load,
             history,
             clock,
             available,
-            target_members=(members,),
+            target_members=groups,
+            target_kind="operating",
+            mandatory=mandatory,
             gap_after=gap_after,
             current_wait=current_wait,
         )
-        if projected is None or any(projected.get(uid) is None for uid in members):
+        if projected is None:
             return {**result, "reason": "preceding_work_or_invalid_evidence"}
-        elapsed, floor = next(iter(projected.values()))
+        member_targets = {
+            uid: projected[uid] for uid in members if projected.get(uid) is not None
+        }
+        if any(cost is None for cost in target_costs) or len(member_targets) != len(
+            members
+        ):
+            reason = (
+                "compatible_cost_unknown"
+                if any(cost is None for cost in target_costs)
+                else "preceding_work_or_invalid_evidence"
+            )
+            return {
+                **result,
+                "member_targets": member_targets,
+                "reason": reason,
+            }
+        elapsed = max(projected[uid][0] for uid in members)
+        floor = max(projected[uid][1] for uid in members)
         if all(
             (target := targets.get(uid)) is not None
             and target.observation_at == snapshot.observation_times.get(uid)
@@ -4334,10 +4676,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         return {
             **result,
             "status": "estimated",
-            "occupied_seconds": cost[0],
-            "service_seconds": cost[1],
+            "plan_identity": identities[0] if len(identities) == 1 else None,
+            "plan_count": len(identities),
+            "occupied_seconds": sum(cost[0] for cost in target_costs),
+            "service_seconds": sum(cost[1] for cost in target_costs),
             "projected_finish_seconds": elapsed,
             "resource_floor_seconds": floor,
+            "member_targets": member_targets,
         }
 
     def _next_refresh_interval(self, result):
@@ -4348,11 +4693,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         # routine read. Explicit actions and recovery use their existing paths.
         now = datetime.now(UTC)
         clock = monotonic()
+        requests = self._ordinary_requests(result, now=now)
         interval = result.operational_deadline(
             now,
             self._operational_refresh_interval(),
             lead=self._operational_refresh_lead(),
-            planned=self._anchor_operating_targets(result, now=now, clock=clock),
+            planned=self._operating_targets,
             clock=clock,
         )
         # Static reads have their own age-based deadline. Keep the existing
@@ -4401,10 +4747,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self, "structural_refresh_interval", INVENTORY_REFRESH_INTERVAL
             ).total_seconds() - (monotonic() - self._last_full_attempt)
             interval = min(interval, remaining)
-        requests = self._ordinary_requests(result, now=now)
-        self._next_operating_projection = self._project_next_operating_grant(
-            result, requests, now
-        )
         if requests:
             interval = min(
                 interval,
@@ -5595,6 +5937,43 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         }
 
     def _ordinary_requests(self, snapshot, *, now=None):
+        """Use the shared fair projection to adapt exact operating targets."""
+        now = now or datetime.now(UTC)
+        interval = self._operational_refresh_interval()
+        lead = self._operational_refresh_lead()
+        preview = self._ordinary_requests_for_interval(
+            snapshot,
+            now=now,
+            interval=interval,
+            lead=lead,
+            persist_targets=False,
+        )
+        project = getattr(self, "_project_next_operating_grant", None)
+        projection = project(snapshot, preview, now) if callable(project) else None
+        member_projection = projection.get("member_targets", {}) if projection else {}
+        self._next_operating_projection = (
+            {key: value for key, value in projection.items() if key != "member_targets"}
+            if projection
+            else projection
+        )
+        return self._ordinary_requests_for_interval(
+            snapshot,
+            now=now,
+            interval=interval,
+            lead=lead,
+            member_projection=member_projection,
+        )
+
+    def _ordinary_requests_for_interval(
+        self,
+        snapshot,
+        *,
+        now=None,
+        interval,
+        lead,
+        persist_targets=True,
+        member_projection=None,
+    ):
         """Derive runnable exact work from the existing observation owners.
 
         This is a projection, not a second request queue. In particular a
@@ -5631,14 +6010,23 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             resumed_names=resumed,
             priority="P3",
         )
+        targets = self._anchor_operating_targets(
+            snapshot,
+            now=now,
+            clock=clock,
+            interval=interval,
+            lead=lead,
+            member_projection=member_projection,
+            persist=persist_targets,
+        )
         due = snapshot.due_scope(
             now,
-            self._operational_refresh_interval(),
+            interval,
             self.static_refresh_interval,
-            lead=self._operational_refresh_lead(),
+            lead=lead,
             excluded_names=disabled,
             restored_static=restored_static,
-            planned=self._anchor_operating_targets(snapshot, now=now, clock=clock),
+            planned=targets,
             clock=clock,
         )
         objects, retry_names = snapshot.failed_recovery_scope(
