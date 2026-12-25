@@ -14590,6 +14590,8 @@ async def await_native_control_recovery(
     relay, expected=(), *, timeout=90, require_idle=False, observed_after=None
 ):
     """Observe autonomous HA polling; do not trigger recovery from the test."""
+    from custom_components.deltasol.configuration import is_operating_control
+
     # The exact predecessor and candidate must regain the same positive
     # native capability set before the shared lifecycle continues.
     expected = set(expected)
@@ -14743,11 +14745,34 @@ async def await_native_control_recovery(
                         else set()
                     )
                     transport = transport_health()
+                    missing = expected - live
+                    missing_priority = Counter()
+                    if snapshot is not None:
+                        for uid in missing:
+                            capability = snapshot.known_settings.get(uid)
+                            if capability is None:
+                                priority = (
+                                    "relay"
+                                    if uid in snapshot.known_relays
+                                    else "unknown"
+                                )
+                            else:
+                                priority = (
+                                    "P1"
+                                    if is_operating_control(capability.setting)
+                                    else "P3"
+                                )
+                            missing_priority[priority] += 1
+                    wire_trace = trace or ()
+                    completed_wire = [
+                        row for row in wire_trace if row["end"] is not None
+                    ]
                     progress = {
                         "elapsed_seconds": round(now - started, 1),
                         "expected_count": len(expected),
-                        "missing_count": len(expected - live),
-                        "missing_sample": sorted(expected - live)[:12],
+                        "missing_count": len(missing),
+                        "missing_by_priority": dict(sorted(missing_priority.items())),
+                        "missing_sample": sorted(missing)[:12],
                         "last_update_success": relay.last_update_success,
                         "control_recovery": getattr(relay, "_control_recovery", False),
                         "pending_relays": sorted(relay._pending_relay_recovery)[:12],
@@ -14762,6 +14787,39 @@ async def await_native_control_recovery(
                         "peer_grants_since_wait": Peer.grants - peer_before[0],
                         "peer_reads_since_wait": Peer.reads - peer_before[1],
                         "peer_lookups_since_wait": Peer.lookups - peer_before[2],
+                        "wire_service": {
+                            "traced_grants": len(wire_trace),
+                            "completed_grants": len(completed_wire),
+                            "read_requests": sum(
+                                len(row["read_indices"]) for row in wire_trace
+                            ),
+                            "read_responses": sum(
+                                len(row["read_responses"]) for row in wire_trace
+                            ),
+                            "read_refusals": sum(
+                                refused
+                                for row in wire_trace
+                                for _, _, refused in row["read_responses"]
+                            ),
+                            "recent_grants": [
+                                {
+                                    "grant": row["grant"],
+                                    "start_seconds": round(row["start"] - started, 3),
+                                    "duration_seconds": (
+                                        round(row["end"] - row["start"], 3)
+                                        if row["end"] is not None
+                                        else None
+                                    ),
+                                    "lookup_count": len(row["lookup_hashes"]),
+                                    "read_count": len(row["read_indices"]),
+                                    "read_indices": sorted(
+                                        {index for _, index in row["read_indices"]}
+                                    )[:40],
+                                    "responses": row["read_responses"][:40],
+                                }
+                                for row in wire_trace[-8:]
+                            ],
+                        },
                         "listener_publication": {
                             **listener_publication,
                             "seconds": round(listener_publication["seconds"], 3),
@@ -16864,6 +16922,24 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                             "preferences_verified": sorted(verified_preferences),
                             "preference_states": states,
                             "select_wire_verified": select_wire_verified,
+                            "recent_grants": [
+                                {
+                                    "grant": row["grant"],
+                                    "start_seconds": round(row["start"] - started, 3),
+                                    "duration_seconds": (
+                                        round(row["end"] - row["start"], 3)
+                                        if row["end"] is not None
+                                        else None
+                                    ),
+                                    "lookup_count": len(row["lookup_hashes"]),
+                                    "read_count": len(row["read_indices"]),
+                                    "read_indices": sorted(
+                                        {index for _, index in row["read_indices"]}
+                                    )[:40],
+                                    "responses": row["read_responses"][:40],
+                                }
+                                for row in preference_trace[-8:]
+                            ],
                             "select_observed_at": (
                                 select_observation.isoformat()
                                 if select_observation is not None
