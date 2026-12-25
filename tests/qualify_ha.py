@@ -9509,18 +9509,19 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
             started = time.monotonic()
             # Measure the actual native refresh, including the failing case.
             # Inclusive stage times can overlap; do not sum them as CPU time.
+            from contextlib import asynccontextmanager
+            from contextvars import ContextVar
+
+            import custom_components.deltasol as integration
             from custom_components.deltasol import (
                 configuration_entity,
                 parameters,
                 sensor,
             )
-            import custom_components.deltasol as integration
             from custom_components.deltasol.configuration_entity import (
                 ConfigurationEntity,
             )
             from custom_components.deltasol.select import DeltasolRelaySelect
-            from contextlib import asynccontextmanager
-            from contextvars import ContextVar
 
             calls = Counter()
             elapsed = Counter()
@@ -9536,6 +9537,12 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
             original_candidate_cost = relay.api.parameter_candidate_cost
             original_load_wait = relay.api.parameter_load_wait
             original_cooldown_remaining = relay.api.parameter_cooldown_remaining
+            original_due_measurements = relay._due_measurement_plans
+            original_fetch_snapshot = relay.telemetry._async_fetch_snapshot
+            offered_measurement_members = {}
+            http_satisfied_measurements = {}
+            source_snapshot_count = 0
+            last_due_snapshot = {"snapshot": None, "members": {}}
 
             def observed_candidate_cost(identity):
                 result = original_candidate_cost(identity)
@@ -9562,6 +9569,77 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                     )
                 return result
 
+            def observed_due_measurements(*args, **kwargs):
+                nonlocal last_due_snapshot
+                result = original_due_measurements(*args, **kwargs)
+                plans, missing, _ = result
+                if kwargs.get("http_failed") or relay.data is None:
+                    return result
+                catalog = args[2] if len(args) > 2 else kwargs.get("catalog")
+                promoted = relay._promoted_measurements(
+                    missing, retries=kwargs.get("retries")
+                )
+                members = {}
+                for key, plan in missing.items():
+                    observation = relay.telemetry.telemetry_observations.get(key)
+                    if observation is None:
+                        continue
+                    priority = "P1" if key in promoted else "P2"
+                    identity = repr((key, plan, observation))
+                    offered_measurement_members.setdefault(priority, set()).add(
+                        identity
+                    )
+                    members[key] = {
+                        "identity": identity,
+                        "plan": plans[key],
+                        "observation": observation,
+                        "catalog": catalog,
+                        "priority": priority,
+                    }
+                last_due_snapshot = {"snapshot": relay.data, "members": members}
+                return result
+
+            async def observed_fetch_snapshot(*args, **kwargs):
+                nonlocal source_snapshot_count
+                demand = last_due_snapshot
+                snapshot = relay.data
+                before = relay.api.parameter_transport_health() or {}
+                data = await original_fetch_snapshot(*args, **kwargs)
+                if data is not None:
+                    source_snapshot_count += 1
+                after = relay.api.parameter_transport_health() or {}
+                if (
+                    data is None
+                    or snapshot is None
+                    or demand["snapshot"] is not snapshot
+                    or relay.data is not snapshot
+                    or before.get("sessions") != after.get("sessions")
+                    or before.get("active_session_started_at") is not None
+                    or after.get("active_session_started_at") is not None
+                    or integration.find_profile(integration.device_inventory(data))[1]
+                    != snapshot.controller
+                ):
+                    return data
+                for key, member in demand["members"].items():
+                    previous = member["observation"]
+                    current = relay.telemetry.telemetry_observations.get(key)
+                    if current == previous:
+                        continue
+                    if (
+                        parameters.telemetry_read_observation(
+                            member["plan"],
+                            data,
+                            previous[0].unit,
+                            member["catalog"],
+                        )
+                        is None
+                    ):
+                        continue
+                    http_satisfied_measurements.setdefault(member["priority"], {})[
+                        member["identity"]
+                    ] = tuple(member["plan"][1])
+                return data
+
             @asynccontextmanager
             async def observed_read_slot(*args, **kwargs):
                 observation = {
@@ -9586,11 +9664,14 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                             and not admitted
                         ):
                             budget_wait_started.setdefault(identity, wait_started)
-                        elif identity is not None and admitted:
-                            if identity in budget_wait_started:
-                                observation["protected_budget_wait_seconds"] = (
-                                    finished_wait - budget_wait_started.pop(identity)
-                                )
+                        elif (
+                            identity is not None
+                            and admitted
+                            and identity in budget_wait_started
+                        ):
+                            observation["protected_budget_wait_seconds"] = (
+                                finished_wait - budget_wait_started.pop(identity)
+                            )
                         yield admitted
                 finally:
                     slot_context.reset(token)
@@ -9630,7 +9711,8 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                 cooldown_wait = sum(
                     min(row.get("wait_seconds", 0), row["cooldown_delay"])
                     for row in slot_observations
-                    if row.get("admitted") and row["cooldown_delay"] > 0
+                    if row.get("admitted")
+                    and row["cooldown_delay"] > 0
                     and row["budget_delay"] <= 0
                 )
                 admitted_load_wait = sum(
@@ -9743,6 +9825,18 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                             relay.api,
                             "parameter_cooldown_remaining",
                             observed_cooldown_remaining,
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            relay, "_due_measurement_plans", observed_due_measurements
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            relay.telemetry,
+                            "_async_fetch_snapshot",
+                            observed_fetch_snapshot,
                         )
                     )
                     stack.enter_context(
@@ -9860,6 +9954,30 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                             "connections": Peer.sessions - before,
                             "grants": Peer.grants - peer_grants_before,
                             "notifications": dict(notifications),
+                            "source_reduction": {
+                                "successful_http_snapshots": source_snapshot_count,
+                                "offered_measurement_members_by_priority": {
+                                    priority: len(members)
+                                    for priority, members in sorted(
+                                        offered_measurement_members.items()
+                                    )
+                                },
+                                "http_satisfied_measurement_members_by_priority": {
+                                    priority: len(members)
+                                    for priority, members in sorted(
+                                        http_satisfied_measurements.items()
+                                    )
+                                },
+                                "satisfied_plan_components_by_priority": {
+                                    priority: sum(
+                                        len(components)
+                                        for components in members.values()
+                                    )
+                                    for priority, members in sorted(
+                                        http_satisfied_measurements.items()
+                                    )
+                                },
+                            },
                             "grant_service": priority_service_summary(
                                 priority_service, receipt_gaps
                             ),
@@ -16058,29 +16176,21 @@ def archive_wire_summary(trace, finished):
         ]
 
     completed = [
-        row
-        for row in trace
-        if row["end"] is not None and row["end"] <= finished
+        row for row in trace if row["end"] is not None and row["end"] <= finished
     ]
     occupied = [
-        row["end"] - row["start"]
-        for row in completed
-        if row["end"] >= row["start"]
+        row["end"] - row["start"] for row in completed if row["end"] >= row["start"]
     ]
     return {
         "traced_grants": len(trace),
         "completed_grants": len(completed),
         "wire_lookup_requests": sum(
-            sum(stamp <= finished for stamp, _ in row["lookup_hashes"])
-            for row in trace
+            sum(stamp <= finished for stamp, _ in row["lookup_hashes"]) for row in trace
         ),
         "wire_read_requests": sum(
-            sum(stamp <= finished for stamp, _ in row["read_indices"])
-            for row in trace
+            sum(stamp <= finished for stamp, _ in row["read_indices"]) for row in trace
         ),
-        "wire_read_responses": sum(
-            len(row["read_responses"]) for row in completed
-        ),
+        "wire_read_responses": sum(len(row["read_responses"]) for row in completed),
         "peer_occupied_seconds": round(sum(occupied), 3),
         "mean_completed_grant_seconds": round(
             sum(occupied) / len(occupied) if occupied else 0, 4
