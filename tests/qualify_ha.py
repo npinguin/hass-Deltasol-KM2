@@ -14343,6 +14343,115 @@ async def await_native_control_recovery(
         transport = relay.api.parameter_transport_health() or {}
         trace = Peer.cadence_trace or ()
         trace_origin = trace[0]["start"] if trace else started
+        missing_ids = expected - live
+        restoration = {}
+        missing_details = []
+        ordinary_requests = {}
+        if snapshot is not None:
+            from datetime import UTC, datetime
+
+            inventory = relay.telemetry.observed_inventory
+            catalog = relay._configuration_catalog()
+            p1 = snapshot.restoration_read_names(
+                first_attempt=True,
+                inventory=inventory,
+                catalog=catalog,
+                priority="P1",
+            )
+            p3 = snapshot.restoration_read_names(
+                first_attempt=True,
+                inventory=inventory,
+                catalog=catalog,
+                priority="P3",
+            )
+            restoration = {
+                "P1_runnable": sorted(p1),
+                "P3_runnable": sorted(p3),
+                "P1_known": sorted(
+                    snapshot.restoration_read_names(
+                        first_attempt=True, priority="P1"
+                    )
+                ),
+                "P3_known": sorted(
+                    snapshot.restoration_read_names(
+                        first_attempt=True, priority="P3"
+                    )
+                ),
+            }
+            from custom_components.deltasol.configuration import (
+                is_operating_control,
+            )
+
+            current_settings = (
+                {
+                    setting.name: setting
+                    for setting in snapshot.profile.settings_for(
+                        snapshot.changeset, catalog
+                    )
+                }
+                if snapshot.profile is not None
+                else {}
+            )
+            inventory_addresses = {device.address for device in inventory}
+            for uid in sorted(missing_ids):
+                capability = snapshot.known_settings.get(uid)
+                if capability is None:
+                    missing_details.append(
+                        {
+                            "uid": uid,
+                            "kind": (
+                                "relay"
+                                if uid in snapshot.known_relays
+                                else "unknown"
+                            ),
+                        }
+                    )
+                    continue
+                setting = capability.setting
+                name = setting.name
+                owner = setting.owner_address
+                if owner is None and snapshot.controller is not None:
+                    owner = snapshot.controller.address
+                priority = "P1" if is_operating_control(setting) else "P3"
+                missing_details.append(
+                    {
+                        "uid": uid,
+                        "name": name,
+                        "priority": priority,
+                        "retained": uid in snapshot.retained_settings,
+                        "current_contract": current_settings.get(name) == setting,
+                        "owner_address": owner,
+                        "owner_present": (
+                            owner in inventory_addresses if owner is not None else False
+                        ),
+                        "runnable": name in (p1 if priority == "P1" else p3),
+                        "property_reason": snapshot.property_reasons.get(name),
+                        "retry_count": snapshot.retry_counts.get(name, 0),
+                        "suspended": snapshot.discovery_suspended(name),
+                        "observed_at": (
+                            snapshot.last_observation(uid)[1].isoformat()
+                            if snapshot.last_observation(uid)[1]
+                            else None
+                        ),
+                    }
+                )
+            requests = relay._ordinary_requests_for_interval(
+                snapshot,
+                now=datetime.now(UTC),
+                interval=relay._operational_refresh_interval(),
+                lead=relay._operational_refresh_lead(),
+                persist_targets=False,
+            )
+            ordinary_requests = {
+                kind: {
+                    "names": sorted(scope.names),
+                    "objects": sorted(scope.objects, key=repr),
+                    "relays": scope.relays,
+                    "rotate_inventory": scope.rotate_inventory,
+                    "hardware_only": scope.hardware_only,
+                }
+                for kind, scope in requests.items()
+            }
         traced_grants = [
             {
                 "grant": row["grant"],
@@ -14364,11 +14473,20 @@ async def await_native_control_recovery(
             for row in trace[-12:]
         ]
         recent_sessions = tuple(transport.get("recent_sessions", ()))
+        recent_service = {}
+        for session in recent_sessions:
+            key = (
+                f"{session.get('base_priority')}/"
+                f"{session.get('request_kind')}/"
+                f"healthy={bool(session.get('healthy_grant'))}"
+            )
+            recent_service[key] = recent_service.get(key, 0) + 1
         details = {
             "elapsed_seconds": round(time.monotonic() - started, 3),
             "expected_count": len(expected),
-            "missing": sorted(expected - live)[:20],
-            "missing_count": len(expected - live),
+            "missing": sorted(missing_ids),
+            "missing_count": len(missing_ids),
+            "missing_details": missing_details,
             "current": relay.last_update_success,
             "last_exception": repr(relay.last_exception)[:500],
             "live_controls": len(live),
@@ -14380,11 +14498,26 @@ async def await_native_control_recovery(
             "pending_weekly_owners": sorted(relay._pending_weekly_owners)[:20],
             "pending_weekly_owners_count": len(relay._pending_weekly_owners),
             "known_inventory": len(known),
-            "missing_from_known_inventory": sorted(expected - live - known)[:20],
+            "missing_from_known_inventory": sorted(missing_ids - known),
             "missing_from_known_inventory_count": len(expected - live - known),
             "inventory_deadline": repr(getattr(relay, "_last_full_attempt", None)),
             "inventory_cursor": getattr(snapshot, "inventory_cursor", None),
-            "selectors": repr(getattr(snapshot, "selector_coverage", None))[:600],
+            "selector_cursor": getattr(snapshot, "selector_cursor", None),
+            "inventory_pending": (
+                {
+                    "names": sorted(snapshot.inventory_pending[0]),
+                    "cursor": snapshot.inventory_pending[1],
+                }
+                if snapshot.inventory_pending is not None
+                else None
+            ),
+            "selectors": getattr(snapshot, "selector_coverage", None),
+            "restoration": restoration,
+            "ordinary_requests": ordinary_requests,
+            "admission_wait": {
+                "load_seconds": relay.api.parameter_load_wait(),
+                "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+            },
             "pending_property_reasons": {
                 name: repr(snapshot.property_reasons.get(name))
                 for name in sorted(relay._pending_names)[:20]
@@ -14392,6 +14525,8 @@ async def await_native_control_recovery(
             if snapshot is not None
             else {},
             "transport": repr(transport)[:1200],
+            "recent_service": recent_service,
+            "recent_service_count": len(recent_sessions),
             "recent_sessions": [
                 {
                     key: session.get(key)
