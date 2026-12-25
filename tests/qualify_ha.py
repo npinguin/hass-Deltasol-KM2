@@ -7,10 +7,13 @@ It is an independent protocol test, not physical RESOL evidence.
 import ast
 import asyncio
 import base64
+import cProfile
 import faulthandler
 import gzip
+import io
 import json
 import logging
+import pstats
 import select
 import shutil
 import socketserver
@@ -14913,6 +14916,43 @@ async def await_native_control_recovery(
         trace = []
         Peer.cadence_trace = trace
     listener_publication = {"calls": 0, "seconds": 0.0, "maximum_seconds": 0.0}
+    sensor_module = sys.modules.get("custom_components.deltasol.sensor")
+    original_discovery_summary = getattr(
+        sensor_module, "controller_discovery_summary", None
+    )
+    discovery_profiled = False
+
+    def profile_discovery_summary(*args, **kwargs):
+        nonlocal discovery_profiled
+        runtime = args[0] if args else kwargs.get("runtime")
+        owner = getattr(runtime, "vbus_coordinator", None)
+        snapshot = getattr(owner, "data", None)
+        if discovery_profiled or len(getattr(snapshot, "configuration", ())) < 100:
+            return original_discovery_summary(*args, **kwargs)
+        profiler = cProfile.Profile()
+        profiler.enable()
+        try:
+            return original_discovery_summary(*args, **kwargs)
+        finally:
+            profiler.disable()
+            discovery_profiled = True
+            output = io.StringIO()
+            pstats.Stats(profiler, stream=output).sort_stats("cumulative").print_stats(
+                25
+            )
+            print(
+                "NATIVE_DISCOVERY_PROJECTION_PROFILE "
+                + json.dumps(
+                    {
+                        "configuration_count": len(snapshot.configuration),
+                        "profile": output.getvalue(),
+                    }
+                ),
+                flush=True,
+            )
+
+    if callable(original_discovery_summary):
+        sensor_module.controller_discovery_summary = profile_discovery_summary
     settings_plan_timing = {
         "available": False,
         "reason": "runtime_plan_identity_unavailable",
@@ -15704,6 +15744,8 @@ async def await_native_control_recovery(
                 del relay.async_update_listeners
             else:
                 relay.async_update_listeners = instance_listener_override
+        if callable(original_discovery_summary):
+            sensor_module.controller_discovery_summary = original_discovery_summary
         if plan_patch is not None:
             plan_patch.stop()
         if request_patch is not None:
