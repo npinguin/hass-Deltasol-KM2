@@ -3304,6 +3304,15 @@ class GrantProtocolTests(unittest.TestCase):
             compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"),
             namespace,
         )
+        scheduled_refreshes = []
+
+        async def request_refresh():
+            return None
+
+        def create_task(coroutine):
+            scheduled_refreshes.append(coroutine)
+            coroutine.close()
+
         api = types.SimpleNamespace(
             parameter_permit=Mock(side_effect=lambda **authority: authority),
             parameter_transport_health=Mock(return_value={}),
@@ -3313,12 +3322,13 @@ class GrantProtocolTests(unittest.TestCase):
             _check_open=Mock(),
             runtime=types.SimpleNamespace(closing=False),
             closing=False,
+            async_request_refresh=request_refresh,
             _queued_actions=0,
             _control_recovery=False,
             telemetry=types.SimpleNamespace(last_update_success=True),
             data=types.SimpleNamespace(controller="owner", changeset=123),
             api=api,
-            hass=object(),
+            hass=types.SimpleNamespace(async_create_task=create_task),
             _grant_cycle=types.SimpleNamespace(
                 observe=Mock(return_value=False), shared_wait=None
             ),
@@ -3327,6 +3337,7 @@ class GrantProtocolTests(unittest.TestCase):
                 return_value=("physical", frozenset({"owed"}), frozenset({"owed"}))
             ),
             _capture_waiting=False,
+            _capture_turn=asyncio.Event(),
         )
         coordinator._ordinary_entry_guard = types.MethodType(
             namespace["_ordinary_entry_guard"], coordinator
@@ -3336,8 +3347,15 @@ class GrantProtocolTests(unittest.TestCase):
         )
         grant = types.MethodType(namespace["_async_physical_grant"], coordinator)
         asyncio.run(grant("operating", object()))
+        self.assertFalse(scheduled_refreshes)
         guard = api.parameter_permit.call_args.kwargs["entry_guard"]
         guard()
+        coordinator._capture_waiting = True
+        coordinator._grant_cycle.observe.return_value = True
+        asyncio.run(grant("operating", object()))
+        self.assertEqual(len(scheduled_refreshes), 1)
+        self.assertTrue(coordinator._capture_turn.is_set())
+        coordinator._capture_waiting = False
         coordinator._grant_cycle.shared_wait = ("operating", frozenset({"owed"}))
         asyncio.run(grant("operating", object(), plan_identity="physical"))
         self.assertEqual(

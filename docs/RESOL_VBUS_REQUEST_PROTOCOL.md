@@ -66,7 +66,9 @@ on safe boundary:
         next_phase = phase following actual served phase
         next_kind[served_phase] = kind following actual served kind
     commit only current, confirmed semantic outcomes in their existing owner
-    reconsider at release or a meaningful eligibility event
+    reconsider at release or a meaningful eligibility event; after an actual
+    correlated, positively released physical receipt, wake the existing
+    coordinator if a capture is waiting
 ```
 
 **Conditional fairness bound.** Under continued feasible ordinary service opportunities, a continuously eligible kind is served within at most three times the number of kinds in its phase: P1 ≤ 9, P2 ≤ 6, P3 ≤ 12 actual ordinary grants (including its own grant). These are bounds in released ordinary opportunities, not seconds, full-task completion, guaranteed physical capacity or extra allowances. Hard preemptions and genuine legal waits are not counted. Within a kind, a finite older actionable backlog drains by oldest-first bounded attempts; newly arriving ordinary work cannot overtake the still-owed older work. An unresolved scope with a genuine refusal advances the scheduler but follows bounded read recovery; a non-runnable scope does not stall its siblings. If the exact request cannot feasibly be admitted, or ongoing hard work/transport recovery prevents these opportunities, the bound is not applicable: expose the constraint and retain demand. An otherwise runnable owed grant with temporary shared load/cooldown wait may not be starved by repeatedly admitting cheaper ordinary work. No unrelated deadline or required safety/freshness criterion is relaxed; the owner's scoped ordinary operating target change is documented below.

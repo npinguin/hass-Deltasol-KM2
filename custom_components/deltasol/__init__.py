@@ -5115,6 +5115,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._local_refusal_scope = None
             if self._capture_waiting:
                 self._capture_turn.set()
+                if served and not self.closing and not self.runtime.closing:
+                    self.hass.async_create_task(self.async_request_refresh())
 
     async def _async_read_ordinary(
         self, kind, prepare, admission, *, gap, wakeup=None, shared_wait=None
