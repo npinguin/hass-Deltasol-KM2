@@ -9303,7 +9303,8 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
                         "physical_grants": 0,
                         "healthy_grants": 0,
                         "occupied_seconds": 0.0,
-                        "service_seconds": 0.0,
+                        "operation_seconds": 0.0,
+                        "session_seconds": 0.0,
                         "read_requests": 0,
                         "lookup_requests": 0,
                         "hard_reasons": Counter(),
@@ -9317,7 +9318,10 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
                 stats["physical_grants"] += row.get("physical_grants", 0)
                 stats["healthy_grants"] += int(row.get("healthy_grant") is True)
                 stats["occupied_seconds"] += row.get("occupied_seconds", 0.0)
-                stats["service_seconds"] += row.get("phase_seconds", {}).get(
+                stats["operation_seconds"] += row.get("phase_seconds", {}).get(
+                    "operation", 0.0
+                )
+                stats["session_seconds"] += row.get("phase_seconds", {}).get(
                     "session", 0.0
                 )
                 stats["read_requests"] += row.get("read_requests", 0)
