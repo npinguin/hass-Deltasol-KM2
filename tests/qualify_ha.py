@@ -15637,9 +15637,10 @@ async def native_transport_fault_recovery(relay):
     await relay.async_refresh()
     fault_stage = "fault_injection_consumption"
     fault_started = time.monotonic()
+    fault_deadline = fault_started + 90
     last_fault_progress = fault_started
     try:
-        async with asyncio.timeout(90):
+        async with asyncio.timeout_at(fault_deadline):
             while Peer.failed_release_sessions or Peer.silent_offers:
                 # Another eligible grant may precede the injected fault. A
                 # still-healthy cohort does not prove that it was exercised.
@@ -15666,8 +15667,13 @@ async def native_transport_fault_recovery(relay):
                     )
                     last_fault_progress = now
                 await asyncio.sleep(0.1)
-            fault_stage = "cohort_recovery"
-            await await_native_control_recovery(relay, expected)
+        fault_stage = "cohort_recovery"
+        remaining = fault_deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        # Let cohort recovery report its exact timeout state within the same
+        # overall acceptance window instead of canceling it with a second timer.
+        await await_native_control_recovery(relay, expected, timeout=remaining)
     except TimeoutError as error:
         missing = expected - (
             relay.data.capabilities.keys() | relay.data.configuration.keys()

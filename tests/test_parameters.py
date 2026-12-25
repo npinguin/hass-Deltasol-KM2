@@ -914,6 +914,78 @@ class QualificationFixtureTests(unittest.TestCase):
                         asyncio.run(wait(relay, {"relay", "setting"}))
                         sleep.assert_not_awaited()
 
+    def test_native_fault_recovery_shares_its_original_deadline(self):
+        recover = self.fixture["native_transport_fault_recovery"]
+        peer = self.fixture["Peer"]
+        saved = {
+            name: getattr(peer, name)
+            for name in (
+                "failed_release_sessions",
+                "silent_offers",
+                "release_silence",
+                "release_other_first",
+                "grants",
+                "reads",
+                "lookups",
+                "writes",
+                "saves",
+                "bulk_saves",
+            )
+        }
+        relay = SimpleNamespace(
+            data=SimpleNamespace(
+                capabilities={"relay": object()},
+                configuration={},
+                known_relays={},
+            ),
+            api=SimpleNamespace(
+                parameter_transport_health=dict,
+                parameter_load_wait=lambda: 0,
+                parameter_cooldown_remaining=lambda: 0,
+            ),
+            last_update_success=True,
+        )
+        refreshes = 0
+
+        async def refresh():
+            nonlocal refreshes
+            refreshes += 1
+            if refreshes == 1:
+                peer.release_silence = 0
+            elif refreshes == 2:
+                peer.release_other_first = False
+            else:
+                peer.failed_release_sessions = 0
+                peer.silent_offers = 0
+
+        relay.async_refresh = AsyncMock(side_effect=refresh)
+        recovery = AsyncMock(side_effect=[None, AssertionError("recovery details")])
+        try:
+            peer.failed_release_sessions = 0
+            peer.silent_offers = 0
+            peer.release_silence = 0
+            peer.release_other_first = False
+            peer.grants = peer.reads = peer.lookups = 0
+            peer.writes = peer.saves = peer.bulk_saves = 0
+            with (
+                patch.dict(
+                    self.fixture,
+                    {
+                        "make_relay_observations_due": Mock(),
+                        "await_native_control_recovery": recovery,
+                    },
+                ),
+                self.assertRaisesRegex(AssertionError, "recovery details"),
+            ):
+                asyncio.run(recover(relay))
+            self.assertEqual(2, recovery.await_count)
+            remaining = recovery.await_args_list[1].kwargs["timeout"]
+            self.assertGreater(remaining, 0)
+            self.assertLess(remaining, 90)
+        finally:
+            for name, value in saved.items():
+                setattr(peer, name, value)
+
     def test_browser_preflight_requires_enabled_registered_panel(self):
         require = self.fixture["require_browser_panel"]
         entry = SimpleNamespace(
