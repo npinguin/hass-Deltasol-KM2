@@ -9307,6 +9307,7 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
                         "session_seconds": 0.0,
                         "read_requests": 0,
                         "lookup_requests": 0,
+                        "request_kinds": Counter(),
                         "hard_reasons": Counter(),
                         "transport_failures": 0,
                         "release_recoveries": 0,
@@ -9326,6 +9327,9 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
                 )
                 stats["read_requests"] += row.get("read_requests", 0)
                 stats["lookup_requests"] += row.get("lookup_requests", 0)
+                stats["request_kinds"][row.get("request_kind") or "unknown"] += row.get(
+                    "physical_grants", 0
+                )
                 if row.get("hard_reason"):
                     stats["hard_reasons"][row["hard_reason"]] += 1
                 stats["transport_failures"] += int(

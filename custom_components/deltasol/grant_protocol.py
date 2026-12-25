@@ -12,7 +12,8 @@ from hashlib import sha256
 from math import isfinite
 
 ORDINARY_KINDS = (
-    ("operating", "foreground", "promoted_measurement"),
+    ("operating", "promoted_measurement"),
+    ("foreground",),
     ("measurement", "promoted_static"),
     ("static", "inventory", "capture", "calibration"),
 )
@@ -222,7 +223,7 @@ class GrantCycle:
     """One ephemeral fair cursor for the live coordinator instance."""
 
     phase: int = 0
-    positions: tuple[int, int, int] = (0, 0, 0)
+    positions: tuple[int, int, int, int] = (0, 0, 0, 0)
     consumed_attempt: int = 0
     # Bounded timing evidence for the same live owner; not a request queue.
     samples: dict = field(default_factory=dict)

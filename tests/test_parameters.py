@@ -17645,7 +17645,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         if p2_first:
                             snapshot.due_scope.return_value = parameters.RefreshScope()
                         if preempted:
-                            owner._grant_cycle.positions = (0, 0, 3)
+                            owner._grant_cycle.positions = (0, 0, 0, 3)
                         owner._due_measurement_plans.return_value = (
                             {},
                             {"T": ("temperature_scalar", (("T", 225),))},

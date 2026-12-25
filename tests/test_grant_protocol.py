@@ -127,7 +127,7 @@ class GrantProtocolTests(unittest.TestCase):
     def test_all_runnable_kinds_have_bounded_service_despite_hard_traffic(self):
         kinds = set().union(*protocol.ORDINARY_KINDS)
         services = []
-        for _ in range(12):
+        for _ in range(16):
             selected = self.cycle.choose(kinds)
             services.append(selected)
             self.assertTrue(self.receipt(selected)[0])
@@ -135,7 +135,9 @@ class GrantProtocolTests(unittest.TestCase):
             self.assertTrue(self.receipt(None)[0])  # hard operation
             self.assertEqual(cursor, (self.cycle.phase, self.cycle.positions))
         self.assertEqual(set(services), kinds)
-        self.assertEqual(services[:3], ["operating", "measurement", "static"])
+        self.assertEqual(
+            services[:4], ["operating", "foreground", "measurement", "static"]
+        )
 
     def test_shared_wait_revalidates_exact_candidate_without_changing_phase(self):
         self.cycle.defer_shared("measurement", {"original"})
@@ -947,27 +949,34 @@ class GrantProtocolTests(unittest.TestCase):
 
     def test_fair_cursor_is_work_conserving_and_has_no_starvation_cycle(self):
         phases = (
-            ("operating", "foreground", "promoted_measurement"),
+            ("operating", "promoted_measurement"),
+            ("foreground",),
             ("measurement", "promoted_static"),
             ("static", "inventory", "capture", "calibration"),
         )
         kinds = tuple(kind for phase in phases for kind in phase)
-        states = tuple(itertools.product(range(3), range(3), range(2), range(4)))
+        states = tuple(
+            itertools.product(
+                range(len(phases)),
+                *(range(len(group)) for group in phases),
+            )
+        )
         masks = tuple(
             frozenset(kind for bit, kind in enumerate(kinds) if mask & (1 << bit))
             for mask in range(1 << len(kinds))
         )
         transitions = {}
         cursor = protocol.GrantCycle()
-        for phase, p1, p2, p3 in states:
-            positions = (p1, p2, p3)
+        for state in states:
+            phase, *positions = state
+            positions = tuple(positions)
             for mask, eligible in enumerate(masks):
                 cursor.phase, cursor.positions = phase, positions
                 expected = next(
                     (
                         group[(positions[index] + step) % len(group)]
-                        for offset in range(3)
-                        for index in ((phase + offset) % 3,)
+                        for offset in range(len(phases))
+                        for index in ((phase + offset) % len(phases),)
                         for group in (phases[index],)
                         for step in range(len(group))
                         if group[(positions[index] + step) % len(group)] in eligible
@@ -978,7 +987,7 @@ class GrantProtocolTests(unittest.TestCase):
                 self.assertEqual(selected, expected)
                 if selected is not None:
                     cursor._advance(selected)
-                    transitions[((phase, p1, p2, p3), mask)] = (
+                    transitions[(state, mask)] = (
                         selected,
                         (cursor.phase, *cursor.positions),
                     )
@@ -1013,7 +1022,10 @@ class GrantProtocolTests(unittest.TestCase):
                 for state in states
             }
             phase = next(index for index, group in enumerate(phases) if target in group)
-            self.assertLessEqual(maximum_bound(graph, target), (9, 6, 12)[phase])
+            self.assertLessEqual(
+                maximum_bound(graph, target),
+                len(phases[phase]) * len(phases),
+            )
 
     def test_event_removes_only_eligible_demand_without_spending_turn(self):
         self.receipt("operating")
@@ -1521,7 +1533,7 @@ class GrantProtocolTests(unittest.TestCase):
         )
 
     def test_capacity_projection_uses_same_cursor_for_nonoperating_target(self):
-        self.cycle.phase = 2
+        self.cycle.phase = 3
         cursor = self.cycle.phase, self.cycle.positions
         requests = {"operating": [(1, 2)], "capture": [(3, 4)]}
         self.assertEqual(
@@ -2166,7 +2178,7 @@ class GrantProtocolTests(unittest.TestCase):
             promoted_identity: (1, 6),
         }.get(key)
         coordinator._grant_cycle.phase = 0
-        coordinator._grant_cycle.positions = (2, 0, 0)
+        coordinator._grant_cycle.positions = (1, 0, 0, 0)
         api.parameter_qualified_cost.reset_mock()
         self.assertEqual(
             project(
@@ -2197,7 +2209,7 @@ class GrantProtocolTests(unittest.TestCase):
         api.parameter_qualified_cost.assert_any_call(promoted_identity)
         api.parameter_qualified_cost.assert_any_call(physical)
         coordinator._grant_cycle.phase = 1
-        coordinator._grant_cycle.positions = (0, 0, 0)
+        coordinator._grant_cycle.positions = (0, 0, 0, 0)
         api.parameter_qualified_cost.side_effect = lambda key: (
             (2, 3) if key == "operating-plan" else None
         )
@@ -2575,7 +2587,7 @@ class GrantProtocolTests(unittest.TestCase):
             ("first-plan", (first,)),
             ("second-plan", (second,)),
         )
-        coordinator._grant_cycle.phase = 2
+        coordinator._grant_cycle.phase = 3
         result = project(coordinator, snapshot, {**requests, "capture": None}, now)
         self.assertEqual(result["status"], "unknown")
         self.assertEqual(result["reason"], "preceding_work_or_invalid_evidence")
@@ -3438,7 +3450,7 @@ class GrantProtocolTests(unittest.TestCase):
 
                     eligible = set().union(*protocol.ORDINARY_KINDS)
                     served = []
-                    for sequence in range(12):
+                    for sequence in range(16):
                         if sequence == 3:
                             cursor = self.cycle.phase, self.cycle.positions
                             hard = self.permit(owner, "hard", kind=None)
@@ -3475,9 +3487,17 @@ class GrantProtocolTests(unittest.TestCase):
                         )
                         served.append(selected)
                     self.assertEqual(set(served), eligible)
-                    self.assertEqual(served[:3], ["operating", "measurement", "static"])
+                    self.assertEqual(
+                        served[:4],
+                        ["operating", "foreground", "measurement", "static"],
+                    )
                     for kinds, bound in zip(
-                        protocol.ORDINARY_KINDS, (9, 6, 12), strict=True
+                        protocol.ORDINARY_KINDS,
+                        tuple(
+                            len(group) * len(protocol.ORDINARY_KINDS)
+                            for group in protocol.ORDINARY_KINDS
+                        ),
+                        strict=True,
                     ):
                         for kind in kinds:
                             self.assertLess(served.index(kind), bound)
