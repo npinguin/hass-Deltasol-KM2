@@ -1644,6 +1644,72 @@ class ParameterTests(unittest.TestCase):
                 inactive(contracts, {"Native_Type": observation}, reasons), set()
             )
 
+    def test_inventory_rotation_skips_proven_inapplicability_but_keeps_unknown(self):
+        c = parameters_configuration
+        name = "Room_Activation"
+        setting = c.Setting(
+            name,
+            100,
+            name,
+            "select",
+            True,
+            installed_by=c.Dependency("Circuit_Type", 90, (1,)),
+            dependencies=(
+                c.Dependency("Room_Option", 91, (1,)),
+                c.AnyDependencies(
+                    (
+                        (
+                            c.Dependency("Room_Type", 92, (0,)),
+                            c.RangeDependency("Room_Sensor", 93, 1, 65),
+                        ),
+                        (
+                            c.Dependency("Room_Type", 92, (1,)),
+                            c.RangeDependency("Room_Switch", 94, 1, 65),
+                        ),
+                    )
+                ),
+            ),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(setting,))
+        previous = parameters.RelayDiscovery(profile, {}, {})
+        scope = parameters.RefreshScope(rotate_inventory=True, routine=True)
+        inactive = parameters.inactive_rotation_names
+
+        def plan(option):
+            hints = {
+                "Circuit_Type": parameters.ParameterObservation(90, 1, "read"),
+                "Room_Option": option,
+                "Room_Type": parameters.ParameterObservation(92, None, "read_refused"),
+                "Room_Sensor": parameters.ParameterObservation(
+                    93, None, "read_refused"
+                ),
+                "Room_Switch": parameters.ParameterObservation(
+                    94, None, "read_refused"
+                ),
+            }
+            excluded = inactive((setting,), hints, {})
+            rotation = parameters.inventory_rotation(
+                profile,
+                (setting,),
+                {name},
+                previous,
+                scope,
+                hints,
+                set(),
+                selector_backlog=False,
+            )
+            return excluded, rotation
+
+        excluded, rotation = plan(parameters.ParameterObservation(91, 0, "read"))
+        self.assertEqual(excluded, {name})
+        self.assertEqual(rotation, (set(), None))
+
+        excluded, rotation = plan(
+            parameters.ParameterObservation(91, None, "read_refused")
+        )
+        self.assertEqual(excluded, set())
+        self.assertEqual(rotation, ({name}, None))
+
     def test_inactivity_requires_positive_dependency_evidence_for_every_variant(self):
         c = parameters_configuration
         output = c.RangeDependency("Output", 90, 1, 100)
@@ -2169,7 +2235,7 @@ class ParameterTests(unittest.TestCase):
                 {old.name},
             )
 
-    def test_unattempted_pending_static_restoration_survives_object_retry(self):
+    def test_failed_object_restoration_tracks_pending_cohort_then_recovers_static(self):
         setting = parameters_configuration.Setting(
             "OptionalPreference",
             100,
@@ -2238,6 +2304,28 @@ class ParameterTests(unittest.TestCase):
                     priority="P3",
                 ),
                 {setting.name},
+            )
+
+            completed = replace(snapshot, inventory_pending=None)
+            restored = completed.restoration_read_names(
+                first_attempt=True,
+                inventory=inventory,
+                priority="P3",
+            )
+            self.assertEqual(restored, {setting.name})
+            due = completed.due_scope(
+                datetime.now(UTC),
+                timedelta(seconds=30),
+                timedelta(seconds=60),
+                restored_static=restored,
+            )
+            self.assertIn(setting.name, due.static_names)
+            self.assertFalse(
+                completed.restoration_read_names(
+                    first_attempt=True,
+                    inventory=inventory,
+                    priority="P1",
+                )
             )
 
     def test_reenabled_monitoring_respects_current_owner_and_retry(self):

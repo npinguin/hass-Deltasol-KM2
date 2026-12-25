@@ -3845,8 +3845,8 @@ class RelayDiscovery:
             return names - self.property_reasons.keys() if first_attempt else names
         # A retained name can have a different current contract/owner. Do not
         # occupy a turn if none of its current candidates can receive a grant.
-        # A failed object does not prove each member in its unfinished cohort
-        # was attempted. Let exact pending P3 members recover before that scan.
+        # Let an unfinished cohort own its exact P3 members; once it closes,
+        # a failed object must not hide independent retained-member demand.
         pending = (
             self.inventory_pending[0] if self.inventory_pending is not None else ()
         )
@@ -3872,7 +3872,13 @@ class RelayDiscovery:
                 not first_attempt
                 or setting.object_key(self.controller.address)
                 not in self.failed_objects
-                or (priority == "P3" and unattempted_pending_p3(setting))
+                or (
+                    priority == "P3"
+                    and (
+                        self.inventory_pending is None
+                        or unattempted_pending_p3(setting)
+                    )
+                )
             )
         }
 
@@ -6551,11 +6557,70 @@ def scheduled_setting_names(contracts, hints):
 
 
 def inactive_rotation_names(contracts, hints, reasons, *, catalog=None):
-    """Exclude only retained, already disproved ordinary property variants.
+    """Exclude only exact, positively disproved ordinary property variants.
 
-    A negative exact selector is scheduling evidence, never authority.
-    Unknown/refused/changed selectors and explicit recovery remain eligible.
+    Positive hint evidence only guides scheduling; each admitted grant still
+    verifies its complete live contract. Unknown or refused dependencies remain
+    eligible.
     """
+    expected = {}
+    ambiguous = set()
+    for setting in contracts:
+        for name, index in setting.expected.items():
+            if name in expected and expected[name] != index:
+                ambiguous.add(name)
+            else:
+                expected[name] = index
+    for name in ambiguous:
+        expected.pop(name, None)
+    values = {
+        name: row.value
+        for name, index in expected.items()
+        if (row := hints.get(name)) is not None
+        and row.status == "read"
+        and row.index == index
+        and type(row.value) is int
+    }
+    selector_eligibility = {}
+    eligible_contracts = []
+    for setting in contracts:
+        selector = setting.installed_by
+        row = hints.get(selector.name) if selector is not None else None
+        eligible = selector is None or (
+            row is not None
+            and row.status == "read"
+            and row.index == selector.index
+            and type(row.value) is int
+            and selector.matches({selector.name: row.value})
+            and (
+                not isinstance(selector, Dependency)
+                or selector.known_values is None
+                or row.value in selector.known_values
+            )
+        )
+        if (
+            eligible
+            and isinstance(selector, Dependency)
+            and isinstance(catalog, Catalog)
+        ):
+            definition = catalog.by_name.get(selector.name)
+            if (
+                definition is not None
+                and definition.index == selector.index
+                and RelayDiscovery.native_predicate_value(
+                    catalog, selector.name, row.value
+                )
+                is None
+            ):
+                eligible = False
+        selector_eligibility.setdefault(setting.name, []).append(eligible)
+        if eligible:
+            eligible_contracts.append(setting)
+    disproved_contracts = {
+        name
+        for name in inactive_contracts(eligible_contracts, values, catalog=catalog)
+        if all(selector_eligibility[name])
+    }
     variants = {}
     for setting in contracts:
         if reasons.get(setting.name) == "inactive":
@@ -6592,7 +6657,7 @@ def inactive_rotation_names(contracts, hints, reasons, *, catalog=None):
                     return False
         return not selector.matches({selector.name: row.value})
 
-    return {
+    return disproved_contracts | {
         name
         for name, candidates in variants.items()
         if all(disproved(setting) for setting in candidates)
