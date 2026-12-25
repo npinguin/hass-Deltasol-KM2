@@ -157,7 +157,7 @@ _LOGGER = logging.getLogger(__name__)
 DISCOVERY_BATCH_GAP_SECONDS = MIN_SCAN_INTERVAL
 DISCOVERY_START_RETRY_SECONDS = 60
 OBSERVATION_SAVE_INTERVAL = 60
-UNRESOLVED_MEASUREMENT_RETRY_SECONDS = 30
+MEASUREMENT_RETRY_BACKOFF_SECONDS = 30
 # Retain the proven provisional operating target until the actual complete
 # operating cohort provides its measured interval. These are scheduling
 # targets, not permission to bypass the serialized transport or load cap.
@@ -5897,12 +5897,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     for name, index in plan[1]
                 )
                 if not http_failed and exact_read and stamp is not None:
+                    attempts = 2 if len(retry) == 5 else 1
                     self._measurement_retries[key] = (
                         context,
                         plan,
                         stamp,
-                        2 if len(retry) == 5 else 1,
-                        monotonic(),
+                        attempts,
+                        monotonic()
+                        + (MEASUREMENT_RETRY_BACKOFF_SECONDS if attempts == 2 else 0),
                     )
                 elif len(retry) == 5:
                     # An attempted but still incomplete promoted demand is
@@ -5914,7 +5916,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         2,
                         monotonic()
                         + (
-                            UNRESOLVED_MEASUREMENT_RETRY_SECONDS
+                            MEASUREMENT_RETRY_BACKOFF_SECONDS
                             if measurement_lookup_unresolved(plan, observed)
                             else 0
                         ),
@@ -5924,7 +5926,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         context,
                         plan,
                         stamp,
-                        monotonic() + UNRESOLVED_MEASUREMENT_RETRY_SECONDS,
+                        monotonic() + MEASUREMENT_RETRY_BACKOFF_SECONDS,
                     )
                 continue
             retries.pop(key, None)

@@ -15993,6 +15993,152 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     publish.assert_not_called()
                 self.assertFalse(owner._lock.locked())
 
+    async def test_repeated_exact_measurement_refusal_uses_bounded_backoff(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        names = {
+            "_async_refresh_missing_measurements",
+            "_async_read_ordinary",
+            "_measurement_member_identities",
+            "_promoted_measurements",
+            "bounded_measurement_plan",
+            "measurement_plan_identity",
+            "measurement_read_due",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in names
+        ]
+        identity = object()
+        name = "Sensor_Regler_S1_Wert_C"
+        sibling_name = "Sensor_Regler_S2_Wert_C"
+        plan = ("temperature_scalar", ((name, 225),))
+        sibling_plan = ("temperature_scalar", ((sibling_name, 226),))
+        stamp = datetime.now(UTC)
+        sibling_stamp = stamp
+        context = (identity, 1, False, None)
+        observed = {name: SimpleNamespace(index=225, status="read_refused")}
+        read = AsyncMock(return_value=observed)
+        namespace = {
+            "datetime": datetime,
+            "partial": partial,
+            "UTC": UTC,
+            "parameter_read_slot": parameters.parameter_read_slot,
+            "asyncio": asyncio,
+            "plan_identity": grant_protocol.plan_identity,
+            "GrantNotReady": grant_protocol.GrantNotReady,
+            "VBusTransientError": parameters.VBusTransientError,
+            "VBusError": parameters.VBusError,
+            "find_profile": lambda inventory: (None, identity),
+            "telemetry_read_guards": lambda plans: {},
+            "telemetry_read_observation": lambda plan, rows, unit, catalog: (
+                None if rows[plan[1][-1][0]].status != "read" else rows[plan[1][-1][0]]
+            ),
+            "measurement_lookup_unresolved": lambda plan, rows: False,
+            "MEASUREMENT_RETRY_BACKOFF_SECONDS": 30,
+            "monotonic": lambda: 100.0,
+            "run_parameter_job": read,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        prior = SimpleNamespace(unit="°C")
+        telemetry = SimpleNamespace(
+            last_update_success=True,
+            http_revision=1,
+            data={},
+            fallback_keys=set(),
+            observed_inventory=identity,
+            telemetry_observations={"T": (prior, stamp)},
+            withdraw_parameter_fallbacks=Mock(),
+            publish_parameter_fallbacks=Mock(),
+        )
+        owner = SimpleNamespace(
+            runtime=SimpleNamespace(closing=False),
+            data=SimpleNamespace(controller=identity, changeset=1),
+            telemetry=telemetry,
+            _lock=asyncio.Lock(),
+            hass=object(),
+            api=SimpleNamespace(
+                parameter_cooldown_remaining=Mock(return_value=0),
+                parameter_candidate_cost=Mock(return_value=1),
+                parameter_load_wait=Mock(return_value=0),
+                parameter_transport_health=Mock(return_value={}),
+                read_configuration_batch=Mock(),
+            ),
+            has_priority_control_work=Mock(return_value=False),
+            _measurement_retries={},
+            _measurement_wait_identity=Mock(return_value=None),
+            _protected_measurement_plans=lambda _, __, missing, *rest: missing,
+            _ordinary_kind=Mock(return_value="measurement"),
+            _configuration_catalog=Mock(return_value=None),
+            _due_measurement_plans=Mock(
+                return_value=({"T": plan}, {"T": plan}, context)
+            ),
+            _measurement_plans=Mock(return_value={"T": plan}),
+            _background_read_gap=Mock(return_value=2),
+            _operational_refresh_interval=Mock(return_value=timedelta(seconds=15)),
+            _check_open=Mock(),
+        )
+        owner._promoted_measurements = types.MethodType(
+            namespace["_promoted_measurements"], owner
+        )
+        owner._async_read_ordinary = types.MethodType(
+            namespace["_async_read_ordinary"], owner
+        )
+        owner._measurement_member_identities = types.MethodType(
+            namespace["_measurement_member_identities"], owner
+        )
+
+        async def physical(_kind, operation, *args, **kwargs):
+            return await read(owner.hass, operation, *args)
+
+        owner._async_physical_grant = physical
+        self.assertEqual(owner._promoted_measurements({"T"}), set())
+        await namespace["_async_refresh_missing_measurements"](
+            owner,
+            identity,
+            selected_kind="measurement",
+        )
+
+        first_retry = owner._measurement_retries["T"]
+        self.assertEqual(first_retry[3:], (1, 100.0))
+        self.assertEqual(owner._promoted_measurements({"T"}), {"T"})
+        owner._ordinary_kind.return_value = "promoted_measurement"
+        await namespace["_async_refresh_missing_measurements"](
+            owner,
+            identity,
+            selected_kind="promoted_measurement",
+        )
+
+        retry = owner._measurement_retries["T"]
+        self.assertEqual(retry[3], 2)
+        self.assertEqual(retry[4], 130.0)
+        self.assertEqual(owner._promoted_measurements({"T"}), set())
+        retries = dict(owner._measurement_retries)
+        plans = {"T": plan, "S2": sibling_plan}
+        observations = {
+            **telemetry.telemetry_observations,
+            "S2": (prior, sibling_stamp),
+        }
+        self.assertEqual(
+            namespace["measurement_read_due"](
+                plans, retries, context, observations, 129.0
+            ),
+            {"S2": sibling_plan},
+        )
+        self.assertEqual(
+            namespace["measurement_read_due"](
+                plans, retries, context, observations, 130.0
+            ),
+            plans,
+        )
+
     async def test_refresh_uses_completed_action_health(self):
         path = (
             Path(__file__).resolve().parents[1]
