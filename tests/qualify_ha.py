@@ -16593,7 +16593,7 @@ async def paired_performance(
     import resource
 
     archive_peak_rss_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    archive_wire = archive_wire_summary(trace, finished)
+    archive_wire = archive_wire_summary(trace, scan_started, finished)
     archive_wire["initial_grant_active"] = initial_grant_active
     archive_wire["untraced_grants"] = max(0, archive["grants"] - len(trace))
     assert relay.last_update_success
