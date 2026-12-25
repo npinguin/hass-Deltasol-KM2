@@ -14590,8 +14590,6 @@ async def await_native_control_recovery(
     relay, expected=(), *, timeout=90, require_idle=False, observed_after=None
 ):
     """Observe autonomous HA polling; do not trigger recovery from the test."""
-    from custom_components.deltasol.configuration import is_operating_control
-
     # The exact predecessor and candidate must regain the same positive
     # native capability set before the shared lifecycle continues.
     expected = set(expected)
@@ -14746,23 +14744,16 @@ async def await_native_control_recovery(
                     )
                     transport = transport_health()
                     missing = expected - live
-                    missing_priority = Counter()
+                    missing_kind = Counter()
                     if snapshot is not None:
                         for uid in missing:
-                            capability = snapshot.known_settings.get(uid)
-                            if capability is None:
-                                priority = (
-                                    "relay"
-                                    if uid in snapshot.known_relays
-                                    else "unknown"
-                                )
+                            if uid in getattr(snapshot, "known_relays", {}):
+                                kind = "relay"
+                            elif uid in getattr(snapshot, "known_settings", {}):
+                                kind = "setting"
                             else:
-                                priority = (
-                                    "P1"
-                                    if is_operating_control(capability.setting)
-                                    else "P3"
-                                )
-                            missing_priority[priority] += 1
+                                kind = "unknown"
+                            missing_kind[kind] += 1
                     wire_trace = trace or ()
                     completed_wire = [
                         row for row in wire_trace if row["end"] is not None
@@ -14771,7 +14762,7 @@ async def await_native_control_recovery(
                         "elapsed_seconds": round(now - started, 1),
                         "expected_count": len(expected),
                         "missing_count": len(missing),
-                        "missing_by_priority": dict(sorted(missing_priority.items())),
+                        "missing_by_kind": dict(sorted(missing_kind.items())),
                         "missing_sample": sorted(missing)[:12],
                         "last_update_success": relay.last_update_success,
                         "control_recovery": getattr(relay, "_control_recovery", False),
