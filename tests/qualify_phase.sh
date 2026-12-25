@@ -23,6 +23,7 @@ run_ha_container() {
   if [[ "$code" != 0 ]]; then
     if [[ "$code" == 124 || ( "$code" == 137 && "$elapsed" -ge "$budget" ) ]]; then
       echo "::error::HA process deadline reached: $scenario elapsed=${elapsed}s budget=${budget}s exit=$code"
+      docker logs --since 90s --tail 100 "$container" 2>&1 || true
     else
       echo "::error::HA process failed: $scenario elapsed=${elapsed}s budget=${budget}s exit=$code"
     fi

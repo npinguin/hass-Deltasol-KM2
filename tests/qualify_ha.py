@@ -14315,6 +14315,7 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
     cooldown_wait_samples = 0
     maximum_cooldown_wait = 0.0
     last_progress = started
+    task_trace = None
 
     def record_service():
         nonlocal session_cursor, receipt_gaps
@@ -14339,6 +14340,42 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
             stats["distinct_plan_identities"] = len(stats.pop("plan_identities"))
             stats.pop("repeated_plan_identities")
         return summary
+
+    def trace_progress():
+        snapshot = relay.data
+        health = relay.api.parameter_transport_health() or {}
+        return {
+            "elapsed_seconds": round(time.monotonic() - started, 1),
+            "last_update_success": relay.last_update_success,
+            "coordinator_lock_locked": relay._lock.locked(),
+            "peer_owner_locked": Peer.owner.locked(),
+            "cached_selector_count": len(snapshot.cached_selectors),
+            "cached_selectors": sorted(snapshot.cached_selectors)[:12],
+            "inventory_cursor": snapshot.inventory_cursor,
+            "inventory_pending_name_count": len(
+                (snapshot.inventory_pending or ((), None))[0]
+            ),
+            "inventory_rotation_pending": snapshot.inventory_rotation_pending(
+                getattr(relay, "_hardware_refresh_after", None)
+            ),
+            "fair_cycle": {
+                "phase": relay._grant_cycle.phase,
+                "positions": relay._grant_cycle.positions,
+                "shared_wait": repr(relay._grant_cycle.shared_wait),
+            },
+            "load_wait_seconds": relay.api.parameter_load_wait(),
+            "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+            "transport": {
+                key: health.get(key)
+                for key in (
+                    "sessions",
+                    "physical_grants",
+                    "physical_recovery_pending",
+                    "consecutive_transport_failures",
+                    "last_failure",
+                )
+            },
+        }
 
     def inventory_state(snapshot):
         parameters = sys.modules.get("custom_components.deltasol.parameters")
@@ -14536,6 +14573,20 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
                 now = time.monotonic()
                 if now - last_progress >= 15:
                     snapshot = relay.data
+                    if (
+                        continue_inventory
+                        and task_trace is None
+                        and now - started >= 150
+                    ):
+                        faulthandler.dump_traceback_later(
+                            45, repeat=True, file=sys.stderr
+                        )
+                        task_trace = asyncio.create_task(
+                            trace_asyncio_tasks(
+                                "NATIVE_INVENTORY_ASYNC_TASKS",
+                                progress=trace_progress,
+                            )
+                        )
                     print(
                         "NATIVE_INVENTORY_REFRESH_PROGRESS "
                         + json.dumps(
@@ -14757,6 +14808,11 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
                 "maximum_cooldown_remaining_seconds": round(maximum_cooldown_wait, 3),
             },
         ) from error
+    finally:
+        if task_trace is not None:
+            task_trace.cancel()
+            await asyncio.gather(task_trace, return_exceptions=True)
+            faulthandler.cancel_dump_traceback_later()
     if not continue_inventory:
         assert Peer.sessions > before, "Expected a real VBus inventory observation"
     kind = (
