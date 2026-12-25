@@ -9224,6 +9224,86 @@ def assert_native_function_completion(native):
     )
 
 
+def record_priority_service(priority_service, row):
+    key = (
+        row.get("base_priority") or "unknown",
+        row.get("effective_priority") or "unknown",
+    )
+    stats = priority_service.setdefault(
+        key,
+        {
+            "sessions": 0,
+            "physical_grants": 0,
+            "healthy_grants": 0,
+            "occupied_seconds": 0.0,
+            "operation_seconds": 0.0,
+            "session_seconds": 0.0,
+            "read_requests": 0,
+            "lookup_requests": 0,
+            "request_kinds": Counter(),
+            "hard_reasons": Counter(),
+            "hard_grants_by_reason": Counter(),
+            "transport_failures": 0,
+            "release_recoveries": 0,
+            "semantic_complete": 0,
+            "semantic_partial": 0,
+        },
+    )
+    physical_grants = row.get("physical_grants", 0)
+    stats["sessions"] += 1
+    stats["physical_grants"] += physical_grants
+    stats["healthy_grants"] += int(
+        physical_grants > 0 and row.get("healthy_grant") is True
+    )
+    stats["occupied_seconds"] += row.get("occupied_seconds", 0.0)
+    stats["operation_seconds"] += row.get("phase_seconds", {}).get("operation", 0.0)
+    stats["session_seconds"] += row.get("phase_seconds", {}).get("session", 0.0)
+    stats["read_requests"] += row.get("read_requests", 0)
+    stats["lookup_requests"] += row.get("lookup_requests", 0)
+    stats["request_kinds"][row.get("request_kind") or "unknown"] += physical_grants
+    if row.get("hard_reason"):
+        stats["hard_reasons"][row["hard_reason"]] += 1
+        if physical_grants:
+            stats["hard_grants_by_reason"][row["hard_reason"]] += physical_grants
+    stats["transport_failures"] += int(
+        row.get("failure") is not None and not row.get("deferred")
+    )
+    stats["release_recoveries"] += int(bool(row.get("release_recovered")))
+    completion = row.get("semantic_completion")
+    if completion:
+        stats["semantic_complete"] += int(completion.get("complete") is True)
+        stats["semantic_partial"] += int(
+            completion.get("complete") is False
+            and bool(completion.get("completed_members"))
+        )
+
+
+def priority_service_summary(priority_service, receipt_gaps):
+    request_kinds = Counter()
+    hard_grants = Counter()
+    for stats in priority_service.values():
+        request_kinds.update(stats["request_kinds"])
+        hard_grants.update(stats["hard_grants_by_reason"])
+    return {
+        "receipt_count": sum(stats["sessions"] for stats in priority_service.values()),
+        "receipt_gaps": receipt_gaps,
+        "request_kinds": dict(request_kinds),
+        "hard_grants_by_reason": dict(hard_grants),
+        "by_priority": {
+            f"{base}/{effective}": {
+                **stats,
+                "request_kinds": dict(stats["request_kinds"]),
+                "hard_reasons": dict(stats["hard_reasons"]),
+                "hard_grants_by_reason": dict(stats["hard_grants_by_reason"]),
+                "occupied_seconds": round(stats["occupied_seconds"], 3),
+                "operation_seconds": round(stats["operation_seconds"], 3),
+                "session_seconds": round(stats["session_seconds"], 3),
+            }
+            for (base, effective), stats in sorted(priority_service.items())
+        },
+    }
+
+
 async def observe_capture_completion(hass, entry, registry, *, phase, button=None):
     """Black-box capture liveness: public native state and independent peer frames.
 
@@ -9292,59 +9372,7 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
                 if attempt_id > session_cursor + 1:
                     receipt_gaps += attempt_id - session_cursor - 1
                 session_cursor = attempt_id
-                key = (
-                    row.get("base_priority") or "unknown",
-                    row.get("effective_priority") or "unknown",
-                )
-                stats = priority_service.setdefault(
-                    key,
-                    {
-                        "sessions": 0,
-                        "physical_grants": 0,
-                        "healthy_grants": 0,
-                        "occupied_seconds": 0.0,
-                        "operation_seconds": 0.0,
-                        "session_seconds": 0.0,
-                        "read_requests": 0,
-                        "lookup_requests": 0,
-                        "request_kinds": Counter(),
-                        "hard_reasons": Counter(),
-                        "transport_failures": 0,
-                        "release_recoveries": 0,
-                        "semantic_complete": 0,
-                        "semantic_partial": 0,
-                    },
-                )
-                stats["sessions"] += 1
-                stats["physical_grants"] += row.get("physical_grants", 0)
-                stats["healthy_grants"] += int(row.get("healthy_grant") is True)
-                stats["occupied_seconds"] += row.get("occupied_seconds", 0.0)
-                stats["operation_seconds"] += row.get("phase_seconds", {}).get(
-                    "operation", 0.0
-                )
-                stats["session_seconds"] += row.get("phase_seconds", {}).get(
-                    "session", 0.0
-                )
-                stats["read_requests"] += row.get("read_requests", 0)
-                stats["lookup_requests"] += row.get("lookup_requests", 0)
-                stats["request_kinds"][row.get("request_kind") or "unknown"] += row.get(
-                    "physical_grants", 0
-                )
-                if row.get("hard_reason"):
-                    stats["hard_reasons"][row["hard_reason"]] += 1
-                stats["transport_failures"] += int(
-                    row.get("failure") is not None and not row.get("deferred")
-                )
-                stats["release_recoveries"] += int(bool(row.get("release_recovered")))
-                completion = row.get("semantic_completion")
-                if completion:
-                    stats["semantic_complete"] += int(
-                        completion.get("complete") is True
-                    )
-                    stats["semantic_partial"] += int(
-                        completion.get("complete") is False
-                        and bool(completion.get("completed_members"))
-                    )
+                record_priority_service(priority_service, row)
             if wait_reason and not Peer.owner.locked():
                 wait_seconds[wait_reason] += sample_seconds
                 if wait_reason == "transport_wait" and load_wait > 0:
@@ -9475,6 +9503,7 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
             assert len(runtime.capture.catalog.definitions) == 15680
             relay = vbus_owner(runtime)
             before = Peer.sessions
+            peer_grants_before = Peer.grants
             transport_before = relay.api.parameter_transport_health()
             mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
             started = time.monotonic()
@@ -9485,14 +9514,157 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                 parameters,
                 sensor,
             )
+            import custom_components.deltasol as integration
             from custom_components.deltasol.configuration_entity import (
                 ConfigurationEntity,
             )
             from custom_components.deltasol.select import DeltasolRelaySelect
+            from contextlib import asynccontextmanager
+            from contextvars import ContextVar
 
             calls = Counter()
             elapsed = Counter()
             notifications = Counter()
+            priority_service = {}
+            receipt_cursor = transport_before["sessions"]
+            receipt_gaps = 0
+            slot_observations = []
+            budget_wait_started = {}
+            slot_context = ContextVar(f"archive_slot_{id(relay)}", default=None)
+            original_physical_grant = relay._async_physical_grant
+            original_slot = parameters.parameter_read_slot
+            original_candidate_cost = relay.api.parameter_candidate_cost
+            original_load_wait = relay.api.parameter_load_wait
+            original_cooldown_remaining = relay.api.parameter_cooldown_remaining
+
+            def observed_candidate_cost(identity):
+                result = original_candidate_cost(identity)
+                observation = slot_context.get()
+                if observation is not None:
+                    observation["plan_identity"] = identity
+                return result
+
+            def observed_load_wait(*args, **kwargs):
+                result = original_load_wait(*args, **kwargs)
+                observation = slot_context.get()
+                if observation is not None:
+                    observation["budget_delay"] = max(
+                        observation["budget_delay"], result or 0
+                    )
+                return result
+
+            def observed_cooldown_remaining(*args, **kwargs):
+                result = original_cooldown_remaining(*args, **kwargs)
+                observation = slot_context.get()
+                if observation is not None:
+                    observation["cooldown_delay"] = max(
+                        observation["cooldown_delay"], result or 0
+                    )
+                return result
+
+            @asynccontextmanager
+            async def observed_read_slot(*args, **kwargs):
+                observation = {
+                    "budget_delay": 0.0,
+                    "cooldown_delay": 0.0,
+                }
+                token = slot_context.set(observation)
+                wait_started = time.monotonic()
+                try:
+                    async with original_slot(*args, **kwargs) as admitted:
+                        finished_wait = time.monotonic()
+                        observation["admitted"] = bool(admitted)
+                        observation["wait_seconds"] = finished_wait - wait_started
+                        identity = observation.get("plan_identity")
+                        try:
+                            hash(identity)
+                        except TypeError:
+                            identity = None
+                        if (
+                            identity is not None
+                            and observation["budget_delay"] > 0
+                            and not admitted
+                        ):
+                            budget_wait_started.setdefault(identity, wait_started)
+                        elif identity is not None and admitted:
+                            if identity in budget_wait_started:
+                                observation["protected_budget_wait_seconds"] = (
+                                    finished_wait - budget_wait_started.pop(identity)
+                                )
+                        yield admitted
+                finally:
+                    slot_context.reset(token)
+                    slot_observations.append(observation)
+
+            async def observed_physical_grant(*args, **kwargs):
+                nonlocal receipt_cursor, receipt_gaps
+                try:
+                    return await original_physical_grant(*args, **kwargs)
+                finally:
+                    health = relay.api.parameter_transport_health() or {}
+                    for receipt in sorted(
+                        health.get("recent_sessions", ()),
+                        key=lambda row: row.get("attempt_id", 0),
+                    ):
+                        attempt_id = receipt.get("attempt_id", 0)
+                        if attempt_id <= receipt_cursor:
+                            continue
+                        if attempt_id > receipt_cursor + 1:
+                            receipt_gaps += attempt_id - receipt_cursor - 1
+                        record_priority_service(priority_service, receipt)
+                        receipt_cursor = attempt_id
+
+            def admission_wait_summary(finished):
+                completed_budget_wait = sum(
+                    row.get("protected_budget_wait_seconds", 0)
+                    for row in slot_observations
+                )
+                outstanding = sum(
+                    max(0, finished - started_at)
+                    for started_at in budget_wait_started.values()
+                )
+                load_deferrals = sum(
+                    row.get("admitted") is False and row["budget_delay"] > 0
+                    for row in slot_observations
+                )
+                cooldown_wait = sum(
+                    min(row.get("wait_seconds", 0), row["cooldown_delay"])
+                    for row in slot_observations
+                    if row.get("admitted") and row["cooldown_delay"] > 0
+                    and row["budget_delay"] <= 0
+                )
+                admitted_load_wait = sum(
+                    min(row.get("wait_seconds", 0), row["budget_delay"])
+                    for row in slot_observations
+                    if row.get("admitted") and row["budget_delay"] > 0
+                )
+                return {
+                    "slot_attempts": len(slot_observations),
+                    "admitted": sum(
+                        row.get("admitted") is True for row in slot_observations
+                    ),
+                    "deferred": sum(
+                        row.get("admitted") is False for row in slot_observations
+                    ),
+                    "budget_deferrals": load_deferrals,
+                    "max_candidate_budget_delay_seconds": round(
+                        max(
+                            (row["budget_delay"] for row in slot_observations),
+                            default=0,
+                        ),
+                        3,
+                    ),
+                    "protected_budget_wait_seconds": round(
+                        completed_budget_wait + outstanding, 3
+                    ),
+                    "protected_budget_waits_outstanding": len(budget_wait_started),
+                    "admitted_load_wait_seconds": round(admitted_load_wait, 3),
+                    "cooldown_only_wait_seconds": round(cooldown_wait, 3),
+                    "admission_call_wait_seconds": round(
+                        sum(row.get("wait_seconds", 0) for row in slot_observations),
+                        3,
+                    ),
+                }
 
             def measured(owner, name):
                 original = getattr(owner, name)
@@ -9539,6 +9711,40 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
             refresh_completed = False
             try:
                 with ExitStack() as stack:
+                    stack.enter_context(
+                        patch.object(
+                            relay, "_async_physical_grant", observed_physical_grant
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            parameters, "parameter_read_slot", observed_read_slot
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            integration, "parameter_read_slot", observed_read_slot
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            relay.api,
+                            "parameter_candidate_cost",
+                            observed_candidate_cost,
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            relay.api, "parameter_load_wait", observed_load_wait
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            relay.api,
+                            "parameter_cooldown_remaining",
+                            observed_cooldown_remaining,
+                        )
+                    )
                     stack.enter_context(
                         patch.object(parameters, "run_parameter_job", measured_job)
                     )
@@ -9597,7 +9803,9 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                 finished = time.monotonic()
                 wire = archive_wire_summary(trace, finished)
                 wire["initial_grant_active"] = initial_grant_active
-                wire["untraced_grants"] = max(0, Peer.sessions - before - len(trace))
+                wire["untraced_grants"] = max(
+                    0, Peer.grants - peer_grants_before - len(trace)
+                )
                 print(
                     "DEVELOPER_DISCOVERY_STAGE_COST "
                     + json.dumps(
@@ -9649,8 +9857,13 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                                 "property_reasons": relay.data.property_reasons,
                                 "retry_counts": relay.data.retry_counts,
                             },
-                            "grants": Peer.sessions - before,
+                            "connections": Peer.sessions - before,
+                            "grants": Peer.grants - peer_grants_before,
                             "notifications": dict(notifications),
+                            "grant_service": priority_service_summary(
+                                priority_service, receipt_gaps
+                            ),
+                            "admission_wait": admission_wait_summary(finished),
                             "wire": wire,
                         },
                         sort_keys=True,
@@ -15844,11 +16057,35 @@ def archive_wire_summary(trace, finished):
             if count > 1
         ]
 
+    completed = [
+        row
+        for row in trace
+        if row["end"] is not None and row["end"] <= finished
+    ]
+    occupied = [
+        row["end"] - row["start"]
+        for row in completed
+        if row["end"] >= row["start"]
+    ]
     return {
         "traced_grants": len(trace),
-        "completed_grants": sum(
-            row["end"] is not None and row["end"] <= finished for row in trace
+        "completed_grants": len(completed),
+        "wire_lookup_requests": sum(
+            sum(stamp <= finished for stamp, _ in row["lookup_hashes"])
+            for row in trace
         ),
+        "wire_read_requests": sum(
+            sum(stamp <= finished for stamp, _ in row["read_indices"])
+            for row in trace
+        ),
+        "wire_read_responses": sum(
+            len(row["read_responses"]) for row in completed
+        ),
+        "peer_occupied_seconds": round(sum(occupied), 3),
+        "mean_completed_grant_seconds": round(
+            sum(occupied) / len(occupied) if occupied else 0, 4
+        ),
+        "max_completed_grant_seconds": round(max(occupied, default=0), 4),
         "repeated_lookups": repeated("lookup_hashes"),
         "repeated_scalar_reads": repeated("read_indices"),
     }
