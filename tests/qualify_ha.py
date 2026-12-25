@@ -9255,6 +9255,10 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
     cooldown_wait_seconds = 0.0
     relay = vbus_owner(entry.runtime_data)
     assert relay is not None
+    health = relay.api.parameter_transport_health() or {}
+    session_cursor = health.get("sessions", 0)
+    priority_service = {}
+    receipt_gaps = 0
     assert Peer.cadence_trace is None
     Peer.cadence_trace = trace
     count = initial_count
@@ -9273,6 +9277,66 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
             wait_reason = status.attributes.get("grant_wait_reason")
             load_wait = relay.api.parameter_load_wait()
             cooldown = relay.api.parameter_cooldown_remaining()
+            health = relay.api.parameter_transport_health() or {}
+            sessions = sorted(
+                (
+                    row
+                    for row in health.get("recent_sessions", ())
+                    if type(row.get("attempt_id")) is int
+                    and row["attempt_id"] > session_cursor
+                ),
+                key=lambda row: row["attempt_id"],
+            )
+            for row in sessions:
+                attempt_id = row["attempt_id"]
+                if attempt_id > session_cursor + 1:
+                    receipt_gaps += attempt_id - session_cursor - 1
+                session_cursor = attempt_id
+                key = (
+                    row.get("base_priority") or "unknown",
+                    row.get("effective_priority") or "unknown",
+                )
+                stats = priority_service.setdefault(
+                    key,
+                    {
+                        "sessions": 0,
+                        "physical_grants": 0,
+                        "healthy_grants": 0,
+                        "occupied_seconds": 0.0,
+                        "service_seconds": 0.0,
+                        "read_requests": 0,
+                        "lookup_requests": 0,
+                        "hard_reasons": Counter(),
+                        "transport_failures": 0,
+                        "release_recoveries": 0,
+                        "semantic_complete": 0,
+                        "semantic_partial": 0,
+                    },
+                )
+                stats["sessions"] += 1
+                stats["physical_grants"] += row.get("physical_grants", 0)
+                stats["healthy_grants"] += int(row.get("healthy_grant") is True)
+                stats["occupied_seconds"] += row.get("occupied_seconds", 0.0)
+                stats["service_seconds"] += row.get("phase_seconds", {}).get(
+                    "session", 0.0
+                )
+                stats["read_requests"] += row.get("read_requests", 0)
+                stats["lookup_requests"] += row.get("lookup_requests", 0)
+                if row.get("hard_reason"):
+                    stats["hard_reasons"][row["hard_reason"]] += 1
+                stats["transport_failures"] += int(
+                    row.get("failure") is not None and not row.get("deferred")
+                )
+                stats["release_recoveries"] += int(bool(row.get("release_recovered")))
+                completion = row.get("semantic_completion")
+                if completion:
+                    stats["semantic_complete"] += int(
+                        completion.get("complete") is True
+                    )
+                    stats["semantic_partial"] += int(
+                        completion.get("complete") is False
+                        and bool(completion.get("completed_members"))
+                    )
             if wait_reason and not Peer.owner.locked():
                 wait_seconds[wait_reason] += sample_seconds
                 if wait_reason == "transport_wait" and load_wait > 0:
@@ -9305,21 +9369,25 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
                     "NATIVE_CAPTURE progress "
                     f"phase={phase} elapsed={time.monotonic() - started:.1f}s "
                     f"status={status.state} scanned={count} "
-                    f"progress={progress.state} released={len(completed)} "
-                    f"reads={sum(len(row['read_responses']) for row in completed)} "
+                    f"progress={progress.state} "
+                    f"released_peer_grants={len(completed)} "
+                    "peer_read_responses="
+                    f"{sum(len(row['read_responses']) for row in completed)} "
                     f"remaining_candidates="
                     f"{max(0, len(qualification_fixture_names()) - count)} "
-                    f"occupied_seconds={sum(occupied):.1f} "
+                    f"peer_occupied_seconds={sum(occupied):.1f} "
                     f"mean_grant_seconds="
                     f"{sum(occupied) / len(occupied) if occupied else 0:.2f} "
                     f"max_grant_seconds={max(occupied, default=0):.2f} "
-                    f"control_renewals={renewals} "
-                    f"wait={wait_reason} "
-                    f"sampled_wait_seconds={dict(wait_seconds)} "
+                    f"selected_control_timestamp_renewals={renewals} "
+                    f"capture_wait_reason={wait_reason} "
+                    f"sampled_capture_wait_seconds={dict(wait_seconds)} "
                     f"sampled_budget_wait_seconds={budget_wait_seconds:.1f} "
                     f"sampled_cooldown_wait_seconds={cooldown_wait_seconds:.1f} "
                     f"load_wait_remaining={load_wait:.2f} "
                     f"cooldown_remaining={cooldown:.2f} "
+                    f"receipts_by_priority={priority_service} "
+                    f"unseen_receipts={receipt_gaps} "
                     f"error={status.attributes.get('last_error')}",
                     flush=True,
                 )
@@ -9332,8 +9400,10 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         print(
             f"NATIVE_CAPTURE {phase} PASS scanned={count} "
-            f"released={sum(row['end'] is not None for row in trace)} "
-            f"control_renewals={renewals} "
+            f"released_peer_grants={sum(row['end'] is not None for row in trace)} "
+            f"selected_control_timestamp_renewals={renewals} "
+            f"receipts_by_priority={priority_service} "
+            f"unseen_receipts={receipt_gaps} "
             f"elapsed={time.monotonic() - started:.1f}s",
             flush=True,
         )
@@ -13891,7 +13961,8 @@ async def native_active_capture_reload(hass, entry, registry, button):
     from homeassistant.exceptions import HomeAssistantError
 
     async with asyncio.timeout(120):
-        active = await start_held_capture(hass, entry, button)
+        with patch("custom_components.deltasol.discovery.BATCH_SIZE", 1):
+            active = await start_held_capture(hass, entry, button, after_offset=1)
         started_at = active.started_at
         retiring = vbus_owner(entry.runtime_data)
         mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
