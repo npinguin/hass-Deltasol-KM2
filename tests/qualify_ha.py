@@ -16857,11 +16857,86 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                 "owners": repr(capability.owners),
                 "active_owners": repr(capability.active_owners),
             }
+        live = relay.telemetry.observed_inventory
+        catalog = relay._configuration_catalog()
+        contracts = (
+            tuple(snapshot.profile.settings_for(snapshot.changeset, catalog))
+            if snapshot.profile is not None
+            else ()
+        )
+        controller_address = (
+            snapshot.controller.address if snapshot.controller is not None else None
+        )
+        controller_serial = (
+            snapshot.controller.serial if snapshot.controller is not None else None
+        )
+        retained_settings = {
+            name: [
+                {
+                    "uid": uid,
+                    "observed_at": stamp.isoformat() if stamp is not None else None,
+                    "owner_address": capability.setting.owner_address,
+                    "owners": repr(capability.owners),
+                    "active_owners": repr(capability.active_owners),
+                }
+                for uid, (capability, stamp) in snapshot.retained_settings.items()
+                if capability.setting.name == name
+            ]
+            for name in preference_names.values()
+        }
+        planner_state = {
+            "profile": type(snapshot.profile).__name__ if snapshot.profile else None,
+            "controller": {
+                "address": controller_address,
+                "serial": controller_serial,
+            },
+            "inventory": [
+                {"address": device.address, "serial": device.serial} for device in live
+            ],
+            "physical_owner_addresses": sorted(
+                device.address for device in live if device.serial == controller_serial
+            ),
+            "contracts": [
+                {
+                    "name": setting.name,
+                    "index": setting.index,
+                    "owner_address": setting.owner_address,
+                    "object_key": setting.object_key(controller_address),
+                }
+                for setting in contracts
+                if setting.name in preference_names.values()
+            ],
+            "retained_settings": retained_settings,
+            "restoration_p3": sorted(
+                snapshot.restoration_read_names(
+                    first_attempt=True,
+                    inventory=live,
+                    catalog=catalog,
+                    priority="P3",
+                )
+                & set(preference_names.values())
+            ),
+            "restoration_p3_unfiltered": sorted(
+                snapshot.restoration_read_names(priority="P3")
+                & set(preference_names.values())
+            ),
+            "failed_objects": sorted(map(repr, snapshot.failed_objects)),
+            "inventory_pending": repr(snapshot.inventory_pending),
+            "retry_counts": {
+                name: snapshot.retry_counts.get(name, 0)
+                for name in preference_names.values()
+            },
+            "property_reasons": {
+                name: snapshot.property_reasons.get(name)
+                for name in preference_names.values()
+            },
+        }
         request_evidence.update(
             {
                 "captured_at": now.isoformat(),
                 "scopes": scopes,
                 "preferences": preferences_state,
+                "planner_state": planner_state,
                 "selected_kind": None,
                 "cursor": None,
             }
