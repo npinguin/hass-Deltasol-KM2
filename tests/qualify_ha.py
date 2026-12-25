@@ -7,6 +7,7 @@ It is an independent protocol test, not physical RESOL evidence.
 import ast
 import asyncio
 import base64
+import faulthandler
 import gzip
 import json
 import logging
@@ -6757,9 +6758,13 @@ async def qualify(directory, phase):
                 + json.dumps(metrics["cadence"], sort_keys=True),
                 flush=True,
             )
-            metrics["control_recovery"] = await paired_control_recovery(
-                hass, entry, registry, comparison_ids
-            )
+            faulthandler.dump_traceback_later(60, repeat=True, file=sys.stderr)
+            try:
+                metrics["control_recovery"] = await paired_control_recovery(
+                    hass, entry, registry, comparison_ids
+                )
+            finally:
+                faulthandler.cancel_dump_traceback_later()
             print(
                 f"QUALIFICATION_RECOVERY {phase} "
                 + json.dumps(metrics["control_recovery"], sort_keys=True),
@@ -14708,6 +14713,13 @@ async def await_native_control_recovery(
                         "peer_grants_since_wait": Peer.grants - peer_before[0],
                         "peer_reads_since_wait": Peer.reads - peer_before[1],
                         "peer_lookups_since_wait": Peer.lookups - peer_before[2],
+                        "listener_publication": {
+                            **listener_publication,
+                            "seconds": round(listener_publication["seconds"], 3),
+                            "maximum_seconds": round(
+                                listener_publication["maximum_seconds"], 3
+                            ),
+                        },
                         "service_ledger": record_service(transport),
                     }
                     print(
@@ -16592,6 +16604,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
         # This is an observation window, not a production timeout or
         # a claim that the predecessor has to recover within it.
         window = 150
+        last_progress = started
         with patch.object(api, "relay_discovery_batches", new=inject_faults):
             refresh = asyncio.create_task(relay.async_refresh())
             while time.monotonic() - started < window:
@@ -16599,6 +16612,40 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                     "Config entry reloaded during paired recovery"
                 )
                 health = api.parameter_transport_health()
+                now = time.monotonic()
+                if now - last_progress >= 15:
+                    print(
+                        "NATIVE_PAIRED_CONTROL_RECOVERY_PROGRESS "
+                        + json.dumps(
+                            {
+                                "elapsed_seconds": round(now - started, 1),
+                                "failed_sessions": health["failed_sessions"] - before,
+                                "drop_next_offer": Peer.drop_next_offer,
+                                "silent_offers": Peer.silent_offers,
+                                "failed_release_sessions": (
+                                    Peer.failed_release_sessions
+                                ),
+                                "last_update_success": relay.last_update_success,
+                                "telemetry_update_success": (
+                                    telemetry.last_update_success
+                                ),
+                                "physical_grants": health.get("physical_grants"),
+                                "healthy_grants": health.get("healthy_physical_grants"),
+                                "occupied_seconds": health.get(
+                                    "occupied_grant_seconds"
+                                ),
+                                "load_wait_seconds": api.parameter_load_wait(),
+                                "cooldown_seconds": (
+                                    api.parameter_cooldown_remaining()
+                                ),
+                                "cohort_verified": cohort_verified,
+                                "refresh_done": refresh.done(),
+                            },
+                            sort_keys=True,
+                        ),
+                        flush=True,
+                    )
+                    last_progress = now
                 if (
                     health["failed_sessions"] >= before + 3
                     and relay.last_update_success
@@ -16641,12 +16688,41 @@ async def paired_control_recovery(hass, entry, registry, cohort):
             "cohort": sorted(cohort),
         }
     finally:
+        fault_state = {
+            "drop_next_offer": Peer.drop_next_offer,
+            "silent_offers": Peer.silent_offers,
+            "failed_release_sessions": Peer.failed_release_sessions,
+        }
         Peer.drop_next_offer = False
         Peer.silent_offers = 0
         Peer.failed_release_sessions = 0
         try:
             if refresh is not None:
+                print(
+                    "NATIVE_PAIRED_CONTROL_RECOVERY_DRAIN_START "
+                    + json.dumps(
+                        {
+                            "elapsed_seconds": round(time.monotonic() - started, 1),
+                            "refresh_done": refresh.done(),
+                            **fault_state,
+                        },
+                        sort_keys=True,
+                    ),
+                    flush=True,
+                )
                 await refresh
+                print(
+                    "NATIVE_PAIRED_CONTROL_RECOVERY_DRAIN_COMPLETE "
+                    + json.dumps(
+                        {
+                            "elapsed_seconds": round(time.monotonic() - started, 1),
+                            "refresh_done": refresh.done(),
+                            "last_update_success": relay.last_update_success,
+                        },
+                        sort_keys=True,
+                    ),
+                    flush=True,
+                )
             Peer.extra_values[1977] = original_mode
             Peer.mode = original_sibling
             restore_started = time.monotonic()
@@ -16656,9 +16732,32 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                 Peer.packet_timestamp,
                 Peer.snapshot_timestamp,
             ) = original_packets
+            print(
+                "NATIVE_PAIRED_CONTROL_RECOVERY_TELEMETRY_RESTORE_START",
+                flush=True,
+            )
             await telemetry.async_refresh()
+            print(
+                "NATIVE_PAIRED_CONTROL_RECOVERY_TELEMETRY_RESTORE_COMPLETE",
+                flush=True,
+            )
             make_relay_observations_due(relay)
+            print(
+                "NATIVE_PAIRED_CONTROL_RECOVERY_RELAY_RESTORE_START",
+                flush=True,
+            )
             await relay.async_refresh()
+            print(
+                "NATIVE_PAIRED_CONTROL_RECOVERY_RELAY_RESTORE_COMPLETE "
+                + json.dumps(
+                    {
+                        "last_update_success": relay.last_update_success,
+                        "elapsed_seconds": round(time.monotonic() - started, 1),
+                    },
+                    sort_keys=True,
+                ),
+                flush=True,
+            )
             assert relay.last_update_success
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         finally:
@@ -16670,6 +16769,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
     # (not an additional timeout). No refresh or priority flags in this wait.
     assert Peer.cadence_trace is None
     Peer.cadence_trace = preference_trace
+    last_progress = time.monotonic()
     try:
         while True:
             assert entry.runtime_data is runtime
@@ -16705,6 +16805,30 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                 for row in preference_trace
             )
             elapsed = time.monotonic() - started
+            now = time.monotonic()
+            if now - last_progress >= 15:
+                print(
+                    "NATIVE_PAIRED_CONTROL_RESTORATION_PROGRESS "
+                    + json.dumps(
+                        {
+                            "elapsed_seconds": round(elapsed, 1),
+                            "preferences_verified": sorted(verified_preferences),
+                            "preference_states": states,
+                            "select_wire_verified": select_wire_verified,
+                            "select_observed_at": (
+                                select_observation.isoformat()
+                                if select_observation is not None
+                                else None
+                            ),
+                            "physical_grants": len(preference_trace),
+                            "load_wait_seconds": api.parameter_load_wait(),
+                            "cooldown_seconds": (api.parameter_cooldown_remaining()),
+                        },
+                        sort_keys=True,
+                    ),
+                    flush=True,
+                )
+                last_progress = now
             assert elapsed <= 90, {
                 "elapsed_seconds": elapsed,
                 "preferences": states,
@@ -18457,20 +18581,32 @@ async def developer_smoke(directory, phase):
             runtime = entry.runtime_data
             relay = vbus_owner(runtime)
             started = time.monotonic()
-            await await_native_control_recovery(relay, prior["cohort"])
-            if runtime.auto_start_task:
-                await runtime.auto_start_task
-            if runtime.capture_task:
-                await runtime.capture_task
-            capture = runtime.capture
-            assert capture and capture.status == "complete"
-            assert capture.started_at == prior["capture_started_at"]
-            assert capture.offset == prior["capture_offset"]
-            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
+            faulthandler.dump_traceback_later(45, repeat=True, file=sys.stderr)
+            try:
+                print("NATIVE_RESTART_RECOVERY_WAIT_START", flush=True)
+                await await_native_control_recovery(relay, prior["cohort"])
+                print("NATIVE_RESTART_RECOVERY_WAIT_COMPLETE", flush=True)
+                if runtime.auto_start_task:
+                    print("NATIVE_RESTART_AUTOSTART_WAIT_START", flush=True)
+                    await runtime.auto_start_task
+                    print("NATIVE_RESTART_AUTOSTART_WAIT_COMPLETE", flush=True)
+                if runtime.capture_task:
+                    print("NATIVE_RESTART_CAPTURE_WAIT_START", flush=True)
+                    await runtime.capture_task
+                    print("NATIVE_RESTART_CAPTURE_WAIT_COMPLETE", flush=True)
+                capture = runtime.capture
+                assert capture and capture.status == "complete"
+                assert capture.started_at == prior["capture_started_at"]
+                assert capture.offset == prior["capture_offset"]
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
+                print("NATIVE_RESTART_LISTENERS_WAIT_START", flush=True)
+                await hass.async_block_till_done()
+                print("NATIVE_RESTART_LISTENERS_WAIT_COMPLETE", flush=True)
+            finally:
+                faulthandler.cancel_dump_traceback_later()
             # Independent priority oracle: genuine released peer reads, and
             # HA's public state/registry after the real persisted restart.
             # Do not compute expected order from runtime scopes or flags.
-            await hass.async_block_till_done()
             for name, kind, expected in (
                 ("Heizung_Heizkreis1_Betriebsart", "select", "Auto"),
                 ("Display_Invertiert", "switch", "on"),
