@@ -11719,7 +11719,6 @@ async def native_monitoring_lifecycle(hass, entry, registry):
                     relay._background_read_gap()
                 ),
                 "measurement_attempts": dict(measurement_attempts),
-                "routine_priority": relay._routine_priority,
                 "capture_waiting": relay._capture_waiting,
                 "fallback_keys": sorted(telemetry.fallback_keys),
                 "state": state.state if state else None,
@@ -12625,7 +12624,6 @@ async def native_temperature_fallback(hass, entry, registry):
                             {
                                 "recover": recover,
                                 "priority_work": relay.has_priority_control_work(),
-                                "routine_priority": relay._routine_priority,
                                 "pending_names": sorted(relay._pending_names),
                                 "pending_relays": sorted(relay._pending_relay_recovery),
                                 "stale_http_keys": sorted(telemetry.stale_http_keys),
@@ -13874,11 +13872,13 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
                 "http_current": runtime.coordinator.last_update_success,
                 "parameter_current": relay.last_update_success,
                 "control_recovery": getattr(relay, "_control_recovery", False),
+                "grant_wait_reason": getattr(
+                    runtime.capture, "grant_wait_reason", None
+                ),
                 "pending_relays": len(relay._pending_relay_recovery),
                 "pending_properties": len(relay._pending_names),
                 "pending_weekly_owners": len(relay._pending_weekly_owners),
                 "owner_locked": relay._lock.locked(),
-                "routine_priority": relay._routine_priority,
                 "capture_waiting": relay._capture_waiting,
                 "capture_turn": relay._capture_turn.is_set(),
                 "observations_restored": relay._observations_restored,
