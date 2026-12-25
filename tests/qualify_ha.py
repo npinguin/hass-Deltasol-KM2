@@ -17,6 +17,7 @@ import struct
 import sys
 import threading
 import time
+import traceback
 from collections import Counter
 from contextlib import ExitStack, nullcontext
 from functools import partial
@@ -14115,13 +14116,17 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
             while True:
                 await relay.async_refresh()
                 if not relay.last_update_success:
+                    last_exception = getattr(relay, "last_exception", None)
                     health = relay.api.parameter_transport_health() or {}
                     recent_sessions = list(health.get("recent_sessions", ()))
                     raise AssertionError(
                         "Coordinator update failed during inventory refresh",
                         {
-                            "last_exception": repr(
-                                getattr(relay, "last_exception", None)
+                            "last_exception": repr(last_exception),
+                            "last_exception_traceback": (
+                                "".join(traceback.format_exception(last_exception))
+                                if last_exception is not None
+                                else None
                             ),
                             "last_update_time": repr(
                                 getattr(relay, "last_update_time", None)
