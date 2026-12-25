@@ -3870,7 +3870,8 @@ class RelayDiscovery:
             for setting in self._restoration_candidates(names, inventory, catalog)
             if (
                 not first_attempt
-                or setting.object_key(self.controller.address) not in self.failed_objects
+                or setting.object_key(self.controller.address)
+                not in self.failed_objects
                 or (priority == "P3" and unattempted_pending_p3(setting))
             )
         }
