@@ -6759,8 +6759,85 @@ async def qualify(directory, phase):
                 flush=True,
             )
             faulthandler.dump_traceback_later(60, repeat=True, file=sys.stderr)
+            paired_relay = vbus_owner(entry.runtime_data)
+            paired_api = paired_relay.api
+            paired_health = paired_api.parameter_transport_health() or {}
+            paired_peer_before = (Peer.grants, Peer.reads, Peer.lookups)
+            paired_service_cursor = paired_health.get("sessions", 0)
+            paired_receipt_gaps = 0
+            paired_service = {}
+            paired_started = time.monotonic()
+
+            def paired_progress():
+                nonlocal paired_service_cursor, paired_receipt_gaps
+                health = paired_api.parameter_transport_health() or {}
+                rows = sorted(
+                    (
+                        row
+                        for row in health.get("recent_sessions", ())
+                        if type(row.get("attempt_id")) is int
+                        and row["attempt_id"] > paired_service_cursor
+                    ),
+                    key=lambda row: row["attempt_id"],
+                )
+                for row in rows:
+                    attempt_id = row["attempt_id"]
+                    if attempt_id > paired_service_cursor + 1:
+                        paired_receipt_gaps += attempt_id - paired_service_cursor - 1
+                    record_priority_service(paired_service, row)
+                    paired_service_cursor = attempt_id
+                session_count = health.get("sessions", paired_service_cursor)
+                if session_count > paired_service_cursor:
+                    paired_receipt_gaps += session_count - paired_service_cursor
+                    paired_service_cursor = session_count
+                capture = entry.runtime_data.capture
+                return {
+                    "elapsed_seconds": round(time.monotonic() - paired_started, 1),
+                    "last_update_success": paired_relay.last_update_success,
+                    "coordinator_lock_locked": paired_relay._lock.locked(),
+                    "peer_grants": Peer.grants - paired_peer_before[0],
+                    "peer_reads": Peer.reads - paired_peer_before[1],
+                    "peer_lookups": Peer.lookups - paired_peer_before[2],
+                    "peer_owner_locked": Peer.owner.locked(),
+                    "physical_grants": health.get("physical_grants", 0)
+                    - paired_health.get("physical_grants", 0),
+                    "healthy_grants": health.get("healthy_physical_grants", 0)
+                    - paired_health.get("healthy_physical_grants", 0),
+                    "occupied_seconds": round(
+                        health.get("occupied_grant_seconds", 0)
+                        - paired_health.get("occupied_grant_seconds", 0),
+                        3,
+                    ),
+                    "failed_sessions": health.get("failed_sessions", 0)
+                    - paired_health.get("failed_sessions", 0),
+                    "release_failures": health.get("release_failures", 0)
+                    - paired_health.get("release_failures", 0),
+                    "release_recoveries": health.get("release_recoveries", 0)
+                    - paired_health.get("release_recoveries", 0),
+                    "read_resync_attempts": health.get("read_resync_attempts", 0)
+                    - paired_health.get("read_resync_attempts", 0),
+                    "read_resync_successes": health.get("read_resync_successes", 0)
+                    - paired_health.get("read_resync_successes", 0),
+                    "load_wait_remaining": round(
+                        paired_api.parameter_load_wait(), 3
+                    ),
+                    "cooldown_remaining": round(
+                        paired_api.parameter_cooldown_remaining(), 3
+                    ),
+                    "physical_recovery_pending": health.get(
+                        "physical_recovery_pending"
+                    ),
+                    "capture_status": getattr(capture, "status", None),
+                    "capture_offset": getattr(capture, "offset", None),
+                    "grant_service": priority_service_summary(
+                        paired_service, paired_receipt_gaps
+                    ),
+                }
+
             task_trace = asyncio.create_task(
-                trace_asyncio_tasks("NATIVE_PAIRED_ASYNC_TASKS")
+                trace_asyncio_tasks(
+                    "NATIVE_PAIRED_ASYNC_TASKS", progress=paired_progress
+                )
             )
             try:
                 metrics["control_recovery"] = await paired_control_recovery(
@@ -14548,7 +14625,7 @@ async def await_relay_response_fault(relay, fault, *, expected_resync=None):
     print(f"NATIVE_CONTRACT actual target relay fault {fault} consumed", flush=True)
 
 
-async def trace_asyncio_tasks(label, interval=15):
+async def trace_asyncio_tasks(label, interval=15, progress=None):
     """Report pending coroutine locations while a native wait is stalled."""
     current = asyncio.current_task()
     while True:
@@ -14586,10 +14663,10 @@ async def trace_asyncio_tasks(label, interval=15):
                     ],
                 }
             )
-        print(
-            label + " " + json.dumps({"count": len(tasks), "tasks": tasks[:80]}),
-            flush=True,
-        )
+        report = {"count": len(tasks), "tasks": tasks[:80]}
+        if progress is not None:
+            report["progress"] = progress()
+        print(label + " " + json.dumps(report), flush=True)
 
 
 async def await_native_control_recovery(
@@ -18610,6 +18687,12 @@ async def developer_smoke(directory, phase):
                 if runtime.auto_start_task:
                     await runtime.auto_start_task
                 if runtime.capture_task:
+                    await observe_capture_completion(
+                        hass,
+                        entry,
+                        registry,
+                        phase="communication_prepare",
+                    )
                     await runtime.capture_task
                 assert runtime.capture and runtime.capture.status == "complete"
                 assert runtime.capture.offset == len(qualification_fixture_names())
