@@ -14708,7 +14708,13 @@ async def await_native_control_recovery(
         trace = []
         Peer.cadence_trace = trace
     listener_publication = {"calls": 0, "seconds": 0.0, "maximum_seconds": 0.0}
-    settings_plan_timing = {"calls": 0, "seconds": 0.0, "maximum_seconds": 0.0}
+    settings_plan_timing = {
+        "available": False,
+        "reason": "runtime_plan_identity_unavailable",
+        "calls": 0,
+        "seconds": 0.0,
+        "maximum_seconds": 0.0,
+    }
     latest_ordinary_request = {}
     original_ordinary_requests = getattr(relay, "_ordinary_requests", None)
     request_patch = None
@@ -14724,28 +14730,34 @@ async def await_native_control_recovery(
         )
         request_patch.start()
 
-    from custom_components.deltasol import parameters as parameters_module
-
-    original_plan_identity = parameters_module.physical_plan_identity
-
-    def measure_settings_plan(*parts):
-        if not parts or parts[0] != "settings":
-            return original_plan_identity(*parts)
-        before = time.perf_counter()
-        try:
-            return original_plan_identity(*parts)
-        finally:
-            elapsed = time.perf_counter() - before
-            settings_plan_timing["calls"] += 1
-            settings_plan_timing["seconds"] += elapsed
-            settings_plan_timing["maximum_seconds"] = max(
-                settings_plan_timing["maximum_seconds"], elapsed
-            )
-
-    plan_patch = patch.object(
-        parameters_module, "physical_plan_identity", new=measure_settings_plan
+    parameters_module = (
+        sys.modules.get("custom_components.deltasol.parameters")
+        if api is not None
+        else None
     )
-    plan_patch.start()
+    original_plan_identity = getattr(parameters_module, "physical_plan_identity", None)
+    plan_patch = None
+    if callable(original_plan_identity):
+        settings_plan_timing.update(available=True, reason=None)
+
+        def measure_settings_plan(*parts):
+            if not parts or parts[0] != "settings":
+                return original_plan_identity(*parts)
+            before = time.perf_counter()
+            try:
+                return original_plan_identity(*parts)
+            finally:
+                elapsed = time.perf_counter() - before
+                settings_plan_timing["calls"] += 1
+                settings_plan_timing["seconds"] += elapsed
+                settings_plan_timing["maximum_seconds"] = max(
+                    settings_plan_timing["maximum_seconds"], elapsed
+                )
+
+        plan_patch = patch.object(
+            parameters_module, "physical_plan_identity", new=measure_settings_plan
+        )
+        plan_patch.start()
     no_instance_override = object()
     instance_listener_override = getattr(relay, "__dict__", {}).get(
         "async_update_listeners", no_instance_override
@@ -15487,7 +15499,8 @@ async def await_native_control_recovery(
                 del relay.async_update_listeners
             else:
                 relay.async_update_listeners = instance_listener_override
-        plan_patch.stop()
+        if plan_patch is not None:
+            plan_patch.stop()
         if request_patch is not None:
             request_patch.stop()
         if owns_trace and Peer.cadence_trace is trace:
@@ -16873,6 +16886,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
     """Measure the same read-only outage on the predecessor and candidate."""
     from datetime import UTC, datetime
 
+    started = time.monotonic()
     runtime = entry.runtime_data
     telemetry = runtime.coordinator
     relay = vbus_owner(runtime)
