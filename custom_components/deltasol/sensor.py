@@ -1710,10 +1710,16 @@ def register_native_function_entities(entry, async_add_entities):
     last_inventory = last_owner_functions = last_owners = None
     registry_dirty = True
 
+    def invalidate_registration():
+        registration = getattr(relay, "_native_function_device_registration", None)
+        if registration is not None:
+            registration.clear()
+
     @callback
     def registry_changed(event):
         nonlocal registry_dirty
         registry_dirty = True
+        invalidate_registration()
 
     @callback
     def publish():
@@ -1797,6 +1803,7 @@ def register_native_function_entities(entry, async_add_entities):
                 functions,
                 configuration,
             )
+            invalidate_registration()
         readable = (
             snapshot.native_readable_function_settings(
                 catalog, {slot: functions[slot] for slot in owners}
@@ -1862,6 +1869,7 @@ def register_native_function_entities(entry, async_add_entities):
                         continue
                     if row.device_id != owner.id:
                         registry.async_update_entity(row.entity_id, device_id=owner.id)
+                        invalidate_registration()
                 active[uid] = (
                     functions[slot],
                     readable.get(slot, {}),
@@ -1926,6 +1934,7 @@ def register_native_function_entities(entry, async_add_entities):
                         continue
                     if row.device_id != owner.id:
                         registry.async_update_entity(row.entity_id, device_id=owner.id)
+                        invalidate_registration()
                 active_hardware[uid] = (settings or {}, relationships)
                 if uid in hardware_entities:
                     hardware_entities[uid]._attr_device_info = DeviceInfo(

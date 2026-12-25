@@ -468,9 +468,8 @@ def current_function_device(coordinator, capability, *, registration=None):
         return None, None
     inventory = telemetry.observed_inventory
     catalog = coordinator._configuration_catalog()
-    # The caller owns this temporary derivation only until async_add_entities.
-    # No registry writes or awaits occur during the entity constructors.
-    # Independent reconciliation always starts from current registry evidence.
+    # A registration or listener batch shares this derivation synchronously;
+    # each new listener batch starts with fresh registry evidence.
     registration = {} if registration is None else registration
     if (
         registration.get("snapshot") is not snapshot
@@ -783,20 +782,27 @@ class ConfigurationEntity(CoordinatorEntity):
                     )
                     if controller_claims and row.device_id not in controller_claims:
                         return
-        info, meter = current_function_device(self.coordinator, capability)
+        info, meter = current_function_device(
+            self.coordinator,
+            capability,
+            registration=self.coordinator._native_function_device_registration,
+        )
         if meter is None:
             return
         self._attr_device_info = info
         if row.device_id != meter.id:
             registry.async_update_entity(row.entity_id, device_id=meter.id)
+            registration = self.coordinator._native_function_device_registration
+            if registration is not None:
+                registration.clear()
 
     @callback
     def _handle_coordinator_update(self):
-        projection = self._control_projection(changed_only=True)
-        if projection is None:
-            return
         self._reconcile_meter_owner()
-        if control_publication_changed(self, projection=projection):
+        projection = self._control_projection(changed_only=True)
+        if projection is not None and control_publication_changed(
+            self, projection=projection
+        ):
             super()._handle_coordinator_update()
 
     @property

@@ -3822,6 +3822,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self.initial_refresh = True
         self.defer_inventory_projection = False
         self._progress_control_context = None
+        self._native_function_device_registration = None
         self._command_only_bootstrapped = False
         self._protocol_test_stop = None
         self._protocol_test_task = None
@@ -4804,6 +4805,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
             return super().async_add_listener(configuration_update, context)
         return super().async_add_listener(update_callback, context)
+
+    @callback
+    def async_update_listeners(self):
+        """Share one current ownership projection across this listener batch."""
+        previous = self._native_function_device_registration
+        self._native_function_device_registration = {}
+        try:
+            super().async_update_listeners()
+        finally:
+            self._native_function_device_registration = previous
 
     def _progress_control_source_current(self, uid, kind):
         """A missing source or recovery must not establish a skip baseline."""
