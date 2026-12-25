@@ -14708,6 +14708,44 @@ async def await_native_control_recovery(
         trace = []
         Peer.cadence_trace = trace
     listener_publication = {"calls": 0, "seconds": 0.0, "maximum_seconds": 0.0}
+    settings_plan_timing = {"calls": 0, "seconds": 0.0, "maximum_seconds": 0.0}
+    latest_ordinary_request = {}
+    original_ordinary_requests = getattr(relay, "_ordinary_requests", None)
+    request_patch = None
+    if callable(original_ordinary_requests):
+
+        def observe_ordinary_requests(snapshot, *args, **kwargs):
+            requests = original_ordinary_requests(snapshot, *args, **kwargs)
+            latest_ordinary_request.update(snapshot=snapshot, requests=requests)
+            return requests
+
+        request_patch = patch.object(
+            relay, "_ordinary_requests", new=observe_ordinary_requests
+        )
+        request_patch.start()
+
+    from custom_components.deltasol import parameters as parameters_module
+
+    original_plan_identity = parameters_module.physical_plan_identity
+
+    def measure_settings_plan(*parts):
+        if not parts or parts[0] != "settings":
+            return original_plan_identity(*parts)
+        before = time.perf_counter()
+        try:
+            return original_plan_identity(*parts)
+        finally:
+            elapsed = time.perf_counter() - before
+            settings_plan_timing["calls"] += 1
+            settings_plan_timing["seconds"] += elapsed
+            settings_plan_timing["maximum_seconds"] = max(
+                settings_plan_timing["maximum_seconds"], elapsed
+            )
+
+    plan_patch = patch.object(
+        parameters_module, "physical_plan_identity", new=measure_settings_plan
+    )
+    plan_patch.start()
     no_instance_override = object()
     instance_listener_override = getattr(relay, "__dict__", {}).get(
         "async_update_listeners", no_instance_override
@@ -14725,6 +14763,78 @@ async def await_native_control_recovery(
             listener_publication["maximum_seconds"] = max(
                 listener_publication["maximum_seconds"], elapsed
             )
+
+    def planner_evidence(missing, snapshot):
+        if snapshot is None:
+            return {}
+        requests_snapshot = latest_ordinary_request.get("snapshot")
+        requests = latest_ordinary_request.get("requests", {})
+        scopes = {}
+        for kind, scope in requests.items():
+            scopes[kind] = (
+                None
+                if scope is None
+                else {
+                    "names": sorted(scope.names)[:40],
+                    "static_names": sorted(scope.static_names)[:40],
+                    "relay_members": sorted(scope.relay_members)[:40],
+                    "objects": [
+                        repr(item) for item in sorted(scope.objects, key=repr)[:12]
+                    ],
+                    "rotate_inventory": scope.rotate_inventory,
+                    "hardware_only": scope.hardware_only,
+                }
+            )
+        catalog = relay._configuration_catalog()
+        inventory = relay.telemetry.observed_inventory
+        missing_names = {
+            capability.setting.name
+            for uid, capability in snapshot.known_settings.items()
+            if uid in missing
+        }
+        p1 = snapshot.restoration_read_names(
+            first_attempt=True,
+            inventory=inventory,
+            catalog=catalog,
+            priority="P1",
+        )
+        p3 = snapshot.restoration_read_names(
+            first_attempt=True,
+            inventory=inventory,
+            catalog=catalog,
+            priority="P3",
+        )
+        return {
+            "last_request_snapshot_current": requests_snapshot is snapshot,
+            "scopes": scopes,
+            "missing_runnable": {
+                "P1": sorted(missing_names & p1),
+                "P3": sorted(missing_names & p3),
+                "unclassified": sorted(missing_names - p1 - p3)[:40],
+            },
+            "failed_objects": sorted(map(repr, snapshot.failed_objects)),
+            "inventory_pending": repr(snapshot.inventory_pending),
+            "retry_counts": {
+                name: snapshot.retry_counts.get(name, 0) for name in missing_names
+            },
+            "property_reasons": {
+                name: snapshot.property_reasons.get(name) for name in missing_names
+            },
+            "fair_cycle": {
+                "phase": relay._grant_cycle.phase,
+                "positions": list(relay._grant_cycle.positions),
+                "shared_wait_kind": (
+                    relay._grant_cycle.shared_wait[0]
+                    if relay._grant_cycle.shared_wait is not None
+                    else None
+                ),
+                "shared_wait_members": (
+                    len(relay._grant_cycle.shared_wait[1])
+                    if relay._grant_cycle.shared_wait is not None
+                    else 0
+                ),
+            },
+        }
 
     if callable(original_update_listeners):
         relay.async_update_listeners = measure_listener_publication
@@ -14929,6 +15039,14 @@ async def await_native_control_recovery(
                                 listener_publication["maximum_seconds"], 3
                             ),
                         },
+                        "settings_plan_identity": {
+                            "calls": settings_plan_timing["calls"],
+                            "seconds": round(settings_plan_timing["seconds"], 6),
+                            "maximum_seconds": round(
+                                settings_plan_timing["maximum_seconds"], 6
+                            ),
+                        },
+                        "planner": planner_evidence(missing, snapshot),
                         "service_ledger": record_service(transport),
                     }
                     print(
@@ -15293,6 +15411,12 @@ async def await_native_control_recovery(
                 "seconds": round(listener_publication["seconds"], 3),
                 "maximum_seconds": round(listener_publication["maximum_seconds"], 3),
             },
+            "settings_plan_identity": {
+                "calls": settings_plan_timing["calls"],
+                "seconds": round(settings_plan_timing["seconds"], 6),
+                "maximum_seconds": round(settings_plan_timing["maximum_seconds"], 6),
+            },
+            "planner": planner_evidence(missing_ids, snapshot),
             "intergrant_gap_seconds": {
                 "count": len(intergrant_gaps),
                 "mean": (
@@ -15363,6 +15487,9 @@ async def await_native_control_recovery(
                 del relay.async_update_listeners
             else:
                 relay.async_update_listeners = instance_listener_override
+        plan_patch.stop()
+        if request_patch is not None:
+            request_patch.stop()
         if owns_trace and Peer.cadence_trace is trace:
             Peer.cadence_trace = None
 
