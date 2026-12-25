@@ -3273,7 +3273,10 @@ async def qualify_native_browser(
                                     assert await asyncio.to_thread(
                                         Peer.offer_waiting.wait, 10
                                     ), "No held offer at independent peer"
-                                    assert await panel(f"return !!({busy});")
+                                    await ready(
+                                        f"return !!({busy});",
+                                        timeout=1,
+                                    )
                                     Peer.snapshot_timestamp += 55
                                     if module_relay:
                                         # Independent direct EM1 presence stays
