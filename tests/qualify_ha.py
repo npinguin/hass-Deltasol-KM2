@@ -6707,7 +6707,24 @@ async def qualify(directory, phase):
             await refresh
             await hass.async_block_till_done()
             assert relay.last_update_success
-            assert hass.states.get(select).state == "On"
+            select_state = hass.states.get(select)
+            capability = relay.data.capabilities.get(SELECT_UID)
+            assert select_state and select_state.state == "On", {
+                "phase": phase,
+                "entity_state": select_state.as_dict() if select_state else None,
+                "current_mode": capability.current_option if capability else None,
+                "known_mode": (
+                    relay.data.known_relays[SELECT_UID].current_option
+                    if SELECT_UID in relay.data.known_relays
+                    else None
+                ),
+                "last_observation_at": relay.data.observation_times.get(SELECT_UID),
+                "peer_mode": Peer.mode,
+                "peer_raw_mode": Peer.settings.get(2019),
+                "peer_writes": Peer.writes,
+                "recent_relay_action": relay.last_relay_action,
+                "transport": relay.api.parameter_transport_health(),
+            }
             assert Peer.writes == 0 and Peer.saves == 0
             metrics = {
                 "action_seconds": action_seconds,
@@ -9232,6 +9249,12 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
     started = time.monotonic()
     last_report = started - 5
+    sampled_at = started
+    wait_seconds = Counter()
+    budget_wait_seconds = 0.0
+    cooldown_wait_seconds = 0.0
+    relay = vbus_owner(entry.runtime_data)
+    assert relay is not None
     assert Peer.cadence_trace is None
     Peer.cadence_trace = trace
     count = initial_count
@@ -9245,6 +9268,18 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
             progress = hass.states.get(progress_id)
             assert status and progress
             count = status.attributes.get("scanned_count", 0)
+            observed_at = time.monotonic()
+            sample_seconds = max(0.0, observed_at - sampled_at)
+            wait_reason = status.attributes.get("grant_wait_reason")
+            load_wait = relay.api.parameter_load_wait()
+            cooldown = relay.api.parameter_cooldown_remaining()
+            if wait_reason and not Peer.owner.locked():
+                wait_seconds[wait_reason] += sample_seconds
+                if wait_reason == "transport_wait" and load_wait > 0:
+                    budget_wait_seconds += sample_seconds
+                if wait_reason == "transport_wait" and cooldown > 0:
+                    cooldown_wait_seconds += sample_seconds
+            sampled_at = observed_at
             control = hass.states.get(control_id) if control_id else None
             current = control.attributes.get("last_observed_at") if control else None
             if observation and current and current > observation:
@@ -9261,14 +9296,30 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
             ), (phase, status.state, status.attributes.get("last_error"))
             if time.monotonic() - last_report >= 5:
                 completed = [row for row in trace if row["end"] is not None]
+                occupied = [
+                    row["end"] - row["start"]
+                    for row in completed
+                    if row["end"] >= row["start"]
+                ]
                 print(
                     "NATIVE_CAPTURE progress "
                     f"phase={phase} elapsed={time.monotonic() - started:.1f}s "
                     f"status={status.state} scanned={count} "
                     f"progress={progress.state} released={len(completed)} "
                     f"reads={sum(len(row['read_responses']) for row in completed)} "
+                    f"remaining_candidates="
+                    f"{max(0, len(qualification_fixture_names()) - count)} "
+                    f"occupied_seconds={sum(occupied):.1f} "
+                    f"mean_grant_seconds="
+                    f"{sum(occupied) / len(occupied) if occupied else 0:.2f} "
+                    f"max_grant_seconds={max(occupied, default=0):.2f} "
                     f"control_renewals={renewals} "
-                    f"wait={status.attributes.get('grant_wait_reason')} "
+                    f"wait={wait_reason} "
+                    f"sampled_wait_seconds={dict(wait_seconds)} "
+                    f"sampled_budget_wait_seconds={budget_wait_seconds:.1f} "
+                    f"sampled_cooldown_wait_seconds={cooldown_wait_seconds:.1f} "
+                    f"load_wait_remaining={load_wait:.2f} "
+                    f"cooldown_remaining={cooldown:.2f} "
                     f"error={status.attributes.get('last_error')}",
                     flush=True,
                 )
@@ -13872,7 +13923,28 @@ async def native_active_capture_reload(hass, entry, registry, button):
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         await await_parameter_start(entry)
         resumed = entry.runtime_data.capture
-        assert resumed.started_at == started_at and resumed.offset >= 1
+        relay = vbus_owner(entry.runtime_data)
+        capture_task = entry.runtime_data.capture_task
+        assert resumed.started_at == started_at and resumed.offset >= 1, {
+            "started_at": resumed.started_at,
+            "expected_started_at": started_at,
+            "offset": resumed.offset,
+            "status": resumed.status,
+            "error": resumed.error,
+            "resume_on_load": entry.runtime_data.resume_on_load,
+            "capture_task_done": (
+                capture_task.done() if capture_task is not None else None
+            ),
+            "grant_wait_reason": resumed.grant_wait_reason,
+            "parameter_current": relay.last_update_success,
+            "control_recovery": relay._control_recovery,
+            "pending_relays": sorted(relay._pending_relay_recovery),
+            "pending_properties": sorted(relay._pending_names),
+            "pending_weekly_owners": sorted(relay._pending_weekly_owners),
+            "load_wait": relay.api.parameter_load_wait(),
+            "cooldown": relay.api.parameter_cooldown_remaining(),
+            "transport": relay.api.parameter_transport_health(),
+        }
         if entry.runtime_data.capture_task:
             await entry.runtime_data.capture_task
         assert resumed.status == "complete" and resumed.offset == 3
