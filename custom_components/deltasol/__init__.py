@@ -6058,9 +6058,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 routine=True,
             )
         static = due.static_names - retry_names - promoted_names
-        if static or any(
-            cap.setting.name in disabled for cap in snapshot.configuration.values()
-        ):
+        disabled_pending = any(
+            cap.setting.name in disabled
+            and snapshot.property_reasons.get(cap.setting.name)
+            not in ("monitoring_disabled", "inactive", "layout_mismatch")
+            for cap in snapshot.configuration.values()
+        )
+        if static or disabled_pending:
             requests["static"] = RefreshScope(
                 names=static, monitoring_disabled=disabled, routine=True
             )

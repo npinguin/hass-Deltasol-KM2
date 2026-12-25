@@ -11991,6 +11991,24 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(resumed.configuration[uid].raw, 0)
             self.assertEqual(resumed.property_quality(uid), "available")
 
+            self.session.reset_mock()
+            before_grants = self.api.transport_health()["physical_grants"]
+            disabled_scope = parameters.RefreshScope(
+                monitoring_disabled=disabled, routine=True
+            )
+            suspended = self.api.discover(
+                telemetry(), previous=resumed, scope=disabled_scope
+            ).reconcile(resumed)
+            self.assertEqual(
+                self.api.transport_health()["physical_grants"],
+                before_grants,
+            )
+            self.assertEqual(self.session.read.call_count, 0)
+            self.assertEqual(suspended.property_quality(uid), "monitoring_disabled")
+            self.assertEqual(
+                suspended.last_observation(uid), resumed.last_observation(uid)
+            )
+
     def test_periodic_rotation_preserves_live_values_and_visits_every_grant(self):
         setting = parameters_configuration.Setting
         settings = tuple(
@@ -17470,6 +17488,31 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     namespace["refresh_relay_modes"] = AsyncMock(side_effect=restore)
                     try:
                         self.assertIs(await refresh(owner), snapshot)
+                        if phase == "resumed_monitoring_only":
+                            snapshot.configuration = {
+                                "disabled-id": SimpleNamespace(
+                                    setting=SimpleNamespace(name="disabled")
+                                )
+                            }
+                            snapshot.property_reasons = {
+                                "disabled": "monitoring_disabled"
+                            }
+                            requests = owner._ordinary_requests_for_interval(
+                                snapshot,
+                                now=datetime.now(UTC),
+                                interval=timedelta(seconds=30),
+                                lead=timedelta(0),
+                            )
+                            self.assertNotIn("static", requests)
+                            snapshot.property_reasons = {}
+                            requests = owner._ordinary_requests_for_interval(
+                                snapshot,
+                                now=datetime.now(UTC),
+                                interval=timedelta(seconds=30),
+                                lead=timedelta(0),
+                            )
+                            self.assertIn("static", requests)
+                            self.assertFalse(requests["static"].names)
                     finally:
                         namespace[
                             "disabled_static_setting_names"

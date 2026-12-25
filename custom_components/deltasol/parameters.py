@@ -10571,7 +10571,11 @@ class RelayParameters:
         )
         local_plan = (
             scoped
-            and (scope.names or (scope.rotate_inventory and previous.inventory_pending))
+            and (
+                scope.names
+                or (scope.routine and scope.monitoring_disabled)
+                or (scope.rotate_inventory and previous.inventory_pending)
+            )
             and not scope.relays
             and not scope.hardware_only
             and (not scope.rotate_inventory or previous.inventory_pending is not None)

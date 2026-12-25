@@ -15731,7 +15731,9 @@ async def paired_control_recovery(hass, entry, registry, cohort):
     relay = vbus_owner(runtime)
     api = relay.api
     manual = registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
+    sibling = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
     assert manual and MAIN_R1_UID in cohort
+    assert sibling
     assert cohort <= operational_ids(relay.data)
     # Independent exact fixture properties, not the integration's request
     # classifications or its live/retained planner. Both artifacts must
@@ -15775,6 +15777,8 @@ async def paired_control_recovery(hass, entry, registry, cohort):
     armed = False
     first_verified = None
     cohort_verified = None
+    restore_started = None
+    restore_stamp = None
     refresh = None
 
     def inject_faults(*args, **kwargs):
@@ -15858,6 +15862,8 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                 await refresh
             Peer.extra_values[1977] = original_mode
             Peer.mode = original_sibling
+            restore_started = time.monotonic()
+            restore_stamp = datetime.now(UTC)
             (
                 Peer.all_packet_timestamps,
                 Peer.packet_timestamp,
@@ -15894,17 +15900,53 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                 index: getattr(hass.states.get(entity), "state", None)
                 for index, (entity, _, _) in preferences.items()
             }
+            select_state = hass.states.get(sibling)
+            select_capability = relay.data.capabilities.get(SELECT_UID)
+            select_observation = (
+                relay.data.last_observation(SELECT_UID)[1]
+                if SELECT_UID in relay.data.known_relays
+                else None
+            )
+            expected_select_mode = {0: "Off", 2: "Auto", 4: "On"}.get(original_sibling)
+            select_wire_verified = any(
+                row["end"] is not None
+                and row["start"] >= restore_started
+                and any(
+                    index == RELAY and not refused and value == original_sibling
+                    for index, value, refused in row["read_responses"]
+                )
+                for row in preference_trace
+            )
             elapsed = time.monotonic() - started
             assert elapsed <= 90, {
                 "elapsed_seconds": elapsed,
                 "preferences": states,
                 "peer_verified_indices": sorted(verified_preferences),
+                "select_state": (
+                    select_state.state if select_state is not None else None
+                ),
+                "select_readback": select_wire_verified,
+                "select_observed_at": select_observation,
             }
-            if verified_preferences == preferences.keys() and all(
-                states[index] == expected
-                for index, (_, expected, _) in preferences.items()
+            if (
+                verified_preferences == preferences.keys()
+                and all(
+                    states[index] == expected
+                    for index, (_, expected, _) in preferences.items()
+                )
+                and (
+                    select_wire_verified
+                    and select_observation is not None
+                    and restore_stamp is not None
+                    and select_observation > restore_stamp
+                    and select_capability is not None
+                    and select_capability.current_option == expected_select_mode
+                    and select_state is not None
+                    and select_state.state == expected_select_mode
+                )
             ):
                 result["preferences_verified_seconds"] = elapsed
+                result["select_verified_seconds"] = elapsed
                 break
             await asyncio.sleep(0.1)
     finally:
