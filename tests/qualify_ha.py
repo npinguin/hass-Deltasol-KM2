@@ -14114,7 +14114,55 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
         async with asyncio.timeout(90 if changed_indices else 240):
             while True:
                 await relay.async_refresh()
-                assert relay.last_update_success
+                if not relay.last_update_success:
+                    health = relay.api.parameter_transport_health() or {}
+                    recent_sessions = list(health.get("recent_sessions", ()))
+                    raise AssertionError(
+                        "Coordinator update failed during inventory refresh",
+                        {
+                            "last_exception": repr(
+                                getattr(relay, "last_exception", None)
+                            ),
+                            "last_update_time": repr(
+                                getattr(relay, "last_update_time", None)
+                            ),
+                            "transport": {
+                                key: health.get(key)
+                                for key in (
+                                    "sessions",
+                                    "last_failure",
+                                    "consecutive_transport_failures",
+                                    "release_recoveries",
+                                    "release_unconfirmed_sessions",
+                                    "physical_recovery_pending",
+                                    "cooldown_seconds",
+                                )
+                            },
+                            "recent_sessions": [
+                                {
+                                    key: row.get(key)
+                                    for key in (
+                                        "attempt_id",
+                                        "request_kind",
+                                        "failure",
+                                        "deferred",
+                                        "physical_grants",
+                                        "release_recovered",
+                                        "base_priority",
+                                        "effective_priority",
+                                        "hard_reason",
+                                    )
+                                }
+                                for row in recent_sessions[-3:]
+                            ],
+                            "selector_coverage": relay.data.selector_coverage,
+                            "inventory_cursor": relay.data.inventory_cursor,
+                            "hardware_pending": relay.data.hardware_pending,
+                            "pending_names": sorted(relay._pending_names),
+                            "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+                            "load_wait_seconds": relay.api.parameter_load_wait(),
+                        },
+                    )
                 if changed_indices:
                     pending = bool(
                         names & relay._pending_names

@@ -534,6 +534,11 @@ class InventoryContinuationTests(unittest.IsolatedAsyncioTestCase):
         )
         return SimpleNamespace(
             data=data,
+            api=SimpleNamespace(
+                parameter_transport_health=Mock(return_value={}),
+                parameter_cooldown_remaining=Mock(return_value=0),
+                parameter_load_wait=Mock(return_value=0),
+            ),
             last_update_success=True,
             _last_full_attempt=1,
             _control_recovery=False,
