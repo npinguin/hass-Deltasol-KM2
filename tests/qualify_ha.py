@@ -9565,6 +9565,7 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
             offered_measurement_members = {}
             offered_measurement_demand = {}
             http_satisfied_measurements = {}
+            measurement_results_by_plan = {}
             source_snapshot_count = 0
             last_due_snapshot = {"snapshot": None, "members": {}}
             original_async_refresh = relay.async_refresh
@@ -9720,8 +9721,11 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
 
             async def observed_physical_grant(*args, **kwargs):
                 nonlocal receipt_cursor, receipt_gaps
+                result = None
+                new_receipts = []
                 try:
-                    return await original_physical_grant(*args, **kwargs)
+                    result = await original_physical_grant(*args, **kwargs)
+                    return result
                 finally:
                     health = relay.api.parameter_transport_health() or {}
                     for receipt in sorted(
@@ -9734,7 +9738,58 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                         if attempt_id > receipt_cursor + 1:
                             receipt_gaps += attempt_id - receipt_cursor - 1
                         record_priority_service(priority_service, receipt)
+                        new_receipts.append(receipt)
                         receipt_cursor = attempt_id
+                    measurement_receipts = [
+                        receipt
+                        for receipt in new_receipts
+                        if receipt.get("request_kind")
+                        in ("measurement", "promoted_measurement")
+                    ]
+                    if measurement_receipts:
+                        identities = {
+                            receipt["plan_identity"][0]
+                            for receipt in measurement_receipts
+                            if isinstance(receipt.get("plan_identity"), tuple)
+                            and receipt["plan_identity"]
+                            and isinstance(receipt["plan_identity"][0], str)
+                        }
+                        for identity in identities:
+                            stats = measurement_results_by_plan.setdefault(
+                                identity,
+                                {
+                                    "operations": 0,
+                                    "physical_grants": 0,
+                                    "none_results": 0,
+                                    "result_types": Counter(),
+                                    "returned_names": Counter(),
+                                    "returned_statuses": Counter(),
+                                },
+                            )
+                            stats["operations"] += 1
+                            stats["physical_grants"] += sum(
+                                receipt.get("physical_grants", 0)
+                                for receipt in measurement_receipts
+                                if isinstance(receipt.get("plan_identity"), tuple)
+                                and receipt["plan_identity"]
+                                and receipt["plan_identity"][0] == identity
+                            )
+                            stats["none_results"] += int(result is None)
+                            stats["result_types"][type(result).__name__] += 1
+                            if isinstance(result, dict):
+                                stats["returned_names"].update(
+                                    str(name) for name in result
+                                )
+                                stats["returned_statuses"].update(
+                                    str(
+                                        getattr(
+                                            observation,
+                                            "status",
+                                            type(observation).__name__,
+                                        )
+                                    )
+                                    for observation in result.values()
+                                )
 
             async def observed_async_refresh(*args, **kwargs):
                 nonlocal refresh_calls, refresh_elapsed, refresh_max_seconds
@@ -9952,7 +10007,7 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
             finally:
                 Peer.cadence_trace = None
                 finished = time.monotonic()
-                wire = archive_wire_summary(trace, finished)
+                wire = archive_wire_summary(trace, started, finished)
                 selector_plan = relay.data.selector_plan
                 unattempted_selectors = (
                     sorted(
@@ -10050,6 +10105,21 @@ async def representative_archive_refresh(hass, entry, registry, directory, butto
                                         http_satisfied_measurements.items()
                                     )
                                 },
+                            },
+                            "measurement_results_by_plan": {
+                                identity: {
+                                    "operations": stats["operations"],
+                                    "physical_grants": stats["physical_grants"],
+                                    "none_results": stats["none_results"],
+                                    "result_types": dict(stats["result_types"]),
+                                    "returned_names": dict(stats["returned_names"]),
+                                    "returned_statuses": dict(
+                                        stats["returned_statuses"]
+                                    ),
+                                }
+                                for identity, stats in sorted(
+                                    measurement_results_by_plan.items()
+                                )
                             },
                             "grant_service": priority_service_summary(
                                 priority_service, receipt_gaps
@@ -16222,7 +16292,7 @@ def performance_delta(before, started):
     }
 
 
-def archive_wire_summary(trace, finished):
+def archive_wire_summary(trace, started, finished):
     """Report observed request repetition, not presumed redundant reads."""
     lookup_names = {}
     for name in sorted(qualification_fixture_names()):
@@ -16259,33 +16329,76 @@ def archive_wire_summary(trace, finished):
         row for row in trace if row["end"] is not None and row["end"] <= finished
     ]
     completed.sort(key=lambda row: row["start"])
+    trace.sort(key=lambda row: row["start"])
+    read_responses = [
+        response for row in completed for response in row["read_responses"]
+    ]
+    refused_read_indices = Counter(
+        index for index, _, refused in read_responses if refused
+    )
+    unfinished = [
+        row for row in trace if row["end"] is None and row["start"] <= finished
+    ]
     occupied = [
         row["end"] - row["start"] for row in completed if row["end"] >= row["start"]
     ]
     intergrant_gaps = [
         max(0.0, current["start"] - previous["end"])
-        for previous, current in pairwise(completed)
+        for previous, current in pairwise(trace)
+        if previous["end"] is not None
     ]
+    pre_first_grant = (
+        max(0.0, trace[0]["start"] - started) if trace else max(0.0, finished - started)
+    )
+    post_last_grant = (
+        max(0.0, finished - trace[-1]["end"])
+        if trace and trace[-1]["end"] is not None
+        else 0.0
+    )
+    unfinished_grant_seconds = sum(
+        max(0.0, finished - row["start"]) for row in unfinished
+    )
     return {
         "traced_grants": len(trace),
         "completed_grants": len(completed),
+        "unfinished_grants": len(unfinished),
+        "unfinished_grant_elapsed_seconds": round(unfinished_grant_seconds, 3),
+        "unfinished_grant_requests": [
+            {
+                "grant": row["grant"],
+                "lookup_ids": [
+                    value for stamp, value in row["lookup_hashes"] if stamp <= finished
+                ],
+                "read_indices": [
+                    index for stamp, index in row["read_indices"] if stamp <= finished
+                ],
+            }
+            for row in unfinished
+        ],
         "wire_lookup_requests": sum(
             sum(stamp <= finished for stamp, _ in row["lookup_hashes"]) for row in trace
         ),
         "wire_read_requests": sum(
             sum(stamp <= finished for stamp, _ in row["read_indices"]) for row in trace
         ),
-        "wire_read_responses": sum(len(row["read_responses"]) for row in completed),
+        "wire_read_responses": len(read_responses),
+        "wire_read_refusals": sum(refused_read_indices.values()),
+        "wire_refused_read_indices": [
+            {"index": index, "refusals": count}
+            for index, count in refused_read_indices.most_common(20)
+        ],
         "peer_occupied_seconds": round(sum(occupied), 3),
         "mean_completed_grant_seconds": round(
             sum(occupied) / len(occupied) if occupied else 0, 4
         ),
         "max_completed_grant_seconds": round(max(occupied, default=0), 4),
+        "pre_first_grant_seconds": round(pre_first_grant, 3),
         "intergrant_idle_seconds": round(sum(intergrant_gaps), 3),
         "mean_intergrant_idle_seconds": round(
             sum(intergrant_gaps) / len(intergrant_gaps) if intergrant_gaps else 0, 4
         ),
         "max_intergrant_idle_seconds": round(max(intergrant_gaps, default=0), 4),
+        "post_last_grant_seconds": round(post_last_grant, 3),
         "repeated_lookups": repeated("lookup_hashes"),
         "repeated_scalar_reads": repeated("read_indices"),
     }
