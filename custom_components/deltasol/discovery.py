@@ -48,13 +48,17 @@ PERFORMANCE_PHASES = (
     "connect_and_auth",
     "cooldown_wait",
     "acquire",
+    "grant_confirmation",
+    "acquisition_recovery",
     "operation",
     "release",
+    "release_recovery",
 )
 PERFORMANCE_STOP_REASONS = frozenset(
     {
         "transport_fault",
         "release_unconfirmed",
+        "release_deadline_missed",
         "resync_required",
         "read_refused",
         "http_not_current",
@@ -201,6 +205,15 @@ class HttpTiming:
             if self.last_result and self.last_result["context"] == context
             else {}
         )
+        # Continue a bounded search at the last attempted interval only
+        # for the same cohort and preference. Every resumed interval still
+        # needs fresh passing windows and the ordinary confirmation margin.
+        if (
+            not manual_request
+            and confirmation.get("search_pending")
+            and confirmation.get("route_count") == count
+        ):
+            pending = confirmation.get("candidate")
         pending_margin = False
         if confirmation.get("confirmation_pending"):
             base = confirmation.get("base")
@@ -274,7 +287,7 @@ class HttpTiming:
         self.status = "measuring"
         return True
 
-    def finish(self, now, reason):
+    def finish(self, now, reason, *, startup=False):
         self.last_attempt = now
         # A trial may reach its measured margin just as the bounded window
         # budget expires. Keep that candidate, not an accepted timing profile.
@@ -293,6 +306,14 @@ class HttpTiming:
             "samples": list(self.samples),
             "discarded_windows": self.discarded_windows,
             **(
+                {"search_pending": True, "route_count": self.route_count}
+                if reason == "probe_budget_exhausted"
+                and not self.lower_trial
+                and not self.confirming
+                and self.samples
+                else {}
+            ),
+            **(
                 {
                     "confirmation_pending": True,
                     "route_count": self.route_count,
@@ -302,11 +323,14 @@ class HttpTiming:
                 else {}
             ),
         }
-        if reason == "probe_budget_exhausted" and (
-            self.discarded_windows or pending_margin
-        ):
-            # A disrupted trial is not evidence that the source is slow.
+        if reason in (
+            "probe_budget_exhausted",
+            "no_supported_interval",
+            "context_changed",
+        ) or (not startup and reason in ("http_failure", "source_recovery")):
+            # An exhausted or interrupted calibration has not completed.
             # Retry on the existing poller, even with periodic opt-out.
+            # Startup interruption keeps its existing immediate deferral.
             self.recovery_at = now + timedelta(minutes=5)
         self.candidate = None
         self.started = None
@@ -473,6 +497,34 @@ class HttpTiming:
         self.confirming = False
         self.consecutive = self.slow_windows = 0
 
+    def lower_trial_candidate(self, context, count, interval):
+        """Refine a rejected half-interval using existing comparable evidence."""
+        lower = max(1, self.minimum_interval, ceil(interval / 2))
+        report = self.last_result or {}
+        samples = report.get("samples") or ()
+        failed = report.get("candidate")
+        # A complete, non-renewed cohort is different from partial renewal,
+        # missing evidence or sustained latency. Leave room for the same
+        # 15% confirmation margin before the working interval.
+        upper = 100 * (interval - 1) // 115
+        if (
+            report.get("status") == "lower_trial_rejected"
+            and report.get("context") == context
+            and type(failed) is int
+            and lower <= failed < upper
+            and samples
+        ):
+            sample = samples[-1]
+            if (
+                sample.get("interval") == failed
+                and sample.get("compared") == count
+                and sample.get("renewed") == 0
+                and sample.get("passed") is False
+                and sample.get("reason") is None
+            ):
+                return (failed + upper + 1) // 2
+        return lower
+
     def check_health(self, context, count, evidence, spacing, duration, age, now):
         """Rollback after repeated comparable degraded windows, not one cached packet."""
         if self.active:
@@ -524,6 +576,11 @@ class HttpTiming:
         }
         if self.supported(sample, interval, count):
             self.degraded_windows = 0
+            if self.recovery_at is not None:
+                # A healthy window is not a completed interrupted trial. Let
+                # the existing recovery deadline own its fresh verification.
+                self.healthy_windows = 0
+                return False
             # A latency-driven widening is provisional when the source has
             # recovered. Re-probe from the current response, not the old peak.
             if (
@@ -546,7 +603,7 @@ class HttpTiming:
                 self.status = "restored"
                 return True
             self.healthy_windows += 1
-            lower = max(1, self.minimum_interval, ceil(interval / 2))
+            lower = self.lower_trial_candidate(context, count, interval)
             if (
                 self.healthy_windows >= 2
                 and lower < interval
@@ -566,12 +623,12 @@ class HttpTiming:
         self.healthy_windows = 0
         return self._degraded(context, now, sample=sample)
 
-    def observe_failure(self, now):
+    def observe_failure(self, now, *, startup=False):
         """Keep isolated request failures distinct from sustained degradation."""
         stopped = self.active
         self.healthy_windows = 0
         if stopped:
-            self.finish(now, "http_failure")
+            self.finish(now, "http_failure", startup=startup)
         # A failed request does not prove a specific cadence caused it.
         # Sustained failures nevertheless require conservative communication.
         if self.latest and self.latest["context"] == self.context:
@@ -602,6 +659,8 @@ class HttpTiming:
                 "samples": [{**sample, "interval": interval, "passed": False}],
             }
             self.status = reason
+            if reason == "no_supported_interval":
+                self.recovery_at = now + timedelta(minutes=5)
             return True
         # Actual request failure retains the existing conservative backoff.
         # Keep the actual last-attempt timestamp rather than inventing one.
@@ -617,6 +676,7 @@ class HttpTiming:
             "previous": self.previous,
             "last_result": self.last_result,
             "recovery_at": self.recovery_at.isoformat() if self.recovery_at else None,
+            "recovery_status": self.status if self.recovery_at else None,
             "last_attempt": (
                 self.last_attempt.isoformat() if self.last_attempt else None
             ),
@@ -682,7 +742,12 @@ class HttpTiming:
                     # Legacy checkpoints lack the minimum that produced the candidate.
                     if (
                         last_result["status"]
-                        not in ("startup_budget_exhausted", "renewal_degraded")
+                        not in (
+                            "startup_budget_exhausted",
+                            "probe_budget_exhausted",
+                            "no_supported_interval",
+                            "renewal_degraded",
+                        )
                         and not last_result.get("confirmation_pending")
                     ) or (same_preference and row.get("timing_policy") == 2):
                         self.last_result = last_result
@@ -693,13 +758,39 @@ class HttpTiming:
                         ):
                             self.last_attempt = scheduled_from
                     if isinstance(row.get("recovery_at"), str) and (
-                        not last_result.get("confirmation_pending")
+                        (
+                            last_result["status"]
+                            not in ("probe_budget_exhausted", "no_supported_interval")
+                            and not last_result.get("confirmation_pending")
+                        )
                         or self.last_result is last_result
                     ):
                         recovery_at = datetime.fromisoformat(row["recovery_at"])
                         if recovery_at.tzinfo is not None and recovery_at >= finished:
                             self.recovery_at = recovery_at
-                            self.status = "rolled_back"
+                            self.status = (
+                                last_result["status"]
+                                if row.get("recovery_status") == last_result["status"]
+                                and last_result["status"]
+                                in (
+                                    "probe_budget_exhausted",
+                                    "no_supported_interval",
+                                    "http_failure",
+                                    "source_recovery",
+                                    "context_changed",
+                                )
+                                else "rolled_back"
+                            )
+                    if (
+                        self.last_result is last_result
+                        and last_result["status"]
+                        in ("probe_budget_exhausted", "no_supported_interval")
+                        and self.recovery_at is None
+                    ):
+                        # Older checkpoints may have scheduled this incomplete
+                        # search a week later (or never with periodic opt-out).
+                        self.recovery_at = finished + timedelta(minutes=5)
+                        self.status = last_result["status"]
             except (KeyError, TypeError, ValueError):
                 pass
         elif self.latest:
@@ -721,14 +812,15 @@ def performance_parameters(snapshot, inventory):
     """Return all positively observed, conflict-free scalar parameter contracts."""
     candidates = sorted(
         (cap.name, cap.index)
-        for cap in snapshot.capabilities.values()
-        if cap.matches(inventory)
+        for uid, cap in snapshot.capabilities.items()
+        if snapshot.current_read_binding(uid, cap) and cap.matches(inventory)
     )
     candidates.extend(
         sorted(
             (cap.setting.name, cap.setting.index)
-            for cap in snapshot.configuration.values()
-            if cap.setting.weekly_slot is None
+            for uid, cap in snapshot.configuration.items()
+            if snapshot.current_read_binding(uid, cap)
+            and cap.setting.weekly_slot is None
             and cap.setting.kind in ("number", "select", "switch")
             and find_device(inventory, cap.device.address) == cap.device
         )
@@ -952,6 +1044,7 @@ class VBusPerformanceTest:
     release_version: str | None = None
     gateway_revision: tuple = ()
     requested: bool = False
+    request_generation: int = field(default=0, init=False, repr=False)
     started_at: datetime | None = None
     identity: tuple | None = None
     active_profile_context: str | None = None
@@ -970,6 +1063,7 @@ class VBusPerformanceTest:
     retry_probe_gap: float | None = None
     retry_probe_context: str | None = None
     confirming_probe_gap: float | None = None
+    recovery_at: datetime | None = None
     recurrence: timedelta = PERFORMANCE_PERIOD
 
     def reconcile_live_context(self, snapshot, rejected, now):
@@ -988,6 +1082,11 @@ class VBusPerformanceTest:
         if changed or new_rejection:
             if self.active:
                 self.finish("context_changed" if changed else "transport_fault", now)
+            if changed:
+                self.recovery_at = None
+            elif self.recovery_at is not None:
+                # A rejection from the failed attempt must not bypass backoff.
+                return
             if changed or self.retry_probe_context != context:
                 self.clear_probe_retry()
             self.commissioning_retry_used = False
@@ -1005,7 +1104,7 @@ class VBusPerformanceTest:
         self.retry_probe_gap = self.confirming_probe_gap = gap
         return True
 
-    def resolve_commissioning(self, timing):
+    def resolve_commissioning(self, timing, now=None):
         """Separate a completed workload from a verified applied VBus profile."""
         if self.commissioning_status not in ("running", "deferred"):
             return
@@ -1029,6 +1128,12 @@ class VBusPerformanceTest:
                 if timing.get("report")
                 else "insufficient_timing_evidence"
             )
+            self.defer_recovery(now or datetime.now(UTC))
+
+    def defer_recovery(self, now):
+        """Retry an unfinished calibration after the existing recovery backoff."""
+        self.requested = False
+        self.recovery_at = now + timedelta(minutes=5)
 
     def _timing_sample(self, sample):
         timing = sample.get("timing")
@@ -1050,17 +1155,23 @@ class VBusPerformanceTest:
             return timing
         return None
 
-    def probe_candidate(self, snapshot, minimum, idle_limit):
-        """Begin at zero; only a measured timing fault widens the trial."""
+    def peek_probe_candidate(self, snapshot, minimum, idle_limit):
+        """Describe the current trial without changing retry evidence."""
         context = self.profile_context(snapshot.controller, snapshot.changeset)
         if not context:
             return None
-        if context != self.retry_probe_context:
-            self.clear_probe_retry()
-        candidate = max(minimum, self.retry_probe_gap or 0)
+        retry = self.retry_probe_gap if context == self.retry_probe_context else None
+        candidate = max(minimum, retry or 0)
         return candidate if candidate < min(5, idle_limit) else None
 
-    def retry_after_timing_fault(self, snapshot, candidate):
+    def probe_candidate(self, snapshot, minimum, idle_limit):
+        """Begin at zero; only a measured timing fault widens the trial."""
+        context = self.profile_context(snapshot.controller, snapshot.changeset)
+        if context and context != self.retry_probe_context:
+            self.clear_probe_retry()
+        return self.peek_probe_candidate(snapshot, minimum, idle_limit)
+
+    def retry_after_timing_fault(self, snapshot, candidate, now=None):
         """Queue one larger trial after ordinary fault recovery, never a write retry."""
         following = next(
             (gap for gap in (0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3) if gap > candidate),
@@ -1074,7 +1185,12 @@ class VBusPerformanceTest:
         if following is not None:
             self.request()
         else:
+            # No immediate generic retry or restart at zero. Recheck the
+            # last tested spacing only after the recovery deadline and
+            # ordinary transport/control admission.
+            self.retry_probe_gap = candidate
             self.commissioning_status = "insufficient_timing_evidence"
+            self.defer_recovery(now or datetime.now(UTC))
 
     def clear_probe_retry(self):
         self.retry_probe_gap = self.retry_probe_context = None
@@ -1184,7 +1300,7 @@ class VBusPerformanceTest:
         )
 
     def measured_capture_batch(self, controller, changeset):
-        """Prefer shorter grants within ten percent of measured peak rate."""
+        """Report the scalar workload's shortest grant near its measured peak rate."""
         report = next(
             (
                 row
@@ -1285,10 +1401,6 @@ class VBusPerformanceTest:
                 }
         return None
 
-    def capture_batch_limit(self, controller, changeset):
-        """Use measured scalar batching only for the matching live layout."""
-        return self.measured_capture_batch(controller, changeset) or BATCH_SIZE
-
     @property
     def active(self):
         return self.started_at is not None
@@ -1304,6 +1416,8 @@ class VBusPerformanceTest:
     def next_due(self):
         if self.active or self.requested:
             return None
+        if self.recovery_at is not None:
+            return self.recovery_at
         if self.periodic and self.latest:
             return datetime.fromisoformat(self.latest["finished_at"]) + self.recurrence
         return None
@@ -1313,11 +1427,17 @@ class VBusPerformanceTest:
         return (
             self.active
             or self.requested
-            or (self.periodic and (deadline is None or now >= deadline))
+            or (
+                (self.periodic or self.recovery_at is not None)
+                and (deadline is None or now >= deadline)
+            )
         )
 
     def request(self):
         if not self.active:
+            if not self.requested:
+                self.request_generation += 1
+            self.recovery_at = None
             self.requested = True
 
     def request_recalibration(self):
@@ -1329,6 +1449,39 @@ class VBusPerformanceTest:
         self.commissioning_status = "deferred"
         self.request()
 
+    @staticmethod
+    def workload_digest(controller, parameters):
+        workload = json.dumps([controller.channel, parameters], separators=(",", ":"))
+        return hashlib.sha256(workload.encode()).hexdigest()
+
+    def recovery_workload(self, controller, context, current):
+        """Remeasure a smaller passed stage, never apply a stopped report."""
+        workload = current[:BATCH_SIZE]
+        report = self.latest
+        if (
+            self.recovery_at is None
+            or self.requested
+            or not report
+            or not context
+            or report.get("profile_context") != context
+            or report["reason"] != "http_coverage_degraded"
+            or not report["samples"]
+        ):
+            return workload
+        verified = report["maximum_verified_batch"]
+        failed = report["samples"][-1]
+        if (
+            0 < verified < failed["requested"] <= len(workload)
+            and failed["status"] == "http_coverage_degraded"
+            and any(
+                self.workload_digest(controller, workload[:size])
+                == report.get("workload_digest")
+                for size in range(failed["requested"], len(workload) + 1)
+            )
+        ):
+            return workload[:verified]
+        return workload
+
     def stages(self):
         return sorted(
             {min(size, len(self.parameters)) for size in (1, 4, 8, BATCH_SIZE)}
@@ -1339,6 +1492,26 @@ class VBusPerformanceTest:
         return self.active and len(self.samples) == (
             len(self.stages()) * PERFORMANCE_REPEATS
         )
+
+    def peek_plan(self, snapshot, inventory, now):
+        """Describe the exact next probe without consuming calibration state."""
+        current = performance_parameters(snapshot, inventory)
+        identity = (snapshot.controller, snapshot.changeset)
+        context = self.profile_context(*identity)
+        if self.active:
+            if (
+                self.identity != identity
+                or self.active_profile_context != context
+                or not set(self.parameters) <= set(current)
+                or self.workload_complete
+            ):
+                return {}
+            size = self.stages()[len(self.samples) // PERFORMANCE_REPEATS]
+            return dict(self.parameters[:size])
+        if not self.due(now) or not current:
+            return {}
+        workload = self.recovery_workload(snapshot.controller, context, current)
+        return dict(workload[:1])
 
     def plan(self, snapshot, inventory, now):
         """One cumulative, repeatable batch, never an unverified parameter scan."""
@@ -1369,17 +1542,21 @@ class VBusPerformanceTest:
                 self.wait_reason = "no_verified_parameters"
                 return {}
             if not self.requested:
-                # A due periodic calibration has its own bounded attempt,
-                # independent of the previous attempt's status.
+                # A new attempt has its own bounded retry budget. Retain
+                # spacing evidence only for delayed recovery on this owner.
                 self.commissioning_retry_used = False
-                self.clear_probe_retry()
+                if self.recovery_at is None or self.retry_probe_context != context:
+                    self.clear_probe_retry()
                 self.commissioning_status = "running"
+            # Select before consuming the existing recovery deadline.
+            # Growing inventory must not invalidate still-current members.
+            self.parameters = self.recovery_workload(
+                snapshot.controller, context, current
+            )
+            self.recovery_at = None
             self.started_at = now
             self.identity = identity
             self.active_profile_context = context
-            # Cap only the initial selection; growing inventory must not
-            # invalidate still-current members of the frozen workload.
-            self.parameters = current[:BATCH_SIZE]
             self.samples = []
             self.last_probe_session = None
             self.requested = False
@@ -1412,7 +1589,17 @@ class VBusPerformanceTest:
             key: after.get(key, 0) - before.get(key, 0) for key in PERFORMANCE_COUNTERS
         }
         if counters["release_failures"]:
-            reason = "release_unconfirmed"
+            # The existing strict gate rejects both missed deadlines and
+            # unconfirmed releases; report their distinct observed outcomes.
+            reason = (
+                "release_deadline_missed"
+                if "release_unconfirmed_sessions" in after
+                and after["release_unconfirmed_sessions"]
+                == before.get("release_unconfirmed_sessions", 0)
+                and after.get("release_deadline_misses", 0)
+                > before.get("release_deadline_misses", 0)
+                else "release_unconfirmed"
+            )
         elif counters["failed_sessions"] or counters["sessions"] != 1:
             reason = reason or "transport_fault"
         elif counters["read_resync_attempts"]:
@@ -1462,10 +1649,7 @@ class VBusPerformanceTest:
         if not self.active:
             return
         controller, changeset = self.identity
-        workload = json.dumps(
-            [controller.channel, self.parameters], separators=(",", ":")
-        )
-        workload_digest = hashlib.sha256(workload.encode()).hexdigest()
+        workload_digest = self.workload_digest(controller, self.parameters)
         self.previous = self.latest
         self.latest = performance_report(
             self.started_at,
@@ -1484,32 +1668,54 @@ class VBusPerformanceTest:
         self.samples = []
         if reason and self.commissioning_status == "running":
             self.commissioning_status = "deferred"
-        if (
-            self.periodic
-            and reason
-            in (
-                "transport_fault",
-                "release_unconfirmed",
-                "resync_required",
-                "http_not_current",
-                "http_renewal_timeout",
-            )
-            and not self.commissioning_retry_used
-        ):
-            # One retry through ordinary eligibility and load admission.
-            # Do not postpone a transiently interrupted periodic attempt
-            # for a week, or loop indefinitely on an unhealthy controller.
-            self.commissioning_retry_used = True
+        if reason == "manual_override":
+            # Manual control keeps priority; the coordinator admits another
+            # fresh workload only after all known relays return to Auto.
+            self.commissioning_status = "deferred"
             self.request()
+        elif reason in ("http_coverage_degraded", "parameter_access_error"):
+            # Protect independent HTTP renewal and let parameter access
+            # recover before another optional read-only workload.
+            self.commissioning_status = "deferred"
+            self.defer_recovery(now)
+        elif (self.periodic or self.commissioning_status == "deferred") and reason in (
+            "transport_fault",
+            "release_unconfirmed",
+            "release_deadline_missed",
+            "resync_required",
+            "http_not_current",
+            "http_renewal_timeout",
+        ):
+            # One immediate generic retry; further generic attempts use
+            # delayed recovery, even when recurring calibration is disabled.
+            # The separately bounded spacing ladder may still widen.
+            if not self.commissioning_retry_used:
+                self.commissioning_retry_used = True
+                self.request()
+            else:
+                self.defer_recovery(now)
         self._prune_rejections()
 
     def checkpoint(self, serial):
+        context = (
+            self.latest.get("profile_context")
+            if self.recovery_at and self.latest
+            else None
+        )
         return {
             "serial": serial,
             "latest": self.latest,
             "previous": self.previous,
             "rejected_reports": sorted(self.rejected_reports),
             "verified_reports": list(self.verified_reports),
+            "recovery_at": self.recovery_at.isoformat() if self.recovery_at else None,
+            "recovery_gap": (
+                self.retry_probe_gap
+                if context and self.retry_probe_context == context
+                else None
+            ),
+            "recovery_context": context,
+            "recovery_status": self.commissioning_status if self.recovery_at else None,
         }
 
     def restore(self, stored, serial):
@@ -1533,6 +1739,39 @@ class VBusPerformanceTest:
             if isinstance(legacy_rejection, str):
                 self.rejected_reports.add(legacy_rejection)
             self._prune_rejections()
+            # This is pending read-only work, never verified timing authority.
+            # Restore only a deadline tied to the exact measured owner.
+            context = stored.get("recovery_context")
+            gap = stored.get("recovery_gap")
+            if (
+                self.latest
+                and context
+                and context == self.latest.get("profile_context")
+                and (
+                    gap is None
+                    or (type(gap) in (int, float) and isfinite(gap) and 0 <= gap < 5)
+                )
+            ):
+                try:
+                    deadline = datetime.fromisoformat(stored["recovery_at"])
+                    finished = datetime.fromisoformat(self.latest["finished_at"])
+                    if deadline.tzinfo is not None and deadline >= finished:
+                        self.recovery_at = deadline
+                        self.live_timing_context = self.retry_probe_context = context
+                        self.retry_probe_gap = gap
+                        status = stored.get("recovery_status")
+                        self.commissioning_status = (
+                            status
+                            if status
+                            in (
+                                "deferred",
+                                "retained_profile",
+                                "insufficient_timing_evidence",
+                            )
+                            else "deferred"
+                        )
+                except (KeyError, TypeError, ValueError):
+                    pass
 
     def report(self):
         due = self.next_due()
@@ -1596,6 +1835,8 @@ class ConfigurationCapture:
     consecutive_failures: int = 0
     retry_in_seconds: int | None = None
     last_failure: dict | None = None
+    # Ephemeral result of actual admission, not checkpoint state or a retry.
+    grant_wait_reason: str | None = None
     # Derived during restore only; not a second persisted lifecycle flag.
     extension_pending: bool = False
 
@@ -1691,6 +1932,7 @@ class ConfigurationCapture:
             "consecutive_failures": self.consecutive_failures,
             "retry_in_seconds": self.retry_in_seconds,
             "last_failure": self.last_failure,
+            "grant_wait_reason": self.grant_wait_reason,
         }
 
     def identity_digest(self):
@@ -1961,15 +2203,24 @@ class ConfigurationCapture:
             if name in candidates and flags.keys() <= candidates
         }
 
-    def next_batch(self, limit=None):
-        limit = BATCH_SIZE if limit is None else min(BATCH_SIZE, limit)
-        batch = self.candidates[self.offset : self.offset + limit]
-        # Extra subindex and allocation reads stay inside the existing bounded
-        # bus scheduling windows, not one long secondary schedule scan.
-        for position, definition in enumerate(batch):
-            if definition.name in self.packed_days:
-                return batch[:position] if position else batch[:4]
-        return batch
+    def next_batch(self):
+        # The archive has a different workload from the scalar benchmark.
+        # Keep its existing fixed grant bounds, independently of probe size.
+        return next(self.planned_batches(), ())
+
+    def planned_batches(self):
+        """Yield the exact remaining archive batches without advancing capture."""
+        offset = self.offset
+        while offset < len(self.candidates):
+            batch = self.candidates[offset : offset + BATCH_SIZE]
+            # Extra subindex and allocation reads stay inside the existing
+            # bounded bus scheduling windows, not one long secondary scan.
+            for position, definition in enumerate(batch):
+                if definition.name in self.packed_days:
+                    batch = batch[:position] if position else batch[:4]
+                    break
+            yield tuple(batch)
+            offset += len(batch)
 
     def apply(self, batch, observations):
         # Commit a batch only after every non-sensitive result is validated.
@@ -2575,11 +2826,7 @@ async def capture_batches(runtime, checkpoint=None):
     relay = runtime.vbus_coordinator
     try:
         while not runtime.stop_capture:
-            batch = capture.next_batch(
-                runtime.performance_test.capture_batch_limit(
-                    capture.controller, capture.changeset
-                )
-            )
+            batch = capture.next_batch()
             if not batch:
                 capture.apply((), {})
                 return

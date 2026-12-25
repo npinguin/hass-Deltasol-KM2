@@ -220,6 +220,25 @@ class ParameterCaptureRoutingTests(unittest.TestCase):
             telemetry, controller, names, changeset, None, catalog=catalog
         )
         owner.reset_mock()
+        read(
+            api,
+            telemetry,
+            controller,
+            names,
+            changeset,
+            catalog=catalog,
+            semantic_names={"Schema"},
+        )
+        owner.read_configuration_batch.assert_called_once_with(
+            telemetry,
+            controller,
+            names,
+            changeset,
+            None,
+            catalog=catalog,
+            semantic_names={"Schema"},
+        )
+        owner.reset_mock()
         read(api, telemetry, controller, names, changeset)
         owner.read_configuration_batch.assert_called_once_with(
             telemetry, controller, names, changeset, None

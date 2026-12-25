@@ -11,7 +11,11 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import physical_identifier
 from .bx_plus import bx_plus_function_property_name
-from .configuration import configured_activity, is_operating_control
+from .configuration import (
+    configured_activity,
+    is_operating_control,
+    physical_registry_identifiers,
+)
 from .const import DOMAIN
 from .parameters import find_device, find_profile
 
@@ -165,10 +169,7 @@ def exclusive_entry_devices(registry, entry_id):
 
 def native_physical_matches(registry, physical):
     """Exact native and legacy registry claims, including nonlocal conflicts."""
-    identifiers = (
-        (DOMAIN, f"vbus:{physical.native_key}"),
-        (DOMAIN, f"{physical.serial}_{physical.source}"),
-    )
+    identifiers = physical_registry_identifiers(physical, DOMAIN)
     matches = {
         device.id: device
         for identifier in identifiers
@@ -467,9 +468,8 @@ def current_function_device(coordinator, capability, *, registration=None):
         return None, None
     inventory = telemetry.observed_inventory
     catalog = coordinator._configuration_catalog()
-    # The caller owns this temporary derivation only until async_add_entities.
-    # No registry writes or awaits occur during the entity constructors.
-    # Independent reconciliation always starts from current registry evidence.
+    # A registration or listener batch shares this derivation synchronously;
+    # each new listener batch starts with fresh registry evidence.
     registration = {} if registration is None else registration
     if (
         registration.get("snapshot") is not snapshot
@@ -539,7 +539,15 @@ def current_function_device(coordinator, capability, *, registration=None):
 
 
 def native_function_devices(
-    hass, entry_id, controller, profile, inventory, functions, configuration
+    hass,
+    entry_id,
+    controller,
+    profile,
+    inventory,
+    functions,
+    configuration,
+    *,
+    current_owners=None,
 ):
     """Publish proven function identities in the native registry, not the dashboard.
 
@@ -552,47 +560,49 @@ def native_function_devices(
     if parent_owner is None:
         return {}
     parent, parent_identifier = parent_owner
-    result = {}
-    plan = native_function_device_plan(
-        registry, local, controller, profile, inventory, functions
-    )
-    for slot, (info, target) in plan.items():
-        if functions[slot]["family"] == "heat_meter":
-            # The meter retains its physical VBus identity and gateway link.
-            # Only the verified native default name is reconciled here.
-            if info.get("name") and target.name != info["name"]:
-                target = registry.async_update_device(target.id, name=info["name"])
-            result[slot] = target
-            continue
-        if target is None:
-            target = registry.async_get_or_create(
-                config_entry_id=entry_id,
-                **info,
-                via_device=parent_identifier,
-            )
-        elif target.id == parent.id:
-            continue
-        else:
-            updates = {}
-            if target.via_device_id != parent.id:
-                updates["via_device_id"] = parent.id
-            # A partial arrangement identity may reuse its existing device,
-            # but must not replace an established name with a transient slot
-            # label. The dashboard still projects the current partial identity.
-            if (
-                getattr(target, "name", None) != info.get("name")
-                and info.get("name")
-                and (
-                    functions[slot]["family"] != "arrangement"
-                    or functions[slot]["number"] is not None
+    result = current_owners
+    if result is None:
+        result = {}
+        plan = native_function_device_plan(
+            registry, local, controller, profile, inventory, functions
+        )
+        for slot, (info, target) in plan.items():
+            if functions[slot]["family"] == "heat_meter":
+                # The meter retains its physical VBus identity and gateway link.
+                # Only the verified native default name is reconciled here.
+                if info.get("name") and target.name != info["name"]:
+                    target = registry.async_update_device(target.id, name=info["name"])
+                result[slot] = target
+                continue
+            if target is None:
+                target = registry.async_get_or_create(
+                    config_entry_id=entry_id,
+                    **info,
+                    via_device=parent_identifier,
                 )
-            ):
-                # HA name_by_user is a separate field and is never changed.
-                updates["name"] = info["name"]
-            if updates:
-                target = registry.async_update_device(target.id, **updates)
-        result[slot] = target
-        local.add(target.id)
+            elif target.id == parent.id:
+                continue
+            else:
+                updates = {}
+                if target.via_device_id != parent.id:
+                    updates["via_device_id"] = parent.id
+                # A partial arrangement identity may reuse its existing device,
+                # but must not replace an established name with a transient slot
+                # label. The dashboard still projects the current partial identity.
+                if (
+                    getattr(target, "name", None) != info.get("name")
+                    and info.get("name")
+                    and (
+                        functions[slot]["family"] != "arrangement"
+                        or functions[slot]["number"] is not None
+                    )
+                ):
+                    # HA name_by_user is a separate field and is never changed.
+                    updates["name"] = info["name"]
+                if updates:
+                    target = registry.async_update_device(target.id, **updates)
+            result[slot] = target
+            local.add(target.id)
 
     # Reconcile current native property owners once per structural projection.
     # Preserve the entity's unique ID, command owner, name and history.
@@ -782,12 +792,19 @@ class ConfigurationEntity(CoordinatorEntity):
                     )
                     if controller_claims and row.device_id not in controller_claims:
                         return
-        info, meter = current_function_device(self.coordinator, capability)
+        info, meter = current_function_device(
+            self.coordinator,
+            capability,
+            registration=self.coordinator._native_function_device_registration,
+        )
         if meter is None:
             return
         self._attr_device_info = info
         if row.device_id != meter.id:
             registry.async_update_entity(row.entity_id, device_id=meter.id)
+            registration = self.coordinator._native_function_device_registration
+            if registration is not None:
+                registration.clear()
 
     @callback
     def _handle_coordinator_update(self):

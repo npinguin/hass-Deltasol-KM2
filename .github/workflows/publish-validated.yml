@@ -6,7 +6,7 @@ on:
       - dev
   pull_request:
     branches: [dev]
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
 
 permissions:
   contents: read
@@ -14,72 +14,147 @@ permissions:
   pull-requests: read
 
 concurrency:
-  # Superseded Draft checks must not consume the release lane. Ready/push
-  # qualification is never canceled by this policy; publication checks live PR.
+  # A PR body update is not a request to test or cancel a running candidate.
+  # Draft owns all functional acceptance; Ready owns exact publication only.
   group: >-
-    ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}-${{ github.event.action == 'converted_to_draft' && 'transition' || (github.event_name == 'pull_request' && github.event.pull_request.draft) && 'draft' || 'validation' }}
+    ${{ github.workflow }}-${{ github.event.action == 'edited' && (github.event.changes.title.from == null || !github.event.pull_request.draft) && github.run_id || github.event.pull_request.number || github.sha }}-${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'development' || 'release' }}
   cancel-in-progress: >-
-    ${{ github.event_name == 'pull_request' && github.event.pull_request.draft &&
-        github.event.action != 'converted_to_draft' }}
+    ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.title.from != null) }}
 
 jobs:
   reuse:
-    # Explicit Basic TEST never enters the full native qualification lane.
+    # Explicit BASIC TEST uses its own developer gate, never full acceptance.
     if: >-
-      ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'work' && github.event.pull_request.base.ref == 'dev' && startsWith(github.event.pull_request.title, 'release: DeltaSol ') && endsWith(github.event.pull_request.title, ' BASIC TEST')) }}
-    name: Verify exact qualified PR artifact
+      ${{ !(github.event.action == 'edited' && (!github.event.pull_request.draft || github.event.changes.title.from == null)) && !(github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'work' && github.event.pull_request.base.ref == 'dev' && startsWith(github.event.pull_request.title, 'release: DeltaSol ') && endsWith(github.event.pull_request.title, ' BASIC TEST')) }}
+    name: Verify exact developer acceptance for release
     runs-on: ubuntu-latest
     outputs:
-      verified: ${{ steps.proof.outputs.verified }}
-      source_verified: ${{ steps.source-proof.outputs.verified }}
+      verified: ${{ steps.release-proof.outputs.verified }}
+      basic: ${{ steps.release-proof.outputs.basic }}
+      artifact_name: ${{ steps.release-proof.outputs.artifact_name }}
+      attempt: ${{ steps.release-proof.outputs.attempt }}
       native_verified: ${{ steps.native-proof.outputs.verified }}
+      developer_phase: ${{ steps.developer-phase.outputs.phase }}
     steps:
-      - name: Explain Draft transition
-        if: github.event.action == 'converted_to_draft'
-        run: echo 'Draft transition only — no validation performed.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v7.0.1
-        if: github.event.action != 'converted_to_draft'
         with:
           fetch-depth: 0
-      - name: Reuse qualified bytes only for the exact merged tree
-        id: proof
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Select developer phase from explicit PR title transition
+        id: developer-phase
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft
         shell: bash
         run: |
-          set -uo pipefail
-          Q="$RUNNER_TEMP/qualified-deltasol"
-          verify() {
-            local pr head number base tree run id attempt
-            pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" | jq -ce --arg sha "$GITHUB_SHA" '[.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == "dev" and .draft == false)] | if length == 1 then .[0] else error("exact merged PR unavailable") end') || return 1
-            head=$(jq -er .head.sha <<<"$pr") || return 1
-            number=$(jq -er .number <<<"$pr") || return 1
-            base=$(git rev-parse "${GITHUB_SHA}^") || return 1
-            tree=$(git rev-parse "${GITHUB_SHA}^{tree}") || return 1
-            git fetch --no-tags origin "refs/pull/$number/head" || return 1
-            test "$(git rev-parse FETCH_HEAD)" = "$head" || return 1
-            test "$(git merge-tree --write-tree "$base" "$head")" = "$tree" || return 1
-            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-validated.yml/runs?head_sha=$head&event=pull_request&per_page=100" | jq -ce --arg head "$head" '[.workflow_runs[] | select(.head_sha == $head and .event == "pull_request")] | sort_by(.id) | last | select(.conclusion == "success" and .status == "completed")') || return 1
-            id=$(jq -er .id <<<"$run") || return 1
-            attempt=$(jq -er .run_attempt <<<"$run") || return 1
-            mkdir -p "$Q" || return 1
-            gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "qualified-deltasol-$attempt" --dir "$Q" || return 1
-            jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$head" --arg base "$base" --arg tree "$tree" --argjson pr "$number" --argjson id "$id" --argjson attempt "$attempt" '.qualification == "full_packaged_lifecycle" and .repository == $repo and .head == $head and .base == $base and .tree == $tree and .pr == $pr and .run_id == $id and .attempt == $attempt' "$Q/proof.json" >/dev/null || return 1
-            (cd "$Q" && sha256sum -c deltasol.zip.sha256) || return 1
-            test "$(jq -er .sha256 "$Q/proof.json")" = "$(sha256sum "$Q/deltasol.zip" | cut -d' ' -f1)" || return 1
-            python tests/verify_qualified_package.py "$Q/deltasol.zip" || return 1
-            echo "PASS: exact PR tree $tree, qualified run $id attempt $attempt" >> "$GITHUB_STEP_SUMMARY"
-          }
-          if verify; then
-            echo "verified=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "verified=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Exact full PR proof unavailable; run existing complete validation."
+          set -euo pipefail
+          phase=source
+          version=$(python -c 'import json; print(json.load(open("custom_components/deltasol/manifest.json"))["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          title=$(jq -er '.pull_request.title' "$GITHUB_EVENT_PATH")
+          action=$(jq -er '.action' "$GITHUB_EVENT_PATH")
+          if jq -e --arg repo "$GITHUB_REPOSITORY" '.pull_request.draft == true and .pull_request.head.repo.full_name == $repo and .pull_request.head.ref == "work" and .pull_request.base.ref == "dev"' "$GITHUB_EVENT_PATH" >/dev/null; then
+            # A synchronize event is always WIP/source, even with a stale
+            # release title. A title-only edit is the explicit Code Complete
+            # invocation. Preserve exact published-TEST qualification intent.
+            if [[ "$action" == edited ]] && jq -e '.changes.title.from != null and .changes.title.from != .pull_request.title' "$GITHUB_EVENT_PATH" >/dev/null; then
+              case "$title" in
+                "release: DeltaSol $version TEST"|"qualify: DeltaSol $version") phase=full ;;
+                "test: DeltaSol $version ARCHIVE") phase=archive ;;
+                "test: DeltaSol $version UPGRADE-ARCHIVE") phase=upgrade_archive ;;
+              esac
+            elif [[ "$title" == "qualify: DeltaSol $version" && ( "$action" == opened || "$action" == reopened ) ]]; then
+              phase=full
+            fi
           fi
+          echo "phase=$phase" >> "$GITHUB_OUTPUT"
+          echo "DEV phase: $phase (source and targeted archive runs cannot authorize release)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify and promote only exact successful developer evidence
+        id: release-proof
+        if: >-
+          (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+          (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release:'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/qualified-deltasol"
+          tree=$(git rev-parse HEAD^{tree})
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # A release commit must be the exact squash of previously accepted work.
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" | jq -ce --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '[.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == "dev" and .head.ref == "work" and .head.repo.full_name == $repo)] | if length == 1 then .[0] else error("exact merged PR unavailable") end')
+            PR_HEAD=$(jq -er .head.sha <<<"$pr")
+            PR_BASE=$(git rev-parse "${GITHUB_SHA}^")
+            PR_NUMBER=$(jq -er .number <<<"$pr")
+            PR_TITLE=$(jq -er .title <<<"$pr")
+          fi
+          git fetch --no-tags origin "$PR_BASE" "$PR_HEAD"
+          test "$(git merge-tree --write-tree "$PR_BASE" "$PR_HEAD")" = "$tree"
+          VERSION=$(python -c 'import json; print(json.load(open("custom_components/deltasol/manifest.json"))["version"])')
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mode=full
+          level=full_packaged_lifecycle
+          artifact=developer-complete-deltasol
+          gate="Complete developer acceptance and exact artifact evidence"
+          if [[ "$PR_TITLE" == "release: DeltaSol $VERSION BASIC TEST" ]]; then
+            test "$GITHUB_EVENT_NAME" = pull_request
+            mode=basic
+            level=basic_source_regression
+            artifact=basic-tested-deltasol
+            gate="Basic source regression and exact TEST package"
+          elif [[ "$PR_TITLE" == "qualify: DeltaSol "* ]]; then
+            test "$PR_TITLE" = "qualify: DeltaSol $VERSION"
+            mode=existing
+          fi
+          # Only select actual development runs. Ready/push runs have these jobs
+          # skipped. Never fall back past a newer actual failed development gate.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-validated.yml/runs?head_sha=$PR_HEAD&event=pull_request&per_page=100" | jq -c --arg head "$PR_HEAD" --argjson current "$GITHUB_RUN_ID" '[.workflow_runs[] | select(.head_sha == $head and .event == "pull_request" and .id < $current)] | sort_by(.id) | reverse[]')
+          mkdir -p "$Q"
+          found=false
+          while IFS= read -r run; do
+            [[ -n "$run" ]] || continue
+            id=$(jq -er .id <<<"$run")
+            attempt=$(jq -er .run_attempt <<<"$run")
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt/jobs?per_page=100")
+            test "$(jq -er .status <<<"$run")" = completed
+            result=$(jq -r --arg gate "$gate" '[.jobs[] | select(.name == $gate)] | if length == 1 then .[0].conclusion // .[0].status else "absent" end' <<<"$jobs")
+            if [[ "$result" == absent || "$result" == skipped ]]; then
+              # A canceled/superseded draft may never reach the seal. If any
+              # actual developer source/native/gate job ran, it is not Ready.
+              jq -e 'any(.jobs[]; (.name == "Source lint and frontend contracts" or (.name | startswith("Regression and native HA (Python")) or (.name | startswith("Source regression (Python")) or (.name | startswith("Developer archive regression (Python")) or .name == "Assemble exact qualification inputs and verify native restart and communication first" or .name == "Build and verify exact candidate and predecessor inputs") and .conclusion != "skipped" and .status != "queued")' <<<"$jobs" && {
+                echo "::error::Newer developer run $id did not complete acceptance."
+                exit 1
+              }
+              continue
+            fi
+            test "$result" = success
+            test "$(jq -er .conclusion <<<"$run")" = success
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "$artifact-$attempt" --dir "$Q"
+            # Exact head, base, merged tree, scope, run/attempt and bytes. A
+            # source-only or previously published-mode proof cannot promote full.
+            python tests/verify_qualified_package.py "$Q/deltasol.zip" \
+              --developer-proof "$Q/proof.json" "$GITHUB_REPOSITORY" "$PR_HEAD" "$PR_BASE" "$tree" "$PR_NUMBER" "$id" "$attempt" "$mode" "$level"
+            (cd "$Q" && sha256sum -c deltasol.zip.sha256)
+            jq --argjson id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+              '.developer_run_id=.run_id | .developer_attempt=.attempt | .qualification=.level | .kind="release_verified" | .run_id=$id | .attempt=$attempt' "$Q/proof.json" > "$Q/proof.tmp"
+            mv "$Q/proof.tmp" "$Q/proof.json"
+            echo "PASS: exact developer acceptance run $id attempt $attempt; release verifies and publishes the same built bytes, without functional retesting." >> "$GITHUB_STEP_SUMMARY"
+            found=true
+            break
+          done <<<"$runs"
+          if [[ "$found" != true ]]; then
+            echo "::error::No exact successful developer acceptance. Return PR to Draft and complete development before release."
+            exit 1
+          fi
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+          echo "basic=$([[ "$mode" == basic ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=qualified-deltasol-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Reuse native developer evidence only for identical execution inputs
         id: native-proof
-        if: github.event_name == 'pull_request' && github.event.action != 'converted_to_draft'
+        if: steps.developer-phase.outputs.phase == 'full'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -107,12 +182,13 @@ jobs:
               gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "developer-tree-$attempt" --dir "$proof" || continue
               jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$head" --arg inputs "$inputs" --argjson pr "$PR_NUMBER" --argjson id "$id" --argjson attempt "$attempt" '.kind == "developer_source_only" and .repository == $repo and .head == $head and .native_inputs == $inputs and .pr == $pr and .run_id == $id and .attempt == $attempt' "$proof/source.json" >/dev/null || continue
               jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt/jobs?per_page=100") || return 1
-              jobs=$(jq -ce '[.jobs[] | select(.name == "Regression and native HA (Python 3.13)" or .name == "Regression and native HA (Python 3.14)")]' <<<"$jobs") || return 1
-              # Never hide a newer matching failure behind an older green run.
+              jobs=$(jq -ce '[.jobs[] | select((.name | startswith("Regression and native HA (Python")) or (.name | startswith("Source regression (Python")) or (.name | startswith("Developer archive regression (Python")))]' <<<"$jobs") || return 1
+              # A newer matching targeted or source failure also invalidates
+              # reuse. Success of source/targeted jobs never proves full native.
               if jq -e 'any(.[]; .conclusion == "failure" or .conclusion == "timed_out")' <<<"$jobs" >/dev/null; then
                 return 1
               fi
-              jq -e 'length == 2 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || continue
+              jq -e '[.[] | select(.name == "Regression and native HA (Python 3.13)" or .name == "Regression and native HA (Python 3.14)")] | length == 2 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || continue
               echo "PASS: both native developer jobs reused from run $id attempt $attempt; identical execution inputs $inputs." >> "$GITHUB_STEP_SUMMARY"
               return 0
             done <<<"$runs"
@@ -124,56 +200,10 @@ jobs:
             echo "verified=false" >> "$GITHUB_OUTPUT"
             echo "::notice::No matching native execution proof; run both native developer jobs."
           fi
-      - name: Reuse exact developer checks on the same Ready candidate
-        id: source-proof
-        if: github.event_name == 'pull_request' && !github.event.pull_request.draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          NATIVE_REUSED: ${{ steps.native-proof.outputs.verified }}
-        shell: bash
-        run: |
-          set -uo pipefail
-          verify_source() {
-            local tree runs run id attempt jobs
-            [[ "$NATIVE_REUSED" == true ]] || return 1
-            tree=$(git rev-parse HEAD^{tree}) || return 1
-            test "$tree" = "$(git merge-tree --write-tree "$PR_BASE" "$PR_HEAD")" || return 1
-            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-validated.yml/runs?head_sha=$PR_HEAD&event=pull_request&per_page=100" | jq -c --arg head "$PR_HEAD" --argjson current "$GITHUB_RUN_ID" '[.workflow_runs[] | select(.head_sha == $head and .event == "pull_request" and .id < $current and .status == "completed")] | sort_by(.id) | reverse[]') || return 1
-            while IFS= read -r run; do
-              [[ -n "$run" ]] || continue
-              id=$(jq -er .id <<<"$run") || return 1
-              attempt=$(jq -er .run_attempt <<<"$run") || return 1
-              jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt/jobs?per_page=100") || return 1
-              jobs=$(jq -ce '[.jobs[] | select(.name == "Source lint and frontend contracts" or .name == "Regression and native HA (Python 3.13)" or .name == "Regression and native HA (Python 3.14)" or .name == "Hassfest" or .name == "HACS")]' <<<"$jobs") || return 1
-              if jq -e 'any(.[]; .conclusion == "failure" or .conclusion == "timed_out")' <<<"$jobs" >/dev/null; then
-                return 1
-              fi
-              # Cheap checks remain bound to the exact Ready merge tree.
-              # Native jobs may be skipped only with separately verified,
-              # identical execution inputs and two actual successful jobs.
-              jq -e '[.[] | select(.name == "Source lint and frontend contracts" or .name == "Hassfest" or .name == "HACS")] | length == 3 and all(.[]; .conclusion == "success")' <<<"$jobs" >/dev/null || continue
-              mkdir -p "$RUNNER_TEMP/source-proof" || return 1
-              rm -f "$RUNNER_TEMP/source-proof/source.json" || return 1
-              gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "developer-tree-$attempt" --dir "$RUNNER_TEMP/source-proof" || continue
-              jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$tree" --argjson pr "$PR_NUMBER" --argjson id "$id" --argjson attempt "$attempt" '.kind == "developer_source_only" and .repository == $repo and .head == $head and .base == $base and .tree == $tree and .pr == $pr and .run_id == $id and .attempt == $attempt' "$RUNNER_TEMP/source-proof/source.json" >/dev/null || continue
-              echo "PASS: exact developer checks reused from run $id attempt $attempt; full qualification still mandatory." >> "$GITHUB_STEP_SUMMARY"
-              return 0
-            done <<<"$runs"
-            return 1
-          }
-          if verify_source; then
-            echo "verified=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "verified=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No exact developer evidence; execute existing source checks."
-          fi
       - uses: actions/upload-artifact@v4
-        if: steps.proof.outputs.verified == 'true'
+        if: steps.release-proof.outputs.verified == 'true'
         with:
-          name: qualified-deltasol-${{ github.run_attempt }}
+          name: ${{ steps.release-proof.outputs.artifact_name }}
           path: ${{ runner.temp }}/qualified-deltasol/
           if-no-files-found: error
           retention-days: 7
@@ -183,8 +213,7 @@ jobs:
     needs: reuse
     if: >-
       needs.reuse.outputs.verified != 'true' &&
-      needs.reuse.outputs.source_verified != 'true' &&
-      github.event.action != 'converted_to_draft'
+      (github.event_name == 'push' || github.event.pull_request.draft)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -222,7 +251,7 @@ jobs:
           retention-days: 7
 
   test-and-lint:
-    name: Regression and native HA (Python ${{ matrix.python-version }})
+    name: ${{ needs.reuse.outputs.developer_phase == 'full' && 'Regression and native HA' || needs.reuse.outputs.developer_phase == 'archive' && matrix.python-version == '3.14' && 'Developer archive regression' || 'Source regression' }} (Python ${{ matrix.python-version }})
     needs: [reuse, source-lint, validate-hassfest, validate-hacs]
     if: >-
       !cancelled() && needs.reuse.result == 'success' &&
@@ -230,9 +259,8 @@ jobs:
       needs.validate-hassfest.result == 'success' &&
       needs.validate-hacs.result == 'success' &&
       needs.reuse.outputs.verified != 'true' &&
-      needs.reuse.outputs.source_verified != 'true' &&
       needs.reuse.outputs.native_verified != 'true' &&
-      github.event.action != 'converted_to_draft'
+      (github.event_name == 'push' || github.event.pull_request.draft)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -267,38 +295,45 @@ jobs:
         if: ${{ !cancelled() && steps.catalogue.outcome == 'success' }}
         run: bash tests/qualify_phase.sh regression contracts
       - name: Prepare isolated HA once
+        if: needs.reuse.outputs.developer_phase == 'full' || (needs.reuse.outputs.developer_phase == 'archive' && matrix.python-version == '3.14')
         run: bash tests/qualify_phase.sh developer-prepare
       - name: Current HA — startup, identity, permissions and browser
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: |
           bash tests/qualify_phase.sh browser-start "$RUNNER_TEMP/deltasol-developer-smoke"
           bash tests/qualify_phase.sh developer-run smoke-browser
       - name: Current HA — persisted entry, catalogue and transport recovery
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: bash tests/qualify_phase.sh developer-run smoke-restart-stored
       - name: Current HA — action readback and foreground contention
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: bash tests/qualify_phase.sh developer-run smoke-actions-stored
       - name: Current HA — offline, paused and active capture recovery
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: bash tests/qualify_phase.sh developer-run smoke-recovery-stored
       - name: Current HA — exact archive, dependencies and inventory rotation
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: bash tests/qualify_phase.sh developer-run smoke-archive-stored
       - name: Current HA — stop browser after native archive coverage
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'archive')
         run: bash tests/qualify_phase.sh browser-stop "$RUNNER_TEMP/deltasol-developer-smoke"
-      - name: Current HA — monitoring and HQM native restoration
-        if: matrix.python-version == '3.14'
+      - name: Current HA — persisted archive, arrangement activity and priority recovery
+        if: matrix.python-version == '3.14' && needs.reuse.outputs.developer_phase == 'full'
+        run: bash tests/qualify_phase.sh developer-run smoke-arrangement-stored
+      - name: Current HA — active capture restoration, monitoring and registry
+        if: matrix.python-version == '3.14' && needs.reuse.outputs.developer_phase == 'full'
         run: bash tests/qualify_phase.sh developer-run smoke-monitoring-stored
+      - name: Current HA — persisted source fallback and passive bootstrap
+        if: matrix.python-version == '3.14' && needs.reuse.outputs.developer_phase == 'full'
+        run: bash tests/qualify_phase.sh developer-run smoke-fallback-stored
       - name: Legacy HA — startup and gateway compatibility
-        if: matrix.python-version == '3.13'
+        if: matrix.python-version == '3.13' && needs.reuse.outputs.developer_phase == 'full'
         run: bash tests/qualify_phase.sh developer-run smoke
       - name: Legacy HA — persisted entry and restart
-        if: matrix.python-version == '3.13'
+        if: matrix.python-version == '3.13' && needs.reuse.outputs.developer_phase == 'full'
         run: bash tests/qualify_phase.sh developer-run smoke-restart
       - name: Stop isolated developer browser and containers
-        if: always()
+        if: always() && (needs.reuse.outputs.developer_phase == 'full' || (needs.reuse.outputs.developer_phase == 'archive' && matrix.python-version == '3.14'))
         run: bash tests/qualify_phase.sh developer-cleanup
 
   validate-hassfest:
@@ -306,8 +341,7 @@ jobs:
     needs: reuse
     if: >-
       needs.reuse.outputs.verified != 'true' &&
-      needs.reuse.outputs.source_verified != 'true' &&
-      github.event.action != 'converted_to_draft'
+      (github.event_name == 'push' || github.event.pull_request.draft)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -318,8 +352,7 @@ jobs:
     needs: reuse
     if: >-
       needs.reuse.outputs.verified != 'true' &&
-      needs.reuse.outputs.source_verified != 'true' &&
-      github.event.action != 'converted_to_draft'
+      (github.event_name == 'push' || github.event.pull_request.draft)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -328,22 +361,14 @@ jobs:
           category: integration
 
   qualify-package:
-    name: Assemble exact qualification inputs and verify native restart and communication first
+    name: Build and verify exact candidate and predecessor inputs
     if: >-
       !cancelled() && needs.reuse.result == 'success' &&
       needs.reuse.outputs.verified != 'true' &&
-      (needs.reuse.outputs.source_verified == 'true' ||
-      (needs.source-lint.result == 'success' &&
-      needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success')) &&
-      (needs.test-and-lint.result == 'success' ||
-      needs.reuse.outputs.native_verified == 'true' ||
-      needs.reuse.outputs.source_verified == 'true') &&
-      github.event.action != 'converted_to_draft' &&
-      ((github.event_name == 'pull_request' &&
-      !github.event.pull_request.draft) ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
-      startsWith(github.event.head_commit.message, 'release:')))
-    needs: [reuse, source-lint, validate-hassfest, validate-hacs, test-and-lint]
+      needs.source-lint.result == 'success' &&
+      needs.validate-hassfest.result == 'success' && needs.validate-hacs.result == 'success' &&
+      github.event_name == 'pull_request' && github.event.pull_request.draft && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'upgrade_archive')
+    needs: [reuse, source-lint, validate-hassfest, validate-hacs]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -397,13 +422,6 @@ jobs:
           git rev-parse HEAD^{tree} > "$Q/source-tree"
           echo "artifact_name=qualification-inputs-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "ha_image=$HA_IMAGE" >> "$GITHUB_OUTPUT"
-      - name: Verify full native restart then actual automatic and untimed communication
-        run: |
-          bash tests/qualify_phase.sh prepare
-          bash tests/qualify_phase.sh communication
-      - name: Explain developer lifecycle scope
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft
-        run: echo 'Draft full TEST validation — no qualification seal or publication.' >> "$GITHUB_STEP_SUMMARY"
       # Only integration ZIPs and provenance; never redistribute the vendor archive.
       - uses: actions/upload-artifact@v4
         with:
@@ -416,21 +434,41 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Full TEST Draft candidates exercise the same native semantic and persisted
-  # lifecycle journeys before Ready. No qualification receipt is issued in Draft.
-  qualify-lifecycle:
-    name: Exact packaged install, upgrade, restart and rollback
-    needs: [reuse, qualify-package, test-and-lint]
-    # Verified developer reuse deliberately skips upstream jobs.
+  # These acceptance lanes are independent, not sequential blockers.
+  # All consume the identical exact build; the final developer gate joins them.
+  qualify-communication:
+    name: ${{ needs.reuse.outputs.developer_phase == 'upgrade_archive' && 'Developer packaged restoration and communication regression' || 'Exact packaged native restart and automatic/untimed communication' }}
+    needs: [reuse, qualify-package]
     if: >-
-      !cancelled() && needs.qualify-package.result == 'success' &&
-      (needs.test-and-lint.result == 'success' ||
-      needs.reuse.outputs.native_verified == 'true' ||
-      needs.reuse.outputs.source_verified == 'true')
+      !cancelled() && needs.qualify-package.result == 'success' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'upgrade_archive')
     runs-on: ubuntu-latest
-    # Keep one genuine persisted HA/peer lifecycle on this runner.
-    # The independent comparative workload no longer consumes this budget.
-    timeout-minutes: 65
+    timeout-minutes: 24
+    env:
+      HA_IMAGE: ${{ needs.qualify-package.outputs.ha_image }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.qualify-package.outputs.artifact_name }}
+          path: ${{ runner.temp }}/deltasol-qualification
+      - name: Verify exact build and exercise native restart and communication
+        run: |
+          bash tests/qualify_phase.sh prepare
+          bash tests/qualify_phase.sh communication
+
+  # Development Acceptance covers all native semantic and persisted lifecycle
+  # journeys. The release phase only verifies the completed developer receipt.
+  qualify-lifecycle:
+    name: ${{ needs.reuse.outputs.developer_phase == 'upgrade_archive' && 'Developer packaged upgrade archive regression' || 'Exact packaged install, upgrade, restart and rollback' }}
+    needs: [reuse, qualify-package]
+    if: >-
+      !cancelled() && needs.qualify-package.result == 'success' && (needs.reuse.outputs.developer_phase == 'full' || needs.reuse.outputs.developer_phase == 'upgrade_archive')
+    runs-on: ubuntu-latest
+    # The aggregate watchdog covers all bounded persisted lifecycle phases,
+    # their 15s termination grace and setup; not an acceptance latency limit.
+    timeout-minutes: 145
     env:
       HA_IMAGE: ${{ needs.qualify-package.outputs.ha_image }}
     steps:
@@ -456,25 +494,55 @@ jobs:
       - name: Upgrade — startup, identity, transport and capture lifecycle
         shell: bash
         run: bash tests/qualify_phase.sh upgrade
-      - name: Upgrade — native semantic and browser contracts
+      - name: Upgrade — native ACL, browser and exact archive
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-native
-      - name: Upgrade — partial readback and both connection modes
+      - name: Upgrade — native numerical control and full solar topology rotation
+        if: needs.reuse.outputs.developer_phase == 'full'
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-native-topology
+      - name: Upgrade — comfort, configuration journal and native performance report
+        if: needs.reuse.outputs.developer_phase == 'full'
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-native-configuration
+      - name: Upgrade — native operating modes and activity dependencies
+        if: needs.reuse.outputs.developer_phase == 'full'
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-native-operating
+      - name: Upgrade — native weekly program and ACL
+        if: needs.reuse.outputs.developer_phase == 'full'
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-native-weekly
+      - name: Upgrade — uncertain weekly write and partial dependency readback
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-recovery
+      - name: Upgrade — independent connection-mode lifecycle
+        if: needs.reuse.outputs.developer_phase == 'full'
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-connection
       - name: Upgrade — HTTP and temperature-source fallback
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-fallback
+      - name: Upgrade — passive bootstrap and stream loss/recovery
+        if: needs.reuse.outputs.developer_phase == 'full'
+        shell: bash
+        run: bash tests/qualify_phase.sh upgrade-passive
       - name: Upgrade — local R1 priority recovery
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-priority-local
       - name: Upgrade — module EM1 priority recovery and active capture shutdown
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh upgrade-priority-module
       - name: Restart — persisted candidate state
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh restart
       - name: Rollback — exact published predecessor
+        if: needs.reuse.outputs.developer_phase == 'full'
         shell: bash
         run: bash tests/qualify_phase.sh rollback
       - name: Stop isolated browser and containers
@@ -483,18 +551,15 @@ jobs:
         run: |
           Q="$RUNNER_TEMP/deltasol-qualification"
           bash tests/qualify_phase.sh browser-stop "$Q"
-          for phase in baseline upgrade upgrade-native upgrade-recovery upgrade-fallback upgrade-priority-local upgrade-priority-module restart rollback; do
+          for phase in baseline upgrade upgrade-native upgrade-native-topology upgrade-native-configuration upgrade-native-operating upgrade-native-weekly upgrade-recovery upgrade-connection upgrade-fallback upgrade-passive upgrade-priority-local upgrade-priority-module restart rollback; do
             docker rm -f "deltasol-qualification-$phase" >/dev/null 2>&1 || true
           done
 
   qualify-predecessor-performance:
     name: Exact predecessor comparative performance
-    needs: [reuse, qualify-package, test-and-lint]
+    needs: [reuse, qualify-package]
     if: >-
-      !cancelled() && needs.qualify-package.result == 'success' &&
-      (needs.test-and-lint.result == 'success' ||
-      needs.reuse.outputs.native_verified == 'true' ||
-      needs.reuse.outputs.source_verified == 'true')
+      !cancelled() && needs.qualify-package.result == 'success' && needs.reuse.outputs.developer_phase == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 18
     outputs:
@@ -655,13 +720,11 @@ jobs:
           done
 
   qualify-ha:
-    name: Seal complete exact-artifact qualification
-    needs: [reuse, qualify-package, test-and-lint, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
+    name: Complete developer acceptance and exact artifact evidence
+    needs: [reuse, qualify-package, test-and-lint, qualify-communication, qualify-lifecycle, qualify-predecessor-performance, qualify-performance]
     if: >-
       !cancelled() && needs.reuse.result == 'success' && needs.reuse.outputs.verified != 'true' &&
-      ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
-      startsWith(github.event.head_commit.message, 'release:')))
+      github.event_name == 'pull_request' && github.event.pull_request.draft && needs.reuse.outputs.developer_phase == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -670,17 +733,23 @@ jobs:
           PACKAGE: ${{ needs.qualify-package.result }}
           NATIVE: ${{ needs.test-and-lint.result }}
           NATIVE_REUSED: ${{ needs.reuse.outputs.native_verified }}
-          SOURCE_REUSED: ${{ needs.reuse.outputs.source_verified }}
+          COMMUNICATION: ${{ needs.qualify-communication.result }}
           LIFECYCLE: ${{ needs.qualify-lifecycle.result }}
           PREDECESSOR: ${{ needs.qualify-predecessor-performance.result }}
           CANDIDATE: ${{ needs.qualify-performance.result }}
         run: |
           set -euo pipefail
-          test "$PACKAGE" = success
-          test "$NATIVE" = success || test "$NATIVE_REUSED" = true || test "$SOURCE_REUSED" = true
-          test "$LIFECYCLE" = success
-          test "$PREDECESSOR" = success
-          test "$CANDIDATE" = success
+          status=0
+          if [[ "$NATIVE_REUSED" == true ]]; then NATIVE=success; fi
+          printf '## Developer acceptance — all independent results\n\n| Gate | Result |\n|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
+          for gate in PACKAGE NATIVE COMMUNICATION LIFECYCLE PREDECESSOR CANDIDATE; do
+            printf '| %s | %s |\n' "$gate" "${!gate}" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "${!gate}" != success ]]; then
+              echo "::error::Developer acceptance $gate: ${!gate}"
+              status=1
+            fi
+          done
+          exit "$status"
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
@@ -691,31 +760,31 @@ jobs:
       - name: Verify the same exact candidate before sealing
         shell: bash
         run: bash tests/qualify_phase.sh verify-inputs
-      - name: Seal qualified candidate checksum and exact PR provenance
+      - name: Record complete developer acceptance and tested candidate checksum
         env:
           ARCHIVE_COMPARISON: ${{ needs.qualify-predecessor-performance.outputs.archive_comparison }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
         shell: bash
         run: |
           set -euo pipefail
           Q="$RUNNER_TEMP/deltasol-qualification"
           (cd "$Q" && sha256sum deltasol.zip > deltasol.zip.sha256)
           test "$ARCHIVE_COMPARISON" = complete
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            git fetch --no-tags origin "$PR_BASE" "$PR_HEAD"
-            tree=$(git rev-parse HEAD^{tree})
-            test "$tree" = "$(git merge-tree --write-tree "$PR_BASE" "$PR_HEAD")"
-            jq -n --arg repository "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$tree" --arg sha256 "$(sha256sum "$Q/deltasol.zip" | cut -d' ' -f1)" --argjson pr "$PR_NUMBER" --argjson run_id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{qualification:"full_packaged_lifecycle",repository:$repository,head:$head,base:$base,tree:$tree,pr:$pr,run_id:$run_id,attempt:$attempt,sha256:$sha256}' > "$Q/proof.json"
-          else
-            jq -n --arg tree "$(git rev-parse HEAD^{tree})" --arg sha256 "$(sha256sum "$Q/deltasol.zip" | cut -d' ' -f1)" '{qualification:"full_packaged_lifecycle",tree:$tree,sha256:$sha256}' > "$Q/proof.json"
+          git fetch --no-tags origin "$PR_BASE" "$PR_HEAD"
+          tree=$(git rev-parse HEAD^{tree})
+          test "$tree" = "$(git merge-tree --write-tree "$PR_BASE" "$PR_HEAD")"
+          mode=full
+          if [[ "$PR_TITLE" == "qualify: DeltaSol "* ]]; then
+            mode=existing
           fi
-          jq --arg status "$ARCHIVE_COMPARISON" '.archive_comparison=$status' "$Q/proof.json" > "$Q/proof.tmp"
-          mv "$Q/proof.tmp" "$Q/proof.json"
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$tree" --arg sha256 "$(sha256sum "$Q/deltasol.zip" | cut -d' ' -f1)" --arg mode "$mode" --argjson pr "$PR_NUMBER" --argjson run_id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{kind:"developer_acceptance",level:"full_packaged_lifecycle",mode:$mode,repository:$repository,head:$head,base:$base,tree:$tree,pr:$pr,run_id:$run_id,attempt:$attempt,sha256:$sha256,archive_comparison:"complete"}' > "$Q/proof.json"
+          echo "All applicable isolated functional gates passed; exact build ready for release. No publication in Draft." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: qualified-deltasol-${{ github.run_attempt }}
+          name: developer-complete-deltasol-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/deltasol-qualification/deltasol.zip
             ${{ runner.temp }}/deltasol-qualification/deltasol.zip.sha256
@@ -727,7 +796,7 @@ jobs:
     name: Basic source regression and exact TEST package
     if: >-
       github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'work' && github.event.pull_request.base.ref == 'dev' && startsWith(github.event.pull_request.title, 'release: DeltaSol ') && endsWith(github.event.pull_request.title, ' BASIC TEST') &&
-      !github.event.pull_request.draft && github.event.action != 'converted_to_draft'
+      github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.title.from != null)
     runs-on: ubuntu-latest
     # Bound Basic validation to two minutes; timeout is not a PASS.
     timeout-minutes: 2
@@ -792,7 +861,7 @@ jobs:
           unzip -t "$PACKAGE"
           python tests/verify_qualified_package.py "$PACKAGE"
           (cd "$Q" && sha256sum deltasol.zip > deltasol.zip.sha256)
-          jq -n --arg repository "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$(git rev-parse HEAD^{tree})" --arg sha256 "$(sha256sum "$PACKAGE" | cut -d' ' -f1)" --argjson pr "$PR_NUMBER" --argjson run_id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{qualification:"basic_source_regression",repository:$repository,head:$head,base:$base,tree:$tree,pr:$pr,run_id:$run_id,attempt:$attempt,sha256:$sha256}' > "$Q/proof.json"
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$(git rev-parse HEAD^{tree})" --arg sha256 "$(sha256sum "$PACKAGE" | cut -d' ' -f1)" --argjson pr "$PR_NUMBER" --argjson run_id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{kind:"developer_acceptance",level:"basic_source_regression",mode:"basic",repository:$repository,head:$head,base:$base,tree:$tree,pr:$pr,run_id:$run_id,attempt:$attempt,sha256:$sha256}' > "$Q/proof.json"
           echo "Basic source regression PASS; actual HA lifecycle, full comparative performance and field acceptance NOT RUN." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -804,19 +873,14 @@ jobs:
   publish:
     name: Publish version and HACS artifact
     if: >-
-      !cancelled() &&
-      ((needs.basic-validation.result == 'success' && !github.event.pull_request.draft) ||
-      (needs.reuse.result == 'success' &&
+      !cancelled() && needs.reuse.result == 'success' && needs.reuse.outputs.verified == 'true' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
-      startsWith(github.event.head_commit.message, 'release:') &&
-      (needs.reuse.outputs.verified == 'true' || needs.qualify-ha.result == 'success')) ||
+      startsWith(github.event.head_commit.message, 'release:')) ||
       (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'work' &&
-      github.event.pull_request.base.ref == 'dev' &&
-      startsWith(github.event.pull_request.title, 'release:') &&
-      needs.qualify-ha.result == 'success'))))
-    needs: [reuse, qualify-ha, basic-validation]
+      github.event.pull_request.head.ref == 'work' && github.event.pull_request.base.ref == 'dev' &&
+      startsWith(github.event.pull_request.title, 'release:')))
+    needs: [reuse]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -828,7 +892,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.basic-validation.result == 'success' && 'basic-tested-deltasol' || 'qualified-deltasol' }}-${{ github.run_attempt }}
+          name: ${{ needs.reuse.outputs.artifact_name }}
           path: ${{ runner.temp }}/qualified-deltasol
       - name: Promote exact validated source and package
         env:
@@ -836,7 +900,8 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASIC: ${{ needs.basic-validation.result == 'success' }}
+          BASIC: ${{ needs.reuse.outputs.basic }}
+          PROOF_ATTEMPT: ${{ needs.reuse.outputs.attempt }}
         shell: bash
         run: |
           set -euo pipefail
@@ -870,18 +935,26 @@ jobs:
             fi
             PR="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
             jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg title "$TITLE" '
-              .state == "open" and .draft == false and .title == $title and
+              .draft == false and .title == $title and
               .head.repo.full_name == $repo and .head.ref == "work" and
-              .head.sha == $head and .base.ref == "dev" and .base.sha == $base
+              .head.sha == $head and .base.ref == "dev" and
+              ((.state == "open" and .base.sha == $base) or
+               (.state == "closed" and .merged == true))
             ' <<<"$PR" >/dev/null
-            test "$DEV_SHA" = "$PR_BASE"
-            jq -e --arg qualification "$QUALIFICATION" --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$TREE" --argjson pr "$PR_NUMBER" --argjson id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+            MERGED=$(jq -r .merged <<<"$PR")
+            if [[ "$MERGED" == true ]]; then
+              test "$BASIC" != true
+              test "$(jq -er .merge_commit_sha <<<"$PR")" = "$DEV_SHA"
+            else
+              test "$DEV_SHA" = "$PR_BASE"
+            fi
+            jq -e --arg qualification "$QUALIFICATION" --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg tree "$TREE" --argjson pr "$PR_NUMBER" --argjson id "$GITHUB_RUN_ID" --argjson attempt "$PROOF_ATTEMPT" '
               .qualification == $qualification and .repository == $repo and
               .head == $head and .base == $base and .tree == $tree and
               .pr == $pr and .run_id == $id and .attempt == $attempt
             ' "$Q/proof.json" >/dev/null
-            if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-               git ls-remote --tags origin "refs/tags/$VERSION" | grep -q .; then
+            if [[ "$MERGED" != true ]] && { gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+               git ls-remote --tags origin "refs/tags/$VERSION" | grep -q .; }; then
               echo "::error::Version $VERSION already exists; refusing automatic promotion."
               exit 1
             fi
@@ -894,10 +967,14 @@ jobs:
               git checkout --detach "$RELEASE_SHA"
               python tests/verify_qualified_package.py "$PACKAGE"
             else
-              MERGE="$(gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge" \
-                -f sha="$PR_HEAD" -f merge_method=squash -f commit_title="$TITLE" \
-                -f commit_message="Exact validated PR #$PR_NUMBER; $QUALIFICATION; run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT. Physical acceptance separate.")"
-              RELEASE_SHA="$(jq -er 'select(.merged == true) | .sha' <<<"$MERGE")"
+              if [[ "$MERGED" == true ]]; then
+                RELEASE_SHA="$DEV_SHA"
+              else
+                MERGE="$(gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge" \
+                  -f sha="$PR_HEAD" -f merge_method=squash -f commit_title="$TITLE" \
+                  -f commit_message="Exact validated PR #$PR_NUMBER; $QUALIFICATION; developer run $(jq -er .developer_run_id "$Q/proof.json"); release run $GITHUB_RUN_ID. Physical acceptance separate.")"
+                RELEASE_SHA="$(jq -er 'select(.merged == true) | .sha' <<<"$MERGE")"
+              fi
               git fetch --no-tags origin dev
               test "$(git rev-parse FETCH_HEAD)" = "$RELEASE_SHA"
               git checkout --detach "$RELEASE_SHA"
@@ -949,4 +1026,10 @@ jobs:
             --title "$RELEASE_TITLE" \
             --prerelease \
             --notes "$RELEASE_NOTES"
-          echo "Published $VERSION with deltasol.zip for HACS."
+          test "$(git ls-remote --tags origin "refs/tags/$VERSION" | cut -f1)" = "$RELEASE_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$VERSION" |
+            jq -e --arg digest "sha256:$DIGEST" '
+              .prerelease == true and .draft == false and
+              ([.assets[] | select(.name == "deltasol.zip" and .state == "uploaded" and .digest == $digest)] | length == 1)
+            ' >/dev/null
+          echo "Published $VERSION with verified deltasol.zip for HACS."

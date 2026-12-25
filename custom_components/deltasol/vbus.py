@@ -97,6 +97,7 @@ class VBusTransientError(VBusError):
         self.phase = phase
         self.command = command
         self.index = index
+        self.read_resync = None
 
     def evidence(self):
         """Fixed protocol context only; never export payloads or credentials."""
@@ -346,6 +347,12 @@ class VBusSession:
         # A retry can leave another reply in flight on this TCP connection.
         # It is not safe to use that reply for a later independent request.
         self._ambiguous_replies = []
+        # The existing transport owner may bind a one-attempt admission
+        # guard; the wire layer does not depend on coordinator state.
+        self.grant_attempt_guard = None
+        self.grant_wait_guard = None
+        self.grant_entry_guard = None
+        self.grant_recovery_guard = None
         self.reset_operation_metrics()
 
     def reset_operation_metrics(self):
@@ -369,6 +376,9 @@ class VBusSession:
         self.release_offer = None
         self.release_failed = False
         self.acquisition_stats = None
+        self.acquisition_uncertain = False
+        self.acquisition_dispatched_at = None
+        self.acquisition_censored_interval = None
         self._acquiring = False
 
     def start_reader(self, on_activity=None):
@@ -642,6 +652,8 @@ class VBusSession:
             def wait(timeout):
                 deadline = monotonic() + timeout
                 while True:
+                    if offer and self.grant_wait_guard is not None:
+                        self.grant_wait_guard()
                     frame = self._next_live_frame(deadline)
                     self._last_frame_started_at = self._frame_started_at
                     self._last_frame_received_at = self._received_at
@@ -671,6 +683,8 @@ class VBusSession:
             deadline = monotonic() + timeout
             with condition:
                 while self._wait_result is None:
+                    if offer and self.grant_wait_guard is not None:
+                        self.grant_wait_guard()
                     if self._reader_error is not None or self._reader_stopping:
                         raise VBusTransientError(
                             "VBus connection closed", "receive"
@@ -688,6 +702,11 @@ class VBusSession:
                 self._wait_filter = None
                 self._wait_result = None
                 self._wait_offers = False
+
+    def wake_offer_wait(self):
+        """Recheck existing hard work without interrupting an entered grant."""
+        with self._reader_condition:
+            self._reader_condition.notify_all()
 
     def _receive(self, deadline):
         remaining = deadline - monotonic()
@@ -973,6 +992,8 @@ class VBusSession:
                 transmitting=True,
             ) as wait:
                 try:
+                    if acquisition:
+                        self.acquisition_dispatched_at = monotonic()
                     self._send_frame(frame, timeout)
                 except (OSError, VBusError) as error:
                     if mutating:
@@ -1192,6 +1213,10 @@ class VBusSession:
         The caller must positively identify a distinct master before using
         it. The default retains the existing same-controller route.
         """
+        if self.grant_attempt_guard is not None:
+            # This is the actual acquisition boundary, including callers that
+            # open a bus grant inside an already-authenticated session.
+            self.grant_attempt_guard()
         master = address if master_address is None else master_address
         single_release = raw_test or self.single_release
         self._initial_changeset = None
@@ -1246,6 +1271,8 @@ class VBusSession:
                 if self.post_write_recovery
                 else BUS_OFFER_SECONDS,
             )
+            if self.grant_recovery_guard is not None:
+                self.grant_recovery_guard(master)
         except (OSError, VBusError) as error:
             raise VBusTransientError(
                 "VBus bus acquisition failed", "acquire"
@@ -1257,10 +1284,14 @@ class VBusSession:
                     self._reader_bytes - received_before
                 )
             self.phase_seconds["acquire"] = monotonic() - started
+        if self.grant_entry_guard is not None:
+            self.grant_entry_guard()
         started = monotonic()
         try:
             changeset = self.request(master, 0x0300, acquisition=True).value
         except (OSError, VBusError) as error:
+            self.phase_seconds["grant_confirmation"] = monotonic() - started
+            recovery_started = monotonic()
             # The first request might have arrived but the response may be
             # lost. Do not transmit a release or any other request on assumed
             # ownership. The controller returns after inactivity; observe
@@ -1268,12 +1299,20 @@ class VBusSession:
             try:
                 self._wait_for_master(master, CONTROLLER_INACTIVITY_SECONDS)
             except (OSError, VBusError):
-                pass
+                self.acquisition_uncertain = self.acquisition_dispatched_at is not None
             else:
                 self.acquisition_stats["recovery_confirmation"] = (
                     self.release_confirmation
                 )
+                if self.acquisition_dispatched_at is not None:
+                    self.acquisition_censored_interval = (
+                        self.acquisition_dispatched_at,
+                        monotonic(),
+                    )
             finally:
+                self.phase_seconds["acquisition_recovery"] = (
+                    monotonic() - recovery_started
+                )
                 self.release_confirmation = None
             raise VBusTransientError(
                 "VBus bus acquisition failed", "acquire", command=0x0300, index=0
@@ -1283,18 +1322,18 @@ class VBusSession:
         self._initial_changeset = (master, changeset)
         self._master_address = master
         self._target_address = address
-        self._master_contacted_at = monotonic()
+        self._master_contacted_at = operation_started = monotonic()
         try:
             yield self
         except BaseException as error:
-            self.phase_seconds["operation"] = monotonic() - started
+            self.phase_seconds["operation"] = monotonic() - operation_started
             try:
                 self._release(master, **({"single": True} if single_release else {}))
             except (OSError, VBusError):
                 error.add_note("VBus bus release also failed")
             raise
         else:
-            self.phase_seconds["operation"] = monotonic() - started
+            self.phase_seconds["operation"] = monotonic() - operation_started
             self._release(master, **({"single": True} if single_release else {}))
         finally:
             self._initial_changeset = None

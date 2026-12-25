@@ -1231,6 +1231,52 @@ def _metadata(type_node, types):
     return result
 
 
+def bx_plus_untitled_menu_label(name, index):
+    """Descriptive labels for exact menu lines without a vendor title.
+
+    These are the reviewed BX Plus 2.08 words, not inferred parameter
+    availability or a translation of arbitrary vendor identifiers.
+    """
+    exact = {
+        "SensorGrundfosDigital_Regler_S19_FlowRange": (
+            750,
+            "Digital input S19 flow range",
+        ),
+        "SensorGrundfosDigital_Regler_S20_FlowRange": (
+            755,
+            "Digital input S20 flow range",
+        ),
+        "Solar_Funktionskontrolle_Unterbrechung_Basis_Aktiviert": (
+            6383,
+            "Solar open-circuit check",
+        ),
+        "Solar_Funktionskontrolle_Kurzschluss_Basis_Aktiviert": (
+            6394,
+            "Solar short-circuit check",
+        ),
+        "MesseModus_Display": (18220, "Exhibition mode display"),
+        "MesseModus_HomeTimeout": (18221, "Exhibition mode home timeout"),
+        "MesseModus_Fehlerunterdrueckung": (18222, "Exhibition mode error suppression"),
+        "EntwicklerModus_MittelwertbildungAus": (
+            18223,
+            "Developer mode averaging disabled",
+        ),
+        "MesseModus_PrototypeScreen": (18224, "Exhibition mode prototype screen"),
+    }
+    if name in exact and exact[name][0] == index:
+        return exact[name][1]
+    meter = re.fullmatch(
+        r"Wmz([1-7])_Impulszaehler_Zaehlerstand(Heute|Woche|Monat|Jahr)?", name
+    )
+    if meter:
+        periods = ("", "Heute", "Woche", "Monat", "Jahr")
+        labels = ("total", "today", "this week", "this month", "this year")
+        period = periods.index(meter[2] or "")
+        if index == 17386 + 133 * (int(meter[1]) - 1) + period:
+            return f"HQM {meter[1]} pulse count — {labels[period]}"
+    return None
+
+
 def parse_menu(xml, digest):
     """Parse data-only RPT menu XML; retain non-readable definitions as evidence."""
     unsafe_xml = re.search(rb"<!\s*(DOCTYPE|ENTITY)", xml, re.IGNORECASE)
@@ -1244,6 +1290,7 @@ def parse_menu(xml, digest):
     # Preserve menu membership and masks as evidence, not evaluated permissions.
     # A line may be present in several conditional menus.
     menu_refs = {}
+    menu_labels = {}
     for menu in root.iter("menu"):
         for line in menu.findall("line"):
             ref = line.get("valueRef")
@@ -1259,6 +1306,16 @@ def parse_menu(xml, digest):
             records = menu_refs.setdefault(ref, [])
             if evidence not in records:
                 records.append(evidence)
+            # RPT braces mark optional display abbreviations. Expand them to
+            # the full vendor title; do not treat diagnostic text as a label.
+            for title in line.findall("text"):
+                if title.get("lang") not in ("ref", "all") or not title.text:
+                    continue
+                label = " ".join(title.text.replace("{", "").replace("}", "").split())
+                if label:
+                    labels = menu_labels.setdefault(ref, [])
+                    if label not in labels:
+                        labels.append(label)
     result = {}
     for node in root.iter("value"):
         name = node.get("id")
@@ -1275,6 +1332,12 @@ def parse_menu(xml, digest):
         metadata["rpt_storage"] = node.get("storage", "preferences")
         if name in menu_refs:
             metadata["menu_refs"] = menu_refs[name]
+        if name in menu_labels:
+            metadata["menu_labels"] = menu_labels[name]
+        elif name in menu_refs and digest == BX_PLUS_SHA256:
+            label = bx_plus_untitled_menu_label(name, index)
+            if label:
+                metadata["menu_labels"] = [label]
         if node.get("structValueRef"):
             metadata["struct_ref"] = node.get("structValueRef")
         if node.get("compoundValueRef"):
@@ -1602,6 +1665,7 @@ ORDINAL_TYPES = frozenset(
         "Sensor_Vt{0}_Type",
         "SensorSchalterWert",
         "WfX_Status",
+        "Heizung_HeizkreisX_Betriebsstatus",
         "SensorEinstrahlung_Vt{0}_Type",
         "SensorGrundfosDigital_Vt{0}_Type",
         "SensorGrundfosDigital_Vt{0}_FlowRange",

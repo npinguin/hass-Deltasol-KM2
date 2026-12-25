@@ -11,7 +11,7 @@ import sys
 import types
 import unittest
 from dataclasses import replace
-from math import isclose
+from math import isclose, isfinite
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -61,16 +61,24 @@ class DashboardTests(unittest.TestCase):
             "telemetry_evidence",
             "device_belongs_to_entry",
             "dashboard_device_matches",
+            "physical_input_port",
             "dashboard_route_category",
             "visible_native_device",
+            "relationship_target_index",
             "weekly_reference_sources",
             "function_reference_sources",
+            "relay_output_sources",
             "controller_reference_owner_readable",
             "project_native_inventory",
             "reconcile_native_relationships",
             "scoped_native_reference_evidence",
             "conflicting_function_slots",
             "installation_configuration",
+            "dashboard_projection_update",
+            "dashboard_registry_scope",
+            "dashboard_observation_baseline",
+            "dashboard_observation_update",
+            "native_sensor_observation",
         }
         cls.ns = {
             "ConfigEntryState": SimpleNamespace(LOADED="loaded"),
@@ -105,8 +113,10 @@ class DashboardTests(unittest.TestCase):
             "OBSERVED_MODES": {0: "Off", 1: "Min", 2: "Auto", 3: "Max", 4: "On"},
             "HomeAssistantError": ValueError,
             "isclose": isclose,
+            "isfinite": isfinite,
             "is_operating_control": configuration.is_operating_control,
             "capability_device_key": configuration.capability_device_key,
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
             "http_field_identity": configuration.http_field_identity,
             "Dependency": configuration.Dependency,
             "AnyDependencies": configuration.AnyDependencies,
@@ -141,6 +151,103 @@ class DashboardTests(unittest.TestCase):
             )
         ]
         exec(compile(mapper_tree, str(mapper), "exec"), cls.ns)  # noqa: S102
+
+    def test_shared_physical_aliases_preserve_ambiguity_and_legacy_owner(self):
+        native = configuration.DeviceIdentity(0, 0x6651, "EM #1", "gateway")
+        pair = configuration.physical_registry_identifiers(native, "deltasol")
+        self.assertEqual(
+            pair,
+            (("deltasol", "vbus:gateway/00/6651"), ("deltasol", "gateway_EM #1")),
+        )
+        other = replace(native, address=0x6652)
+        self.assertNotEqual(
+            configuration.physical_registry_identifiers(other, "deltasol")[0],
+            pair[0],
+        )
+        self.assertEqual(
+            configuration.physical_registry_identifiers(other, "deltasol")[1],
+            pair[1],
+        )
+        legacy_owner = SimpleNamespace(id="legacy", identifiers={pair[1]})
+        native_owner = SimpleNamespace(id="native", identifiers={pair[0]})
+        visible = self.ns["visible_native_device"]
+        legacy_claims = {pair[1]: {"legacy": legacy_owner}}
+        self.assertIs(visible(native, legacy_claims), legacy_owner)
+        self.assertIsNone(
+            visible(
+                native,
+                {
+                    pair[0]: {"native": native_owner},
+                    pair[1]: {"legacy": legacy_owner},
+                },
+            )
+        )
+        self.assertTrue(self.ns["dashboard_device_matches"](legacy_owner, native))
+        self.assertFalse(self.ns["dashboard_device_matches"](native_owner, other))
+
+    def test_relay_projection_indexes_exact_roles_once_and_rejects_ambiguity(self):
+        project = self.ns["relay_output_sources"]
+        device = SimpleNamespace(
+            native_key="gateway/00/7112", serial="gateway", source="BX Plus"
+        )
+        other = SimpleNamespace(
+            native_key="gateway/00/6651", serial="gateway", source="EM1"
+        )
+
+        def capability(native, number, role, current=True):
+            return SimpleNamespace(
+                device=native,
+                number=number,
+                group=SimpleNamespace(parameter=lambda *_: role),
+                matches=MagicMock(return_value=current),
+            )
+
+        first = capability(device, 1, "Relais_Regler_R1_AktorFunktion")
+        module = capability(other, 1, "Relais_Modul1_R1_AktorFunktion")
+        invalid = capability(other, 2, "unknown")
+        unavailable = capability(device, 1, "Relais_Regler_R1_AktorFunktion", False)
+        visible = {
+            "vbus:" + device.native_key: {"controller"},
+            "vbus:" + other.native_key: {"module"},
+        }
+        inventory = object()
+        relays = {
+            "first": first,
+            "module": module,
+            "invalid": invalid,
+            "old": unavailable,
+        }
+        self.assertEqual(
+            project(relays, inventory, visible),
+            {1: ("controller", 1), 15: ("module", 1)},
+        )
+        first.matches.assert_called_once_with(inventory)
+        module.matches.assert_called_once_with(inventory)
+        invalid.matches.assert_not_called()
+        unavailable.matches.assert_called_once_with(inventory)
+        self.assertEqual(
+            project({**relays, "duplicate": first}, inventory, visible),
+            {15: ("module", 1)},
+        )
+        self.assertEqual(
+            project(relays, inventory, {**visible, "gateway_BX Plus": {"other"}}),
+            {15: ("module", 1)},
+        )
+
+    def test_physical_terminal_preserves_distinct_semantic_measurements(self):
+        port = self.ns["physical_input_port"]
+        for measurement in ("temperature", "resistance", "switch_state"):
+            self.assertEqual(
+                port(f"gateway/00/6651/input/S1/{measurement}"), "input/S1"
+            )
+        self.assertEqual(port("gateway/00/7112/input/S12/pressure"), "input/S12")
+        for identity in (
+            "gateway/00/6651/output/R1/actual_speed",
+            "gateway/00/6651/input/S0/temperature",
+            "gateway/00/6651/input/S1",
+            "gateway/00/6651/input/S1/",
+        ):
+            self.assertIsNone(port(identity))
 
     def test_conflicting_dedicated_slots_also_withdraw_shared_alias(self):
         conflicts = self.ns["conflicting_function_slots"]
@@ -300,7 +407,7 @@ class DashboardTests(unittest.TestCase):
                 "engineering_option": True,
                 "http_minimum": 15,
                 "http_packet_freshness": 0,
-                "vbus_operational_minimum": 0,
+                "vbus_operational_minimum": 15,
                 "static_refresh": 60,
                 "structural_refresh": 900,
                 "performance_recalibration_days": 7,
@@ -365,7 +472,15 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(objects), 2)
         self.assertEqual(objects["existing"]["name"], "Custom name")
         self.assertEqual(objects["existing"]["object_number"], 3)
-        self.assertEqual(objects["existing"]["network_status"], "active")
+        self.assertEqual(objects["existing"]["network_status"], "configured")
+        # A current configured mode does not disprove unavailable native
+        # observations. Preserve both facts on the same canonical object.
+        objects["existing"]["network_status"] = "unavailable"
+        project(objects, functions, controller, visible, {"Anlage_Wf1": "existing"})
+        self.assertEqual(objects["existing"]["network_status"], "unavailable")
+        self.assertEqual(
+            objects["existing"]["native_function"]["activity_mode"], "enabled"
+        )
         self.assertEqual(objects["existing"]["physical_owner"], "controller")
         objects["foreign"] = {
             "id": "foreign",
@@ -639,6 +754,27 @@ class DashboardTests(unittest.TestCase):
             group(slot, parallel, slot + "_Bezugsrelais1_Nr")["function_role"],
             "function_reference_relay",
         )
+
+    def test_hqm_fixed_flow_and_medium_use_native_input_and_condition_groups(self):
+        group = bx_plus.bx_plus_function_presentation
+        slot = "Wmz7"
+        function = {
+            "type": "Meter",
+            "family": "heat_meter",
+            "status": "configured",
+            "type_value": 1,
+        }
+        for suffix, expected_group, label in (
+            ("Durchfluss", "function_meter_inputs", "meter_fixed_flow"),
+            ("OVolumenstromSensor", "function_meter_inputs", "meter_measured_flow"),
+            ("FrostschutzGehalt", "function_conditions", "meter_concentration"),
+            ("AlternativAnzeigeEinheit", "function_conditions", "meter_display_unit"),
+            ("OBezugsrelais1", "function_reference_logic", "meter_reference_enabled"),
+        ):
+            result = group(slot, function, f"{slot}_{suffix}")
+            self.assertEqual(result["function_group"], expected_group)
+            self.assertEqual(result["label"], label)
+        self.assertEqual(group(slot, function, "Wmz6_Durchfluss"), {})
 
     def test_native_arrangement_role_and_threshold_groups(self):
         group = bx_plus.bx_plus_function_presentation
@@ -959,27 +1095,39 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(analog["resolution"], "native_reference_only")
         self.assertIsNone(analog["source_object"])
 
-    def test_disproved_role_keeps_evidence_without_operational_link(self):
+    def test_native_role_requires_confirmed_applicability_for_operational_link(self):
         name = "Heizung_Wf1_Relais2_Nr"
         relation = ("relay_assignment", name, 1)
         evidence = {
             relation: {"source_object": "controller", "source_port": "output/R1"}
         }
-        for engineering in (False, True):
-            with self.subTest(engineering=engineering):
-                (row,) = configuration.project_assignments(
-                    (relation,),
-                    {1: ("controller", 1)},
-                    engineering,
-                    reference_sources=evidence,
-                    presentation=lambda _: {"function_applicable": False},
-                )
-                self.assertFalse(row["function_applicable"])
-                self.assertEqual(row["resolution"], "stored_reference")
-                self.assertIsNone(row["source_object"])
-                self.assertIsNone(row["source_output_number"])
-                self.assertEqual(row["source_port"], "output/R1")
-                self.assertEqual("parameter" in row, engineering)
+        for role, linked in (
+            ({}, True),
+            ({"function_applicable": True}, True),
+            ({"function_applicable": False}, False),
+            ({"function_applicable": None}, False),
+        ):
+            for engineering in (False, True):
+                with self.subTest(role=role, engineering=engineering):
+                    (row,) = configuration.project_assignments(
+                        (relation,),
+                        {1: ("controller", 1)},
+                        engineering,
+                        reference_sources=evidence,
+                        presentation=lambda _, role=role: role,
+                    )
+                    self.assertEqual(
+                        row["resolution"], "linked" if linked else "stored_reference"
+                    )
+                    self.assertEqual(
+                        row["source_object"], "controller" if linked else None
+                    )
+                    self.assertEqual(row["source_output_number"], 1 if linked else None)
+                    self.assertEqual(row["source_port"], "output/R1")
+                    self.assertEqual("parameter" in row, engineering)
+                    self.assertEqual("function_applicable" in row, bool(role))
+                    for key, value in role.items():
+                        self.assertIs(row[key], value)
 
     def test_conflicting_native_reference_cannot_link_operational_output(self):
         name = "Anlage_Wf6_Aktor1_Nr"
@@ -1010,10 +1158,12 @@ class DashboardTests(unittest.TestCase):
             }
 
         self.assertEqual(status(asset({"status": "unused"}), True, True), "inactive")
+        # A retained activation preference is not independent operation evidence.
+        self.assertEqual(status(asset({}), True, True), "configured")
         for mode, expected in (
             ("disabled", "inactive"),
-            ("enabled", "active"),
-            ("switch_controlled", "active"),
+            ("enabled", "configured"),
+            ("switch_controlled", "configured"),
         ):
             self.assertEqual(
                 status(
@@ -1078,7 +1228,7 @@ class DashboardTests(unittest.TestCase):
                 "native_present": present,
             }
 
-        self.assertEqual(status(asset("logical", ["active"]), True, True), "active")
+        self.assertEqual(status(asset("logical", ["active"]), True, True), "configured")
         self.assertEqual(status(asset("logical", ["inactive"]), True, True), "inactive")
         self.assertEqual(
             status(asset("logical", ["active", "inactive"]), True, True),
@@ -1098,6 +1248,20 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(status(asset("physical", present=True), True, False), "active")
         self.assertEqual(status(asset("physical"), True, False), "unresolved")
+        history = {
+            "depth": "engineering",
+            "role": "module_command",
+            "transport_only": True,
+            "availability": "available",
+            "last_observed_at": "previous",
+        }
+        self.assertEqual(
+            status(asset("physical", rows=[history]), True, True), "unavailable"
+        )
+        self.assertEqual(
+            status(asset("physical", rows=[history], present=True), True, True),
+            "active",
+        )
         self.assertEqual(status(asset("gateway"), False, False), "unavailable")
 
     def test_diagnostics_snapshot_retains_coherent_capture_without_copying_catalogue(
@@ -1118,6 +1282,195 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(snapshot.last_failure, {"phase": "acquire"})
         self.assertEqual(snapshot.status, "running")
         self.assertIs(snapshot.catalog, capture.catalog)
+
+    def test_function_evidence_is_not_functional_completion(self):
+        configured = {
+            "family": "arrangement",
+            "status": "configured",
+            "activity_mode": "enabled",
+            "type": "Funktionsblock",
+            "number": 1,
+        }
+        functions = {
+            "one": configured,
+            "two": {**configured, "number": 2, "activity_mode": None},
+            "free": {**configured, "status": "unused"},
+            "conflict": {**configured, "identity_conflict": True},
+            "program": {**configured, "family": "weekly"},
+        }
+        relationships = {
+            "one": [
+                {
+                    "parameter": "native",
+                    "resolution": "native_reference_only",
+                    "reference_quality": "read",
+                },
+                {
+                    "parameter": "empty",
+                    "resolution": "unassigned",
+                    "reference_quality": "read",
+                },
+                {
+                    "parameter": "conflict",
+                    "resolution": "ambiguous",
+                    "reference_quality": "read",
+                },
+                {
+                    "parameter": "inactive",
+                    "resolution": "linked",
+                    "function_applicable": False,
+                },
+                {
+                    "parameter": "technical",
+                    "resolution": "stored_reference",
+                    "function_technical_only": True,
+                },
+            ]
+        }
+        readable = {
+            "one": {
+                "a": {
+                    "applicability": "applicable",
+                    "quality": "read",
+                    "value": 20,
+                    "observed_at": "2026-12-17T00:00:00+00:00",
+                    "control_review": {"contract": "bound", "reason": "read_refused"},
+                },
+                "b": {"applicability": "inactive"},
+                "c": {"applicability": "not_confirmed"},
+                "d": {"applicability": "applicable", "technical_only": True},
+            }
+        }
+        snapshot = SimpleNamespace(
+            native_observed_setting_names=lambda _: set(),
+            native_functions=lambda _, *, require_dated: functions,
+            configuration={},
+            native_function_preference_fields=lambda _, slot, __: (
+                {
+                    name: SimpleNamespace(index=i)
+                    for i, name in enumerate(readable[slot])
+                }
+                if slot in readable
+                else {}
+            ),
+            native_function_reference_fields=lambda _, slot, __: {
+                row["parameter"]: None for row in relationships.get(slot, ())
+            },
+        )
+        result = diagnostics.function_evidence_summary(
+            snapshot, None, functions, relationships, readable
+        )
+        self.assertEqual(result["configured_slots"], 2)
+        self.assertEqual(result["activity_confirmed"], 1)
+        self.assertEqual(result["slot_status"]["identity_conflict"], 1)
+        self.assertEqual(
+            result["reference_evidence"],
+            dict.fromkeys(
+                (
+                    "admitted_reference",
+                    "unassigned",
+                    "unresolved",
+                    "inapplicable",
+                    "technical",
+                ),
+                1,
+            ),
+        )
+        self.assertEqual(
+            result["read_only_applicability"],
+            dict.fromkeys(("applicable", "inactive", "not_confirmed", "technical"), 1),
+        )
+        self.assertEqual(result["by_slot"]["two"]["references"], {})
+        self.assertEqual(result["mapping_evidence"], {"native_reference_only": 1})
+        self.assertEqual(result["applicable_read_only_quality"], {"read": 1})
+        self.assertEqual(result["applicable_control_contracts"], {"bound": 1})
+        self.assertEqual(result["applicable_control_reasons"], {"read_refused": 1})
+        self.assertEqual(
+            result["by_slot"]["one"]["applicable_control_reasons"], {"read_refused": 1}
+        )
+        self.assertEqual(
+            result["by_slot"]["one"]["applicable_read_only_quality"], {"read": 1}
+        )
+        self.assertEqual(result["fully_understood"], 0)
+        completion = result["by_slot"]["one"]["completion_evidence"]
+        self.assertEqual(
+            completion["unresolved_properties"],
+            {"a": "read_refused", "c": "applicability_not_confirmed"},
+        )
+        self.assertEqual(
+            completion["unresolved_references"],
+            {"conflict": "ambiguous", "empty": "unassigned"},
+        )
+        self.assertFalse(result["by_slot"]["two"]["fully_understood"])
+        unknown = diagnostics.function_evidence_summary(None, None, {}, {}, {})
+        self.assertIsNone(unknown["configured_slots"])
+        self.assertIsNone(unknown["activity_confirmed"])
+
+    def test_eight_configured_function_slots_report_completion_independently(self):
+        slots = [f"Anlage_Wf{i}" for i in range(1, 9)]
+        functions = {
+            slot: {
+                "family": "arrangement",
+                "status": "configured",
+                "type": "Funktionsblock",
+                "number": i,
+                "activity_mode": "enabled",
+            }
+            for i, slot in enumerate(slots, 1)
+        }
+        stamp = "2026-12-19T10:00:00+00:00"
+        readable = {
+            slot: {
+                "p": {
+                    "applicability": "applicable",
+                    "quality": "read",
+                    "value": 20,
+                    "observed_at": stamp,
+                }
+            }
+            for slot in slots
+        }
+        references = {
+            slot: [
+                {
+                    "parameter": "s",
+                    "resolution": "linked",
+                    "reference_quality": "read",
+                    "function_applicable": True,
+                }
+            ]
+            for slot in slots
+        }
+        dated = {slot: dict(fn) for slot, fn in functions.items()}
+        snapshot = SimpleNamespace(
+            native_observed_setting_names=lambda _: set(),
+            native_functions=lambda _, *, require_dated: dated,
+            configuration={},
+            native_function_preference_fields=lambda *_: {
+                "p": SimpleNamespace(index=1)
+            },
+            native_function_reference_fields=lambda *_: {"s": None},
+        )
+
+        def project():
+            return diagnostics.function_evidence_summary(
+                snapshot, None, functions, references, readable
+            )
+
+        self.assertEqual(project()["fully_understood"], 8)
+        readable[slots[1]]["p"]["observed_at"] = None
+        readable[slots[2]]["p"]["quality"] = "historical"
+        readable[slots[3]]["p"]["applicability"] = "not_confirmed"
+        references[slots[4]][0]["reference_quality"] = "cached"
+        references[slots[5]].clear()
+        dated[slots[6]]["activity_mode"] = None
+        dated[slots[7]]["identity_conflict"] = True
+        result = project()
+        self.assertEqual(result["configured_slots"], 8)
+        self.assertEqual(result["fully_understood"], 1)
+        self.assertTrue(result["by_slot"][slots[0]]["fully_understood"])
+        for slot in slots[1:]:
+            self.assertFalse(result["by_slot"][slot]["fully_understood"], slot)
 
     def test_native_hardware_discovery_does_not_promote_historical_registration(self):
         project = diagnostics.controller_discovery_summary
@@ -1228,6 +1581,19 @@ class DashboardTests(unittest.TestCase):
                 for row in inventory_summary(telemetry)
             )
         )
+        # A selected exact independent observation is current even while
+        # HTTP still reports a cached packet. The source counts stay separate.
+        telemetry.passive_keys = {next(iter(current))}
+        selected = next(
+            row
+            for row in inventory_summary(telemetry)
+            if row["selected_passive_fields"]
+        )
+        self.assertEqual(selected["status"], "source_observed")
+        self.assertEqual(selected["nonstale_http_fields"], 0)
+        self.assertEqual(selected["selected_passive_fields"], 1)
+        self.assertEqual(selected["eligible_current_fields"], 1)
+        telemetry.passive_keys.clear()
         telemetry.stale_http_keys.clear()
         observed = project(runtime, controller)
         self.assertEqual(observed["profile_status"], "verified_layout")
@@ -1264,6 +1630,16 @@ class DashboardTests(unittest.TestCase):
             report["groups"]["M1"]["reported_io_properties"],
             {"output/R1/state": "reported_cached"},
         )
+        telemetry.fallback_keys = {second_key}
+        selected = project(runtime, controller)["groups"]["M1"]
+        self.assertEqual(
+            selected["reported_io_properties"], {"output/R1/state": "reported_current"}
+        )
+        self.assertEqual(selected["port_evidence"]["current_io_properties"], 1)
+        self.assertEqual(selected["port_evidence"]["cached_io_properties"], 0)
+        self.assertGreater(selected["port_evidence"]["profile_declared"], 0)
+        self.assertEqual(selected["port_evidence"]["reported_outside_profile"], 0)
+        telemetry.fallback_keys.clear()
         telemetry.data = current
         telemetry.capability_identities = {}
         telemetry.stale_http_keys.clear()
@@ -1319,6 +1695,29 @@ class DashboardTests(unittest.TestCase):
             coverage["outputs"],
             {"expected": 49, "attempted": 3, "read": 3, "unresolved": 0, "pending": 46},
         )
+        controller_coverage = projected["groups"]["controller"]["registry_coverage"]
+        self.assertEqual(controller_coverage["outputs"]["read"], 2)
+        self.assertEqual(controller_coverage["outputs"]["attempted"], 2)
+        self.assertIsNone(controller_coverage["inputs"]["expected"])
+        self.assertIsNone(controller_coverage["inputs"]["pending"])
+        self.assertEqual(controller_coverage["modules"]["expected"], 0)
+        module_coverage = projected["groups"]["M1"]["registry_coverage"]
+        self.assertEqual(module_coverage["modules"]["expected"], 2)
+        self.assertEqual(module_coverage["modules"]["pending"], 2)
+        self.assertEqual(projected["groups"]["M2"]["source_status"], "not_observed")
+        self.assertEqual(
+            projected["groups"]["M2"]["ports"]["input/S1"]["observation_status"],
+            "not_observed",
+        )
+        for registry in ("modules", "outputs"):
+            parts = [
+                group["registry_coverage"][registry]
+                for group in projected["groups"].values()
+            ] + [coverage["without_physical_mapping"][registry]]
+            for metric in ("expected", "attempted", "read", "unresolved", "pending"):
+                self.assertEqual(
+                    sum(row[metric] for row in parts), coverage[registry][metric]
+                )
         self.assertEqual(coverage["modules"]["expected"], 10)
         self.assertEqual(coverage["modules"]["pending"], 10)
         self.assertEqual(coverage["inputs"]["definitions_expected"], 312)
@@ -1404,6 +1803,49 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(coverage["inputs"]["read_candidates_verified"], 3)
         self.assertEqual(coverage["inputs"]["read"], 3)
         self.assertEqual(coverage["inputs"]["pending"], 164)
+        controller_inputs = inputs["groups"]["controller"]["registry_coverage"][
+            "inputs"
+        ]
+        self.assertEqual(controller_inputs["read"], 1)
+        self.assertEqual(controller_inputs["read_candidates_verified"], 1)
+        self.assertIsNone(controller_inputs["expected"])
+        # An undated role is raw evidence, not a confirmed assignment.
+        prior = relay.data
+        relay.data = replace(
+            relay.data,
+            output_roles={
+                "controller/R1": (
+                    parameters.ParameterObservation(1971, 2, "read"),
+                    None,
+                )
+            },
+        )
+        undated = project(runtime, controller)
+        self.assertEqual(undated["output_registry"]["controller/R1"]["raw_role"], 2)
+        self.assertEqual(
+            undated["output_registry"]["controller/R1"]["status"],
+            "timestamp_unconfirmed",
+        )
+        self.assertEqual(
+            undated["output_registry"]["controller/R1"]["assignment_status"],
+            "not_confirmed",
+        )
+        self.assertEqual(
+            undated["groups"]["controller"]["registry_coverage"]["outputs"]["read"], 0
+        )
+        name = "Sensor_Virtuell_Hk1_Moeglich"
+        relay.data = replace(
+            prior,
+            input_roles={**prior.input_roles, name: (prior.input_roles[name][0], None)},
+        )
+        undated_input = project(runtime, controller)["input_registry"]["virtual/Hk1"][
+            "definitions"
+        ][name]
+        self.assertEqual(undated_input["status"], "timestamp_unconfirmed")
+        self.assertIsNone(undated_input["availability_status"])
+        self.assertEqual(undated_input["raw_value"], 1)
+        relay.data = prior
+
         self.assertEqual(
             inputs["groups"]["controller"]["virtual_port_inventory"], "partial"
         )
@@ -1720,6 +2162,11 @@ class DashboardTests(unittest.TestCase):
         evidence = {relation: {"source_slots": ["Anlage_Wf4", "Anlage_Wf9"]}}
         result = project(asset, targets, (relation,), evidence)
         self.assertEqual(result[relation]["source_objects"], ["target4", "target9"])
+        index = self.ns["relationship_target_index"](targets)
+        self.assertEqual(
+            project(asset, (), (relation,), evidence, targets=index), result
+        )
+
         (row,) = self.ns["project_assignments"](
             (relation,), {}, True, reference_sources=result
         )
@@ -2213,6 +2660,40 @@ class DashboardTests(unittest.TestCase):
         inherit(asset)
         self.assertEqual(asset["capabilities"][1]["section"], "overview")
 
+    def test_legacy_command_history_is_readable_without_live_measurement(self):
+        availability = self.ns["capability_availability"]
+        state = SimpleNamespace(
+            state="42",
+            attributes={
+                "freshness": "stale_last_known",
+                "observed_at": "2026-12-17T10:00:00+00:00",
+            },
+        )
+        for reason in ("module_not_observed", "previously_observed_unavailable"):
+            state.attributes["Measurement status"] = reason
+            self.assertEqual(availability(state, None, None, True, True), reason)
+            self.assertEqual(
+                availability(state, None, None, True, True, historical_command=True),
+                "available",
+            )
+            stamp = state.attributes.pop("observed_at")
+            self.assertEqual(
+                availability(state, None, None, True, True, historical_command=True),
+                reason,
+            )
+            state.attributes["observed_at"] = stamp
+        state.attributes["Measurement status"] = "sensor_fault"
+        self.assertEqual(
+            availability(state, None, None, True, True, historical_command=True),
+            "sensor_fault",
+        )
+        state.attributes["Measurement status"] = "module_not_observed"
+        state.state = "unavailable"
+        self.assertEqual(
+            availability(state, None, None, True, True, historical_command=True),
+            "module_not_observed",
+        )
+
     def test_native_availability_precedes_aggregate_health(self):
         availability = self.ns["capability_availability"]
         state = SimpleNamespace(state="42")
@@ -2227,6 +2708,26 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(availability(state, None, None, False, False), "available")
         state.attributes = {"source": "vbus", "freshness": "unknown"}
         self.assertEqual(availability(state, None, None, False, False), "available")
+        # A retained HA value is distinct from a current physical source.
+        # Ordinary renewal gaps still preserve the usable value.
+        for reason in (
+            "sensor_fault",
+            "telemetry_unavailable",
+            "previously_observed_unavailable",
+            "module_not_observed",
+            "unit_mismatch",
+            "field_missing",
+            "equivalent_source_unavailable",
+            "input_unconfirmed",
+        ):
+            state.attributes = {"Measurement status": reason}
+            self.assertEqual(availability(state, None, None, True, True), reason)
+        state.attributes = {"Measurement status": "packet_stale"}
+        self.assertEqual(availability(state, None, None, True, True), "available")
+        state.state = "unknown"
+        for reason in ("input_unconfirmed", "module_not_observed", "sensor_fault"):
+            state.attributes = {"Measurement status": reason}
+            self.assertEqual(availability(state, None, None, True, True), reason)
         state.state = "unavailable"
         for reason in (
             "sensor_fault",
@@ -2484,6 +2985,292 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(report["metadata_pool"]), 2)
         self.assertEqual(len(report["metadata_values"]), 2)
 
+    def test_dashboard_delta_replaces_exact_rows_and_full_objects_on_scope_change(self):
+        update = self.ns["dashboard_projection_update"]
+        first = {
+            "id": "one",
+            "health": {"parameter_current": True},
+            "objects": [
+                {
+                    "id": "physical",
+                    "capabilities": [
+                        {"entity_id": "sensor.temp", "last_observed_value": 42},
+                        {"entity_id": "select.mode", "control": True},
+                    ],
+                },
+                {"id": "logical", "capabilities": []},
+            ],
+        }
+        second = json.loads(json.dumps(first))
+        second["objects"][0]["capabilities"][0]["last_observed_value"] = 43
+        patch = update([first], [second])
+        self.assertEqual(
+            patch,
+            {
+                "patch": [
+                    {
+                        "id": "one",
+                        "fields": {},
+                        "objects": [],
+                        "rows": [
+                            {
+                                "id": "physical",
+                                "capabilities": [
+                                    {
+                                        "entity_id": "sensor.temp",
+                                        "last_observed_value": 43,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+        self.assertEqual(update(None, [first]), [first])
+        self.assertEqual(update([first], []), [])
+        second["objects"][0]["capabilities"].pop()
+        self.assertEqual(
+            update([first], [second])["patch"][0]["objects"],
+            [second["objects"][0]],
+        )
+        second["objects"].pop()
+        self.assertEqual(update([first], [second]), [second])
+        self.assertEqual(
+            first["objects"][0]["capabilities"][0]["last_observed_value"], 42
+        )
+
+    def test_native_observation_projection_updates_only_exact_existing_rows(self):
+        update = self.ns["dashboard_observation_update"]
+
+        def state(value, stamp, **kwargs):
+            return SimpleNamespace(
+                entity_id="sensor.temperature",
+                state=str(value),
+                attributes={
+                    "observed_at": stamp,
+                    "packet_at": stamp,
+                    "packet_age_seconds": 0.1,
+                    "unit_of_measurement": "°C",
+                    "source": "http",
+                    "source_mapping": "00_0010_7112_0100__000_2_0",
+                    **kwargs,
+                },
+            )
+
+        original = state(42, "first")
+        row = {
+            "entity_id": original.entity_id,
+            "kind": "sensor",
+            "depth": "status",
+            "role": "temperature",
+            "control": False,
+            "transport_only": False,
+            "availability": "available",
+            "last_observed_value": 42.0,
+            "last_observed_at": "first",
+            "last_observed_unit": "°C",
+        }
+        unaffected = {"id": "logical", "capabilities": [], "relations": ["existing"]}
+        installation = {
+            "id": "one",
+            "health": {"parameter_current": True},
+            "objects": [
+                {"id": "device", "capabilities": [row], "relations": ["existing"]},
+                unaffected,
+            ],
+        }
+        before = {"states": {original.entity_id: original}}
+        after = {"states": {original.entity_id: state(43, "second")}}
+        next_view = update(installation, before, after)
+        self.assertEqual(
+            next_view["objects"][0]["capabilities"][0],
+            {
+                **row,
+                "last_observed_value": 43.0,
+                "last_observed_at": "second",
+            },
+        )
+        self.assertIs(next_view["objects"][1], unaffected)
+        self.assertIs(
+            next_view["objects"][0]["relations"],
+            installation["objects"][0]["relations"],
+        )
+        self.assertEqual(row["last_observed_value"], 42)
+        self.assertIs(update(installation, before, before), installation)
+        self.assertEqual(
+            self.ns["dashboard_projection_update"]([installation], [next_view])[
+                "patch"
+            ][0]["rows"],
+            [
+                {
+                    "id": "device",
+                    "capabilities": [next_view["objects"][0]["capabilities"][0]],
+                }
+            ],
+        )
+        for changed in (
+            state(43, "second", source="vbus"),
+            state(43, "second", unit_of_measurement="°F"),
+            state(43, "second", **{"Measurement status": "sensor_fault"}),
+            state(43, None),
+            state("unavailable", "second"),
+            state("nan", "second"),
+            state(43, "second", native_function_slot="Anlage_Wf1"),
+        ):
+            with self.subTest(state=changed):
+                self.assertIsNone(
+                    update(
+                        installation,
+                        before,
+                        {
+                            "states": {
+                                original.entity_id: changed,
+                            }
+                        },
+                    )
+                )
+        self.assertIsNone(update(installation, before, {"states": {}}))
+
+    def test_observation_baseline_rechecks_read_control_source_and_raw_fallback(self):
+        # The existing full list is authoritative; this fixture exercises
+        # only reuse admission, never an invented native state or write.
+        entry_id = "one"
+
+        def registry_row(entity_id, uid):
+            return SimpleNamespace(
+                platform="deltasol",
+                config_entry_id=entry_id,
+                disabled_by=None,
+                hidden_by=None,
+                device_id="device",
+                entity_id=entity_id,
+                unique_id=uid,
+            )
+
+        rows = [
+            registry_row("sensor.temp", "serial_field"),
+            registry_row("select.mode", "mode"),
+        ]
+        device = SimpleNamespace(
+            identifiers={("deltasol", "serial")}, config_entry_id=entry_id
+        )
+        scope = {"sensor.temp": True, "select.mode": True, "control": True}
+        state = SimpleNamespace(state="42", attributes={"observed_at": "first"})
+        states = {
+            "sensor.temp": state,
+            "select.mode": SimpleNamespace(state="Auto", attributes={}),
+        }
+        endpoint = SimpleNamespace(
+            value=42, unit="°C", product_details={"serial": "serial"}
+        )
+        telemetry = SimpleNamespace(
+            structure_revision=1,
+            equivalent_sensor_identity_groups={},
+            unobserved_module_keys=set(),
+            api=SimpleNamespace(product_details={"serial": "serial"}),
+            historical_data={"field": endpoint},
+            data={"field": endpoint},
+            telemetry_observations={"field": (endpoint, "first")},
+        )
+        runtime = SimpleNamespace(configuration_changes={})
+        snapshot = object()
+        entry = SimpleNamespace(entry_id=entry_id, title="RESOL", runtime_data=runtime)
+        user = SimpleNamespace(
+            is_admin=False,
+            permissions=SimpleNamespace(
+                check_entity=lambda entity, policy: scope[
+                    entity if policy == "read" else "control"
+                ]
+            ),
+        )
+        hass = SimpleNamespace(states=states)
+        installation = {
+            "id": entry_id,
+            "name": "RESOL",
+            "settings": False,
+            "engineering": False,
+            "health": {"telemetry": True},
+            "objects": [
+                {
+                    "id": "device",
+                    "capabilities": [{"entity_id": "sensor.temp", "kind": "sensor"}],
+                }
+            ],
+        }
+        namespace = dict(self.ns)
+        method = next(
+            node
+            for node in ast.parse(PATH.read_text()).body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "dashboard_observation_baseline"
+        )
+        namespace.update(
+            {
+                "enabled": lambda *_: True,
+                "engineering_enabled": lambda *_: False,
+                "dashboard_entry_context": lambda *_: (
+                    None,
+                    snapshot,
+                    telemetry,
+                    True,
+                    (),
+                    None,
+                    None,
+                    False,
+                    False,
+                    False,
+                    None,
+                ),
+                "dashboard_entry_health": lambda *_: {"telemetry": True},
+                "er": SimpleNamespace(
+                    async_get=lambda *_: None,
+                    async_entries_for_config_entry=lambda *_: rows,
+                ),
+                "dr": SimpleNamespace(
+                    async_get=lambda *_: SimpleNamespace(async_get=lambda *_: device)
+                ),
+                "registered_sensor_ids": lambda registry, entry, serial, key, registered_uids: (
+                    tuple(
+                        uid
+                        for uid in (f"{serial}_{key}", key)
+                        if uid in registered_uids
+                    )
+                ),
+            }
+        )
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(PATH), "exec"),
+            namespace,
+        )
+        baseline = namespace["dashboard_observation_baseline"]
+        first = baseline(hass, user, entry, installation)
+        self.assertIsNotNone(first)
+        self.assertEqual(first["raw_keys"], set())
+        endpoint2 = SimpleNamespace(
+            value=43, unit="°C", product_details={"serial": "serial"}
+        )
+        telemetry.data = telemetry.historical_data = {"field": endpoint2}
+        telemetry.telemetry_observations = {"field": (endpoint2, "second")}
+        self.assertIsNotNone(baseline(hass, user, entry, installation, first))
+        scope["sensor.temp"] = False
+        self.assertIsNone(baseline(hass, user, entry, installation, first))
+        scope["sensor.temp"] = True
+        scope["control"] = False
+        self.assertIsNone(baseline(hass, user, entry, installation, first))
+        scope["control"] = True
+        telemetry.structure_revision += 1
+        self.assertIsNone(baseline(hass, user, entry, installation, first))
+        telemetry.structure_revision -= 1
+        runtime.configuration_changes["mode"] = {"pending": True}
+        self.assertIsNone(baseline(hass, user, entry, installation, first))
+        runtime.configuration_changes.clear()
+        states["sensor.temp"] = SimpleNamespace(state="unknown", attributes={})
+        residual = baseline(hass, user, entry, installation)
+        self.assertEqual(residual["raw_keys"], {"field"})
+        telemetry.telemetry_observations = {"field": (endpoint2, "third")}
+        self.assertIsNone(baseline(hass, user, entry, installation, residual))
+
     def test_native_subscription_coalesces_updates_and_detaches_on_unload(self):
         tree = ast.parse(PATH.read_text(encoding="utf-8"))
         method = next(
@@ -2536,12 +3323,22 @@ class DashboardTests(unittest.TestCase):
             send_result=MagicMock(),
             send_event=MagicMock(),
         )
+        get_projection = MagicMock(side_effect=lambda *_: list(projection))
+
+        def baseline(_hass, _user, _entry, old, prior=None):
+            return {"health": projection[0]["health"]} if old == projection[0] else None
+
+        reuse = MagicMock(side_effect=lambda item, *_: item)
         namespace = {
             "callback": lambda func: func,
             "DOMAIN": "deltasol",
             "SIGNAL_CONFIG_ENTRY_CHANGED": "changed",
             "async_dispatcher_connect": listen,
-            "dashboard_objects": lambda *_: list(projection),
+            "dashboard_objects": get_projection,
+            "enabled": lambda entry: True,
+            "dashboard_observation_baseline": baseline,
+            "dashboard_observation_update": reuse,
+            "dashboard_projection_update": self.ns["dashboard_projection_update"],
         }
         exec(  # noqa: S102
             compile(ast.Module(body=[method], type_ignores=[]), str(PATH), "exec"),
@@ -2556,6 +3353,13 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(queued), 1)
         queued.pop()()
         self.assertEqual(connection.send_event.call_count, 1)
+        # Identical native source notification reuses the already sent
+        # authorized single-installation projection, no full backend rebuild.
+        before = get_projection.call_count
+        callbacks[-1]()
+        queued.pop()()
+        self.assertEqual(get_projection.call_count, before)
+        reuse.assert_called_once()
         projection[0] = {"id": "one", "health": {"parameter_current": False}}
         callbacks[-1]()
         queued.pop()()
@@ -2574,6 +3378,103 @@ class DashboardTests(unittest.TestCase):
         connection.subscriptions[1]()
         self.assertFalse(callbacks)
         self.assertFalse(queued)
+        coordinator.async_refresh.assert_not_called()
+        coordinator.async_request_refresh.assert_not_called()
+
+        # Measure the actual subscription emitter on the same authorized
+        # projection, two independent clients and a single changed reading.
+        # This is JSON payload and notification frequency, not native HA
+        # network latency or field CPU/Recorder evidence.
+        rows = [
+            {
+                "entity_id": f"sensor.field_{index}",
+                "last_observed_value": index,
+                "last_observed_unit": "°C",
+                "last_observed_at": "2026-12-20T12:00:00Z",
+            }
+            for index in range(189)
+        ]
+        entries.append(entry)
+        projection.append(
+            {
+                "id": "one",
+                "health": {"parameter_current": True},
+                "objects": [{"id": "controller", "capabilities": rows}],
+            }
+        )
+        full = SimpleNamespace(
+            user=object(),
+            subscriptions={},
+            send_result=MagicMock(),
+            send_event=MagicMock(),
+        )
+        delta = SimpleNamespace(
+            user=object(),
+            subscriptions={},
+            send_result=MagicMock(),
+            send_event=MagicMock(),
+        )
+        namespace["ws_dashboard_subscribe"](hass, full, {"id": 2})
+        namespace["ws_dashboard_subscribe"](hass, delta, {"id": 3, "delta": True})
+        self.assertEqual(
+            full.send_event.call_args.args[1], delta.send_event.call_args.args[1]
+        )
+        previous_projection = json.loads(json.dumps(projection))
+        updated_rows = list(rows)
+        updated_rows[17] = {
+            **rows[17],
+            "last_observed_value": 43,
+            "last_observed_at": "2026-12-20T12:00:10Z",
+        }
+        projection[0] = {
+            **projection[0],
+            "objects": [{"id": "controller", "capabilities": updated_rows}],
+        }
+        for _ in range(5):
+            for notify in callbacks:
+                notify()
+        self.assertEqual(len(queued), 2)
+        while queued:
+            queued.pop(0)()
+        self.assertEqual(full.send_event.call_count, 2)
+        self.assertEqual(delta.send_event.call_count, 2)
+        full_payload = full.send_event.call_args.args[1]
+        delta_payload = delta.send_event.call_args.args[1]
+        (change,) = delta_payload["patch"]
+        self.assertEqual(change["fields"], {})
+        self.assertEqual(change["objects"], [])
+        self.assertEqual(
+            change["rows"], [{"id": "controller", "capabilities": [updated_rows[17]]}]
+        )
+        previous_projection[0]["objects"][0]["capabilities"][17] = change["rows"][0][
+            "capabilities"
+        ][0]
+        self.assertEqual(previous_projection, full_payload)
+        full_bytes = len(json.dumps(full_payload, separators=(",", ":")).encode())
+        delta_bytes = len(json.dumps(delta_payload, separators=(",", ":")).encode())
+        self.assertLess(delta_bytes, full_bytes / 10)
+        print(
+            "DEVELOPER_DASHBOARD_EMITTER "
+            + json.dumps(
+                {
+                    "full_json_bytes": full_bytes,
+                    "delta_json_bytes": delta_bytes,
+                    "ordinary_updates_per_client": 1,
+                    "source_notifications_per_client": 30,
+                }
+            ),
+            flush=True,
+        )
+        for notify in callbacks:
+            notify()
+        while queued:
+            queued.pop(0)()
+        self.assertEqual(full.send_event.call_count, 2)
+        self.assertEqual(delta.send_event.call_count, 2)
+        full.subscriptions[2]()
+        delta.subscriptions[3]()
+        self.assertFalse(callbacks)
+        self.assertFalse(runtime.capture_listeners)
         coordinator.async_refresh.assert_not_called()
         coordinator.async_request_refresh.assert_not_called()
 

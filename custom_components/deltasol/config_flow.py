@@ -22,6 +22,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
 
 from .const import (
+    AUTOMATIC_TIMING_OPTIONS,
     CONF_DASHBOARD,
     CONF_ENGINEERING,
     CONF_KEEP_CONNECTED,
@@ -419,11 +420,13 @@ class ResolOptionsFlow(OptionsFlow):
                 default=options.get(CONF_VBUS_PERFORMANCE, True),
             ): bool,
         }
-        for key, (default, minimum, maximum) in TIMING_OPTIONS.items():
+        for key, (_, minimum, maximum) in TIMING_OPTIONS.items():
             value_range = vol.Range(min=minimum, max=maximum)
             fields[vol.Optional(key, default=timing_option(options, key))] = vol.All(
                 vol.Coerce(int),
-                vol.Any(0, value_range) if default == 0 else value_range,
+                vol.Any(0, value_range)
+                if key in AUTOMATIC_TIMING_OPTIONS
+                else value_range,
             )
         if not dedicated:
             fields[

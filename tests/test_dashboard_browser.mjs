@@ -39,7 +39,7 @@ function journey(){
     if(request.type==="brands/access_token")return {token:"test-brand"};
     if(request.type.endsWith("/list"))return structuredClone([{id:"one",name:"System 1",settings:admin,engineering:admin&&engineering,health:{telemetry:true,parameter_access:true,catalogue:true,selector_coverage:coverage,checkpoint:"checkpoint_incompatible"},objects:[{id:"gateway",name:"KM2",native_name:"KM2",native_serial:"gateway-serial",category:"gateway",network_status:"active",capabilities:[]},{id:"controller",name:controllerName,native_name:"DeltaSol BX Plus",category:"physical",network_status:"active",rename_allowed:admin,capabilities:[]},{id:"native",name:"RESOL Arrangement function 1",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"solid_fuel",object_number:1,native_slot:"Anlage_Wf1",native_function:{type:"Feststoffkessel",family:"arrangement",slot:1,number:1,status:"configured",activity_mode:"enabled"},capabilities:rows.filter(row=>!["solar","hot_water","energy","outputs"].includes(row.section)&&(admin||row.depth!=="engineering"&&row.depth!=="settings"))},{id:"solar_store",name:"RESOL Solar store 1",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"store",object_number:1,capabilities:rows.filter(row=>row.section==="solar"&&admin)},{id:"dhw",name:"RESOL Heating function 2",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"heating_function",object_number:2,capabilities:rows.filter(row=>row.section==="hot_water"&&admin)},{id:"meter",name:"RESOL HQM 1",category:"logical",physical_owner:"controller",network_status:"active",object_kind:"meter",object_number:1,capabilities:rows.filter(row=>row.section==="energy")},{id:"outputs",name:"Extension module 1",native_name:"EM #1",category:"physical",network_status:"active",capabilities:rows.filter(row=>row.section==="outputs")},{id:"inactive",name:"Inactive function",category:"logical",physical_owner:"controller",network_status:"inactive",capabilities:[]},{id:"unresolved",name:"Unresolved function",category:"logical",network_status:"unresolved",capabilities:[]},{id:"unavailable",name:"Unavailable device",category:"physical",network_status:"unavailable",capabilities:[]},...extraObjects]},{id:"two",name:"System 2",settings:admin,engineering:false,objects:[]}]);
     if(request.type==="config/device_registry/update"){if(!admin||request.device_id!=="controller")throw Error("denied");controllerName=request.name_by_user;return {id:"controller",name_by_user:controllerName};}
-    if(request.type.endsWith("/engineering"))return {configuration_discovery:{parameters:{Schema:{status:"read"}}}};
+    if(request.type.endsWith("/engineering"))return {configuration_discovery:{parameters:{Schema:{status:"read"},["Receipt"+calls.filter(item=>item.type.endsWith("/engineering")).length]:{status:"read"},...Object.fromEntries(Array.from({length:35},(_,i)=>["ScrollFixture"+i,{status:"read"}]))}}};
     if(request.type.endsWith("/action")&&request.entity_id==="select.mode"&&delayedAction)return new Promise(resolve=>{delayedAction.resolve=resolve;});
     if(request.type.endsWith("/action"))return request.preview?{value:request.value,expected:"08:00-10:00",references:["Heating"],reference_token:"known-links"}:{outcome:"observed",value:request.value};
     throw new Error("Unexpected request "+request.type);
@@ -155,7 +155,7 @@ function journey(){
     check(brandRequest?.startsWith("/api/brands/integration/deltasol/"),"HA brand source not used");
     check(query("header .brand")?.getAttribute("src"),"Native brand not available");
     const logo=root.querySelector("header .brand");
-    check(logo.getBoundingClientRect().width>=100&&logo.getBoundingClientRect().height>=80,"Brand still too small");
+    check(logo.getBoundingClientRect().width>=150&&logo.getBoundingClientRect().height>=120,"Brand still too small");
     check(!query("header h1")&&logo.getAttribute("alt")==="RESOL","Duplicate or inaccessible branding");
     const menu=root.querySelector("header [data-ha-menu]");
     check(menu?.getBoundingClientRect().width>=44&&menu.getAttribute("aria-label"),"Accessible menu target missing");
@@ -165,6 +165,10 @@ function journey(){
     check(menuEvents===1&&active("overview"),"Menu did not delegate to HA");
     check(visible("Solid fuel boiler 1"),"No native function object");
     check(query('[data-network-object="gateway"] [data-status="active"]'),"Missing native gateway status");
+    const configured=query('[data-network-object="native"]');
+    check(configured.querySelector('[data-status="configured"]'),"Configured function presented as actual operation");
+    check(configured.querySelector(".identity-status").textContent.includes(panel.t("configured_enabled"))&&configured.textContent.includes(panel.t("operation_not_confirmed")),"Logical status is not explicit");
+    check(getComputedStyle(configured.querySelector(".status-dot")).backgroundColor!==getComputedStyle(query('[data-network-object="unavailable"] .status-dot')).backgroundColor,"Configured and unavailable colours collide");
     check(!root.textContent.includes("Gateway connected"),"Redundant gateway banner in Overview");
     check(!root.textContent.includes("Historical discovery needs attention; live capabilities are checked separately."),"Technical checkpoint leaked into overview");
     check(!root.textContent.includes("16 / 16"),"Technical discovery counts leaked into overview");
@@ -194,8 +198,10 @@ function journey(){
     open("native");
     check(query('[data-input="select.mode"]'),"Inline daily mode missing");
     const measurementFold=card("native").querySelector(".object-group");
+    const measurementNode=query('[data-observation-value="sensor.temp"]');
     measurementFold.open=false;publish("sensor.temp",state("41",{unit_of_measurement:"°C"}));
     await until(()=>query('[data-observation-value="sensor.temp"]')?.textContent.includes("41 °C"),"Live measurement update failed");
+    check(query('[data-observation-value="sensor.temp"]')===measurementNode,"Pure measurement change replaced native observation node");
     check(!card("native").querySelector(".object-group").open,"Closed measurement fold reopened");
     card("native").querySelector(".object-group").open=true;
     publish("sensor.temp",state("42",{unit_of_measurement:"°C"}));
@@ -260,6 +266,36 @@ function journey(){
     publish("select.mode",state("Auto",{options:["Auto","Off"]}));
     await until(()=>query('[data-input="select.mode"]')?.value==="Auto","External mode did not restore");
     check(root.textContent.includes("Heating mode"),"Missing routine control");
+    // A real structural registry-name update must not discard an unrelated
+    // unapplied native choice, even after focus has moved away.
+    choose('[data-input="select.mode"]',"Off");
+    query('[data-tab="devices"]').focus();
+    const beforeDraftBody=query("[data-dashboard-body]").firstElementChild;
+    const beforeDraftActions=calls.filter(x=>x.type.endsWith("/action")).length;
+    const originalControllerName=controllerName;
+    controllerName=originalControllerName+" draft check";
+    click("[data-refresh]");
+    await until(()=>query("[data-dashboard-body]").firstElementChild!==beforeDraftBody&&card("controller")?.textContent.includes(controllerName),"Structural registry update did not render");
+    check(query('[data-input="select.mode"]')?.value==="Off","Structural update discarded unrelated native draft");
+    check(root.activeElement?.dataset.tab==="devices","Draft update lost focus");
+    check(calls.filter(x=>x.type.endsWith("/action")).length===beforeDraftActions,"Draft restoration issued a command");
+    query('[data-input="select.mode"]').focus();
+    publish("select.mode",state("Auto",{options:["Auto"]}));
+    await until(()=>query('[data-input="select.mode"]')?.options.length===1,"Changed native options did not render while focused");
+    check(root.activeElement?.dataset.input==="select.mode","Changed native options lost authorized input focus");
+    check(query('[data-input="select.mode"]')?.value==="Auto","Obsolete draft survived changed native options");
+    controllerName=originalControllerName;
+    publish("select.mode",state("Auto",{options:["Auto","Off"]}));
+    click("[data-refresh]");
+    await until(()=>query('[data-input="select.mode"]')?.options.length===2&&card("controller")?.textContent.includes(originalControllerName)&&!card("controller")?.textContent.includes("draft check"),"Native options and registry name did not restore");
+    // Loss of the source must disable the focused control immediately.
+    choose('[data-input="select.mode"]',"Off");
+    query('[data-input="select.mode"]').focus();
+    publish("select.mode",state("unavailable",{options:["Auto","Off"]}));
+    await until(()=>query('[data-input="select.mode"]')?.disabled&&query('[data-apply="select.mode"]')?.disabled,"Unavailable focused control stayed enabled");
+    check(calls.filter(x=>x.type.endsWith("/action")).length===beforeDraftActions,"Source loss issued a command");
+    publish("select.mode",state("Auto",{options:["Auto","Off"]}));
+    await until(()=>query('[data-input="select.mode"]')?.value==="Auto"&&!query('[data-input="select.mode"]')?.disabled,"Recovered control did not discard obsolete draft");
     delayedAction={};
     choose('[data-input="select.mode"]',"Off");
     click('[data-apply="select.mode"]');await tick();
@@ -301,6 +337,17 @@ function journey(){
     click("[data-report-refresh]");
     await until(()=>query("#inventory")&&root.textContent.includes("Schema"),"Missing native parameter inventory");
     check(reportCalls()===beforeReport+1,"Duplicate report request");
+    // A real report replacement must preserve the catalogue scroll position,
+    // even without keyboard focus. The extra rows guarantee overflow.
+    const oldInventory=query("#inventory");
+    oldInventory.scrollTop=100;
+    check(oldInventory.scrollTop>0,"Catalogue scroll fixture did not overflow");
+    const inventoryScroll=oldInventory.scrollTop;
+    root.activeElement?.blur();
+    click("[data-report-refresh]");
+    await until(()=>!query("[data-report-refresh]")?.disabled&&query("#inventory")?.textContent.includes("Receipt"+(beforeReport+2)),"Refreshed catalogue evidence missing");
+    check(query("#inventory").scrollTop===inventoryScroll,"Report replacement lost catalogue scroll");
+    check(reportCalls()===beforeReport+2,"Unexpected report refresh count");
     check(!root.querySelector("[data-device-card]"),"Duplicate device cards in Engineering");
     for(const attr of ["data-engineering-discovery","data-engineering-functions","data-engineering-mapping"]){
       const selector="["+attr+"]";
@@ -315,6 +362,9 @@ function journey(){
     search.value="Schema";search.dispatchEvent(new Event("input",{bubbles:true}));search.setSelectionRange(2,2);
     check(root.activeElement===search,"Inventory search did not acquire initial focus");
     coverage={...coverage,observed:13,unresolved:2};
+    // Discovery coverage belongs to the backend projection, not a numeric
+    // measurement update. Fetch the changed projection explicitly.
+    click("[data-refresh]");
     publish("sensor.temp",state("44",{unit_of_measurement:"°C"}));
     await until(()=>visible("Live confirmed: 13"),"Updated native discovery evidence not presented");
     const replaced=query("#technical-search");

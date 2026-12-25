@@ -22,6 +22,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from math import ceil
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -164,6 +165,30 @@ class PacketCatalogTests(unittest.TestCase):
 
 
 class CommunicationDiagnosticsTests(unittest.TestCase):
+    def test_budget_deferred_session_is_not_reported_as_previous_failure(self):
+        health = {
+            "sessions": 2,
+            "failed_sessions": 1,
+            "recent_outcomes": (("2026-12-24T10:00:00+00:00", True),),
+            "recent_sessions": ({"success": False, "deferred": True},),
+            "last_session_finished_at": "2026-12-24T10:00:10+00:00",
+        }
+        runtime = SimpleNamespace(
+            vbus_coordinator=None,
+            coordinator=SimpleNamespace(
+                api=SimpleNamespace(
+                    parameter_transport_health=lambda: health,
+                    parameter_timing=dict,
+                )
+            ),
+        )
+        summary = diagnostics.vbus_communication_summary(runtime)
+        self.assertEqual(summary["last_session_outcome"], "deferred")
+        self.assertEqual(
+            summary["last_session_finished_at"], health["last_session_finished_at"]
+        )
+        self.assertEqual(summary["failed_sessions"], 1)
+
     def test_error_rates_require_completed_evidence(self):
         empty = diagnostics.communication_error_rates(0, 0, ())
         self.assertIsNone(empty["error_rate_percent"])
@@ -186,6 +211,142 @@ class CommunicationDiagnosticsTests(unittest.TestCase):
 
 
 class HttpTimingTests(unittest.TestCase):
+    def test_wire_http_timing_exhaustion_and_refined_recovery(self):
+        """Use actual HTTP packets and parser with a controlled acquisition clock."""
+        from http.client import HTTPConnection
+        from threading import Thread
+
+        from qualify_ha import HttpHandler, Peer, ThreadingHTTPServer
+        from test_api_regression import load_api_parser
+        from test_sensor_regression import load_sensor_properties
+
+        _, reconcile = load_sensor_properties()
+        namespace = reconcile.__globals__
+        parser = load_api_parser()
+        now = datetime(2026, 12, 20, 12, tzinfo=UTC)
+        stamp = int(now.timestamp())
+        with (
+            patch.object(Peer, "all_packet_timestamps", True),
+            patch.object(Peer, "packet_timestamp", stamp),
+            patch.object(Peer, "snapshot_timestamp", stamp),
+            ThreadingHTTPServer(("127.0.0.1", 0), HttpHandler) as server,
+        ):
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+
+            def fetch():
+                connection.request(
+                    "POST",
+                    "/cgi-bin/resol-webservice",
+                    json.dumps(
+                        [
+                            {
+                                "method": "dataGetCurrentData",
+                                "params": {"authId": "test-auth"},
+                            }
+                        ]
+                    ),
+                    {"Content-Type": "application/json"},
+                )
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                current = parser._DeltasolApi__parse_data(
+                    json.loads(response.read())[0]["result"]
+                )
+                return current, {
+                    key: (row.packet_at, row.snapshot_at)
+                    for key, row in current.items()
+                }
+
+            try:
+                _, previous = fetch()
+
+                def poll(spacing, renew):
+                    nonlocal now, previous
+                    now += timedelta(seconds=spacing)
+                    Peer.snapshot_timestamp = int(now.timestamp())
+                    if renew:
+                        Peer.packet_timestamp = Peer.snapshot_timestamp
+                    started = perf_counter()
+                    current, packet_times = fetch()
+                    duration = perf_counter() - started
+                    evidence = namespace["http_renewal_evidence"](
+                        previous,
+                        current,
+                        packet_times,
+                        namespace["unobserved_module_routes"](current),
+                    )
+                    previous = packet_times
+                    age = max(row["packet_age_seconds"] for row in evidence["routes"])
+                    return evidence, duration, age
+
+                evidence, _, _ = poll(1, True)
+                count = evidence["compared_packets"]
+                self.assertEqual(count, 3)
+                self.assertEqual(evidence["renewed_packets"], count)
+                timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+
+                def sample(owner, spacing, renew=True, *, health=False):
+                    evidence, duration, age = poll(spacing, renew)
+                    self.assertEqual(evidence["compared_packets"], count)
+                    self.assertEqual(evidence["renewed_packets"], count if renew else 0)
+                    (owner.check_health if health else owner.observe)(
+                        "gateway", count, evidence, spacing, duration, age, now
+                    )
+
+                self.assertTrue(timing.start("gateway", count, now, duration=0.1))
+                for spacing in (1, 2, 4, 8, 16, 32, 64, 128, 256):
+                    sample(timing, spacing, False)
+                self.assertEqual(timing.status, "probe_budget_exhausted")
+                self.assertIsNone(timing.latest)
+                self.assertEqual(timing.next_due(), now + timedelta(minutes=5))
+                restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                restored.restore(timing.checkpoint(), "gateway")
+                self.assertFalse(restored.due(now))
+                poll(300, True)
+                self.assertTrue(restored.due(now))
+                self.assertTrue(restored.start("gateway", count, now, duration=0.1))
+                for spacing in (256, 256, 295, 295):
+                    sample(restored, spacing)
+                self.assertEqual(restored.interval("gateway"), 295)
+                self.assertTrue(
+                    all(row["passed"] for row in restored.latest["samples"])
+                )
+
+                # A rejected lower trial must keep its exact verified fallback
+                # and the retry must narrow the bounded search rather than loop.
+                working = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                working.start("gateway", count, now, duration=4)
+                for spacing in (5, 10):
+                    sample(working, spacing, False)
+                for spacing in (20, 20, 23, 23):
+                    sample(working, spacing)
+                verified = working.latest
+                for _ in range(2):
+                    sample(working, 23, health=True)
+                working.start("gateway", count, now, duration=0.1)
+                self.assertEqual(working.candidate, 12)
+                sample(working, 12, False)
+                self.assertEqual(working.status, "lower_trial_rejected")
+                self.assertEqual(working.latest, verified)
+                resumed = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                resumed.restore(working.checkpoint(), "gateway")
+                poll(300, True)
+                for _ in range(2):
+                    sample(resumed, 23, health=True)
+                self.assertTrue(resumed.start("gateway", count, now, duration=0.1))
+                self.assertEqual(resumed.candidate, 16)
+                for spacing in (16, 16, 19, 19):
+                    sample(resumed, spacing)
+                self.assertEqual(resumed.interval("gateway"), 19)
+                self.assertEqual(resumed.previous, verified)
+                self.assertIsNone(resumed.next_due())
+            finally:
+                connection.close()
+                server.shutdown()
+                thread.join(timeout=3)
+
     def test_priority_recovery_accepts_only_independent_http_policy(self):
         from qualify_ha import verify_healthy_http_policy
 
@@ -327,7 +488,7 @@ class HttpTimingTests(unittest.TestCase):
         owner = SimpleNamespace(
             _post_write=None,
             _control_recovery=False,
-            _routine_priority=None,
+            _local_refusal_scope=None,
             _pending_relay_recovery=set(),
             _pending_names=set(),
             _pending_weekly_owners=set(),
@@ -542,6 +703,26 @@ class HttpTimingTests(unittest.TestCase):
         untimed._observe_http_timing({})
         self.assertTrue(untimed.http_timing.active)
 
+        # A non-startup interruption queues a bounded retry without another
+        # poller or the startup-only immediate deferral.
+        routine = owner()
+        routine._http_runtime = runtime
+        routine.http_timing.request()
+        routine._observe_http_timing({})
+        self.assertFalse(routine.http_startup_trial)
+        self.assertTrue(routine.http_timing.active)
+        routine._stop_http_timing_on_failure()
+        due = routine.http_timing.next_due()
+        self.assertEqual(due, clock.now.return_value + timedelta(minutes=5))
+        self.assertFalse(routine.http_timing.requested)
+        routine._observe_http_timing({})
+        self.assertFalse(routine.http_timing.active)
+        clock.now.return_value = due
+        routine._observe_http_timing({})
+        self.assertTrue(routine.http_timing.active)
+        self.assertFalse(routine.http_startup_trial)
+        routine.async_refresh.assert_not_awaited()
+
         failed = owner()
         failed.prepare_http_timing(runtime)
         failed._stop_http_timing_on_failure()
@@ -752,6 +933,59 @@ class HttpTimingTests(unittest.TestCase):
         self.assertEqual(timing.interval("gateway"), 14)
         self.assertEqual(timing.previous["interval_seconds"], 23)
 
+    def test_complete_rejected_lower_trial_refines_after_restart(self):
+        timing = self.timing
+        timing.periodic = False
+        timing.start("gateway", 2, self.now, duration=4)
+        self.sample(timing, 5, renewed=0)
+        self.sample(timing, 10, renewed=0)
+        for spacing in (20, 20, 23, 23):
+            self.sample(timing, spacing)
+        working = timing.latest
+
+        def healthy(owner):
+            self.now += timedelta(seconds=23)
+            owner.check_health(
+                "gateway",
+                2,
+                {"compared_packets": 2, "renewed_packets": 2},
+                23,
+                0.2,
+                1,
+                self.now,
+            )
+
+        healthy(timing)
+        healthy(timing)
+        self.assertTrue(timing.requested)
+        timing.start("gateway", 2, self.now, duration=0.2)
+        self.assertEqual(timing.candidate, 12)
+        self.sample(timing, 12, renewed=0)
+        self.assertEqual(timing.status, "lower_trial_rejected")
+        self.assertEqual(timing.latest, working)
+        self.assertEqual(timing.lower_trial_candidate("gateway", 2, 23), 16)
+        self.assertEqual(timing.lower_trial_candidate("other", 2, 23), 12)
+        self.assertEqual(timing.lower_trial_candidate("gateway", 3, 23), 12)
+
+        restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        restored.restore(timing.checkpoint(), "gateway")
+        healthy(restored)
+        healthy(restored)
+        self.assertFalse(restored.requested)
+        self.assertEqual(restored.latest, working)
+        self.now += timedelta(minutes=5)
+        healthy(restored)
+        self.assertTrue(restored.requested)
+        restored.start("gateway", 2, self.now, duration=0.2)
+        self.assertEqual(restored.candidate, 16)
+        for spacing in (16, 16, 19):
+            self.sample(restored, spacing)
+            self.assertEqual(restored.latest, working)
+        self.sample(restored, 19)
+        self.assertEqual(restored.interval("gateway"), 19)
+        self.assertEqual(restored.previous, working)
+        self.assertEqual(restored.status, "measured")
+
     def test_transient_route_loss_does_not_replace_verified_profile(self):
         timing = self.measured()
         original = timing.latest
@@ -789,7 +1023,7 @@ class HttpTimingTests(unittest.TestCase):
         timing.finish(self.now, "http_failure")
         self.assertEqual(timing.last_result["status"], "http_failure")
         self.assertEqual(timing.latest["finished_at"], verified_at)
-        self.assertEqual(timing.next_due(), self.now + timedelta(days=7))
+        self.assertEqual(timing.next_due(), self.now + timedelta(minutes=5))
         restored = discovery.HttpTiming(minimum_interval=0)
         restored.restore(timing.checkpoint(), "gateway")
         self.assertEqual(restored.last_result, timing.last_result)
@@ -799,8 +1033,45 @@ class HttpTimingTests(unittest.TestCase):
             minimum_interval=0, recurrence=timedelta(days=14)
         )
         changed.restore(timing.checkpoint(), "gateway")
-        self.assertEqual(changed.next_due(), self.now + timedelta(days=14))
+        self.assertEqual(changed.next_due(), self.now + timedelta(minutes=5))
         self.assertEqual(changed.latest["finished_at"], verified_at)
+
+    def test_interrupted_calibration_retries_without_periodic_preference(self):
+        for verified in (False, True):
+            for reason in (
+                "http_failure",
+                "source_recovery",
+                "probe_budget_exhausted",
+                "no_supported_interval",
+            ):
+                with self.subTest(verified=verified, reason=reason):
+                    timing = (
+                        self.measured()
+                        if verified
+                        else discovery.HttpTiming(minimum_interval=0)
+                    )
+                    timing.periodic = False
+                    profile = timing.latest
+                    timing.request()
+                    timing.start("gateway", 2, self.now, duration=0.1)
+                    if reason == "http_failure":
+                        self.assertTrue(timing.observe_failure(self.now))
+                    else:
+                        timing.finish(self.now, reason)
+                    due = self.now + timedelta(minutes=5)
+                    self.assertEqual(timing.next_due(), due)
+                    self.assertFalse(timing.due(self.now))
+                    self.assertEqual(timing.latest, profile)
+                    restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                    restored.restore(timing.checkpoint(), "gateway")
+                    self.assertEqual(restored.status, reason)
+                    self.assertEqual(restored.latest, profile)
+                    self.assertEqual(restored.next_due(), due)
+                    self.assertTrue(restored.due(due))
+                    self.assertTrue(restored.start("gateway", 2, due, duration=0.1))
+                    self.assertFalse(restored.samples)
+                    self.assertIsNone(restored.recovery_at)
+                    self.timing = discovery.HttpTiming(minimum_interval=0)
 
     def test_cache_widens_without_fabricating_success(self):
         timing = self.timing
@@ -816,6 +1087,88 @@ class HttpTimingTests(unittest.TestCase):
         timing.finish(self.now, "probe_budget_exhausted")
         self.assertIsNone(timing.latest)
         self.assertEqual(timing.interval("gateway"), discovery.MIN_SCAN_INTERVAL)
+
+    def test_exhausted_initial_search_resumes_on_same_cohort(self):
+        timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        timing.start("gateway", 2, self.now, duration=0.1)
+        for interval in (1, 2, 4):
+            self.sample(timing, interval, renewed=0)
+        self.assertEqual(timing.candidate, 8)
+        timing.finish(self.now, "probe_budget_exhausted")
+        self.assertIsNone(timing.latest)
+        self.assertEqual(timing.interval("gateway"), discovery.MIN_SCAN_INTERVAL)
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(timing.next_due(), due)
+        self.assertFalse(timing.due(self.now))
+
+        checkpoint = timing.checkpoint()
+        restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        restored.restore(checkpoint, "gateway")
+        self.assertEqual(restored.next_due(), due)
+        self.assertTrue(restored.due(due))
+        self.assertTrue(restored.start("gateway", 2, due, duration=0.1))
+        self.assertEqual(restored.candidate, 8)
+        self.assertFalse(restored.confirming)
+        self.now = due
+        self.sample(restored, 8)
+        self.sample(restored, 8)
+        self.assertEqual(restored.candidate, 10)
+        self.assertIsNone(restored.latest)
+        self.sample(restored, 10)
+        self.assertIsNone(restored.latest)
+        self.sample(restored, 10)
+        self.assertEqual(restored.interval("gateway"), 10)
+        self.assertEqual(restored.status, "measured")
+        self.assertIsNone(restored.next_due())
+
+        for count, minimum, manual in ((3, 0, False), (2, 3, False), (2, 0, True)):
+            fresh = discovery.HttpTiming(minimum_interval=minimum, periodic=False)
+            fresh.restore(checkpoint, "gateway")
+            if manual:
+                fresh.request()
+            fresh.start("gateway", count, self.now, duration=0.1)
+            self.assertEqual(fresh.candidate, max(1, minimum))
+            self.assertIsNone(fresh.latest)
+
+    def test_warm_exhausted_search_retains_profile_and_resumes_candidate(self):
+        timing = self.measured()
+        verified = timing.latest
+        timing.periodic = False
+        timing.request()
+        timing.start("gateway", 2, self.now, duration=0.1)
+        for interval in (1, 2, 4):
+            self.sample(timing, interval, renewed=0)
+        self.assertEqual(timing.candidate, 8)
+        timing.finish(self.now, "probe_budget_exhausted")
+        self.assertEqual(timing.latest, verified)
+        self.assertEqual(timing.interval("gateway"), 6)
+        due = timing.next_due()
+        restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        restored.restore(timing.checkpoint(), "gateway")
+        self.assertEqual(restored.latest, verified)
+        self.assertTrue(restored.start("gateway", 2, due, duration=0.1))
+        self.assertEqual(restored.candidate, 8)
+        self.assertFalse(restored.samples)
+        self.assertFalse(restored.confirming)
+        self.now = due
+        for interval in (8, 8, 10, 10):
+            self.sample(restored, interval)
+        self.assertEqual(restored.interval("gateway"), 10)
+        self.assertEqual(restored.previous, verified)
+
+    def test_legacy_exhausted_search_without_deadline_retries(self):
+        timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        timing.start("gateway", 2, self.now, duration=0.1)
+        timing.finish(self.now, "probe_budget_exhausted")
+        checkpoint = timing.checkpoint()
+        checkpoint["recovery_at"] = None
+        restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        restored.restore(checkpoint, "gateway")
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(restored.next_due(), due)
+        self.assertFalse(restored.due(self.now))
+        self.assertTrue(restored.due(due))
+        self.assertIsNone(restored.latest)
 
     def test_changed_minimum_discards_only_unfinished_trial(self):
         slow = discovery.HttpTiming(minimum_interval=60, periodic=False)
@@ -884,6 +1237,49 @@ class HttpTimingTests(unittest.TestCase):
         self.assertFalse(timing.active)
         self.assertEqual(timing.last_result["status"], "context_changed")
         self.assertTrue(timing.requested)
+
+    def test_interrupted_timed_cohort_retries_after_timestamp_loss(self):
+        for verified in (False, True):
+            with self.subTest(verified=verified):
+                self.timing = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                timing = self.measured() if verified else self.timing
+                profile = timing.latest
+                timing.request()
+                timing.start("gateway", 2, self.now, duration=4)
+                for attempt in range(2):
+                    self.now += timedelta(seconds=5)
+                    timing.observe(None, 0, None, 5, 0.1, None, self.now)
+                    self.assertEqual(timing.active, attempt == 0)
+                due = self.now + timedelta(minutes=5)
+                self.assertEqual(timing.last_result["status"], "context_changed")
+                self.assertEqual(timing.latest, profile)
+                self.assertEqual(timing.next_due(), due)
+                self.assertFalse(timing.requested)
+                self.assertFalse(timing.due(self.now))
+                # The ordinary poller can recover without a restart as well.
+                timing.check_health("gateway", 2, None, None, None, None, self.now)
+                self.assertFalse(timing.requested)
+                self.assertTrue(timing.due(due))
+                self.assertEqual(timing.next_due(), due)
+                # Restart on the original timed cohort; a transient absence
+                # must not silently cancel the unfinished calibration.
+                restored = discovery.HttpTiming(minimum_interval=0, periodic=False)
+                restored.restore(timing.checkpoint(), "gateway")
+                self.assertEqual(restored.latest, profile)
+                self.assertEqual(restored.status, "context_changed")
+                self.assertEqual(restored.next_due(), due)
+                if profile:
+                    self.assertEqual(restored.interval("gateway"), 6)
+                self.assertFalse(restored.due(due - timedelta(seconds=1)))
+                self.assertTrue(restored.due(due))
+                self.now = due
+                restored.start("gateway", 2, self.now, duration=4)
+                self.assertEqual(restored.samples, [])
+                for spacing in (5, 5, 6, 6):
+                    self.sample(restored, spacing)
+                self.assertEqual(restored.status, "measured")
+                self.assertEqual(restored.latest["interval_seconds"], 6)
+                self.assertIsNone(restored.next_due())
 
     def test_restore_requires_same_verified_context(self):
         timing = self.measured()
@@ -1164,6 +1560,54 @@ class HttpTimingTests(unittest.TestCase):
         self.assertIsNone(timing.latest)
         self.assertEqual(timing.status, "no_supported_interval")
         self.assertFalse(timing.due(self.now))
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(timing.next_due(), due)
+        for legacy in (False, True):
+            checkpoint = timing.checkpoint()
+            if legacy:
+                checkpoint["recovery_at"] = None
+            restored = discovery.HttpTiming(
+                minimum_interval=timing.minimum_interval, periodic=False
+            )
+            restored.restore(checkpoint, "gateway")
+            self.assertEqual(restored.status, "no_supported_interval")
+            self.assertIsNone(restored.latest)
+            self.assertEqual(restored.next_due(), due)
+            self.assertFalse(restored.due(self.now))
+            self.assertTrue(restored.due(due))
+            self.assertTrue(restored.start("gateway", 2, due))
+            self.now = due
+            self.sample(restored, restored.search_limit)
+            self.sample(restored, restored.search_limit)
+            self.assertEqual(restored.status, "measured")
+            self.assertIsNone(restored.next_due())
+            self.now = due - timedelta(minutes=5)
+
+    def test_failed_maximum_probe_retries_after_recovery(self):
+        timing = discovery.HttpTiming(
+            minimum_interval=discovery.DEFAULT_SCAN_INTERVAL, periodic=False
+        )
+        timing.request()
+        timing.start("gateway", 2, self.now, duration=0.1)
+        self.assertEqual(timing.candidate, timing.search_limit)
+        self.sample(timing, timing.search_limit, renewed=0)
+        self.assertEqual(timing.status, "no_supported_interval")
+        self.assertIsNone(timing.latest)
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(timing.next_due(), due)
+        self.assertFalse(timing.due(self.now))
+        self.assertTrue(timing.due(due))
+        changed = discovery.HttpTiming(minimum_interval=0, periodic=False)
+        changed.restore(timing.checkpoint(), "gateway")
+        self.assertIsNone(changed.recovery_at)
+        self.assertTrue(changed.requested)
+        self.assertTrue(timing.start("gateway", 2, due))
+        self.now = due
+        self.sample(timing, timing.search_limit)
+        self.assertIsNone(timing.latest)
+        self.sample(timing, timing.search_limit)
+        self.assertEqual(timing.status, "measured")
+        self.assertIsNone(timing.next_due())
 
 
 class VBusPerformanceTests(unittest.TestCase):
@@ -1183,8 +1627,54 @@ class VBusPerformanceTests(unittest.TestCase):
                 for index in range(16)
             },
             configuration={},
+            current_read_binding=lambda uid, cap: True,
         )
         self.inventory = {"verified": True}
+
+    def test_benchmark_excludes_unverified_or_withdrawn_live_bindings(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        config = importlib.import_module(f"{PACKAGE}.configuration")
+        controller = config.DeviceIdentity(0, 0x7112, "Controller", "gateway")
+        relay = parameters.RelayCapability(
+            parameters.RelayGroup("controller", 0x7112, "Relais_Regler", (1982,)),
+            1,
+            1982,
+            123,
+            controller,
+            controller,
+            False,
+            2,
+        )
+        setting = config.Setting("NativeOption", 41000, "Option", "switch", True)
+        cap = config.ConfigurationCapability(setting, controller, controller, 123, 1)
+        state = parameters.RelayDiscovery(
+            None,
+            {relay.unique_id: relay},
+            {},
+            controller=controller,
+            changeset=123,
+            configuration={cap.unique_id: cap},
+        )
+        inventory = (controller,)
+        expected = ((relay.name, relay.index), (setting.name, setting.index))
+        self.assertEqual(discovery.performance_parameters(state, inventory), expected)
+        for blocked in (
+            replace(state, unverified_bindings=frozenset({relay.unique_id})),
+            replace(state, group_status={"controller": "not_registered_or_present"}),
+        ):
+            self.assertEqual(
+                discovery.performance_parameters(blocked, inventory), expected[1:]
+            )
+        self.assertEqual(
+            discovery.performance_parameters(
+                replace(state, property_reasons={setting.name: "read_refused"}),
+                inventory,
+            ),
+            expected[:1],
+        )
+        self.assertFalse(
+            discovery.performance_parameters(replace(state, changeset=124), inventory)
+        )
 
     def observe(self, test, names, *, refuse=False):
         rows = {
@@ -1254,9 +1744,89 @@ class VBusPerformanceTests(unittest.TestCase):
                 self.assertTrue(test.commissioning_retry_used)
                 test.finish(reason, self.now)
                 self.assertFalse(test.requested)
-                self.assertEqual(test.next_due(), self.now + timedelta(days=7))
+                due = self.now + timedelta(minutes=5)
+                self.assertEqual(test.next_due(), due)
+                self.assertFalse(test.due(self.now))
                 test.recurrence = timedelta(days=14)
-                self.assertEqual(test.next_due(), self.now + timedelta(days=14))
+                self.assertEqual(test.next_due(), due)
+                self.assertTrue(test.due(due))
+
+    def test_manual_transient_stop_queues_only_one_eligible_retry(self):
+        for reason in ("transport_fault", "release_unconfirmed", "http_not_current"):
+            with self.subTest(reason=reason):
+                test = discovery.VBusPerformanceTest(periodic=False)
+                test.request_recalibration()
+                self.assertTrue(test.plan(self.snapshot, self.inventory, self.now))
+                test.finish(reason, self.now)
+                self.assertTrue(test.requested)
+                self.assertTrue(test.plan(self.snapshot, self.inventory, self.now))
+                self.assertTrue(test.commissioning_retry_used)
+                test.finish(reason, self.now)
+                self.assertFalse(test.requested)
+                due = self.now + timedelta(minutes=5)
+                self.assertEqual(test.next_due(), due)
+                self.assertFalse(test.due(self.now))
+                restored = discovery.VBusPerformanceTest(periodic=False)
+                restored.restore(test.checkpoint("gateway"), "gateway")
+                restored.reconcile_live_context(self.snapshot, None, self.now)
+                self.assertEqual(restored.next_due(), due)
+                self.assertTrue(restored.due(due))
+                self.assertTrue(restored.plan(self.snapshot, self.inventory, due))
+                self.assertIsNone(restored.recovery_at)
+                self.assertFalse(restored.commissioning_retry_used)
+
+    def test_parameter_access_error_retries_only_after_backoff(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.request_recalibration()
+        self.assertTrue(test.plan(self.snapshot, self.inventory, self.now))
+        test.finish("parameter_access_error", self.now)
+        self.assertEqual(test.latest["status"], "stopped")
+        self.assertEqual(test.commissioning_status, "deferred")
+        self.assertFalse(test.requested)
+        due = self.now + timedelta(minutes=5)
+        self.assertEqual(test.next_due(), due)
+        self.assertFalse(test.due(self.now))
+        restored = discovery.VBusPerformanceTest(periodic=False)
+        restored.restore(test.checkpoint("gateway"), "gateway")
+        restored.reconcile_live_context(self.snapshot, None, self.now)
+        self.assertEqual(restored.next_due(), due)
+        self.assertFalse(restored.plan(self.snapshot, self.inventory, self.now))
+        self.assertTrue(restored.plan(self.snapshot, self.inventory, due))
+        restored.finish("parameter_access_error", due)
+        self.assertEqual(restored.next_due(), due + timedelta(minutes=5))
+
+    def test_recovered_release_is_not_verified_calibration_evidence(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.request_recalibration()
+        names = test.plan(self.snapshot, self.inventory, self.now)
+        observations = {
+            name: vbus.ParameterObservation(index, 2, "read")
+            for name, index in names.items()
+        }
+        test.record(
+            names,
+            observations,
+            {},
+            {
+                "sessions": 1,
+                "release_failures": 1,
+                "release_deadline_misses": 1,
+                "release_unconfirmed_sessions": 0,
+            },
+            2.5,
+            (20, 0),
+            (20, 0),
+        )
+        self.assertEqual(test.latest["reason"], "release_deadline_missed")
+        self.assertEqual(test.latest["maximum_verified_batch"], 0)
+        self.assertFalse(
+            discovery.verified_performance_sample(test.latest["samples"][0])
+        )
+        self.assertTrue(test.requested)
+        self.assertEqual(discovery.restore_performance_report(test.latest), test.latest)
+        # Exhausting the explicit spacing ladder must cancel its generic retry.
+        test.retry_after_timing_fault(self.snapshot, 3)
+        self.assertFalse(test.requested)
 
     def test_active_workload_survives_growth_beyond_batch_limit(self):
         test = discovery.VBusPerformanceTest(periodic=False)
@@ -1325,23 +1895,23 @@ class VBusPerformanceTests(unittest.TestCase):
         restored.latest = {**restored.latest, "status": "stopped"}
         self.assertFalse(restored.compatible_measurement(self.snapshot))
 
-    def test_capture_batch_uses_verified_throughput_and_exact_context(self):
+    def test_scalar_batch_evidence_uses_verified_throughput_and_exact_context(self):
         test = discovery.VBusPerformanceTest(gateway_revision=("km2", "1", "2"))
         test.request()
         while test.due(self.now):
             self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
         controller = self.snapshot.controller
         changeset = self.snapshot.changeset
-        self.assertEqual(test.capture_batch_limit(controller, changeset), 16)
+        self.assertEqual(test.measured_capture_batch(controller, changeset), 16)
         # Three genuine repeated measurements per size: a smaller grant
         # can outperform the largest verified batch without losing coverage.
         for sample in test.latest["samples"]:
             if sample["requested"] == 16:
                 sample["elapsed_seconds"] = 6.0
-        self.assertEqual(test.capture_batch_limit(controller, changeset), 8)
+        self.assertEqual(test.measured_capture_batch(controller, changeset), 8)
         restored = discovery.VBusPerformanceTest(gateway_revision=("km2", "1", "2"))
         restored.restore(test.checkpoint("gateway"), "gateway")
-        self.assertEqual(restored.capture_batch_limit(controller, changeset), 8)
+        self.assertEqual(restored.measured_capture_batch(controller, changeset), 8)
         self.assertIsNone(restored.measured_capture_batch(controller, changeset + 1))
         controller.source = "Replacement"
         self.assertIsNone(restored.measured_capture_batch(controller, changeset))
@@ -1444,8 +2014,106 @@ class VBusPerformanceTests(unittest.TestCase):
                 self.assertEqual(report["maximum_verified_batch"], 0)
                 self.assertEqual(report["samples"][0]["verified"], len(names))
                 self.assertFalse(test.active)
+                self.assertFalse(test.requested)
                 self.assertFalse(test.due(self.now))
+                finished = datetime.fromisoformat(report["finished_at"])
+                due = finished + timedelta(minutes=5)
+                self.assertEqual(test.next_due(), due)
+                self.assertEqual(test.commissioning_status, "deferred")
+                self.assertIsNone(
+                    test.measured_capture_batch(
+                        self.snapshot.controller, self.snapshot.changeset
+                    )
+                )
                 self.assertEqual(discovery.restore_performance_report(report), report)
+                restored = discovery.VBusPerformanceTest(periodic=False)
+                restored.restore(test.checkpoint("gateway"), "gateway")
+                restored.reconcile_live_context(self.snapshot, None, finished)
+                self.assertEqual(restored.next_due(), due)
+                self.assertFalse(restored.due(due - timedelta(seconds=1)))
+                self.assertTrue(restored.due(due))
+                self.assertTrue(restored.plan(self.snapshot, self.inventory, due))
+                self.assertIsNone(restored.recovery_at)
+
+    def test_degraded_large_batch_remeasures_smaller_exact_workload(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.request()
+        for size in (1, 4, 8):
+            for _ in range(discovery.PERFORMANCE_REPEATS):
+                names = test.plan(self.snapshot, self.inventory, self.now)
+                self.assertEqual(len(names), size)
+                self.observe(test, names)
+        names = test.plan(self.snapshot, self.inventory, self.now)
+        self.assertEqual(len(names), 16)
+        test.record(
+            names,
+            {
+                name: vbus.ParameterObservation(index, 1, "read")
+                for name, index in names.items()
+            },
+            {},
+            {"sessions": 1, "read_requests": len(names)},
+            2.5,
+            (95, 0),
+            (95, 1),
+        )
+        report = test.latest
+        self.assertEqual(report["status"], "stopped")
+        self.assertEqual(report["maximum_verified_batch"], 8)
+        self.assertIsNone(
+            test.measured_capture_batch(
+                self.snapshot.controller, self.snapshot.changeset
+            )
+        )
+        due = test.next_due()
+        checkpoint = test.checkpoint("gateway")
+        for changed in ("context", "workload", "manual"):
+            with self.subTest(changed=changed):
+                restored = discovery.VBusPerformanceTest(periodic=False)
+                restored.restore(checkpoint, "gateway")
+                snapshot = SimpleNamespace(**vars(self.snapshot))
+                if changed == "context":
+                    snapshot.changeset += 1
+                elif changed == "workload":
+                    snapshot.capabilities = dict(snapshot.capabilities)
+                    snapshot.capabilities["0"] = SimpleNamespace(
+                        name="changed",
+                        index=42,
+                        matches=lambda inventory: bool(inventory),
+                    )
+                else:
+                    restored.request_recalibration()
+                restored.plan(snapshot, self.inventory, due)
+                self.assertEqual(len(restored.parameters), 16)
+        restored = discovery.VBusPerformanceTest(periodic=False)
+        restored.restore(checkpoint, "gateway")
+        self.assertFalse(
+            restored.plan(self.snapshot, self.inventory, due - timedelta(seconds=1))
+        )
+        with patch.object(discovery, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = due
+            for size in (1, 4, 8):
+                for _ in range(discovery.PERFORMANCE_REPEATS):
+                    names = restored.plan(self.snapshot, self.inventory, due)
+                    self.assertEqual(len(names), size)
+                    self.observe(restored, names)
+        self.assertFalse(restored.active)
+        self.assertEqual(restored.latest["status"], "complete")
+        self.assertEqual(restored.latest["maximum_verified_batch"], 8)
+        self.assertEqual(restored.previous, report)
+        self.assertNotEqual(
+            restored.latest["workload_digest"], report["workload_digest"]
+        )
+        self.assertEqual(restored.report()["comparison_status"], "context_changed")
+        self.assertEqual(
+            restored.measured_capture_batch(
+                self.snapshot.controller, self.snapshot.changeset
+            ),
+            8,
+        )
+        restored.request_recalibration()
+        self.assertTrue(restored.plan(self.snapshot, self.inventory, due))
+        self.assertEqual(len(restored.parameters), 16)
 
     def test_invalid_grants_cannot_support_batch_or_timing_evidence(self):
         test = discovery.VBusPerformanceTest()
@@ -1547,9 +2215,11 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertTrue(test.requested)
         self.assertEqual(test.commissioning_status, "deferred")
         test.requested = False
-        test.resolve_commissioning(timing)
+        test.resolve_commissioning(timing, self.now)
         self.assertFalse(test.requested)
         self.assertEqual(test.commissioning_status, "retained_profile")
+        self.assertEqual(test.next_due(), self.now + timedelta(minutes=5))
+        self.assertFalse(test.due(self.now))
 
     def test_nonzero_gap_requires_measured_margin(self):
         test = discovery.VBusPerformanceTest(periodic=False)
@@ -1601,6 +2271,40 @@ class VBusPerformanceTests(unittest.TestCase):
         test.reconcile_live_context(replacement, "prior", self.now)
         self.assertEqual(test.probe_candidate(replacement, 0, 10), 0)
 
+    def test_probe_preview_preserves_retry_evidence_across_context_changes(self):
+        test = discovery.VBusPerformanceTest()
+        test.retry_after_timing_fault(self.snapshot, 0)
+        test.confirming_probe_gap = 0.1
+        evidence = (
+            test.retry_probe_context,
+            test.retry_probe_gap,
+            test.confirming_probe_gap,
+        )
+        self.assertEqual(test.peek_probe_candidate(self.snapshot, 0, 10), 0.05)
+        replacement = SimpleNamespace(**vars(self.snapshot))
+        replacement.changeset += 1
+        self.assertEqual(test.peek_probe_candidate(replacement, 0, 10), 0)
+        self.assertIsNone(test.peek_probe_candidate(replacement, 5, 10))
+        self.assertEqual(
+            (test.retry_probe_context, test.retry_probe_gap, test.confirming_probe_gap),
+            evidence,
+        )
+        self.assertEqual(test.probe_candidate(replacement, 0, 10), 0)
+        self.assertEqual(
+            (test.retry_probe_context, test.retry_probe_gap, test.confirming_probe_gap),
+            (None, None, None),
+        )
+
+    def test_calibration_request_generation_changes_only_for_new_requests(self):
+        test = discovery.VBusPerformanceTest()
+        test.request()
+        generation = test.request_generation
+        test.request()
+        self.assertEqual(test.request_generation, generation)
+        test.defer_recovery(self.now)
+        test.request()
+        self.assertEqual(test.request_generation, generation + 1)
+
     def test_failed_timed_grant_without_sample_widens_after_recovery(self):
         # Exercise the actual coordinator's fault branch, not only the gap
         # ladder in isolation. No completed adjacent grant is available.
@@ -1612,15 +2316,20 @@ class VBusPerformanceTests(unittest.TestCase):
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name in ("_async_performance_step", "_calibration_block_reason")
+            and node.name
+            in (
+                "_async_performance_step",
+                "_calibration_block_reason",
+            )
         ]
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
-        for phase, current, widen in (
-            ("acquire", True, True),
-            ("response", True, True),
-            ("release", True, True),
-            ("connect", True, False),
-            ("response", False, False),
+        for phase, current, widen, no_entry in (
+            ("acquire", True, True, False),
+            ("response", True, True, False),
+            ("release", True, True, False),
+            ("connect", True, False, False),
+            ("response", False, False, False),
+            ("acquire", True, True, True),
         ):
             with self.subTest(phase=phase, current=current):
                 test = discovery.VBusPerformanceTest(periodic=False)
@@ -1638,13 +2347,37 @@ class VBusPerformanceTests(unittest.TestCase):
                 api = SimpleNamespace(
                     parameter_timing=MagicMock(return_value=transport),
                     parameter_cooldown_remaining=MagicMock(return_value=0),
+                    parameter_candidate_cost=MagicMock(return_value=1),
                     parameter_load_wait=MagicMock(return_value=0),
                     parameter_transport_health=MagicMock(
                         side_effect=[
                             {},  # eligibility before admission
                             {},  # eligibility under the owner
+                            {},  # common read admission
                             {},  # pre-grant snapshot
-                            {"failed_sessions": 1, "consecutive_transport_failures": 1},
+                            {
+                                "sessions": 1,
+                                "failed_sessions": 1,
+                                "consecutive_transport_failures": 1,
+                                **(
+                                    {
+                                        "physical_recovery_pending": False,
+                                        "post_write_recovery": False,
+                                        "recent_sessions": [
+                                            {
+                                                "request_kind": "calibration",
+                                                "operation": "read",
+                                                "physical_grants": 0,
+                                                "entry_uncertain": False,
+                                                "acquisition_censored_interval": None,
+                                                "failure": {"phase": "acquire"},
+                                            }
+                                        ],
+                                    }
+                                    if no_entry
+                                    else {}
+                                ),
+                            },
                         ]
                     ),
                     read_configuration_batch=MagicMock(),
@@ -1683,7 +2416,14 @@ class VBusPerformanceTests(unittest.TestCase):
                     "datetime": datetime,
                     "UTC": UTC,
                     "monotonic": perf_counter,
+                    "partial": partial,
                     "parameter_read_slot": parameters.parameter_read_slot,
+                    "plan_identity": importlib.import_module(
+                        f"{PACKAGE}.grant_protocol"
+                    ).plan_identity,
+                    "GrantNotReady": importlib.import_module(
+                        f"{PACKAGE}.grant_protocol"
+                    ).GrantNotReady,
                     "device_inventory": lambda data: self.inventory,
                     "find_profile": MagicMock(
                         side_effect=[
@@ -1697,6 +2437,9 @@ class VBusPerformanceTests(unittest.TestCase):
                     "VBusTransientError": vbus.VBusTransientError,
                     "VBusError": vbus.VBusError,
                     "_parameter_grant_failed": lambda error: True,
+                    "transport_requires_control_recovery": importlib.import_module(
+                        f"{PACKAGE}.grant_protocol"
+                    ).transport_requires_control_recovery,
                     "_LOGGER": logging.getLogger(__name__),
                 }
                 exec(  # noqa: S102
@@ -1708,14 +2451,26 @@ class VBusPerformanceTests(unittest.TestCase):
                 owner._calibration_block_reason = types.MethodType(
                     namespace["_calibration_block_reason"], owner
                 )
+                owner._ordinary_kind = MagicMock(return_value="calibration")
+
+                async def physical(
+                    _kind, operation, *args, read=read, owner=owner, **_authority
+                ):
+                    return await read(owner.hass, operation, *args)
+
+                owner._async_physical_grant = physical
+                owner._capture_waiting = False
                 asyncio.run(
                     namespace["_async_performance_step"](owner, snapshot, snapshot)
                 )
                 self.assertFalse(test.active)
                 self.assertNotIn("timing", test.latest["samples"][0])
-                self.assertEqual(test.requested, widen)
+                self.assertTrue(test.requested)
                 self.assertEqual(test.retry_probe_gap, 0.05 if widen else None)
-                owner._prioritize_control_recovery.assert_called_once()
+                if no_entry:
+                    owner._prioritize_control_recovery.assert_not_called()
+                else:
+                    owner._prioritize_control_recovery.assert_called_once()
                 read.assert_awaited_once()
 
     def test_vbus_workload_defers_optional_http_trial_and_seals_once(self):
@@ -1771,6 +2526,7 @@ class VBusPerformanceTests(unittest.TestCase):
             product_details={},
             parameter_timing=lambda: dict(transport),
             parameter_cooldown_remaining=MagicMock(return_value=0),
+            parameter_candidate_cost=MagicMock(return_value=1),
             parameter_load_wait=MagicMock(return_value=0),
             parameter_transport_health=lambda: dict(health),
             configure_parameter_timing=MagicMock(side_effect=configure),
@@ -1780,7 +2536,14 @@ class VBusPerformanceTests(unittest.TestCase):
             "datetime": datetime,
             "UTC": UTC,
             "monotonic": lambda: next(clock),
+            "partial": partial,
             "parameter_read_slot": parameters.parameter_read_slot,
+            "plan_identity": importlib.import_module(
+                f"{PACKAGE}.grant_protocol"
+            ).plan_identity,
+            "GrantNotReady": importlib.import_module(
+                f"{PACKAGE}.grant_protocol"
+            ).GrantNotReady,
             "device_inventory": lambda data: self.inventory,
             "find_profile": MagicMock(return_value=(None, snapshot.controller)),
             "performance_parameters": discovery.performance_parameters,
@@ -1788,6 +2551,9 @@ class VBusPerformanceTests(unittest.TestCase):
             "VBusTransientError": vbus.VBusTransientError,
             "VBusError": vbus.VBusError,
             "_parameter_grant_failed": lambda error: False,
+            "transport_requires_control_recovery": importlib.import_module(
+                f"{PACKAGE}.grant_protocol"
+            ).transport_requires_control_recovery,
         }
         exec(  # noqa: S102
             compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
@@ -1799,6 +2565,9 @@ class VBusPerformanceTests(unittest.TestCase):
             _operating_timing_key = namespace["_operating_timing_key"]
             _complete_performance = namespace["_complete_performance"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
+            _calibration_wait_identity = MagicMock(return_value=None)
+            _ordinary_kind = MagicMock(return_value="calibration")
+            _capture_waiting = False
 
         owner = Owner(
             runtime=SimpleNamespace(
@@ -1818,6 +2587,7 @@ class VBusPerformanceTests(unittest.TestCase):
                 http_timing=SimpleNamespace(active=False),
                 last_update_success=True,
                 observed_inventory=self.inventory,
+                http_timing_evidence=MagicMock(return_value=("timed", 1, 0)),
             ),
             _post_write=None,
             api=api,
@@ -1837,6 +2607,11 @@ class VBusPerformanceTests(unittest.TestCase):
             _operating_timing_context=None,
             _reset_operating_timing=MagicMock(),
         )
+
+        async def physical(_kind, operation, *args, **_authority):
+            return await namespace["run_parameter_job"](owner.hass, operation, *args)
+
+        owner._async_physical_grant = physical
         owner._sync_transport_timing(snapshot)
         owner._operating_timing_context = owner._operating_timing_key(
             snapshot, transport
@@ -1866,7 +2641,19 @@ class VBusPerformanceTests(unittest.TestCase):
             owner._calibration_block_reason(replace(optional, failed_objects=())),
             "unresolved_controls",
         )
-        missing_control = SimpleNamespace(setting=SimpleNamespace(name="known"))
+        static = SimpleNamespace(
+            setting=parameters.Setting("Preference", 100, "Preference", "switch", True)
+        )
+        self.assertIsNone(
+            owner._calibration_block_reason(
+                replace(optional, retained_settings={"static": (static, self.now)})
+            )
+        )
+        missing_control = SimpleNamespace(
+            setting=parameters.Setting(
+                "Heating_Betriebsart", 101, "Mode", "select", True
+            )
+        )
         self.assertEqual(
             owner._calibration_block_reason(
                 replace(
@@ -1922,6 +2709,31 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(test.wait_reason, "communication_load_limit")
         self.assertEqual(len(published), 1)
 
+        # Interrupt an admitted recalibration after its first real workload
+        # step. Manual override keeps absolute priority; Auto resumes a
+        # fresh read-only workload even with recurring calibration disabled.
+        api.parameter_load_wait.return_value = 0
+        asyncio.run(step(owner, snapshot, snapshot))
+        self.assertTrue(test.active)
+        self.assertEqual(health["sessions"], 13)
+        snapshot.known_relays = {"relay": SimpleNamespace(current_option="On")}
+        asyncio.run(step(owner, snapshot, snapshot))
+        self.assertFalse(test.active)
+        self.assertEqual(test.latest["reason"], "manual_override")
+        self.assertEqual(health["sessions"], 13)
+        self.assertTrue(test.requested)
+        asyncio.run(step(owner, snapshot, snapshot))
+        self.assertEqual(health["sessions"], 13)
+        self.assertEqual(len(published), 1)
+        snapshot.known_relays["relay"].current_option = "Auto"
+        for _ in range(12):
+            asyncio.run(step(owner, snapshot, snapshot))
+        self.assertEqual(health["sessions"], 25)
+        self.assertEqual(test.latest["status"], "complete")
+        self.assertEqual(test.commissioning_status, "profile_verified")
+        self.assertEqual(len(published), 2)
+        self.assertFalse(test.due(self.now))
+
     def test_timing_fault_ladder_is_bounded(self):
         test = discovery.VBusPerformanceTest(periodic=False)
         for gap, expected in zip(
@@ -1930,10 +2742,47 @@ class VBusPerformanceTests(unittest.TestCase):
             strict=True,
         ):
             test.requested = False
-            test.retry_after_timing_fault(self.snapshot, gap)
-            self.assertEqual(test.retry_probe_gap, expected)
+            test.retry_after_timing_fault(self.snapshot, gap, self.now)
+            self.assertEqual(
+                test.retry_probe_gap, expected if expected is not None else gap
+            )
             self.assertEqual(test.requested, expected is not None)
         self.assertEqual(test.commissioning_status, "insufficient_timing_evidence")
+        self.assertFalse(test.due(self.now))
+        self.assertEqual(test.next_due(), self.now + timedelta(minutes=5))
+
+    def test_exhausted_spacing_recovery_preserves_owner_and_gap_after_restart(self):
+        test = discovery.VBusPerformanceTest(periodic=False)
+        test.reconcile_live_context(self.snapshot, None, self.now)
+        test.request_recalibration()
+        self.assertTrue(test.plan(self.snapshot, self.inventory, self.now))
+        test.finish("transport_fault", self.now)
+        test.retry_after_timing_fault(self.snapshot, 3, self.now)
+        due = self.now + timedelta(minutes=5)
+        checkpoint = test.checkpoint("gateway")
+        for changed in (False, True):
+            restored = discovery.VBusPerformanceTest(periodic=False)
+            restored.restore(checkpoint, "gateway")
+            self.assertEqual(
+                restored.commissioning_status, "insufficient_timing_evidence"
+            )
+            snapshot = SimpleNamespace(**vars(self.snapshot))
+            if changed:
+                snapshot.changeset += 1
+            restored.reconcile_live_context(snapshot, None, self.now)
+            if changed:
+                self.assertTrue(restored.requested)
+                self.assertIsNone(restored.recovery_at)
+                self.assertEqual(restored.probe_candidate(snapshot, 0, 10), 0)
+                continue
+            restored.reconcile_live_context(snapshot, "rejected", self.now)
+            self.assertEqual(restored.next_due(), due)
+            self.assertFalse(restored.plan(snapshot, self.inventory, self.now))
+            self.assertEqual(restored.probe_candidate(snapshot, 0, 10), 3)
+            self.assertTrue(restored.plan(snapshot, self.inventory, due))
+            self.assertEqual(restored.probe_candidate(snapshot, 0, 10), 3)
+            self.assertIsNone(restored.recovery_at)
+            self.assertFalse(restored.commissioning_retry_used)
 
     def test_live_context_change_recommissions_without_periodic_schedule(self):
         test = discovery.VBusPerformanceTest(periodic=False)
@@ -2271,14 +3120,40 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             namespace,
         )
         owner = SimpleNamespace(
-            runtime=SimpleNamespace(performance_test=discovery.VBusPerformanceTest()),
-            telemetry=SimpleNamespace(update_interval=timedelta(seconds=5)),
+            runtime=SimpleNamespace(
+                performance_test=discovery.VBusPerformanceTest(periodic=False)
+            ),
+            telemetry=SimpleNamespace(
+                update_interval=timedelta(seconds=5), observed_inventory=()
+            ),
+            _configuration_catalog=MagicMock(return_value=None),
+            _ordinary_requests=MagicMock(return_value={}),
+            _project_next_operating_grant=MagicMock(return_value=None),
+            _operating_targets={},
+            _anchor_operating_targets=MagicMock(return_value={}),
+            api=SimpleNamespace(
+                parameter_cooldown_remaining=MagicMock(return_value=2),
+                parameter_load_wait=MagicMock(return_value=0),
+            ),
+            _background_read_gap=MagicMock(return_value=2),
             _last_full_attempt=50,
             _operating_timing_cycles=[],
             _operational_refresh_interval=MagicMock(return_value=timedelta(seconds=30)),
             _operational_refresh_lead=MagicMock(return_value=timedelta(0)),
         )
-        result = SimpleNamespace(
+
+        class RefreshSnapshot(SimpleNamespace):
+            inventory_rotation_pending = (
+                diagnostics.RelayDiscovery.inventory_rotation_pending
+            )
+            structural_renewal_pending = (
+                diagnostics.RelayDiscovery.structural_renewal_pending
+            )
+            selector_plan = None
+            incomplete = False
+            failed_objects = ()
+
+        result = RefreshSnapshot(
             controller=object(),
             selector_coverage={"pending": 0},
             inventory_cursor=None,
@@ -2286,6 +3161,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             hardware_pending=False,
             operational_deadline=MagicMock(return_value=30),
             static_deadline=MagicMock(return_value=60),
+            restoration_read_names=MagicMock(return_value=set()),
         )
         interval = namespace["_next_refresh_interval"]
         self.assertEqual(interval(owner, result), timedelta(seconds=30))
@@ -2295,6 +3171,18 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(interval(owner, result), timedelta(seconds=10))
         owner.structural_refresh_interval = timedelta(seconds=900)
         self.assertEqual(interval(owner, result), timedelta(seconds=30))
+        result.restoration_read_names.return_value = {"Preference"}
+        # Outstanding work follows the legal transport opportunity, not the
+        # HTTP polling rate or the internal classification of the request.
+        for seconds in (1, 5, 60, 120):
+            owner.telemetry.update_interval = timedelta(seconds=seconds)
+            self.assertEqual(interval(owner, result), timedelta(seconds=2))
+        owner.api.parameter_load_wait.return_value = 8
+        self.assertEqual(interval(owner, result), timedelta(seconds=8))
+        owner.api.parameter_load_wait.return_value = 0
+        owner.api.parameter_cooldown_remaining.return_value = 0
+        self.assertEqual(interval(owner, result), timedelta(seconds=1))
+        result.restoration_read_names.return_value = set()
         owner.static_refresh_interval = timedelta(seconds=30)
         result.operational_deadline.return_value = 120
         result.static_deadline.return_value = 30
@@ -2313,10 +3201,23 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(interval(owner, result), timedelta(seconds=5))
         result.inventory_pending = None
         self.assertEqual(interval(owner, result), timedelta(seconds=10))
+        result.incomplete = True
+        self.assertEqual(interval(owner, result), timedelta(seconds=5))
+        result.incomplete = False
         result.operational_deadline.return_value = 0
         self.assertEqual(interval(owner, result), timedelta(seconds=1))
         result.inventory_pending = (frozenset({"pending"}), None)
         self.assertEqual(interval(owner, result), timedelta(seconds=1))
+        result.inventory_pending = None
+        result.operational_deadline.return_value = 120
+        result.static_deadline.return_value = 120
+        owner.structural_refresh_interval = timedelta(seconds=900)
+        test = owner.runtime.performance_test
+        test.live_timing_context = "verified"
+        test.commissioning_status = "deferred"
+        test.recovery_at = datetime.now(UTC) + timedelta(seconds=10)
+        self.assertLessEqual(interval(owner, result), timedelta(seconds=10))
+        self.assertGreater(interval(owner, result), timedelta(seconds=5))
 
     def test_provisional_operating_cadence_uses_legal_transport_gap(self):
         path = (
@@ -2363,7 +3264,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
         interval = namespace["_operational_refresh_interval"]
         lead = namespace["_operational_refresh_lead"]
         gap = namespace["_background_read_gap"]
-        self.assertEqual(interval(owner), timedelta(seconds=5))
+        self.assertEqual(interval(owner), timedelta(seconds=15))
         self.assertEqual(lead(owner), timedelta(seconds=3.5))
         self.assertEqual(gap(owner), 1.5)
         timing.return_value["cooldown_seconds"] = 10
@@ -2476,7 +3377,141 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(owner._operating_timing_cycles, [expected])
                 owner._reset_operating_timing.assert_not_called()
 
-    async def test_optional_probe_repeats_respect_operational_deadline(self):
+    def test_operating_cadence_keeps_verified_slices_across_budget_deferral(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("_observe_operating_timing", "_operating_timing_key")
+        ]
+        namespace = {"ceil": ceil}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        observe = namespace["_observe_operating_timing"]
+        controller = object()
+        ids = {"R1", "R2"}
+        owner = SimpleNamespace(
+            api=SimpleNamespace(
+                parameter_timing=lambda: {
+                    "report": "verified",
+                    "background_gap_seconds": 1,
+                    "communication_load": {"target_percent": 20},
+                }
+            ),
+            _operating_ids=lambda _: ids,
+            _operating_timing_context=(
+                controller,
+                1,
+                "verified",
+                1,
+                20,
+                frozenset(ids),
+            ),
+            _operating_timing_pending=set(ids),
+            _operating_timing_elapsed=0.0,
+            _operating_timing_occupied=0.0,
+            _operating_timing_cycles=[],
+            _reset_operating_timing=MagicMock(),
+        )
+        owner._operating_timing_key = types.MethodType(
+            namespace["_operating_timing_key"], owner
+        )
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        scope = parameters.RefreshScope(routine=True, relays=True)
+        stamps = dict.fromkeys(ids, 1)
+
+        def renew(names=(), *, deferred=False, faulted=False):
+            previous = SimpleNamespace(
+                controller=controller,
+                changeset=1,
+                observation_times=stamps.copy(),
+                configuration={},
+                capabilities=dict.fromkeys(ids),
+            )
+            for name in names:
+                stamps[name] += 1
+            result = SimpleNamespace(
+                controller=controller,
+                changeset=1,
+                observation_times=stamps.copy(),
+            )
+            observe(
+                owner,
+                previous,
+                result,
+                scope,
+                {
+                    "sessions": int(bool(names)),
+                    "elapsed_seconds": 2.0 if names else 0,
+                    "occupied_seconds": 1.0 if names else 0,
+                    "faulted": faulted,
+                    "deferred": deferred,
+                },
+            )
+
+        for cycle in range(2):
+            renew(("R1",), deferred=True)
+            self.assertEqual(owner._operating_timing_pending, {"R2"})
+            self.assertEqual(owner._operating_timing_cycles, [(12, 6)] * cycle)
+            renew(deferred=True)
+            self.assertEqual(owner._operating_timing_pending, {"R2"})
+            self.assertEqual(owner._operating_timing_elapsed, 3)
+            renew(("R2",), deferred=True)
+            self.assertEqual(owner._operating_timing_pending, {"R2"})
+            self.assertEqual(owner._operating_timing_cycles, [(12, 6)] * cycle)
+            renew(("R1", "R2"))
+            self.assertEqual(owner._operating_timing_pending, ids)
+            self.assertEqual(owner._operating_timing_cycles, [(12, 6)] * (cycle + 1))
+
+        renew(("R1",), deferred=True)
+        renew(("R2",), faulted=True, deferred=True)
+        self.assertEqual(owner._operating_timing_pending, ids)
+        self.assertEqual(owner._operating_timing_elapsed, 0)
+        renew(("R1",), deferred=True)
+        renew(("R2",), deferred=False)
+        self.assertEqual(owner._operating_timing_pending, ids)
+        self.assertEqual(owner._operating_timing_elapsed, 0)
+        self.assertEqual(owner._operating_timing_cycles, [(12, 6)] * 2)
+        owner._reset_operating_timing.assert_not_called()
+
+        owner.data = SimpleNamespace(controller=controller, changeset=1)
+        owner.last_update_success = True
+        owner.telemetry = SimpleNamespace(
+            last_update_success=True, observed_inventory={}
+        )
+        with patch.object(diagnostics, "find_profile", return_value=(None, controller)):
+            report = diagnostics.operating_cycle_evidence(owner)
+            self.assertEqual(report["status"], "measured")
+            self.assertEqual(report["expected_properties"], 2)
+            self.assertEqual(
+                report["completed_samples"],
+                [
+                    {"target_seconds": 12, "service_seconds": 6},
+                    {"target_seconds": 12, "service_seconds": 6},
+                ],
+            )
+            renew(("R1",), deferred=True)
+            partial = diagnostics.operating_cycle_evidence(owner)
+            self.assertEqual(partial["pending_properties"], 1)
+            self.assertEqual(partial["renewed_properties"], 1)
+            self.assertEqual(partial["partial_service_seconds"], 3)
+            self.assertEqual(partial["partial_occupied_seconds"], 1)
+            owner.telemetry.last_update_success = False
+            self.assertEqual(
+                diagnostics.operating_cycle_evidence(owner)["status"], "historical"
+            )
+        owner.data.changeset = 2
+        self.assertEqual(
+            diagnostics.operating_cycle_evidence(owner)["status"], "not_measured"
+        )
+
+    async def test_optional_probe_offer_needs_new_selection_per_grant(self):
         path = (
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
@@ -2500,7 +3535,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
             namespace,
         )
-        for remaining, expected in ((30, 4), (2, 1)):
+        for remaining, expected in ((30, 1), (2, 1)):
             with self.subTest(remaining=remaining):
                 fixture = VBusPerformanceTests()
                 fixture.setUp()
@@ -2509,7 +3544,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 test = discovery.VBusPerformanceTest()
                 test.request()
 
-                async def step(observed, expected_snapshot, test=test, fixture=fixture):
+                async def step(
+                    observed, expected_snapshot, test=test, fixture=fixture, **kwargs
+                ):
                     names = test.plan(observed, fixture.inventory, fixture.now)
                     fixture.observe(test, names)
 
@@ -2529,39 +3566,46 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             Path(__file__).resolve().parents[1]
             / "custom_components/deltasol/__init__.py"
         )
-        method = next(
+        methods = [
             node
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "_async_performance_step"
-        )
+            if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
+            and node.name in ("_async_performance_step",)
+        ]
         from datetime import timedelta
 
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
         namespace = {
             "datetime": datetime,
             "UTC": UTC,
+            "partial": partial,
             "parameter_read_slot": parameters.parameter_read_slot,
+            "plan_identity": importlib.import_module(
+                f"{PACKAGE}.grant_protocol"
+            ).plan_identity,
+            "GrantNotReady": importlib.import_module(
+                f"{PACKAGE}.grant_protocol"
+            ).GrantNotReady,
             "device_inventory": lambda data: data,
             "find_profile": lambda inventory: (None, inventory["controller"]),
         }
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
         )
         for condition, expected in (
             ("eligible", None),
-            ("due_control", "control_work_pending"),
-            ("wait_exceeds_deadline", "control_work_pending"),
-            ("due_measurement", "measurement_work_pending"),
+            ("due_control", "ordinary_grant_owed"),
+            ("wait_exceeds_deadline", None),
+            ("due_measurement", "ordinary_grant_owed"),
             ("changed_snapshot", "context_changed"),
             ("load_limit", "communication_load_limit"),
             ("eligible_after_wait", None),
-            ("deadline_during_wait", "control_work_pending"),
-            ("measurement_during_wait", "measurement_work_pending"),
+            ("deadline_during_wait", "ordinary_grant_owed"),
+            ("measurement_during_wait", "ordinary_grant_owed"),
             ("context_during_wait", "context_changed"),
-            ("startup_wait_exceeds_deadline", "control_work_pending"),
-            ("startup_deadline_during_wait", "control_work_pending"),
+            ("startup_wait_exceeds_deadline", None),
+            ("startup_deadline_during_wait", "ordinary_grant_owed"),
             ("startup_eligible_after_wait", None),
         ):
             with self.subTest(condition=condition):
@@ -2573,9 +3617,11 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     "deadline_during_wait",
                     "measurement_during_wait",
                     "context_during_wait",
+                    "wait_exceeds_deadline",
                 )
                 snapshot = SimpleNamespace(
                     controller=identity,
+                    changeset=1,
                     operational_deadline=MagicMock(
                         return_value=0 if condition == "due_control" else 3
                     ),
@@ -2584,6 +3630,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     due=MagicMock(return_value=True),
                     wait_reason=None,
                     plan=MagicMock(return_value={}),
+                    peek_plan=MagicMock(return_value={}),
                 )
                 owner = SimpleNamespace(
                     _lock=asyncio.Lock(),
@@ -2594,6 +3641,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     api=SimpleNamespace(
                         parameter_timing=MagicMock(return_value={}),
+                        parameter_candidate_cost=MagicMock(return_value=1),
                         parameter_load_wait=MagicMock(
                             return_value=1 if condition == "load_limit" else 0
                         ),
@@ -2605,6 +3653,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                         ),
                     ),
                     _calibration_block_reason=MagicMock(return_value=None),
+                    _calibration_wait_identity=MagicMock(return_value=None),
                     _background_read_gap=MagicMock(return_value=1),
                     _operational_refresh_interval=MagicMock(
                         return_value=timedelta(seconds=30)
@@ -2619,6 +3668,17 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     ),
                 )
 
+                owner._ordinary_kind = MagicMock(
+                    return_value="operating"
+                    if condition == "due_control"
+                    else "measurement"
+                    if condition == "due_measurement"
+                    else "calibration"
+                )
+                owner._capture_waiting = False
+                owner.has_priority_control_work = MagicMock(return_value=False)
+                owner.api.parameter_transport_health = MagicMock(return_value={})
+
                 async def wait_for_bus(
                     _delay, owner=owner, snapshot=snapshot, condition=condition
                 ):
@@ -2626,9 +3686,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     # recheck new demand before opening a benchmark grant.
                     self.assertFalse(owner._lock.locked())
                     if condition == "deadline_during_wait":
-                        snapshot.operational_deadline.return_value = 0
+                        owner._ordinary_kind.return_value = "operating"
                     elif condition == "measurement_during_wait":
-                        owner._due_measurement_plans.return_value = ({}, {"T": 1}, None)
+                        owner._ordinary_kind.return_value = "measurement"
                     elif condition == "context_during_wait":
                         owner.data = object()
 
@@ -2692,6 +3752,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
             "manual",
             "pending",
             "recovery",
+            "returning",
             "offline",
         ):
             with self.subTest(condition=condition):
@@ -2701,6 +3762,9 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                 snapshot.incomplete = False
                 snapshot.failed_objects = ()
                 snapshot.restoration_read_names = MagicMock(return_value=set())
+                snapshot.returning_relay_recovery = MagicMock(
+                    return_value={"relay"} if condition == "returning" else set()
+                )
                 snapshot.known_relays = {
                     "relay": SimpleNamespace(
                         current_option="Min" if condition == "manual" else "Auto"
@@ -2745,7 +3809,7 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
                     _post_write=None,
                     _control_recovery=False,
                     _observations_restored=True,
-                    _routine_priority=None,
+                    _local_refusal_scope=None,
                     _pending_relay_recovery=set(),
                     _pending_names={"pending"} if condition == "pending" else set(),
                     _pending_weekly_owners=set(),
@@ -2790,6 +3854,117 @@ class StartupCommissioningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_function_completion_requires_full_current_native_scope(self):
+        slot = "Anlage_Wf1"
+        now = datetime.now(UTC)
+        fields = {
+            name: SimpleNamespace(index=index)
+            for index, name in enumerate(("setpoint", "limit", "inactive"), 1)
+        }
+        capability = SimpleNamespace(
+            setting=SimpleNamespace(name="setpoint", index=1), value=42
+        )
+        snapshot = SimpleNamespace(
+            native_function_preference_fields=lambda *_: fields,
+            native_function_reference_fields=lambda *_: {"input": None},
+            native_observed_setting_names=lambda _: {"setpoint"},
+            current_read_binding=lambda *_: True,
+            configuration={"control": capability},
+            observation_times={"control": now},
+        )
+        function = {
+            "status": "configured",
+            "family": "arrangement",
+            "type": "Funktionsblock",
+            "number": 1,
+            "activity_mode": "enabled",
+        }
+        functions = {slot: function}
+        dated = {slot: dict(function)}
+        snapshot.native_functions = lambda _, *, require_dated: dated
+        relation = {
+            "parameter": "input",
+            "resolution": "native_reference_only",
+            "reference_quality": "read",
+            "function_applicable": True,
+        }
+        limit = {
+            "quality": "read",
+            "value": 20,
+            "observed_at": now.isoformat(),
+            "applicability": "applicable",
+        }
+        readable = {
+            slot: {"limit": limit, "inactive": {"applicability": "inactive"}},
+        }
+
+        def summary():
+            return diagnostics.function_evidence_summary(
+                snapshot, None, functions, {slot: [relation]}, readable
+            )
+
+        report = summary()
+        self.assertEqual(report["fully_understood"], 1)
+        evidence = report["by_slot"][slot]["completion_evidence"]
+        self.assertEqual(evidence["verified_controls"], ["setpoint"])
+        self.assertEqual(evidence["verified_read_only"], ["limit"])
+        self.assertFalse(evidence["unresolved_properties"])
+        self.assertFalse(evidence["unresolved_references"])
+        for field in ("number", "type", "activity_mode"):
+            dated[slot][field] = None
+            self.assertEqual(summary()["fully_understood"], 0)
+            dated[slot][field] = function[field]
+        relation["reference_quality"] = "cached"
+        cached = summary()
+        self.assertEqual(cached["fully_understood"], 0)
+        self.assertEqual(cached["reference_evidence"], {"unresolved": 1})
+        self.assertEqual(cached["mapping_evidence"], {})
+        relation.pop("reference_quality")
+        self.assertEqual(summary()["reference_evidence"], {"unresolved": 1})
+        relation["reference_quality"] = "read"
+        relation["resolution"] = "unassigned"
+        self.assertEqual(summary()["fully_understood"], 0)
+        relation["function_applicable"] = False
+        self.assertEqual(summary()["fully_understood"], 1)
+        relation["resolution"] = "native_reference_only"
+        relation["function_applicable"] = None
+        report = summary()
+        self.assertEqual(report["fully_understood"], 0)
+        self.assertEqual(
+            report["by_slot"][slot]["completion_evidence"]["unresolved_references"],
+            {"input": "applicability_not_confirmed"},
+        )
+        relation["function_applicable"] = True
+        limit["control_review"] = {
+            "contract": "bound",
+            "reason": "requirements_not_confirmed",
+        }
+        report = summary()
+        self.assertEqual(report["fully_understood"], 0)
+        self.assertEqual(
+            report["by_slot"][slot]["completion_evidence"]["unresolved_properties"],
+            {"limit": "requirements_not_confirmed"},
+        )
+        del limit["control_review"]
+        snapshot.observation_times.clear()
+        report = summary()
+        self.assertEqual(report["fully_understood"], 0)
+        self.assertEqual(
+            report["by_slot"][slot]["completion_evidence"]["unresolved_properties"],
+            {"setpoint": "unverified_control"},
+        )
+        snapshot.observation_times["control"] = now
+        function["activity_mode"] = None
+        self.assertEqual(summary()["fully_understood"], 0)
+        function["activity_mode"] = "enabled"
+        function["number"] = None
+        self.assertEqual(summary()["fully_understood"], 0)
+        function["number"] = 1
+        readable[slot].pop("limit")
+        self.assertEqual(summary()["fully_understood"], 0)
+        readable[slot]["limit"] = limit
+        self.assertEqual(summary()["fully_understood"], 1)
+
     def test_native_global_preferences_follow_exact_menu_and_solar_transfer_gate(self):
         source = catalog.CATALOG_SOURCES[0]
 
@@ -3059,6 +4234,325 @@ class DiscoveryTests(unittest.TestCase):
         self.assertTrue(diagnostics.checkpoint_attention(runtime))
         runtime.checkpoint_error = "checkpoint_waiting_for_controller"
         self.assertFalse(diagnostics.checkpoint_attention(runtime))
+
+    def test_refresh_evidence_separates_pending_failure_and_observation_age(self):
+        now = datetime(2026, 12, 16, tzinfo=UTC)
+        snapshot = diagnostics.RelayDiscovery(
+            None,
+            {"relay": object()},
+            {},
+            controller=object(),
+            configuration={
+                "setting": SimpleNamespace(
+                    setting=SimpleNamespace(
+                        name="Display_Invertiert", save=True, kind="switch"
+                    )
+                ),
+                "operating": SimpleNamespace(
+                    setting=SimpleNamespace(
+                        name="Solar_Sp1_Tsoll", save=True, kind="number"
+                    )
+                ),
+            },
+            selector_total=5,
+            selector_hints={
+                "live": vbus.ParameterObservation(1, 7, "read"),
+                "undated": vbus.ParameterObservation(2, 8, "read"),
+                "cached": vbus.ParameterObservation(3, 9, "read"),
+                "refused": vbus.ParameterObservation(4, None, "read_refused"),
+            },
+            cached_selectors=frozenset({"cached"}),
+            selector_observation_times={
+                "live": now - timedelta(seconds=42),
+                "cached": now - timedelta(hours=8),
+                "refused": now - timedelta(seconds=1),
+            },
+            observation_times={
+                "relay": now - timedelta(seconds=4),
+                "operating": now - timedelta(seconds=8),
+            },
+            observed_at=now,
+            incomplete=True,
+            inventory_pending=(frozenset({"pending"}), None),
+        )
+        report = diagnostics.discovery_refresh_evidence(snapshot, current=True, now=now)
+        self.assertTrue(report["incomplete_flag"])
+        self.assertEqual(report["failed_object_count"], 0)
+        self.assertEqual(report["pending_rotation_setting_names"], ["pending"])
+        self.assertEqual(report["selector_pending"], 1)
+        self.assertEqual(report["selector_cached"], 1)
+        self.assertEqual(report["refresh_state"], "rotation_pending")
+        self.assertEqual(
+            report["nonpositive_selectors"],
+            {
+                "refused": {
+                    "status": "read_refused",
+                    "expected_index": None,
+                    "resolved_index": 4,
+                    "last_attempted_at": (now - timedelta(seconds=1)).isoformat(),
+                }
+            },
+        )
+        self.assertEqual(
+            report["observation_age"]["live_positive_selectors"],
+            {
+                "count": 2,
+                "dated": 1,
+                "undated_or_invalid": 1,
+                "newest_seconds": 42,
+                "median_seconds": 42,
+                "oldest_seconds": 42,
+            },
+        )
+        self.assertEqual(report["observation_age"]["live_settings"]["dated"], 1)
+        self.assertEqual(
+            report["observation_age"]["live_operating_settings"]["oldest_seconds"], 8
+        )
+        self.assertEqual(report["observation_age"]["live_static_settings"]["dated"], 0)
+        historical = diagnostics.discovery_refresh_evidence(
+            replace(
+                snapshot,
+                retained_settings={
+                    "old_setting": (
+                        SimpleNamespace(setting=SimpleNamespace(name="old_setting")),
+                        now - timedelta(minutes=10),
+                    )
+                },
+                property_reasons={"old_setting": "inactive"},
+                retained_relays={"old_relay": (object(), now - timedelta(minutes=20))},
+            ),
+            current=True,
+            now=now,
+        )
+        self.assertEqual(
+            historical["observation_age"]["retained_settings"]["oldest_seconds"], 600
+        )
+        self.assertEqual(
+            historical["observation_age"]["retained_relays"]["oldest_seconds"], 1200
+        )
+        self.assertEqual(report["observation_age"]["live_relays"]["oldest_seconds"], 4)
+        stale = diagnostics.discovery_refresh_evidence(
+            replace(snapshot, failed_objects=(("device", 1),)),
+            current=False,
+            now=now,
+        )
+        self.assertFalse(stale["snapshot_current"])
+        self.assertEqual(stale["refresh_state"], "not_current")
+        self.assertEqual(stale["failed_object_count"], 1)
+        deferred = diagnostics.discovery_refresh_evidence(
+            replace(snapshot, incomplete=False),
+            current=True,
+            now=now,
+        )
+        self.assertFalse(deferred["incomplete_flag"])
+        self.assertEqual(deferred["pending_rotation_setting_names"], ["pending"])
+        self.assertIsNone(
+            diagnostics.discovery_refresh_evidence(None, current=False, now=now)
+        )
+
+    def test_historical_selector_cohort_preserves_exact_owner_and_quality(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        profile = parameters.PROFILES[0]
+        source = catalog.CATALOG_SOURCES[0]
+        now = datetime.now(UTC)
+        analog = {
+            name: index
+            for slot, (name, index, _, _) in profile.native_output_registry().items()
+            if slot.startswith("analog/")
+        }
+        selectors = bx_plus.BX_PLUS_ZERO_HASH_SELECTOR_INDICES
+        expected = analog | selectors
+        self.assertEqual(len(expected), 16)
+        parsed = catalog.Catalog(
+            source.digest,
+            tuple(
+                catalog.Definition(
+                    name,
+                    index,
+                    "unspecified",
+                    "Number",
+                    {"rpt_storage": "volatile", "type_chain": ["Number"]},
+                )
+                for name, index in expected.items()
+            ),
+            source,
+        )
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=parameters.DeviceIdentity(0, profile.address, "BX Plus", "test"),
+            changeset=profile.configuration_changeset,
+            selector_hints={
+                "Solar_Kol1_Sensor1_Nr": vbus.ParameterObservation(3536, 1, "read"),
+                "Solar_Kol2_Sensor1_Nr": vbus.ParameterObservation(3550, 2, "read"),
+                "Solar_Kol3_Sensor1_Nr": vbus.ParameterObservation(
+                    3564, None, "read_refused"
+                ),
+                "Solar_Sp1_Sensor1_Nr": vbus.ParameterObservation(3577, 3, "read"),
+                "Solar_Sp2_Sensor1_Nr": vbus.ParameterObservation(3612, 4, "read"),
+            },
+            selector_observation_times={
+                name: now
+                for name in (
+                    "Solar_Kol1_Sensor1_Nr",
+                    "Solar_Kol2_Sensor1_Nr",
+                    "Solar_Kol3_Sensor1_Nr",
+                    "Solar_Sp1_Sensor1_Nr",
+                )
+            },
+            cached_selectors=frozenset({"Solar_Kol2_Sensor1_Nr"}),
+            output_roles={
+                "analog/A1": (vbus.ParameterObservation(2602, 7, "read"), now),
+                "analog/A2": (vbus.ParameterObservation(2617, 9, "read"), now),
+            },
+            cached_hardware=frozenset({("output", "analog/A2")}),
+            selector_plan=SimpleNamespace(
+                catalog=parsed,
+                selectors=tuple(selectors.items()),
+            ),
+        )
+        rows = diagnostics.historical_selector_cohort(snapshot, current=True, now=now)
+        self.assertEqual(set(rows), set(expected))
+        self.assertEqual(
+            rows["Ausgang_Regler_A1_AktorFunktion"]["owner"], "output_registry"
+        )
+        self.assertEqual(rows["Solar_Kol1_Sensor1_Nr"]["owner"], "selector")
+        self.assertEqual(
+            {
+                name: row["status"]
+                for name, row in rows.items()
+                if row["status"] != "pending"
+            },
+            {
+                "Ausgang_Regler_A1_AktorFunktion": "read",
+                "Ausgang_Regler_A2_AktorFunktion": "historical",
+                "Solar_Kol1_Sensor1_Nr": "read",
+                "Solar_Kol2_Sensor1_Nr": "historical",
+                "Solar_Kol3_Sensor1_Nr": "read_refused",
+                "Solar_Sp1_Sensor1_Nr": "layout_mismatch",
+                "Solar_Sp2_Sensor1_Nr": "undated_or_invalid",
+            },
+        )
+        self.assertEqual(rows["Solar_Kol1_Sensor1_Nr"]["observed_value"], 1)
+        self.assertEqual(rows["Solar_Sp1_Sensor1_Nr"]["resolved_index"], 3577)
+        self.assertEqual(
+            rows["Solar_Kol3_Sensor1_Nr"]["last_attempted_at"], now.isoformat()
+        )
+        self.assertIsNone(rows["Solar_Kol2_Sensor1_Nr"]["observed_value"])
+        historical = diagnostics.historical_selector_cohort(
+            snapshot, current=False, now=now
+        )
+        self.assertFalse(
+            any(row["observed_value"] is not None for row in historical.values())
+        )
+        plan = SimpleNamespace(
+            catalog=parsed,
+            selectors=tuple(
+                (name, index)
+                for name, index in selectors.items()
+                if name != "Solar_Kol1_Sensor1_Nr"
+            ),
+        )
+        withdrawn = diagnostics.historical_selector_cohort(
+            replace(snapshot, selector_plan=plan), current=True, now=now
+        )
+        self.assertEqual(
+            withdrawn["Solar_Kol1_Sensor1_Nr"]["status"], "not_in_current_read_plan"
+        )
+        self.assertIsNone(withdrawn["Solar_Kol1_Sensor1_Nr"]["observed_value"])
+        # Conflicting same-index evidence must not complete the cohort.
+        conflicted = replace(
+            snapshot,
+            selector_hints={
+                **snapshot.selector_hints,
+                "Ausgang_Regler_A1_AktorFunktion": vbus.ParameterObservation(
+                    2602, 8, "read"
+                ),
+            },
+            selector_observation_times={
+                **snapshot.selector_observation_times,
+                "Ausgang_Regler_A1_AktorFunktion": now,
+            },
+        )
+        conflicting = diagnostics.historical_selector_cohort(
+            conflicted, current=True, now=now
+        )
+        self.assertEqual(
+            conflicting["Ausgang_Regler_A1_AktorFunktion"]["status"],
+            "conflicting_observations",
+        )
+        self.assertIsNone(
+            conflicting["Ausgang_Regler_A1_AktorFunktion"]["observed_value"]
+        )
+        unverified = diagnostics.historical_selector_cohort(
+            replace(snapshot, selector_plan=None), current=True, now=now
+        )
+        self.assertTrue(
+            all(row["status"] == "catalogue_unverified" for row in unverified.values())
+        )
+
+    def test_unresolved_selector_attempts_do_not_prove_live_values(self):
+        now = datetime(2026, 12, 16, tzinfo=UTC)
+        selectors = (
+            ("Ausgang_Regler_A1_AktorFunktion", 2602),
+            ("Ausgang_Regler_A2_AktorFunktion", 2617),
+            ("Ausgang_Regler_A3_AktorFunktion", 2632),
+            ("Ausgang_Regler_A4_AktorFunktion", 2647),
+            ("Solar_Kol1_Sensor1_Nr", 3536),
+            ("Solar_Kol2_Sensor1_Nr", 3550),
+            ("Solar_Kol3_Sensor1_Nr", 3564),
+            ("Solar_Sp1_Sensor1_Nr", 3576),
+            ("Solar_Sp2_Sensor1_Nr", 3612),
+            ("Solar_Sp3_Sensor1_Nr", 3648),
+            ("Solar_Sp4_Sensor1_Nr", 3684),
+            ("Solar_Sp5_Sensor1_Nr", 3720),
+            ("Solar_ParallelbeladungMoeglich", 3439),
+            ("Heizung_Estrichtrocknung_TVorlaufSoll_C", 17207),
+            ("SDKarte_Status_KarteVorhanden", 18227),
+            ("SDKarte_Status_KarteVoll", 18231),
+        )
+        snapshot = diagnostics.RelayDiscovery(
+            None,
+            {},
+            {},
+            controller=object(),
+            selector_total=len(selectors),
+            selector_hints={
+                name: vbus.ParameterObservation(None, None, "not_resolved")
+                for name, _ in selectors
+            },
+            selector_observation_times=dict.fromkeys(
+                (name for name, _ in selectors), now
+            ),
+            selector_plan=SimpleNamespace(selectors=selectors),
+            incomplete=True,
+        )
+        report = diagnostics.discovery_refresh_evidence(snapshot, current=True, now=now)
+        self.assertEqual(report["refresh_state"], "incomplete_without_identified_work")
+        self.assertTrue(report["incomplete_flag"])
+        self.assertEqual(
+            report["observation_age"]["live_positive_selectors"]["count"], 0
+        )
+        self.assertEqual(len(report["nonpositive_selectors"]), 16)
+        for name, index in selectors:
+            self.assertEqual(
+                report["nonpositive_selectors"][name],
+                {
+                    "status": "not_resolved",
+                    "expected_index": index,
+                    "resolved_index": None,
+                    "last_attempted_at": now.isoformat(),
+                },
+            )
+        attempted = diagnostics.discovery_refresh_evidence(
+            replace(snapshot, incomplete=False), current=True, now=now
+        )
+        self.assertEqual(attempted["refresh_state"], "attempted_with_nonpositive")
+        recovery = diagnostics.discovery_refresh_evidence(
+            replace(snapshot, failed_objects=(("device", 1),)), current=True, now=now
+        )
+        self.assertEqual(recovery["refresh_state"], "recovery_pending")
 
     def test_selector_wait_reason_uses_actual_pending_work(self):
         relay = SimpleNamespace(
@@ -3471,6 +4965,9 @@ class DiscoveryTests(unittest.TestCase):
         capture = discovery.ConfigurationCapture(
             parsed, SimpleNamespace(address=0x7112)
         )
+        planned = tuple(tuple(batch) for batch in capture.planned_batches())
+        self.assertEqual(tuple(map(len, planned)), (16, 16, 3))
+        self.assertEqual(capture.offset, 0)
         batch = capture.next_batch()
         self.assertEqual(len(batch), discovery.BATCH_SIZE)
         self.assertEqual(capture.progress_percent, 0)
@@ -3483,6 +4980,7 @@ class DiscoveryTests(unittest.TestCase):
         )
         self.assertEqual(capture.offset, discovery.BATCH_SIZE)
         self.assertEqual(capture.progress_percent, 45.71)
+        self.assertEqual(tuple(map(len, capture.planned_batches())), (16, 3))
         for status in ("recovering", "paused", "incomplete"):
             capture.status = status
             self.assertEqual(capture.progress_percent, 45.71)
@@ -4353,10 +5851,14 @@ class DiscoveryTests(unittest.TestCase):
             </type>
           </value>
           <menu id="Example" type="Conditional">
-            <line valueRef="{name}" mask="1" maskVal="1" extraRef="Dependency"/>
+            <line valueRef="{name}" mask="1" maskVal="1" extraRef="Dependency">
+              <text lang="ref">Vorlaufsoll{{temperatur}}</text>
+              <text lang="debug">Unusable internal title</text>
+            </line>
           </menu>
         </root>""".encode()
         definition = catalog.parse_menu(xml, "test").definitions[0]
+        self.assertEqual(definition.metadata["menu_labels"], ["Vorlaufsolltemperatur"])
         self.assertEqual(definition.metadata["quant"], "0,5")
         self.assertEqual(definition.metadata["quant_step"], "2")
         self.assertEqual(definition.metadata["allow_parameterization"], "true")
@@ -5995,6 +7497,9 @@ class DiscoveryTests(unittest.TestCase):
                     parsed.by_name[root + "_Aktiviert_Modus"].index, index + 3
                 )
         self.assertEqual(report["native_function_inventory"]["relationships"], {})
+        evidence = report["native_function_inventory"]["evidence_summary"]
+        self.assertEqual(evidence["fully_understood"], 0)
+        self.assertEqual(evidence["configured_slots"], 0)
         self.assertEqual(report["hardware_coverage"]["inputs"]["pending"], 0)
         self.assertEqual(report["hardware_coverage"]["outputs"]["pending"], 0)
         # The native status sensor owns whole-report reuse. Standalone
@@ -6060,7 +7565,11 @@ class DiscoveryTests(unittest.TestCase):
             "Solar_Kol1_Sensor1_Nr": vbus.ParameterObservation(3536, 13, "read"),
             "Solar_Kol2_Sensor1_Nr": vbus.ParameterObservation(3550, 0, "read"),
         }
-        relay.data = replace(relay.data, selector_hints=hints)
+        relay.data = replace(
+            relay.data,
+            selector_hints=hints,
+            selector_observation_times=dict.fromkeys(hints, datetime.now(UTC)),
+        )
         report = diagnostics.controller_discovery_summary(runtime, controller)
         relations = report["native_function_inventory"]["relationships"]
         first = next(
@@ -6073,14 +7582,39 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(first["source_slot"], "controller/S13")
         self.assertEqual(first["source_port"], "input/S9")
         self.assertIsNone(first["source_object"])
+        evidence = report["native_function_inventory"]["evidence_summary"]
+        self.assertIn("Solar_Kol1", evidence["by_slot"])
+        self.assertEqual(
+            evidence["by_slot"]["Solar_Kol1"]["completion_evidence"]["activity"],
+            "inapplicable",
+        )
+        self.assertFalse(evidence["by_slot"]["Solar_Kol2"]["fully_understood"])
         second = next(
             row
             for row in relations["Solar_Kol2"]
             if row["parameter"] == "Solar_Kol2_Sensor1_Nr"
         )
         self.assertEqual(second["resolution"], "unassigned")
+        # A current index/value without a confirming timestamp is not complete
+        # relationship evidence, even when its native source can be displayed.
+        dated = relay.data
+        relay.data = replace(dated, selector_observation_times={})
+        report = diagnostics.controller_discovery_summary(runtime, controller)
+        first = next(
+            row
+            for row in report["native_function_inventory"]["relationships"][
+                "Solar_Kol1"
+            ]
+            if row["parameter"] == "Solar_Kol1_Sensor1_Nr"
+        )
+        self.assertNotEqual(first["reference_quality"], "read")
+        self.assertFalse(
+            report["native_function_inventory"]["evidence_summary"]["by_slot"][
+                "Solar_Kol1"
+            ]["fully_understood"]
+        )
         relay.data = replace(
-            relay.data, cached_selectors=frozenset({"Solar_Kol1_Sensor1_Nr"})
+            dated, cached_selectors=frozenset({"Solar_Kol1_Sensor1_Nr"})
         )
         report = diagnostics.controller_discovery_summary(runtime, controller)
         first = next(
@@ -6177,6 +7711,28 @@ class DiscoveryTests(unittest.TestCase):
             )
         }
         self.assertTrue(parsed.menu_preference_fields.keys() <= read_fields.keys())
+        # Every field in the independently derived exact menu read surface
+        # has a descriptive title (including the original untitled rows).
+        self.assertEqual(len(read_fields), 4565)
+        self.assertEqual(
+            [
+                name
+                for name, row in read_fields.items()
+                if not row.metadata.get("menu_labels")
+            ],
+            [],
+        )
+        self.assertEqual(
+            parsed.by_name["Wmz7_Impulszaehler_ZaehlerstandJahr"].metadata[
+                "menu_labels"
+            ],
+            ["HQM 7 pulse count — this year"],
+        )
+        self.assertIsNone(
+            catalog.bx_plus_untitled_menu_label(
+                "Wmz7_Impulszaehler_ZaehlerstandJahr", 18187
+            )
+        )
 
         paths = {name: set() for name in read_fields}
 
@@ -6805,6 +8361,7 @@ class DiscoveryTests(unittest.TestCase):
         for number in range(1, 8):
             slot = f"Heizung_Heizkreis{number}"
             values[slot + "_Type"] = 1
+            values[slot + "_Nr"] = number
             values[slot + "_Relais6_Nr"] = 1
             cases[slot] = (
                 slot + "_Brennerstarts",
@@ -6814,6 +8371,7 @@ class DiscoveryTests(unittest.TestCase):
         for number in (1, 2):
             slot = f"Heizung_RelaisAnforderung{number}"
             values[slot + "_Type"] = 1
+            values[slot + "_Nr"] = number
             values[slot + "_Aktiviert_Modus"] = 1
             values[slot + "_Status"] = 10
             values[slot + "_OAusgang1"] = 1
@@ -6833,7 +8391,7 @@ class DiscoveryTests(unittest.TestCase):
             )
             source = row if kind == "history" else parsed.preference_variant(row, 0)[1]
             self.assertIsNotNone(source, name)
-            values[source.name] = 10
+            values[source.name] = 10 if kind == "history" else 425
             expected[name] = source
         hints = {
             name: vbus.ParameterObservation(parsed.by_name[name].index, raw, "read")
@@ -6936,16 +8494,22 @@ class DiscoveryTests(unittest.TestCase):
             controller=controller,
             changeset=profile.configuration_changeset,
             selector_hints=hints,
+            selector_observation_times=dict.fromkeys(hints, datetime.now(UTC)),
         )
         functions = state.native_functions(parsed)
         settings = state.native_readable_function_settings(parsed, functions)
         for slot, (name, index, kind) in cases.items():
             source = expected[name]
             row = settings[slot][name]
-            self.assertEqual(plan[name], index)
+            if bx_plus.bx_plus_runtime_temperature(parsed, name):
+                self.assertNotIn(name, plan)  # abstract, not a wire value
+            else:
+                self.assertEqual(plan[name], index)
             self.assertEqual(plan[source.name], source.index)
             self.assertEqual(row["source_parameter"], source.name)
-            self.assertEqual(row["value"], catalog.decoded_value(source, 10))
+            self.assertEqual(
+                row["value"], catalog.decoded_value(source, hints[source.name].value)
+            )
             self.assertEqual(row["quality"], "read")
             self.assertEqual(row["value_kind"], kind)
             self.assertFalse(row.get("technical_only", False))
@@ -7019,6 +8583,98 @@ class DiscoveryTests(unittest.TestCase):
             set(session.read_parameter_observations.call_args.kwargs["direct"]),
             runtime.keys(),
         )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_historical_zero_hash_selectors_use_exact_existing_read_owners(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        analog = {
+            f"Ausgang_Regler_A{n}_AktorFunktion": 2602 + 15 * (n - 1)
+            for n in range(1, 5)
+        }
+        runtime = {
+            **{f"Solar_Kol{n}_Sensor1_Nr": 3536 + 14 * (n - 1) for n in range(1, 4)},
+            **{f"Solar_Sp{n}_Sensor1_Nr": 3576 + 36 * (n - 1) for n in range(1, 6)},
+            "Solar_ParallelbeladungMoeglich": 3439,
+            "Heizung_Estrichtrocknung_TVorlaufSoll_C": 17207,
+            "SDKarte_Status_KarteVorhanden": 18227,
+            "SDKarte_Status_KarteVoll": 18231,
+        }
+        self.assertEqual(len(analog) + len(runtime), 16)
+        for name, index in runtime.items():
+            self.assertTrue(bx_plus.bx_plus_selector_runtime_read(parsed, name, index))
+            self.assertFalse(
+                bx_plus.bx_plus_selector_runtime_read(parsed, name, index + 1)
+            )
+        self.assertFalse(bx_plus.bx_plus_selector_runtime_read(parsed, "Schema", 1))
+        session = MagicMock()
+        parameters._read_operational_observations(
+            session,
+            profile,
+            profile.configuration_changeset,
+            runtime,
+            parsed,
+            runtime_names=runtime,
+        )
+        kwargs = session.read_parameter_observations.call_args.kwargs
+        self.assertEqual(set(kwargs["direct"]), runtime.keys())
+        self.assertEqual(kwargs["schema"], profile.schema_index)
+        self.assertTrue(kwargs["reuse_schema"])
+        self.assertEqual(
+            parsed.verified_index_names(
+                profile.address,
+                profile.configuration_changeset,
+                analog,
+                runtime_names=analog,
+            ),
+            analog.keys(),
+        )
+        plan = parameters.selector_read_plan(
+            tuple(analog.items()),
+            parsed,
+            {},
+            profile=profile,
+            include_preferences=False,
+        )
+        self.assertTrue(analog.keys().isdisjoint(dict(plan.selectors)))
+        now = datetime.now(UTC)
+        state = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=parameters.DeviceIdentity(0, profile.address, "BX Plus", "test"),
+            changeset=profile.configuration_changeset,
+            output_roles={
+                f"analog/A{n}": (vbus.ParameterObservation(index, 7, "read"), now)
+                for n, index in enumerate(analog.values(), 1)
+            },
+        )
+        self.assertEqual(
+            state.native_condition_values(parsed, analog), dict.fromkeys(analog, 7)
+        )
+        cached = replace(state, cached_hardware=frozenset({("output", "analog/A1")}))
+        self.assertNotIn(
+            "Ausgang_Regler_A1_AktorFunktion",
+            cached.native_condition_values(parsed, analog),
+        )
+        bad = replace(
+            state,
+            output_roles={
+                **state.output_roles,
+                "analog/A2": (vbus.ParameterObservation(2618, 7, "read"), now),
+                "analog/A3": (
+                    vbus.ParameterObservation(2632, None, "read_refused"),
+                    now,
+                ),
+                "analog/A4": (vbus.ParameterObservation(2647, 7, "read"), None),
+            },
+        )
+        self.assertEqual(
+            bad.native_condition_values(parsed, analog),
+            {"Ausgang_Regler_A1_AktorFunktion": 7},
+        )
+        session.write_verified.assert_not_called()
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_controller_technical_history_and_engineering(self):
@@ -7187,6 +8843,56 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(inactive[name]["write_access"], "not_confirmed")
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_native_controller_message_registry(self):
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        profile = parameters.PROFILES[0]
+        expected = {
+            "Unterbrechung": 6384,
+            "Kurzschluss": 6395,
+            "dTZuHoch": 6406,
+            "Nachtzirkulation": 6416,
+            "VlRlVertauscht": 6425,
+            "Ueberdruck": 6435,
+            "Minderdruck": 6445,
+            "Neustarts": 6455,
+            "SpeicherMaximal": 6466,
+            "Datenspeicher": 6482,
+            "Echtzeituhr": 6492,
+            "Volumenstromueberwachung": 6501,
+        }
+        words = {
+            f"Solar_Funktionskontrolle_{kind}_Basis_{suffix}": index + offset
+            for kind, index in expected.items()
+            for suffix, offset in (("MeldungVorhanden", 0), ("NeueMeldungVorhanden", 3))
+        }
+        actual = bx_plus.bx_plus_message_definitions(parsed)
+        self.assertEqual({name: row.index for name, (row, _) in actual.items()}, words)
+        layout = dict(
+            parameters.reference_selector_layout((), parsed, {}, profile=profile)
+        )
+        self.assertEqual({name: layout[name] for name in words}, words)
+        self.assertTrue(
+            all(
+                bx_plus.bx_plus_selector_runtime_read(parsed, name, index)
+                for name, index in words.items()
+            )
+        )
+        session = MagicMock()
+        parameters._read_operational_observations(
+            session,
+            profile,
+            profile.configuration_changeset,
+            words,
+            parsed,
+            runtime_names=words,
+        )
+        self.assertEqual(
+            set(session.read_parameter_observations.call_args.kwargs["direct"]),
+            set(words),
+        )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_native_status_targets_use_selected_unit_and_owner(self):
         parameters = importlib.import_module(f"{PACKAGE}.parameters")
         parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
@@ -7198,6 +8904,7 @@ class DiscoveryTests(unittest.TestCase):
         for number in range(1, 8):
             slot = f"Heizung_Heizkreis{number}"
             values[slot + "_Type"] = 1
+            values[slot + "_Nr"] = number
             values[slot + "_System"] = 2
             values[slot + "_Kuehlung_Taupunkt_Modus"] = 2
             cases.extend(
@@ -7259,7 +8966,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(child.index, row.index + 1 + selected)
                 self.assertIsNotNone(catalog.decoded_value(child, 100), child.metadata)
                 if selected == 0:
-                    values[child.name] = 100
+                    values[child.name] = 300 if name == drying[0] else 100
         hints = {
             name: vbus.ParameterObservation(parsed.by_name[name].index, raw, "read")
             for name, raw in values.items()
@@ -7274,6 +8981,7 @@ class DiscoveryTests(unittest.TestCase):
             controller=controller,
             changeset=profile.configuration_changeset,
             selector_hints=hints,
+            selector_observation_times=dict.fromkeys(hints, datetime.now(UTC)),
         )
         functions = state.native_functions(parsed)
         settings = state.native_readable_function_settings(parsed, functions)
@@ -7285,7 +8993,10 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(row["value_kind"], "status")
             self.assertEqual(row["quality"], "read", name)
             self.assertEqual(row["write_access"], "not_confirmed")
-            self.assertIn(name, layout)
+            if bx_plus.bx_plus_runtime_temperature(parsed, name):
+                self.assertNotIn(name, layout)  # abstract, not a wire value
+            else:
+                self.assertIn(name, layout)
             self.assertEqual(layout[row["source_parameter"]], index + 1)
         self.assertEqual(controller_rows[drying[0]]["value_kind"], "status")
         self.assertEqual(controller_rows[drying[0]]["quality"], "read")
@@ -7315,6 +9026,421 @@ class DiscoveryTests(unittest.TestCase):
                 else ("Solar_Wf1", "Solar_Wf1_ExtWT_Status_dTZiel")
             )
             self.assertEqual(projected[target[0]][target[1]]["applicability"], expected)
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_actual_output_readback(self):
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "fixture")
+        inventory = {controller: []}
+        for address in (0x6651, 0x6652):
+            inventory[parameters.DeviceIdentity(0, address, "Fixture", "fixture")] = []
+        # Each physically distinct actual output must resolve on its exact
+        # packet, direct-read index and independent owner, not command data.
+        outputs = [
+            (
+                address,
+                f"{offset + number:03d}_1_0",
+                f"Relais_{owner}_R{number}_Wert",
+                base + 14 * (number - 1),
+            )
+            for address, offset, owner, base in (
+                (0x7112, 39, "Regler", 1972),
+                (0x7E61, 11, "Modul1", 2168),
+                (0x7E62, 11, "Modul2", 2238),
+            )
+            for number in range(1, 6)
+        ] + [
+            (0x7112, "064_1_0", "Ausgang_Regler_A1_Wert", 2603),
+            (0x7112, "065_1_0", "Ausgang_Regler_A2_Wert", 2618),
+        ]
+        for address, field, name, index in outputs:
+            with self.subTest(output=name):
+                endpoint = SimpleNamespace(
+                    product_details={"serial": "fixture"},
+                    bus_src="Controller" if address == 0x7112 else "Fixture",
+                    unit="%",
+                )
+                key = f"00_0010_{address:04X}_0100__{field}"
+                args = (key, endpoint, controller, catalog.BX_PLUS_CHANGESET, parsed)
+                plan = ("output_percent", ((name, index),))
+                self.assertEqual(parameters.telemetry_read_plan(*args, inventory), plan)
+                self.assertIsNone(parameters.telemetry_read_plan(*args, {}))
+                self.assertEqual(parameters.telemetry_read_guards((plan,)), {})
+                self.assertTrue(
+                    bx_plus.bx_plus_selector_runtime_read(parsed, name, index)
+                )
+                self.assertFalse(
+                    bx_plus.bx_plus_selector_runtime_read(parsed, name, index + 1)
+                )
+                self.assertEqual(
+                    parsed.verified_index_names(
+                        controller.address,
+                        catalog.BX_PLUS_CHANGESET,
+                        {name: index},
+                        runtime_names={name},
+                    ),
+                    {name},
+                )
+                for value in (0, 37, 100):
+                    read = {name: vbus.ParameterObservation(index, value, "read")}
+                    self.assertEqual(
+                        parameters.telemetry_read_observation(plan, read, "%", parsed),
+                        (name, index, value, "%"),
+                    )
+                    self.assertIsNone(
+                        parameters.telemetry_read_observation(plan, read, "W", parsed)
+                    )
+                for bad in (
+                    vbus.ParameterObservation(index, -1, "read"),
+                    vbus.ParameterObservation(index, 101, "read"),
+                    vbus.ParameterObservation(index, True, "read"),
+                    vbus.ParameterObservation(index + 1, 37, "read"),
+                    vbus.ParameterObservation(index, None, "read_refused"),
+                ):
+                    self.assertIsNone(
+                        parameters.telemetry_read_observation(
+                            plan, {name: bad}, "%", parsed
+                        )
+                    )
+                endpoint.unit = "W"
+                self.assertIsNone(parameters.telemetry_read_plan(*args, inventory))
+                endpoint.unit = "%"
+                endpoint.product_details = {"serial": "foreign"}
+                self.assertIsNone(parameters.telemetry_read_plan(*args, inventory))
+        for excluded in (
+            "Ausgang_Regler_A3_Wert",
+            "Ausgang_Regler_A4_Wert",
+            "Relais_Modul3_R1_Wert",
+            "Relais_Regler_R1_Handbetrieb",
+        ):
+            self.assertIsNone(
+                bx_plus.bx_plus_output_measurement_definition(parsed, excluded)
+            )
+        command = SimpleNamespace(
+            product_details={"serial": "fixture"}, bus_src="Controller", unit="%"
+        )
+        self.assertIsNone(
+            parameters.telemetry_read_plan(
+                "00_6651_7112_0200__000_1_0",
+                command,
+                controller,
+                catalog.BX_PLUS_CHANGESET,
+                parsed,
+                inventory,
+            )
+        )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_heating_circuit_packet_readback_and_capture_cohort(self):
+        from qualify_ha import qualification_fixture_names
+
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "fixture")
+        expected = qualification_fixture_names()
+        capture = discovery.ConfigurationCapture(
+            parsed, controller, catalog.BX_PLUS_CHANGESET
+        )
+        original = capture.base_candidates
+        with patch.object(
+            discovery.ConfigurationCapture,
+            "base_candidates",
+            property(lambda _: tuple(row for row in original if row.name in expected)),
+        ):
+            self.assertEqual({row.name for row in capture.candidates}, expected)
+            self.assertEqual(len(capture.candidates), len(expected))
+        self.assertIn("Heizung_Heizkreis1_TVorlaufSoll", expected)
+        for slot in range(1, 8):
+            address = 0x7120 + slot
+            root = f"Heizung_Heizkreis{slot}"
+            base = 13684 + 495 * (slot - 1)
+            owner = parameters.DeviceIdentity(0, address, "Heating", "fixture")
+            inventory = {controller: [], owner: []}
+            for field, unit, kind, tail, index, value in (
+                ("000_2_0", "°C", "heating_target", "_TVorlaufSoll_C", base + 128, 425),
+                (
+                    "000_2_0",
+                    "°F",
+                    "heating_target",
+                    "_TVorlaufSoll_F",
+                    base + 129,
+                    1085,
+                ),
+                ("002_1_0", "", "heating_reason", "_Betriebsstatus", base + 3, 21),
+            ):
+                with self.subTest(slot=slot, unit=unit, kind=kind):
+                    endpoint = SimpleNamespace(
+                        product_details={"serial": "fixture"},
+                        bus_src="Heating",
+                        unit=unit,
+                    )
+                    key = f"00_0010_{address:04X}_0100__{field}"
+                    args = (
+                        key,
+                        endpoint,
+                        controller,
+                        catalog.BX_PLUS_CHANGESET,
+                        parsed,
+                    )
+                    name = root + tail
+                    guards = ((root + "_Type", base), (root + "_Nr", base + 1))
+                    raw = [1, slot]
+                    if kind == "heating_target":
+                        guards += (("TemperatureHysteresisSelector", 60),)
+                        raw += [int(unit == "°F")]
+                        self.assertTrue(
+                            bx_plus.bx_plus_selector_runtime_read(parsed, name, index)
+                        )
+                    plan = (kind, (*guards, (name, index)))
+                    self.assertEqual(
+                        parameters.telemetry_read_plan(*args, inventory), plan
+                    )
+                    self.assertIsNone(
+                        parameters.telemetry_read_plan(*args, {controller: []})
+                    )
+                    self.assertEqual(
+                        parameters.telemetry_read_guards((plan,)),
+                        {guard: {name} for guard, _ in guards},
+                    )
+                    observations = {
+                        n: vbus.ParameterObservation(i, v, "read")
+                        for (n, i), v in zip(plan[1], (*raw, value), strict=True)
+                    }
+                    decode = parameters.telemetry_read_observation
+                    self.assertEqual(
+                        decode(plan, observations, unit, parsed),
+                        (
+                            name,
+                            index,
+                            value / 10 if kind == "heating_target" else value,
+                            unit,
+                        ),
+                    )
+                    for component in plan[1]:
+                        wrong = observations | {
+                            component[0]: vbus.ParameterObservation(
+                                component[1], None, "read_refused"
+                            )
+                        }
+                        self.assertIsNone(decode(plan, wrong, unit, parsed))
+                    for component, wrong_value in (
+                        (guards[0], 0),
+                        (guards[1], slot + 1),
+                    ):
+                        wrong = observations | {
+                            component[0]: vbus.ParameterObservation(
+                                component[1], wrong_value, "read"
+                            )
+                        }
+                        self.assertIsNone(decode(plan, wrong, unit, parsed))
+                    for invalid in (
+                        (9999, -9999, 8888, True)
+                        if kind == "heating_target"
+                        else (-1, 22, True)
+                    ):
+                        wrong = observations | {
+                            name: vbus.ParameterObservation(index, invalid, "read")
+                        }
+                        self.assertIsNone(decode(plan, wrong, unit, parsed))
+                    if kind == "heating_target":
+                        wrong = observations | {
+                            "TemperatureHysteresisSelector": vbus.ParameterObservation(
+                                60, 1 - int(unit == "°F"), "read"
+                            )
+                        }
+                        self.assertIsNone(decode(plan, wrong, unit, parsed))
+                    else:
+                        for ordinal in range(22):
+                            observed = observations | {
+                                name: vbus.ParameterObservation(index, ordinal, "read")
+                            }
+                            self.assertEqual(
+                                decode(plan, observed, unit, parsed),
+                                (name, index, ordinal, unit),
+                            )
+
+    @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
+    def test_exact_specialized_input_guards_and_decoding(self):
+        parsed = catalog.load_catalog(os.environ["RPT_ARCHIVE"])
+        self.assertEqual(parsed.digest, catalog.BX_PLUS_SHA256)
+        parameters = importlib.import_module(f"{PACKAGE}.parameters")
+        controller = parameters.DeviceIdentity(0, 0x7112, "Controller", "fixture")
+        inventory = {controller: []}
+        # Independent native register/guard table, not derived from the production contract.
+        cases = (
+            (
+                "018_2_0",
+                "W/m²",
+                "SensorEinstrahlung_Regler_S16_Wert",
+                682,
+                321,
+                321,
+                ((683, 4),),
+            ),
+            (
+                "024_4_0",
+                "l/h",
+                "SensorVolumenstrom_Regler_S13_Wert_LpH",
+                582,
+                1234,
+                1234,
+                ((431, 7), (61, 0), (578, 7)),
+            ),
+            (
+                "028_4_0",
+                "L/h",
+                "SensorVolumenstrom_Regler_S19_Wert_LpH",
+                647,
+                345,
+                345,
+                ((749, 1), (61, 0), (643, 10)),
+            ),
+            (
+                "032_4_0",
+                "l/h",
+                "SensorVolumenstrom_Regler_S20_Wert_LpH",
+                660,
+                456,
+                456,
+                ((754, 1), (61, 0), (656, 7)),
+            ),
+            (
+                "036_2_0",
+                "bar",
+                "SensorDruck_Regler_S19_Wert_Bar",
+                711,
+                123,
+                1.23,
+                ((749, 2), (62, 0), (709, 7)),
+            ),
+            (
+                "020_2_0",
+                "°C",
+                "Sensor_Regler_S19_Wert_C",
+                531,
+                432,
+                43.2,
+                ((749, 1), (60, 0), (528, 1)),
+            ),
+            (
+                "020_2_0",
+                "°F",
+                "Sensor_Regler_S19_Wert_F",
+                532,
+                1085,
+                108.5,
+                ((749, 2), (60, 1), (528, 1)),
+            ),
+            (
+                "022_2_0",
+                "°C",
+                "Sensor_Regler_S20_Wert_C",
+                548,
+                321,
+                32.1,
+                ((754, 3), (60, 0), (545, 1)),
+            ),
+            (
+                "022_2_0",
+                "°F",
+                "Sensor_Regler_S20_Wert_F",
+                549,
+                899,
+                89.9,
+                ((754, 1), (60, 1), (545, 1)),
+            ),
+        )
+        for field, unit, name, index, raw, expected, guards in cases:
+            with self.subTest(field=field, unit=unit):
+                endpoint = SimpleNamespace(
+                    product_details={"serial": "fixture"},
+                    bus_src="Controller",
+                    unit=unit,
+                )
+                args = (
+                    f"00_0010_7112_0100__{field}",
+                    endpoint,
+                    controller,
+                    catalog.BX_PLUS_CHANGESET,
+                    parsed,
+                )
+                plan = parameters.telemetry_read_plan(*args, inventory)
+                self.assertIsNotNone(plan)
+                self.assertEqual(plan[0], "specialized_input")
+                self.assertEqual(plan[1][-1], (name, index))
+                self.assertEqual(
+                    tuple(i for _, i in plan[1][:-1]), tuple(i for i, _ in guards)
+                )
+                self.assertIsNone(parameters.telemetry_read_plan(*args, {}))
+                self.assertTrue(
+                    bx_plus.bx_plus_selector_runtime_read(parsed, name, index)
+                )
+                self.assertFalse(
+                    bx_plus.bx_plus_selector_runtime_read(parsed, name, index + 1)
+                )
+                self.assertEqual(
+                    parameters.telemetry_read_guards((plan,)),
+                    {n: {name} for n, _ in plan[1][:-1]},
+                )
+                read = {
+                    n: vbus.ParameterObservation(i, v, "read")
+                    for (n, i), (_, v) in zip(plan[1][:-1], guards, strict=True)
+                }
+                read[name] = vbus.ParameterObservation(index, raw, "read")
+                decode = parameters.telemetry_read_observation
+                self.assertEqual(
+                    decode(plan, read, unit, parsed), (name, index, expected, unit)
+                )
+                for guard, gi in plan[1][:-1]:
+                    for bad in (
+                        vbus.ParameterObservation(gi, 99, "read"),
+                        vbus.ParameterObservation(gi, None, "read_refused"),
+                        vbus.ParameterObservation(gi + 1, read[guard].value, "read"),
+                    ):
+                        self.assertIsNone(
+                            decode(plan, read | {guard: bad}, unit, parsed)
+                        )
+                for bad in (
+                    vbus.ParameterObservation(index, 1000000000, "read"),
+                    vbus.ParameterObservation(index, True, "read"),
+                    vbus.ParameterObservation(index, None, "read_refused"),
+                ):
+                    self.assertIsNone(decode(plan, read | {name: bad}, unit, parsed))
+                if unit in ("°C", "°F"):
+                    self.assertIsNone(
+                        decode(
+                            plan,
+                            read
+                            | {name: vbus.ParameterObservation(index, 8888, "read")},
+                            unit,
+                            parsed,
+                        )
+                    )
+                else:
+                    self.assertIsNone(
+                        decode(
+                            plan,
+                            read | {name: vbus.ParameterObservation(index, -1, "read")},
+                            unit,
+                            parsed,
+                        )
+                    )
+        conflict = SimpleNamespace(
+            product_details={"serial": "fixture"}, bus_src="Controller", unit="bar"
+        )
+        self.assertIsNone(
+            parameters.telemetry_read_plan(
+                "00_0010_7112_0100__038_2_0",
+                conflict,
+                controller,
+                catalog.BX_PLUS_CHANGESET,
+                parsed,
+                inventory,
+            )
+        )
 
     @unittest.skipUnless(os.environ.get("RPT_ARCHIVE"), "real archive not provided")
     def test_exact_vendor_archive(self):
@@ -7907,22 +10033,7 @@ class DiscoveryTests(unittest.TestCase):
                 )
         # All review-only references must exist at their exact pinned
         # indices, but may not be selected by the active read planner.
-        for address, field, unit, expected in (
-            (0x7112, "018_2_0", "W/m²", (682,)),
-            (0x7112, "024_4_0", "l/h", (582,)),
-            (0x7112, "028_4_0", "l/h", (647,)),
-            (0x7112, "032_4_0", "l/h", (660,)),
-            (0x7112, "036_2_0", "bar", (711,)),
-            (0x7112, "038_2_0", "bar", (722, 711)),
-            (0x7112, "020_2_0", "°C", (531, 532)),
-            (0x7112, "022_2_0", "°C", (548, 549)),
-            (0x7112, "040_1_0", "%", (1972,)),
-            (0x7E61, "012_1_0", "%", (2168,)),
-            (0x7E62, "012_1_0", "%", (2238,)),
-            (0x7121, "000_2_0", "°C", (13812, 13813)),
-            (0x7121, "002_1_0", "", (13686,)),
-            (0x7127, "002_1_0", "", (16656,)),
-        ):
+        for address, field, unit, expected in ((0x7112, "038_2_0", "bar", (722, 711)),):
             if 0x7121 <= address <= 0x7127:
                 inventory[
                     parameters.DeviceIdentity(0, address, "Fixture", "fixture")
@@ -8194,7 +10305,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(definitions[name].index, index)
         activity = bx_plus.BX_PLUS_ACTIVITY_SETTINGS
         self.assertEqual(len({setting.name for setting in activity}), 83)
-        self.assertEqual(len(activity), 218)
+        self.assertEqual(len(activity), 250)
         for setting in activity:
             target = definitions[setting.name]
             self.assertEqual(target.index, setting.index)
@@ -8234,6 +10345,40 @@ class DiscoveryTests(unittest.TestCase):
                 {ref.name for ref in setting.weekly_references(1)},
                 {root + "_SchaltuhrNr"},
             )
+        # The complete real menu and the independent archive peer's declared
+        # workload must never trade fewer grants for more planned scalar reads.
+        # The remainder of the native I/O verification still occurs on the wire.
+        for rows, require_reduction in (
+            (tuple(row for row in bound if row.weekly_slot is None), False),
+            (
+                tuple(
+                    row
+                    for row in bound
+                    if row.weekly_slot is None
+                    and row.name in peer.qualification_fixture_names()
+                ),
+                True,
+            ),
+        ):
+            original = list(parameters._native_setting_batches(rows, profile.address))
+            current = list(parameters.setting_batches(rows, profile.address))
+            self.assertEqual(
+                Counter(id(row) for row in rows),
+                Counter(id(row) for batch in current for row in batch),
+            )
+            before = sum(
+                len({name for row in batch for name in row.expected})
+                for batch in original
+            )
+            after = sum(
+                len({name for row in batch for name in row.expected})
+                for batch in current
+            )
+            self.assertLessEqual(len(current), len(original))
+            self.assertLessEqual(after, before)
+            if require_reduction:
+                self.assertLess(len(current), len(original))
+                self.assertLess(after, before)
         self.assertEqual(len(bound), len(profile.settings) + 350)
         self.assertEqual(len([s for s in bound if s.weekly_slot is not None]), 350)
         bound_names = {setting.name for setting in bound}
@@ -9224,12 +11369,21 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             "controller",
         )
         known = {cap.unique_id: cap, manual.unique_id: manual}
+        analog_setting = next(
+            setting
+            for setting in profile.settings
+            if setting.name == "Ausgang_Regler_A1_Handbetrieb"
+        )
+        analog = parameters.ConfigurationCapability(
+            analog_setting, controller, controller, profile.configuration_changeset, 2
+        )
         live = parameters.RelayDiscovery(
             profile,
             known,
             {},
             controller=controller,
             changeset=profile.configuration_changeset,
+            configuration={analog.unique_id: analog},
         )
         stored = {
             "native_observations": {
@@ -9284,6 +11438,20 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             relay.data.known_relays[manual.unique_id].current_option, "Min"
         )
         relay.async_update_listeners.assert_called_once()
+        self.assertEqual(relay.data.known_settings, {analog.unique_id: analog})
+        self.assertFalse(relay.data.configuration)
+        # A capture-only catalogue is not valid parameter metadata. It must
+        # behave like a missing archive for static historical recovery.
+        relay.data = None
+        ns["_async_catalog"] = AsyncMock(
+            return_value=catalog.Catalog("capture-only", ())
+        )
+        self.assertTrue(await ns["_async_restore_observations"](hass, runtime))
+        self.assertIsNone(runtime.catalogue_identity)
+        self.assertFalse(relay.data.configuration)
+        self.assertEqual(relay.data.known_settings, {analog.unique_id: analog})
+        self.assertEqual(relay.data.restoration_read_names(), {analog_setting.name})
+        self.assertIn(analog.unique_id, relay.data.unverified_bindings)
         # A successfully loaded exact catalogue survives into the next live
         # refresh without a second parse; restored values remain historical.
         relay.data = None
@@ -9509,6 +11677,54 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             name: vbus.ParameterObservation(index, 0, "read")
             for name, index in names.items()
         }
+
+    async def test_small_scalar_calibration_does_not_limit_archive_read_batches(self):
+        requests = []
+
+        def operation(data, controller, names, changeset):
+            requests.append(dict(names))
+            return self.observations_for(names)
+
+        runtime = self.runtime(operation)
+        controller = SimpleNamespace(
+            address=0x7112, channel=0, serial="gateway", source="BX Plus"
+        )
+        runtime.capture.controller = controller
+        snapshot = SimpleNamespace(
+            controller=controller,
+            changeset=runtime.capture.changeset,
+            capabilities={
+                "verified": SimpleNamespace(
+                    name="Test0", index=1, matches=lambda inventory: bool(inventory)
+                )
+            },
+            configuration={},
+            current_read_binding=lambda uid, cap: True,
+        )
+        measurement = runtime.performance_test
+        measurement.request()
+        now = datetime.now(UTC)
+        while measurement.due(now):
+            names = measurement.plan(snapshot, {"verified": True}, now)
+            measurement.record(
+                names,
+                self.observations_for(names),
+                {},
+                {"sessions": 1, "read_requests": len(names)},
+                0.1,
+                (20, 0),
+                (20, 0),
+            )
+        self.assertTrue(measurement.compatible_measurement(snapshot))
+        self.assertEqual(measurement.latest["maximum_verified_batch"], 1)
+        await discovery.capture_batches(runtime)
+        self.assertEqual(runtime.capture.status, "complete")
+        self.assertEqual(runtime.capture.offset, 35)
+        self.assertEqual([len(batch) for batch in requests], [16, 16, 3])
+        self.assertEqual(
+            {name: index for batch in requests for name, index in batch.items()},
+            {f"Test{n}": n + 1 for n in range(35)},
+        )
 
     async def test_retries_same_batch_without_losing_checkpoint(self):
         attempts = []

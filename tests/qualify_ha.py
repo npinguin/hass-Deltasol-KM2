@@ -7,9 +7,13 @@ It is an independent protocol test, not physical RESOL evidence.
 import ast
 import asyncio
 import base64
+import cProfile
+import faulthandler
 import gzip
+import io
 import json
 import logging
+import pstats
 import select
 import shutil
 import socketserver
@@ -17,9 +21,12 @@ import struct
 import sys
 import threading
 import time
+import traceback
 from collections import Counter
 from contextlib import ExitStack, nullcontext
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar
@@ -90,7 +97,39 @@ CONFIG_SELECTORS = {
     "Heizung_Wf2_Sensor2_Nr": (11445, 5),
     "Heizung_Wf2_SensorBetriebsartenschalter1_Nr": (11458, 6),
     "Heizung_Wf2_SensorSchalter1_Nr": (11462, 7),
+    "Solar_Funktionskontrolle_Unterbrechung_Basis_MeldungVorhanden": (6384, 0),
+    "Solar_Funktionskontrolle_Unterbrechung_Basis_NeueMeldungVorhanden": (6387, 0),
+    "Solar_Funktionskontrolle_Kurzschluss_Basis_MeldungVorhanden": (6395, 1),
+    "Solar_Funktionskontrolle_Kurzschluss_Basis_NeueMeldungVorhanden": (6398, 0),
+    "Solar_Funktionskontrolle_dTZuHoch_Basis_MeldungVorhanden": (6406, 1),
+    "Solar_Funktionskontrolle_dTZuHoch_Basis_NeueMeldungVorhanden": (6409, 1),
+    "Solar_Funktionskontrolle_Nachtzirkulation_Basis_MeldungVorhanden": (6416, 0),
+    "Solar_Funktionskontrolle_Nachtzirkulation_Basis_NeueMeldungVorhanden": (6419, 0),
+    "Solar_Funktionskontrolle_VlRlVertauscht_Basis_MeldungVorhanden": (6425, 1),
+    "Solar_Funktionskontrolle_VlRlVertauscht_Basis_NeueMeldungVorhanden": (6428, 0),
+    "Solar_Funktionskontrolle_Ueberdruck_Basis_MeldungVorhanden": (6435, 1),
+    "Solar_Funktionskontrolle_Ueberdruck_Basis_NeueMeldungVorhanden": (6438, 1),
+    "Solar_Funktionskontrolle_Minderdruck_Basis_MeldungVorhanden": (6445, 0),
+    "Solar_Funktionskontrolle_Minderdruck_Basis_NeueMeldungVorhanden": (6448, 0),
+    "Solar_Funktionskontrolle_Neustarts_Basis_MeldungVorhanden": (6455, 1),
+    "Solar_Funktionskontrolle_Neustarts_Basis_NeueMeldungVorhanden": (6458, 0),
+    "Solar_Funktionskontrolle_SpeicherMaximal_Basis_MeldungVorhanden": (6466, 1),
+    "Solar_Funktionskontrolle_SpeicherMaximal_Basis_NeueMeldungVorhanden": (6469, 1),
+    "Solar_Funktionskontrolle_Datenspeicher_Basis_MeldungVorhanden": (6482, 0),
+    "Solar_Funktionskontrolle_Datenspeicher_Basis_NeueMeldungVorhanden": (6485, 0),
+    "Solar_Funktionskontrolle_Echtzeituhr_Basis_MeldungVorhanden": (6492, 1),
+    "Solar_Funktionskontrolle_Echtzeituhr_Basis_NeueMeldungVorhanden": (6495, 0),
+    "Solar_Funktionskontrolle_Volumenstromueberwachung_Basis_MeldungVorhanden": (
+        6501,
+        1,
+    ),
+    "Solar_Funktionskontrolle_Volumenstromueberwachung_Basis_NeueMeldungVorhanden": (
+        6504,
+        1,
+    ),
+    "SDKarte_Status_KeineKarte": (18226, 0),
     "SDKarte_Status_KarteVorhanden": (18227, 1),
+    "SDKarte_Status_Restzeit": (18233, 12),
     "SDKarte_Status_Schreibfehler": (18228, 0),
     "SDKarte_Status_KarteUnbekannt": (18229, 0),
     "SDKarte_Status_KarteUnformatiert": (18230, 0),
@@ -105,6 +144,8 @@ CONFIG_SELECTORS = {
     "Anlage_Wf1_Aktiviert_SensorSchalter_Nr": (6568, 4),
     "Anlage_Wf2_Type": (6810, 6),
     "Anlage_Wf2_Nr": (6811, 1),
+    "Anlage_Wf2_Status": (6812, 10),
+    "Anlage_Wf2_Aktiviert_SensorSchalter_Nr": (6819, 0),
     "Heizung_Wf2_FeststoffkesselMaske": (11437, 1),
     "Heizung_Heizkreis1_Nachheizung_FeststoffkesselMaske": (14038, 1),
     "Anlage_Wf10_Type": (8818, 0),
@@ -114,7 +155,7 @@ CONFIG_SELECTORS = {
     "Anlage_Wf14_Type": (9822, 0),
     "Anlage_Wf15_Type": (10073, 0),
     "Anlage_Wf16_Type": (10324, 0),
-    "Anlage_Wf2_Aktiviert_Modus": (6817, 1),
+    "Anlage_Wf2_Feststoffkessel_OMischer": (6936, 0),
     "Anlage_Wf3_Type": (7061, 11),
     "Anlage_Wf3_Aktiviert_Modus": (7068, 1),
     "Anlage_Wf3_Sensor1_Nr": (7078, 1),
@@ -123,6 +164,10 @@ CONFIG_SELECTORS = {
     "Anlage_Wf3_Relais1_Nr": (7094, 1),
     "Anlage_Wf3_Relais2_Nr": (7102, 2),
     "Heizung_Heizkreis1_Type": (13684, 1),
+    "Heizung_Heizkreis1_Nr": (13685, 1),
+    "Heizung_Heizkreis1_Betriebsstatus": (13687, 8),
+    "Heizung_Heizkreis1_TVorlaufSoll_C": (13812, 425),
+    "Heizung_Heizkreis1_TVorlaufSoll_F": (13813, 1085),
     "Heizung_Heizkreis1_Heizsystem": (13978, 1),
     "Heizung_Heizkreis1_Sensor1_Nr": (13796, 1),
     "Heizung_Heizkreis1_Relais1_Nr": (13764, 1),
@@ -142,7 +187,9 @@ CONFIG_SELECTORS = {
     "Anlage_Wf6_Sensor2_Nr": (7835, 2),
     "Anlage_Wf6_Relais1_Nr": (7847, 4),
     "Anlage_Wf5_Type": (7563, 9),
-    "Anlage_Wf5_Aktiviert_Modus": (7570, 1),
+    "Anlage_Wf5_Aktiviert_SensorSchalter_Nr": (7572, 4),
+    "Anlage_Wf5_OSchaltuhr": (7578, 0),
+    "Anlage_Wf5_Funktionsblock_OVolumenstrom": (7751, 0),
     "Anlage_Wf5_Relais1_Nr": (7596, 4),
     "Anlage_Wf5_Relais1_Funktion": (7597, 1308),
     "Aktor4_Funktion": (2675, 1308),
@@ -263,6 +310,9 @@ CONFIG_SETTINGS = {
     "Solar_Wf1_Roehrenkollektor_Aktiviert_Modus": (3834, 1, 0, 2),
     "Anlage_Wf5_Funktionsblock_OMindestausschaltzeit": (7747, 1, 0, 1),
     "Anlage_Wf1_Aktiviert_Modus": (6566, 1, 0, 2),
+    "Anlage_Wf2_Aktiviert_Modus": (6817, 1, 0, 2),
+    "Anlage_Wf5_Aktiviert_Modus": (7570, 1, 0, 2),
+    "Anlage_Wf2_Feststoffkessel_Anstieg": (6929, 20, 10, 200),
     "Anlage_Wf9_Aktiviert_Modus": (8574, 1, 0, 2),
     "Heizung_RelaisAnforderung1_OMindestlaufzeit": (10798, 1, 0, 1),
     "Heizung_Wf1_Aktiviert_Modus": (11273, 1, 0, 2),
@@ -445,6 +495,7 @@ COMPOUND_NAMES = (
     "Anlage_Wf6_Waermeaustausch_HMinMax",
     "Heizung_Heizkreis1_Mischer_dTEin",
     "Heizung_Heizkreis1_Mischer_dTAus",
+    "Anlage_Wf2_Feststoffkessel_Anstieg",
     "Anlage_Wf2_Feststoffkessel_dTEin",
     "Anlage_Wf2_Feststoffkessel_dTAus",
     "Anlage_Wf2_Feststoffkessel_dTSoll",
@@ -587,6 +638,10 @@ class Peer:
     em_mode = 2
     em_speed_control = 1
     em_actual_speed = None
+    # Opt-in actual output packet fixture; no addressed command equivalents.
+    output_fields: ClassVar[dict[str, dict[str, int]]] = {}
+    output_missing: ClassVar[set[str]] = set()
+    heating_packet_fields: ClassVar[dict[str, tuple[str, str, float]]] = {}
     em_present = True
     unused_module_commands = False
     observed_module_commands = False
@@ -634,6 +689,7 @@ class Peer:
     deny_offers = False
     denied_offers = 0
     hold_next_offer = False
+    hold_next_grant = False
     offer_waiting = threading.Event()
     offer_release = threading.Event()
     soak_hold_lookup = None
@@ -928,6 +984,10 @@ class VBusHandler(socketserver.StreamRequestHandler):
         if self.paced_grant is not None:
             Peer.paced_acquiring.clear()
         Peer.grants += 1
+        if Peer.hold_next_grant:
+            Peer.hold_next_grant = False
+            Peer.offer_waiting.set()
+            assert Peer.offer_release.wait(timeout=10), "Wire grant hold expired"
         self.cadence_grant = None
         trace = Peer.cadence_trace
         if trace is not None:
@@ -1041,6 +1101,15 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     index = 0
                 response = datagram(source, ADDRESS, 0x1101, index, value)
             elif command == 0x0300:
+                if index == RELAY and (Peer.silence_relay_response or resync_pending):
+                    Peer.reads += 1
+                    Peer.silence_relay_response = False
+                    resync_pending = True
+                    continue
+                if index == RELAY and Peer.drop_relay_response:
+                    Peer.reads += 1
+                    Peer.drop_relay_response = False
+                    return
                 if index == 225:
                     Peer.temperature_reads += 1
                 if index == 224:
@@ -1306,7 +1375,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                             assert Peer.extra_values[13800] > 0
                     elif index in (6923, 6926, 6933):
                         assert Peer.extra_values[6810] == 6
-                        assert Peer.extra_values[6817] == 1
+                        assert Peer.settings[6817] == 1
                     if Peer.settings[60]:
                         assert (value - 320) * 5 % 9 == 0
                         stored_value = (value - 320) * 5 // 9
@@ -1358,7 +1427,7 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     assert value % 5 == 0
                 if index == 7748:
                     assert Peer.extra_values[7563] == 9
-                    assert Peer.extra_values[7570] == 1
+                    assert Peer.settings[7570] == 1
                     assert Peer.settings[7747] == 1
                     assert Peer.extra_values[7596] > 0
                 if index in (13747, 13750, 13715, 13717):
@@ -1812,6 +1881,55 @@ class HttpHandler(BaseHTTPRequestHandler):
                     result["headersets"][0]["packets"][-1]["field_values"].append(
                         {"raw_value": Peer.em_actual_speed}
                     )
+            if Peer.heating_packet_fields:
+                result["headers"].append(
+                    {
+                        "id": "00_0010_7121_0100",
+                        "description": "Heating circuit 1",
+                        "destination_name": "Broadcast",
+                        "source_name": "BX Plus HC1",
+                        "fields": [
+                            {"id": field, "name": label, "unit": unit}
+                            for field, (
+                                label,
+                                unit,
+                                _,
+                            ) in Peer.heating_packet_fields.items()
+                        ],
+                    }
+                )
+                result["headersets"][0]["packets"].append(
+                    {
+                        "field_values": [
+                            {"raw_value": value}
+                            for _, _, value in Peer.heating_packet_fields.values()
+                        ]
+                    }
+                )
+            if Peer.output_fields:
+                for header, packet in zip(
+                    result["headers"], result["headersets"][0]["packets"], strict=True
+                ):
+                    address = header["id"].split("_")[2]
+                    if address not in Peer.output_fields:
+                        continue
+                    fields = header["fields"]
+                    values = packet["field_values"]
+                    retained = [
+                        (field, value)
+                        for field, value in zip(fields, values, strict=True)
+                        if field["id"] not in Peer.output_fields[address]
+                    ]
+                    fields[:] = [field for field, _ in retained]
+                    values[:] = [value for _, value in retained]
+                    for field, value in Peer.output_fields[address].items():
+                        if f"{address}/{field}" not in Peer.output_missing:
+                            name = {
+                                ("7112", "043_1_0"): "Relay 4",
+                                ("7E61", "012_1_0"): "Relay R1 speed",
+                            }.get((address, field), f"Output {field}")
+                            fields.append({"id": field, "name": name, "unit": "%"})
+                            values.append({"raw_value": value})
             if Peer.all_packet_timestamps and Peer.packet_timestamp is not None:
                 for packet in result["headersets"][0]["packets"]:
                     packet["timestamp"] = Peer.packet_timestamp
@@ -1951,6 +2069,9 @@ def qualification_fixture_names():
         "FlowSelector",
         "PressureSelector",
         "EnergySelector",
+        # The archive appends this verified abstract parent when its exact
+        # C/F children are present; the independent peer need not resolve it.
+        "Heizung_Heizkreis1_TVorlaufSoll",
         *CONFIG_SELECTORS,
         *CONFIG_SETTINGS,
         *COMPOUND_ALIASES,
@@ -2210,7 +2331,7 @@ async def qualify_native_browser(
     function_readings=None,
 ):
     """Exercise the installed panel in a real HA frontend, not mocked callWS."""
-    from aiohttp import ClientSession
+    from aiohttp import ClientError, ClientSession
     from homeassistant.components.frontend import DATA_PANELS
 
     entry = hass.config_entries.async_get_entry(entry_id)
@@ -2239,6 +2360,7 @@ async def qualify_native_browser(
             page = await response.json()
         async with session.ws_connect(page["webSocketDebuggerUrl"]) as ws:
             counter = 0
+            navigation_requests = None
 
             async def cdp(method, **params):
                 nonlocal counter
@@ -2247,6 +2369,25 @@ async def qualify_native_browser(
                 async with asyncio.timeout(20):
                     while True:
                         result = await ws.receive_json()
+                        if (
+                            navigation_requests is not None
+                            and result.get("method") == "Network.webSocketFrameSent"
+                        ):
+                            # Only the ordinary RESOL command type is needed.
+                            # Never retain authentication tokens or payloads.
+                            try:
+                                message = json.loads(
+                                    result["params"]["response"]["payloadData"]
+                                )
+                                kind = (
+                                    message.get("type", "")
+                                    if isinstance(message, dict)
+                                    else ""
+                                )
+                            except (ValueError, KeyError, TypeError):
+                                kind = ""
+                            if isinstance(kind, str) and kind.startswith("deltasol/"):
+                                navigation_requests.append(kind)
                         if result.get("id") == counter:
                             if "error" in result:
                                 raise AssertionError(
@@ -2265,7 +2406,7 @@ async def qualify_native_browser(
                     raise AssertionError("Browser panel evaluation failed")
                 return result["result"].get("value")
 
-            find_panel = """const find = (root, selector='deltasol-dashboard') => {
+            panel_lookup = """const find = (root, selector='deltasol-dashboard') => {
               const direct = root.querySelector(selector);
               if (direct) return direct;
               for (const node of root.querySelectorAll('*')) {
@@ -2275,8 +2416,69 @@ async def qualify_native_browser(
                 }
               }
               return null;
-            };
-            const p = find(document);"""
+            };"""
+            find_panel = panel_lookup + "const p = find(document);"
+            # Measure the actual native document from its navigation time origin,
+            # before any CDP polling or interaction. A following animation frame
+            # is a paint opportunity, not a claim about compositor pixels.
+            overview_probe = (
+                panel_lookup
+                + f"const expected={json.dumps(entry_id)};"
+                + """
+                const timing = {
+                  shell_ready_ms:null, shell_next_frame_ms:null,
+                  overview_ready_ms:null, overview_next_frame_ms:null,
+                  target_selected:null,
+                  viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio}
+                };
+                globalThis.resolOverviewTiming = timing;
+                let host, selected;
+                const visible = node => !!node && !node.closest('[inert]') &&
+                  node.getClientRects().length > 0 &&
+                  getComputedStyle(node).visibility === 'visible';
+                const observe = () => {
+                  if (timing.stopped) return;
+                  if (document.visibilityState === 'visible') {
+                    if (!host?.isConnected) host = find(document);
+                    const root = host?.shadowRoot;
+                    const selector = root?.querySelector('#installation');
+                    const tab = root?.querySelector(
+                      '[data-tab="overview"][aria-current="page"]');
+                    const shell = visible(selector) && visible(tab) &&
+                      visible(root.querySelector('[data-refresh]'));
+                    const network = root?.querySelector('.network');
+                    const usable = shell && !!selector.value && visible(network) &&
+                      [...network.querySelectorAll('[data-network-object]')]
+                        .some(button => !button.disabled && visible(button));
+                    const now = performance.now();
+                    if (shell) {
+                      if (timing.shell_ready_ms === null)
+                        timing.shell_ready_ms = now;
+                      else if (timing.shell_next_frame_ms === null)
+                        timing.shell_next_frame_ms = now;
+                    } else if (timing.shell_next_frame_ms === null) {
+                      timing.shell_ready_ms = null;
+                    }
+                    if (usable) {
+                      if (timing.overview_ready_ms === null ||
+                          selected !== selector.value) {
+                        selected = selector.value;
+                        timing.overview_ready_ms = now;
+                      } else {
+                        timing.overview_next_frame_ms = now;
+                        timing.target_selected = selected === expected;
+                        return;
+                      }
+                    } else {
+                      timing.overview_ready_ms = null;
+                    }
+                  }
+                  requestAnimationFrame(observe);
+                };
+                customElements.whenDefined('deltasol-dashboard').then(
+                  () => requestAnimationFrame(observe));
+                """
+            )
 
             async def panel(expression):
                 return await evaluate("(()=>{" + find_panel + expression + "})()")
@@ -2300,7 +2502,11 @@ async def qualify_native_browser(
                         "panel:!!p,loaded:!!p?.loaded,loading:!!p?.loading,"
                         "connected:!!p?.isConnected,context:!!p?.current(),"
                         "installations:p?.installations?.length??0,"
-                        "notice:p?.notice||'',tab:p?.tab||null,"
+                        "notice:p?.notice||'',feedback:p?.feedback?.()||'',"
+                        "pending:!!p?.pending,"
+                        "action:(()=>{const a=p?.actions?.get(p.context);"
+                        "return a?{id:a.id,pending:a.pending,message:a.message}:null;})(),"
+                        "tab:p?.tab||null,"
                         "haConnected:p?._hass?.connected??null,"
                         "projectionUnavailable:!!p?.projectionUnavailable,"
                         "documentFocused:document.hasFocus(),"
@@ -2408,14 +2614,65 @@ async def qualify_native_browser(
                     f"if(location.origin==={json.dumps(origin)})"
                     "localStorage.setItem('hassTokens',"
                     f"{json.dumps(json.dumps(token_data))});"
+                    f"if(location.origin==={json.dumps(origin)}"
+                    "&&window===window.top){" + overview_probe + "}"
                 ),
             )
             try:
+                await cdp("Page.bringToFront")
+                navigation_started = time.perf_counter()
                 navigation = await cdp("Page.navigate", url=origin + "/resol")
                 assert not navigation.get("errorText"), (
                     "Native browser navigation failed"
                 )
                 await ready("return !!p?.loaded && !!p.shadowRoot && !!p.current();")
+                initial_ready_seconds = time.perf_counter() - navigation_started
+                # Give the independent navigation probe a following frame
+                # before changing the selected installation or tab.
+                overview_timing = await evaluate(
+                    "new Promise(resolve=>requestAnimationFrame(()=>"
+                    "requestAnimationFrame(()=>{const timing="
+                    "globalThis.resolOverviewTiming;"
+                    "if(timing)timing.stopped=true;resolve(timing??null);})))"
+                )
+                print(
+                    "NATIVE_BROWSER_STARTUP "
+                    + json.dumps(
+                        {
+                            "admin": user.is_admin,
+                            "generic": generic,
+                            "warm_function_role": function_readings is not None,
+                            "poll_ready_seconds": initial_ready_seconds,
+                            "browser": overview_timing,
+                        }
+                    ),
+                    flush=True,
+                )
+                if function_readings is not None:
+                    assert (
+                        overview_timing
+                        and overview_timing["target_selected"] is True
+                        and overview_timing["overview_next_frame_ms"] is not None
+                    ), (
+                        "Warm function role Overview timing unavailable",
+                        overview_timing,
+                    )
+                # Instrument the actual installed panel for this existing
+                # browser journey, not the production component or a mock.
+                assert await panel(
+                    "const stats={calls:0,total_ms:0,max_ms:0,body_replacements:0};"
+                    "const original=p.render;"
+                    "p.render=function(...args){"
+                    "const body=this.shadowRoot?.querySelector('[data-dashboard-body]');"
+                    "const child=body?.firstElementChild;const start=performance.now();"
+                    "try{return original.apply(this,args);}finally{"
+                    "const elapsed=performance.now()-start;stats.calls++;"
+                    "stats.total_ms+=elapsed;stats.max_ms=Math.max(stats.max_ms,elapsed);"
+                    "const next=this.shadowRoot?.querySelector('[data-dashboard-body]');"
+                    "if(body&&(body!==next||child!==next?.firstElementChild))"
+                    "stats.body_replacements++;}};"
+                    "globalThis.resolRenderMetrics=stats;return true;"
+                )
                 assert await panel(
                     "const input=p.shadowRoot.querySelector('#installation');"
                     f"const id={json.dumps(entry_id)};"
@@ -2434,27 +2691,52 @@ async def qualify_native_browser(
                 if function_readings is not None:
                     # Reuse the installed browser, native authentication and
                     # public object navigation for the warm role journey.
-                    for slot, readings in function_readings.items():
-                        await panel(
-                            "p.shadowRoot.querySelector('[data-tab=overview]').click();"
-                            "return true;"
+                    await cdp("Network.enable")
+                    navigation_requests = []
+                    navigation_before = performance_counters()
+                    navigation_started_at = time.monotonic()
+                    tab_ms, card_ms = [], []
+
+                    async def painted_action(body):
+                        # Measure the actual native click to the next painted
+                        # view, not Python/CDP round trip or render time alone.
+                        measured = await panel(
+                            "return (async()=>{const started=performance.now();"
+                            + body
+                            + "await new Promise(resolve=>requestAnimationFrame("
+                            "()=>requestAnimationFrame(resolve)));"
+                            "return performance.now()-started;})();"
                         )
-                        assert await panel(
-                            "const assets=p.current().objects.filter(a=>"
-                            f"a.native_slot==={json.dumps(slot)});"
-                            "if(assets.length!==1)return false;"
-                            "const asset=assets[0];"
-                            "const filter=asset.network_status==='inactive'"
-                            "?'#show-inactive':asset.network_status==='unresolved'"
-                            "?'#show-unresolved':null;"
-                            "const input=filter&&p.shadowRoot.querySelector(filter);"
-                            "if(input&&!input.checked)input.click();"
-                            "const button=[...p.shadowRoot.querySelectorAll("
-                            "'[data-open-object]')].find(b=>"
-                            "b.dataset.openObject===asset.id);"
-                            "if(!button)return false;button.click();"
-                            "return p.tab==='devices'&&p.object===asset.id;"
-                        ), slot
+                        assert isinstance(measured, (int, float)) and measured > 0, (
+                            measured
+                        )
+                        return measured
+
+                    for slot, readings in function_readings.items():
+                        tab_ms.append(
+                            await painted_action(
+                                "p.shadowRoot.querySelector('[data-tab=overview]').click();"
+                                "if(p.tab!=='overview')return false;"
+                            )
+                        )
+                        card_ms.append(
+                            await painted_action(
+                                "const assets=p.current().objects.filter(a=>"
+                                f"a.native_slot==={json.dumps(slot)});"
+                                "if(assets.length!==1)return false;"
+                                "const asset=assets[0];"
+                                "const filter=asset.network_status==='inactive'"
+                                "?'#show-inactive':asset.network_status==='unresolved'"
+                                "?'#show-unresolved':null;"
+                                "const input=filter&&p.shadowRoot.querySelector(filter);"
+                                "if(input&&!input.checked)input.click();"
+                                "const button=[...p.shadowRoot.querySelectorAll("
+                                "'[data-open-object]')].find(b=>"
+                                "b.dataset.openObject===asset.id);"
+                                "if(!button)return false;button.click();"
+                                "if(p.tab!=='devices'||p.object!==asset.id)return false;"
+                            )
+                        )
                         await ready(
                             "const card=[...p.shadowRoot.querySelectorAll("
                             "'[data-device-card]')].find(c=>c.dataset.deviceCard===p.object);"
@@ -2478,6 +2760,56 @@ async def qualify_native_browser(
                             "expected.every(([id])=>roles.filter(r=>"
                             "r.querySelector('[data-inspect]')?.dataset.inspect===id).length"
                             "===expected.filter(e=>e[0]===id).length);"
+                        )
+                    # The normal scheduler continues throughout the journey.
+                    # Record actual wire traffic separately and prove no
+                    # browser-originated RESOL request from ordinary navigation.
+                    # Flush queued CDP events before reading the request list.
+                    await cdp("Runtime.evaluate", expression="true", returnByValue=True)
+                    navigation_wire = performance_delta(
+                        navigation_before, navigation_started_at
+                    )
+                    assert not navigation_requests, navigation_requests
+                    assert tab_ms and len(tab_ms) == len(card_ms)
+                    print(
+                        "NATIVE_ORDINARY_NAVIGATION "
+                        + json.dumps(
+                            {
+                                "tab_ms": tab_ms,
+                                "card_ms": card_ms,
+                                "tab_p95_ms": sorted(tab_ms)[
+                                    (95 * len(tab_ms) - 1) // 100
+                                ],
+                                "card_p95_ms": sorted(card_ms)[
+                                    (95 * len(card_ms) - 1) // 100
+                                ],
+                                "browser_resol_requests": navigation_requests,
+                                "concurrent_wire": navigation_wire,
+                            }
+                        ),
+                        flush=True,
+                    )
+                    navigation_requests = None
+                    await cdp("Network.disable")
+                    # Exercise the actual selected function at every panel
+                    # width, not just the initial overview shell.
+                    for width in (390, 768, 1280):
+                        await cdp(
+                            "Emulation.setDeviceMetricsOverride",
+                            width=width,
+                            height=900,
+                            deviceScaleFactor=1,
+                            mobile=width == 390,
+                        )
+                        assert await panel("p.render();return true;")
+                        await ready(
+                            "const main=p.shadowRoot.querySelector('main');"
+                            "const card=[...p.shadowRoot.querySelectorAll('[data-device-card]')]"
+                            ".find(c=>c.dataset.deviceCard===p.object);"
+                            "return !!card?.open&&"
+                            "main.scrollWidth<=p.getBoundingClientRect().width+2&&"
+                            "card.scrollWidth<=card.clientWidth+2&&"
+                            "!!card.querySelector('.function-role-reading');"
                         )
                     return
                 for width in (390, 768, 1280):
@@ -2583,6 +2915,7 @@ async def qualify_native_browser(
                         "measurements",
                         "outputs_operation",
                         "configuration",
+                        "not_configured",
                         "relations",
                         "technical_information",
                     ]
@@ -2947,7 +3280,10 @@ async def qualify_native_browser(
                                     assert await asyncio.to_thread(
                                         Peer.offer_waiting.wait, 10
                                     ), "No held offer at independent peer"
-                                    assert await panel(f"return !!({busy});")
+                                    await ready(
+                                        f"return !!({busy});",
+                                        timeout=1,
+                                    )
                                     Peer.snapshot_timestamp += 55
                                     if module_relay:
                                         # Independent direct EM1 presence stays
@@ -3152,6 +3488,31 @@ async def qualify_native_browser(
                         assert hass.states.get(entity_id).state == expected
                         assert Peer.bulk_saves == before_save + 1
             finally:
+                # A failed browser journey remains failed. Profiling is
+                # supplementary and must not mask its original assertion.
+                try:
+                    render_metrics = await evaluate(
+                        "globalThis.resolRenderMetrics??null"
+                    )
+                    if render_metrics is not None:
+                        print(
+                            "NATIVE_BROWSER_RENDER_COST "
+                            + json.dumps(
+                                {
+                                    "admin": user.is_admin,
+                                    "generic": generic,
+                                    "navigation_ready_seconds": initial_ready_seconds,
+                                    **render_metrics,
+                                }
+                            ),
+                            flush=True,
+                        )
+                except (AssertionError, ClientError, OSError, ValueError) as error:
+                    print(
+                        "NATIVE_BROWSER_RENDER_COST unavailable: "
+                        + type(error).__name__,
+                        flush=True,
+                    )
                 hass.auth.async_remove_refresh_token(refresh)
                 await cdp(
                     "Page.removeScriptToEvaluateOnNewDocument",
@@ -3444,7 +3805,7 @@ def verify_healthy_http_policy(telemetry, native, minimum):
     return evidence
 
 
-async def await_post_write_renewal(relay, packet_before):
+async def await_post_write_renewal(relay, packet_before, *, require_current=False):
     """Observe actual independent peer and native renewal, not a poll count."""
     telemetry = relay.telemetry
     try:
@@ -3476,6 +3837,32 @@ async def await_post_write_renewal(relay, packet_before):
         ) from error
     await relay.async_refresh()
     assert relay.post_write_status["status"] == "renewed"
+    if require_current and telemetry.stale_http_keys:
+        # The independent VBus verification above can hold the peer long
+        # enough to age the first HTTP packet. Require a second real HTTP
+        # renewal after that read turn, rather than assessing the old packet.
+        after_read = Peer.packet_timestamp
+        try:
+            async with asyncio.timeout(10):
+                while True:
+                    await telemetry.async_refresh()
+                    if (
+                        Peer.packet_timestamp > after_read
+                        and not telemetry.stale_http_keys
+                        and relay.post_write_status["status"] == "renewed"
+                    ):
+                        break
+                    await asyncio.sleep(0.1)
+        except TimeoutError as error:
+            raise AssertionError(
+                "Independent HTTP freshness after VBus verification not established",
+                {
+                    "peer_packet_before": after_read,
+                    "peer_packet_after": Peer.packet_timestamp,
+                    "stale_keys": sorted(telemetry.stale_http_keys),
+                    "post_write_status": relay.post_write_status,
+                },
+            ) from error
 
 
 async def await_http_profile(telemetry, previous=None):
@@ -3703,10 +4090,21 @@ async def persisted_generic_lifecycle(
     return entries
 
 
+UPGRADE_MATRIX_CONTINUATIONS = (
+    "upgrade-native-topology",
+    "upgrade-native-configuration",
+    "upgrade-native-operating",
+    "upgrade-native-weekly",
+)
+
+
 UPGRADE_CONTINUATIONS = (
     "upgrade-native",
+    *UPGRADE_MATRIX_CONTINUATIONS,
     "upgrade-recovery",
+    "upgrade-connection",
     "upgrade-fallback",
+    "upgrade-passive",
     "upgrade-priority-local",
     "upgrade-priority-module",
 )
@@ -3872,33 +4270,83 @@ async def qualify(directory, phase):
     async def dashboard_request(user, command, **payload):
         return await native_dashboard_request(hass, user, command, **payload)
 
-    async def native_matrix():
-        # The previous lifecycle, contention, retry and release tests use
-        # production pacing. For the extensive native semantic matrix below,
-        # accelerate only idle gaps on the independent loopback peer. Every
-        # actual TCP request, reply, save and verification is still executed.
-        accelerate_semantics()
-        print("ISOLATED_HA native semantic matrix started", flush=True)
-        from time import monotonic, process_time
+    matrix_start = time.monotonic()
+    cpu_start = time.process_time()
 
-        matrix_start = monotonic()
-        cpu_start = process_time()
+    def matrix_checkpoint(label):
+        health = entry.runtime_data.coordinator.api.parameter_transport_health()
+        phases = health["phase_timings"]
+        session_total = phases["session"]["total_seconds"]
+        cooldown_total = phases["cooldown_wait"]["total_seconds"]
+        print(
+            f"ISOLATED_HA matrix {label}: "
+            f"{time.monotonic() - matrix_start:.1f}s "
+            f"cpu={time.process_time() - cpu_start:.1f}s "
+            f"session_total={session_total:.1f}s cooldown_total={cooldown_total:.1f}s "
+            f"sessions={Peer.sessions} reads={Peer.reads} "
+            f"lookups={Peer.lookups} writes={Peer.writes} saves={Peer.saves}",
+            flush=True,
+        )
 
-        def matrix_checkpoint(label):
-            health = entry.runtime_data.coordinator.api.parameter_transport_health()
-            phases = health["phase_timings"]
-            session_total = phases["session"]["total_seconds"]
-            cooldown_total = phases["cooldown_wait"]["total_seconds"]
-            print(
-                f"ISOLATED_HA matrix {label}: "
-                f"{monotonic() - matrix_start:.1f}s "
-                f"cpu={process_time() - cpu_start:.1f}s "
-                f"session_total={session_total:.1f}s cooldown_total={cooldown_total:.1f}s "
-                f"sessions={Peer.sessions} reads={Peer.reads} "
-                f"lookups={Peer.lookups} writes={Peer.writes} saves={Peer.saves}",
-                flush=True,
-            )
+    def matrix_entity(name, kind):
+        return registry.async_get_entity_id(
+            kind, "deltasol", f"isolated-gateway_7112_{name}_configuration"
+        )
 
+    async def matrix_observed_state(target, expected=None):
+        """Wait only for an external controller change to be observed."""
+        assert target, expected
+        try:
+            async with asyncio.timeout(30):
+                while True:
+                    state = hass.states.get(target)
+                    if state and state.state not in ("unknown", "unavailable"):
+                        if expected is None or state.state == str(expected):
+                            return state.state
+                        if (
+                            isinstance(expected, (int, float))
+                            and float(state.state) == expected
+                        ):
+                            return state.state
+                    await asyncio.sleep(0.1)
+        except TimeoutError as error:
+            raise AssertionError(
+                f"Native observation {target}: expected {expected}, "
+                f"actual {hass.states.get(target)}"
+            ) from error
+
+    async def matrix_native_action(
+        domain, service, data, *, blocking, context=None, unavailable=False
+    ):
+        """Dispatch once; a successful service must finish its own reads."""
+        target = data["entity_id"]
+        assert target, (domain, service, data)
+        if not unavailable:
+            assert hass.states.get(target).state != "unavailable", target
+        await hass.services.async_call(
+            domain, service, data, blocking=blocking, context=context
+        )
+
+    async def matrix_set_mode(entity_id, option):
+        await matrix_native_action(
+            "select",
+            "select_option",
+            {"entity_id": entity_id, "option": option},
+            blocking=True,
+        )
+
+    async def matrix_number(name, value):
+        target = matrix_entity(name, "number")
+        assert target, name
+        await matrix_native_action(
+            "number",
+            "set_value",
+            {"entity_id": target, "value": value},
+            blocking=True,
+        )
+        assert float(hass.states.get(target).state) == value
+
+    async def matrix_archive():
         # Discover the actual installed-function selectors through TCP, not
         # direct runtime injection. Then operate native Number/Select/Switch
         # entities and check both wire persistence and HA observations.
@@ -4134,6 +4582,55 @@ async def qualify(directory, phase):
             for user in (resident, admin)
         ]
         metrics = {}
+        from custom_components.deltasol import dashboard as dashboard_module
+
+        projection_times = []
+        original_projection = dashboard_module.dashboard_objects
+
+        def measured_projection(*args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return original_projection(*args, **kwargs)
+            finally:
+                projection_times.append(time.perf_counter() - started)
+
+        # Exact candidate: compare the subscription's reused projection with
+        # the canonical full native view synchronously on the first real
+        # changed observation per role. This is developer parity evidence,
+        # not a predecessor timing result; track the extra parity cost.
+        observation_update = getattr(
+            dashboard_module, "dashboard_observation_update", None
+        )
+        observation_metrics = {
+            "unchanged_reuse": 0,
+            "changed_reuse": 0,
+            "fallback": 0,
+            "parity_seconds": {},
+            "parity_roles": [],
+        }
+
+        def measured_observation_update(installation, before, after):
+            updated = observation_update(installation, before, after)
+            if updated is None:
+                observation_metrics["fallback"] += 1
+            elif updated is installation:
+                observation_metrics["unchanged_reuse"] += 1
+            else:
+                observation_metrics["changed_reuse"] += 1
+                label = "admin" if installation["settings"] else "resident"
+                if label not in observation_metrics["parity_roles"]:
+                    account = admin if installation["settings"] else resident
+                    started = time.perf_counter()
+                    expected = original_projection(hass, account, installation["id"])
+                    observation_metrics["parity_seconds"][label] = (
+                        time.perf_counter() - started
+                    )
+                    assert expected == [updated], (
+                        label,
+                        "native projection differs from full",
+                    )
+                    observation_metrics["parity_roles"].append(label)
+            return updated
 
         async def receive_event(ws, label):
             message = await ws.receive_json()
@@ -4143,8 +4640,48 @@ async def qualify(directory, phase):
                 stats["event_json_bytes"] += len(json.dumps(message).encode())
             return message
 
+        projections = {}
+
+        def receive_projection(label, update):
+            if isinstance(update, list):
+                projections[label] = update
+                return update
+            metrics[label]["patch_events"] += 1
+            projection = projections[label]
+            for change in update["patch"]:
+                installation = next(
+                    row for row in projection if row["id"] == change["id"]
+                )
+                installation.update(change["fields"])
+                for asset in change["objects"]:
+                    objects = installation["objects"]
+                    index = next(
+                        i for i, row in enumerate(objects) if row["id"] == asset["id"]
+                    )
+                    objects[index] = asset
+                for replacement in change["rows"]:
+                    asset = next(
+                        row
+                        for row in installation["objects"]
+                        if row["id"] == replacement["id"]
+                    )
+                    for row in replacement["capabilities"]:
+                        rows = asset["capabilities"]
+                        index = next(
+                            i
+                            for i, old in enumerate(rows)
+                            if old["entity_id"] == row["entity_id"]
+                        )
+                        rows[index] = row
+            return projection
+
         async def subscribe(ws, token, label, *, is_admin):
-            metrics[label] = {"events": 0, "event_json_bytes": 0, "latencies": []}
+            metrics[label] = {
+                "events": 0,
+                "event_json_bytes": 0,
+                "latencies": [],
+                "patch_events": 0,
+            }
             async with asyncio.timeout(10):
                 assert (await ws.receive_json())["type"] == "auth_required"
                 await ws.send_json(
@@ -4154,9 +4691,13 @@ async def qualify(directory, phase):
                     }
                 )
                 assert (await ws.receive_json())["type"] == "auth_ok"
-                await ws.send_json({"id": 1, "type": "deltasol/dashboard/subscribe"})
+                await ws.send_json(
+                    {"id": 1, "type": "deltasol/dashboard/subscribe", "delta": True}
+                )
                 assert (await ws.receive_json())["success"]
-                initial = (await receive_event(ws, label))["event"][0]
+                initial = receive_projection(
+                    label, (await receive_event(ws, label))["event"]
+                )[0]
                 assert initial["engineering"] == is_admin
                 assert initial["settings"] == is_admin
                 assert initial["health"]["parameter_current"]
@@ -4173,7 +4714,7 @@ async def qualify(directory, phase):
                     message = await receive_event(ws, label)
                     if message.get("type") != "event":
                         continue
-                    for installation in message["event"]:
+                    for installation in receive_projection(label, message["event"]):
                         for asset in installation["objects"]:
                             for row in asset["capabilities"]:
                                 if (
@@ -4189,6 +4730,21 @@ async def qualify(directory, phase):
         temperature = Peer.temperature
         counters = (Peer.writes, Peer.saves, Peer.bulk_saves)
         coordinator = entry.runtime_data.coordinator
+        projection_measurement = patch.object(
+            dashboard_module, "dashboard_objects", measured_projection
+        )
+        projection_measurement.start()
+        observation_measurement = (
+            patch.object(
+                dashboard_module,
+                "dashboard_observation_update",
+                measured_observation_update,
+            )
+            if observation_update
+            else None
+        )
+        if observation_measurement:
+            observation_measurement.start()
         try:
             async with (
                 ClientSession() as session,
@@ -4234,11 +4790,25 @@ async def qualify(directory, phase):
                                 assert response["success"]
                                 break
         finally:
+            projection_measurement.stop()
+            if observation_measurement:
+                observation_measurement.stop()
             Peer.temperature = temperature
             await coordinator.async_refresh()
             for token in tokens:
                 hass.auth.async_remove_refresh_token(token)
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == counters
+        assert projection_times
+        assert metrics["admin"]["patch_events"] > 0
+        assert metrics["resident"]["patch_events"] > 0
+        if observation_update:
+            metrics["observation_projection"] = observation_metrics
+        metrics["backend_projection"] = {
+            "calls": len(projection_times),
+            "total_seconds": sum(projection_times),
+            "max_seconds": max(projection_times),
+            "samples_seconds": projection_times,
+        }
         print(
             "NATIVE_CONTRACT concurrent dashboard reconnect " + json.dumps(metrics),
             flush=True,
@@ -4249,8 +4819,8 @@ async def qualify(directory, phase):
         listed = await dashboard_request(admin, "deltasol/dashboard/list")
         assert listed["success"]
         assert listed["result"][0]["id"] == entry.entry_id
-        report_started = monotonic()
-        report_cpu = process_time()
+        report_started = time.monotonic()
+        report_cpu = time.process_time()
         report_task = asyncio.create_task(
             dashboard_request(
                 admin, "deltasol/dashboard/engineering", entry_id=entry.entry_id
@@ -4261,13 +4831,13 @@ async def qualify(directory, phase):
         # an exact executor implementation.
         independent_latencies = []
         while not report_task.done():
-            started = monotonic()
+            started = time.monotonic()
             independent = await dashboard_request(admin, "get_config")
             assert independent["success"]
-            independent_latencies.append(monotonic() - started)
+            independent_latencies.append(time.monotonic() - started)
             await asyncio.sleep(0.05)
         report = await report_task
-        report_elapsed = monotonic() - report_started
+        report_elapsed = time.monotonic() - report_started
         assert independent_latencies
         p95 = sorted(independent_latencies)[
             (len(independent_latencies) * 95 + 99) // 100 - 1
@@ -4278,7 +4848,7 @@ async def qualify(directory, phase):
             f"max_seconds={max(independent_latencies):.3f}",
             flush=True,
         )
-        report_cpu = process_time() - report_cpu
+        report_cpu = time.process_time() - report_cpu
         assert report["success"]
         payload = report["result"]
         assert payload["encoding"] == "gzip+base64"
@@ -4422,6 +4992,7 @@ async def qualify(directory, phase):
         assert not dashboard_objects(hass, admin)
         assert (Peer.writes, Peer.saves) == before
         print("ISOLATED_HA native dashboard lifecycle and role scope PASS", flush=True)
+        phase_checkpoint("dashboard re-enable start")
         result = await options.async_init(entry.entry_id)
         result = await options.async_configure(
             result["flow_id"],
@@ -4435,16 +5006,23 @@ async def qualify(directory, phase):
         assert result["type"] == "create_entry"
         await hass.async_block_till_done()
         await await_parameter_start(entry)
-        await hass.services.async_call(
-            "button", "press", {"entity_id": button}, blocking=True
+        phase_checkpoint("dashboard re-enabled; manual archive start")
+        await observe_capture_completion(
+            hass,
+            entry,
+            registry,
+            phase="packaged_upgrade_manual_archive",
+            button=button,
         )
-        await entry.runtime_data.capture_task
+        if entry.runtime_data.capture_task:
+            await entry.runtime_data.capture_task
         capture = entry.runtime_data.capture
         assert capture.offset == expected_config_count
         assert {d.name for d in capture.candidates} == qualification_names
         assert capture.catalog.matches(ADDRESS, CHANGESET)
         assert len(capture.catalog.definitions) == 15680
         relay = vbus_owner(entry.runtime_data)
+        phase_checkpoint("manual archive persisted; native inventory start")
         started = time.monotonic()
         await refresh_external_inventory(relay)
         await hass.async_block_till_done()
@@ -4487,11 +5065,6 @@ async def qualify(directory, phase):
             == "reserved_native_weekly_slot"
         )
 
-        def entity(name, kind):
-            return registry.async_get_entity_id(
-                kind, "deltasol", f"isolated-gateway_7112_{name}_configuration"
-            )
-
         # Read-only native commissioning choices must remain visible in the
         # actual discovery snapshot, with their exact reason and no write
         # entity. Existing operational controls are exercised below.
@@ -4533,76 +5106,28 @@ async def qualify(directory, phase):
             assert item["write_access"] != "profile_verified"
             assert item["write_access_reason"] == reason
             assert all(
-                entity(name, kind) is None for kind in ("number", "select", "switch")
+                matrix_entity(name, kind) is None
+                for kind in ("number", "select", "switch")
             )
 
-        async def observed_state(target, expected=None):
-            """Wait only for an external controller change to be observed."""
-            assert target, expected
-            try:
-                async with asyncio.timeout(30):
-                    while True:
-                        state = hass.states.get(target)
-                        if state and state.state not in ("unknown", "unavailable"):
-                            if expected is None or state.state == str(expected):
-                                return state.state
-                            if (
-                                isinstance(expected, (int, float))
-                                and float(state.state) == expected
-                            ):
-                                return state.state
-                        await asyncio.sleep(0.1)
-            except TimeoutError as error:
-                raise AssertionError(
-                    f"Native observation {target}: expected {expected}, "
-                    f"actual {hass.states.get(target)}"
-                ) from error
+        matrix_checkpoint("exact archive and browser PASS")
+        return {"admin": admin.id, "resident": resident.id, "readonly": readonly.id}
 
-        async def native_action(
-            domain, service, data, *, blocking, context=None, unavailable=False
-        ):
-            """Dispatch once; a successful service must finish its own reads."""
-            target = data["entity_id"]
-            assert target, (domain, service, data)
-            if not unavailable:
-                assert hass.states.get(target).state != "unavailable", target
-            await hass.services.async_call(
-                domain, service, data, blocking=blocking, context=context
-            )
-
-        async def set_mode(entity_id, option):
-            await native_action(
-                "select",
-                "select_option",
-                {"entity_id": entity_id, "option": option},
-                blocking=True,
-            )
-
-        async def number(name, value):
-            target = entity(name, "number")
-            assert target, name
-            await native_action(
-                "number",
-                "set_value",
-                {"entity_id": target, "value": value},
-                blocking=True,
-            )
-            assert float(hass.states.get(target).state) == value
-
-        before_mixer = Peer.saves
-        await number("Anlage_Wf1_Mischer_dtIntervall", 5)
-        mixer_device = registry.async_get(
-            entity("Anlage_Wf1_Mischer_dtIntervall", "number")
-        ).device_id
-        assert mixer_device != registry.async_get(sensor).device_id
+    async def matrix_topology():
         from homeassistant.helpers import device_registry as dr
 
+        before_mixer = Peer.saves
+        await matrix_number("Anlage_Wf1_Mischer_dtIntervall", 5)
+        mixer_device = registry.async_get(
+            matrix_entity("Anlage_Wf1_Mischer_dtIntervall", "number")
+        ).device_id
+        assert mixer_device != registry.async_get(sensor).device_id
         mixer = dr.async_get(hass).async_get(mixer_device)
         assert mixer.via_device_id == registry.async_get(sensor).device_id
         # This peer verifies Mixer type but does not supply Anlage_Wf1_Nr.
         # Do not present arrangement slot 1 as a confirmed instance number.
         assert mixer.name == "Mixer (slot 1)", mixer.name
-        await number("Heizung_Heizkreis1_Heizkurve", 1.5)
+        await matrix_number("Heizung_Heizkreis1_Heizkurve", 1.5)
         assert Peer.saves == before_mixer + 2
         await native_hqm_dependencies(hass, registry)
         await native_pump_dependencies(hass, registry)
@@ -4614,52 +5139,52 @@ async def qualify(directory, phase):
         # The local relay has no resolved volatile role. Native speed control
         # and exact Auto/registration/readback still authorize its own bounds.
         before_speed = Peer.saves
-        await number("Relais_Regler_R1_MinDrehzahl", 40)
-        await number("Relais_Regler_R1_MaxDrehzahl", 70)
+        await matrix_number("Relais_Regler_R1_MinDrehzahl", 40)
+        await matrix_number("Relais_Regler_R1_MaxDrehzahl", 70)
         assert Peer.settings[1974] == 40 and Peer.settings[1975] == 70
         assert Peer.saves == before_speed + 2
         before_limits = Peer.saves
-        await set_mode(display, "°C")
+        await matrix_set_mode(display, "°C")
         minimum = "Anlage_Wf2_Feststoffkessel_TMin"
         maximum = "Anlage_Wf2_Feststoffkessel_TMax"
-        minimum_entity = entity(minimum, "number")
+        minimum_entity = matrix_entity(minimum, "number")
         assert float(hass.states.get(minimum_entity).state) == 60
-        await number(minimum, 70)
-        await number(maximum, 90)
+        await matrix_number(minimum, 70)
+        await matrix_number(maximum, 90)
         assert Peer.settings[6926] == 700 and Peer.settings[6923] == 900
-        await set_mode(display, "°F")
-        assert entity(minimum, "number") == minimum_entity
+        await matrix_set_mode(display, "°F")
+        assert matrix_entity(minimum, "number") == minimum_entity
         assert float(hass.states.get(minimum_entity).state) == 158
-        assert float(hass.states.get(entity(maximum, "number")).state) == 194
+        assert float(hass.states.get(matrix_entity(maximum, "number")).state) == 194
         assert Peer.saves == before_limits + 4
 
         # Solar settings require the observed native store, collector and output.
         # Removing a native assignment cannot leave a writable stale control.
         solar_name = "Solar_Sp1_dTein"
-        solar = entity(solar_name, "number")
+        solar = matrix_entity(solar_name, "number")
         assert solar and float(hass.states.get(solar).state) == 12
         before_solar = Peer.saves
-        await number(solar_name, 14)
+        await matrix_number(solar_name, 14)
         assert Peer.settings[3579] == 70 and Peer.saves == before_solar + 1
         await native_solar_assignment_dependencies(hass, registry, entry)
-        assert entity(solar_name, "number") == solar
-        assert float(await observed_state(solar, 14)) == 14
+        assert matrix_entity(solar_name, "number") == solar
+        assert float(await matrix_observed_state(solar, 14)) == 14
 
         # Thermally controlled circulation has its own selected-unit pair.
         # Switching to timer-only removes the temperature controls.
         name = "Heizung_Wf1_Zirkulation_TEin"
-        circulation = entity(name, "number")
+        circulation = matrix_entity(name, "number")
         assert circulation and float(hass.states.get(circulation).state) == 104
         before_circulation = Peer.saves
-        await number(name, 122)
+        await matrix_number(name, 122)
         assert Peer.settings[11408] == 500 and Peer.saves == before_circulation + 1
         Peer.extra_values[11405] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 11405)
         assert hass.states.get(circulation).state == "unavailable"
         Peer.extra_values[11405] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 11405)
-        assert entity(name, "number") == circulation
-        assert float(await observed_state(circulation, 122)) == 122
+        assert matrix_entity(name, "number") == circulation
+        assert float(await matrix_observed_state(circulation, 122)) == 122
         assert Peer.saves == before_circulation + 1
 
         # Native solar sequence settings remain tied to live topology/flags.
@@ -4670,27 +5195,27 @@ async def qualify(directory, phase):
             ("Solar_Pausendrehzahl", 40),
             ("Solar_Pumpenverzoegerung", 25),
         ):
-            await number(name, value)
+            await matrix_number(name, value)
         assert Peer.saves == before_sequence + 4
-        sequence = entity("Solar_Pendelpause", "number")
+        sequence = matrix_entity("Solar_Pendelpause", "number")
         Peer.extra_values[3612] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3612)
         assert hass.states.get(sequence).state == "unavailable"
         Peer.extra_values[3612] = 3
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3612)
-        assert entity("Solar_Pendelpause", "number") == sequence
-        assert float(await observed_state(sequence, 3)) == 3
+        assert matrix_entity("Solar_Pendelpause", "number") == sequence
+        assert float(await matrix_observed_state(sequence, 3)) == 3
         assert Peer.saves == before_sequence + 4
 
         # Return mixing uses the selected-unit parent and live assignments.
         mixing = "Anlage_Wf3_RLBeimischung_dTEin"
-        target = entity(mixing, "number")
+        target = matrix_entity(mixing, "number")
         assert target and float(hass.states.get(target).state) == 10
         before_mixing = Peer.saves
-        await number(mixing, 11)
+        await matrix_number(mixing, 11)
         assert Peer.settings[7261] == 55 and Peer.saves == before_mixing + 1
         try:
-            await number(mixing, 6)
+            await matrix_number(mixing, 6)
         except HomeAssistantError:
             pass
         else:
@@ -4700,39 +5225,39 @@ async def qualify(directory, phase):
         assert hass.states.get(target).state == "unavailable"
         Peer.extra_values[7102] = 2
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 7102)
-        assert entity(mixing, "number") == target
-        assert float(await observed_state(target, 11)) == 11
+        assert matrix_entity(mixing, "number") == target
+        assert float(await matrix_observed_state(target, 11)) == 11
         assert Peer.saves == before_mixing + 1
         for suffix, value in (
             ("dTSoll", -20),
             ("Mischerlaufzeit", 120),
             ("Mischerstellzeit", 5),
         ):
-            await number(f"Anlage_Wf3_RLBeimischung_{suffix}", value)
+            await matrix_number(f"Anlage_Wf3_RLBeimischung_{suffix}", value)
         assert Peer.settings[7267] == -100 and Peer.settings[7273] == 120
         assert Peer.settings[7274] == 5 and Peer.saves == before_mixing + 4
 
         # Dedicated solar functions have their own assignments, not the
         # generic optional Type slot. All actions use native Number services.
         bypass = "Solar_Wf1_Bypass_dTein"
-        target = entity(bypass, "number")
+        target = matrix_entity(bypass, "number")
         assert target and float(hass.states.get(target).state) == 12
         before_bypass = Peer.saves
-        await number(bypass, 14)
+        await matrix_number(bypass, 14)
         Peer.extra_values[3550] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3550)
         assert hass.states.get(target).state == "unavailable"
         Peer.extra_values[3550] = 5
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3550)
-        assert entity(bypass, "number") == target
-        assert float(await observed_state(target, 14)) == 14
+        assert matrix_entity(bypass, "number") == target
+        assert float(await matrix_observed_state(target, 14)) == 14
         for name, value in (
             ("Solar_Wf1_CsBypass_Einstrahlung", 250),
             ("Solar_Wf1_CsBypass_Verzoegerung", 150),
             ("Solar_Wf1_Zieltemperatur_Zieltemperatur", 158),
             ("Solar_Wf1_Zieltemperatur_Anstieg", 6),
         ):
-            await number(name, value)
+            await matrix_number(name, value)
         assert Peer.settings[3908] == 70 and Peer.settings[3991] == 250
         assert Peer.settings[3992] == 150 and Peer.settings[4344] == 700
         assert Peer.settings[4347] == 30 and Peer.saves == before_bypass + 5
@@ -4747,7 +5272,7 @@ async def qualify(directory, phase):
             ("Laufzeit", 40),
             ("Pausezeit", 12),
         ):
-            await number(tube + "_" + suffix, value)
+            await matrix_number(tube + "_" + suffix, value)
         for suffix, value in (
             ("Nachlaufzeit", 4),
             ("Mindestlaufzeit", 5),
@@ -4756,11 +5281,11 @@ async def qualify(directory, phase):
             ("ZieltemperaturSekundaer", 140),
             ("dTAnstieg", 6),
         ):
-            await number(exchanger + "_" + suffix, value)
+            await matrix_number(exchanger + "_" + suffix, value)
         assert Peer.saves == before_solar_families + 10
         for name, value in ((tube + "_tBeginn", 450), (exchanger + "_dTein", 10)):
             try:
-                await number(name, value)
+                await matrix_number(name, value)
             except HomeAssistantError:
                 pass
             else:
@@ -4770,6 +5295,9 @@ async def qualify(directory, phase):
             hass, registry, entry, full_rotation=True
         )
 
+        matrix_checkpoint("native solar topology PASS")
+
+    async def matrix_configuration(admin, resident):
         before_comfort = Peer.saves
         for suffix, value in (
             ("TSommerTag", 86),
@@ -4778,16 +5306,16 @@ async def qualify(directory, phase):
             ("tSommerTagAus", 1275),
             ("Raumthermostat1_dTAbsenkung", 12),
         ):
-            await number("Heizung_Heizkreis1_" + suffix, value)
+            await matrix_number("Heizung_Heizkreis1_" + suffix, value)
         assert Peer.saves == before_comfort + 5
-        day_clock = entity("Heizung_Heizkreis1_tSommerTagEin", "number")
+        day_clock = matrix_entity("Heizung_Heizkreis1_tSommerTagEin", "number")
         Peer.settings[13740] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13740)
         assert hass.states.get(day_clock).state == "unavailable"
         Peer.settings[13740] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13740)
-        assert entity("Heizung_Heizkreis1_tSommerTagEin", "number") == day_clock
-        assert float(await observed_state(day_clock, 555)) == 555
+        assert matrix_entity("Heizung_Heizkreis1_tSommerTagEin", "number") == day_clock
+        assert float(await matrix_observed_state(day_clock, 555)) == 555
 
         before_operating = Peer.saves
         for name, value in (
@@ -4803,7 +5331,7 @@ async def qualify(directory, phase):
             ("Heizung_RelaisPumpe1_Anlauf_dtAnlauf", 75),
             ("Heizung_RelaisPumpe1_Nachlauf_TNachlauf", 140),
         ):
-            await number(name, value)
+            await matrix_number(name, value)
         assert Peer.saves == before_operating + 11
         for name, value in (
             ("Heizung_Heizkreis1_Nachheizung_dTEin", 12),
@@ -4811,28 +5339,31 @@ async def qualify(directory, phase):
             ("Anlage_WTUmwaelzpumpe_RuhemodusDauer", 12.6),
         ):
             try:
-                await number(name, value)
+                await matrix_number(name, value)
             except HomeAssistantError:
                 pass
             else:
                 raise AssertionError("Invalid operating value accepted")
         assert Peer.saves == before_operating + 11
-        early = entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number")
+        early = matrix_entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number")
         Peer.settings[13714] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13714)
         assert hass.states.get(early).state == "unavailable"
         Peer.settings[13714] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13714)
-        assert float(await observed_state(early, 90)) == 90
-        assert entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number") == early
+        assert float(await matrix_observed_state(early, 90)) == 90
+        assert (
+            matrix_entity("Heizung_Heizkreis1_Nachheizung_tFruehstart", "number")
+            == early
+        )
 
-        pump = entity("Heizung_RelaisPumpe1_Nachlauf_TNachlauf", "number")
+        pump = matrix_entity("Heizung_RelaisPumpe1_Nachlauf_TNachlauf", "number")
         Peer.extra_values[11189] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 11189)
         assert hass.states.get(pump).state == "unavailable"
         Peer.extra_values[11189] = 6
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 11189)
-        assert float(await observed_state(pump, 140)) == 140
+        assert float(await matrix_observed_state(pump, 140)) == 140
 
         before_native = Peer.saves
         for name, value in (
@@ -4842,26 +5373,26 @@ async def qualify(directory, phase):
             ("Heizung_RelaisAnforderung1_Mindestlaufzeit_tMin", 15),
             ("Anlage_Wf5_Funktionsblock_dtMindestausschaltzeit", 75),
         ):
-            await number(name, value)
+            await matrix_number(name, value)
         assert Peer.saves == before_native + 5
         for name, value in (
             ("Heizung_Heizkreis1_Mischer_dTEin", 3.2),
             ("Heizung_RelaisAnforderung1_Mindestlaufzeit_tMin", 16),
         ):
             try:
-                await number(name, value)
+                await matrix_number(name, value)
             except HomeAssistantError:
                 pass
             else:
                 raise AssertionError("Invalid native timing/mixer value accepted")
         assert Peer.saves == before_native + 5
-        mixer = entity("Heizung_Heizkreis1_MischerIntervall", "number")
+        mixer = matrix_entity("Heizung_Heizkreis1_MischerIntervall", "number")
         Peer.extra_values[13780] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13780)
         assert hass.states.get(mixer).state == "unavailable"
         Peer.extra_values[13780] = 3
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13780)
-        assert float(await observed_state(mixer, 6)) == 6
+        assert float(await matrix_observed_state(mixer, 6)) == 6
 
         before_curve = Peer.saves
         root = "Heizung_Heizkreis1_Heizsystem_"
@@ -4874,20 +5405,20 @@ async def qualify(directory, phase):
             ("Gerade_TVorlauf1", 122),
             ("Gerade_TVorlauf2", 158),
         ):
-            await number(root + suffix, value)
+            await matrix_number(root + suffix, value)
         assert Peer.saves == before_curve + 4
         Peer.extra_values[13978] = 4
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13978)
         await hass.async_block_till_done()
-        await number(root + "Raum_TStart", 122)
-        aggregation = entity(root + "Raumeinfluss_Abweichung", "select")
+        await matrix_number(root + "Raum_TStart", 122)
+        aggregation = matrix_entity(root + "Raumeinfluss_Abweichung", "select")
         assert aggregation
-        await set_mode(aggregation, "Maximum")
+        await matrix_set_mode(aggregation, "Maximum")
         assert Peer.saves == before_curve + 6
         Peer.extra_values[13978] = 5
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 13978)
         await hass.async_block_till_done()
-        await number(root + "Raumeinfluss_Faktor", 7)
+        await matrix_number(root + "Raumeinfluss_Faktor", 7)
         assert Peer.saves == before_curve + 7
         await native_heating_room_dependencies(hass, registry, entry)
         Peer.extra_values[13978] = 1
@@ -4915,7 +5446,7 @@ async def qualify(directory, phase):
         # below. No separate developer or final-upgrade repetition.
         prior = vbus_owner(entry.runtime_data).data
         cohort = set(prior.capabilities) | set(prior.configuration)
-        mixer = entity("Anlage_Wf1_Mischer_TZiel", "number")
+        mixer = matrix_entity("Anlage_Wf1_Mischer_TZiel", "number")
         assert mixer and hass.states.get(mixer).state not in (
             "unknown",
             "unavailable",
@@ -4948,20 +5479,25 @@ async def qualify(directory, phase):
                 assert row and row.unique_id == uid, (uid, target)
                 state = hass.states.get(target)
                 assert state and state.state not in ("unknown", "unavailable"), target
-            assert entity("Anlage_Wf1_Mischer_TZiel", "number") == mixer
+            assert matrix_entity("Anlage_Wf1_Mischer_TZiel", "number") == mixer
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             print("NATIVE_CONTRACT configuration reload full cohort PASS", flush=True)
 
+        matrix_checkpoint("configuration journal and recovery PASS")
+
+    async def matrix_operating(admin, resident, readonly):
         before_cooling = Peer.saves
-        await number("Anlage_Wf1_Mischer_TZiel", 158)
-        await number("SDKarte_Logging_Intervall", 120)
-        logging_method = entity("SDKarte_Logging_Methode", "select")
-        await set_mode(logging_method, "Cyclic (overwrite oldest)")
-        invert = entity("Display_Invertiert", "switch")
-        await native_action("switch", "turn_on", {"entity_id": invert}, blocking=True)
+        await matrix_number("Anlage_Wf1_Mischer_TZiel", 158)
+        await matrix_number("SDKarte_Logging_Intervall", 120)
+        logging_method = matrix_entity("SDKarte_Logging_Methode", "select")
+        await matrix_set_mode(logging_method, "Cyclic (overwrite oldest)")
+        invert = matrix_entity("Display_Invertiert", "switch")
+        await matrix_native_action(
+            "switch", "turn_on", {"entity_id": invert}, blocking=True
+        )
         cooling = "Heizung_Heizkreis1_Kuehlung_"
-        await number(cooling + "Aussen_TAussen", 86)
-        await number(cooling + "Kuehlsystem_TVorlauf", 50)
+        await matrix_number(cooling + "Aussen_TAussen", 86)
+        await matrix_number(cooling + "Kuehlsystem_TVorlauf", 50)
         assert Peer.saves == before_cooling + 6
         Peer.extra_values[14075] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 14075)
@@ -4972,9 +5508,9 @@ async def qualify(directory, phase):
             ("TAussen2", 86),
             ("TVorlauf2", 68),
         ):
-            await number(cooling + "Kuehlsystem_" + suffix, value)
+            await matrix_number(cooling + "Kuehlsystem_" + suffix, value)
         assert Peer.saves == before_cooling + 10
-        constant = entity(cooling + "Kuehlsystem_TVorlauf", "number")
+        constant = matrix_entity(cooling + "Kuehlsystem_TVorlauf", "number")
         assert hass.states.get(constant).state == "unavailable"
         Peer.extra_values[14075] = 0
         Peer.extra_values[18231] = 1
@@ -4983,18 +5519,18 @@ async def qualify(directory, phase):
         Peer.extra_values[18231] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 18231)
         assert (
-            await observed_state(logging_method, "Cyclic (overwrite oldest)")
+            await matrix_observed_state(logging_method, "Cyclic (overwrite oldest)")
             == "Cyclic (overwrite oldest)"
         )
-        assert float(await observed_state(constant, 50)) == 50
+        assert float(await matrix_observed_state(constant, 50)) == 50
 
         matrix_checkpoint("thermal/cooling PASS")
         before_priority = Peer.saves
-        await number("Solar_Sp1_Vorrang", 2)
-        await number("Anlage_Wf6_Waermeaustausch_HMinMax", 5)
+        await matrix_number("Solar_Sp1_Vorrang", 2)
+        await matrix_number("Anlage_Wf6_Waermeaustausch_HMinMax", 5)
         assert Peer.saves == before_priority + 2
         try:
-            await number("Solar_Sp1_Vorrang", 3)
+            await matrix_number("Solar_Sp1_Vorrang", 3)
         except HomeAssistantError:
             pass
         else:
@@ -5004,7 +5540,7 @@ async def qualify(directory, phase):
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 7835)
         assert (
             hass.states.get(
-                entity("Anlage_Wf6_Waermeaustausch_HMinMax", "number")
+                matrix_entity("Anlage_Wf6_Waermeaustausch_HMinMax", "number")
             ).state
             == "unavailable"
         )
@@ -5013,7 +5549,7 @@ async def qualify(directory, phase):
         assert (
             float(
                 hass.states.get(
-                    entity("Anlage_Wf6_Waermeaustausch_HMinMax", "number")
+                    matrix_entity("Anlage_Wf6_Waermeaustausch_HMinMax", "number")
                 ).state
             )
             == 5
@@ -5027,22 +5563,22 @@ async def qualify(directory, phase):
             ("Vorlauf_dVKorrektur", 0.2),
             ("Vorlauf_dtIntervall", 35),
         ):
-            await number(root + suffix, value)
+            await matrix_number(root + suffix, value)
         assert Peer.saves == before_analogue + 4
-        interval = entity(root + "Vorlauf_dtIntervall", "number")
+        interval = matrix_entity(root + "Vorlauf_dtIntervall", "number")
         Peer.extra_values[10775] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 10775)
         assert hass.states.get(interval).state == "unavailable"
         Peer.extra_values[10775] = 2
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 10775)
-        assert float(await observed_state(interval, 35)) == 35
+        assert float(await matrix_observed_state(interval, 35)) == 35
 
         matrix_checkpoint("priority/analogue PASS")
         before_spread = Peer.saves
         name = "Solar_Spreizladung_dTDifferenz"
-        await number(name, 70)
+        await matrix_number(name, 70)
         assert Peer.saves == before_spread + 1
-        spread = entity(name, "number")
+        spread = matrix_entity(name, "number")
         Peer.extra_values[3439] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3439)
         assert hass.states.get(spread).state == "unavailable"
@@ -5051,7 +5587,7 @@ async def qualify(directory, phase):
         # integration owner's mandatory rejection of an unavailable command.
         before_rejected = (Peer.writes, Peer.saves, Peer.settings[3425])
         try:
-            await native_action(
+            await matrix_native_action(
                 "number",
                 "set_value",
                 {"entity_id": spread, "value": 80},
@@ -5073,7 +5609,7 @@ async def qualify(directory, phase):
         assert Peer.saves == before_spread + 1
         Peer.extra_values[3439] = 1
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 3439)
-        assert float(await observed_state(spread, 70)) == 70
+        assert float(await matrix_observed_state(spread, 70)) == 70
 
         matrix_checkpoint("spread eligibility PASS")
         # The existing mask is a function number, not the arrangement slot.
@@ -5081,14 +5617,14 @@ async def qualify(directory, phase):
             ("Heizung_Wf2_OFeststoffkesselAus", 11436),
             ("Heizung_Heizkreis1_Nachheizung_OFeststoffkesselAus", 14037),
         ):
-            target = entity(name, "switch")
+            target = matrix_entity(name, "switch")
             before = Peer.saves
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_on", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 1
             assert Peer.saves == before + 1
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_off", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 0
@@ -5160,18 +5696,18 @@ async def qualify(directory, phase):
                 "Heizung_Wf2_ThBwErwaermung_Nachlaufzeit",
             ),
         ):
-            target = entity(flag, "switch")
-            number_id = entity(companion, "number")
+            target = matrix_entity(flag, "switch")
+            number_id = matrix_entity(companion, "number")
             assert target and number_id
             original = hass.states.get(number_id).state
             before = Peer.saves
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_off", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 0 and Peer.saves == before + 1
             assert hass.states.get(target).state == "off"
             assert hass.states.get(number_id).state == "unavailable"
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_on", {"entity_id": target}, blocking=True
             )
             assert Peer.settings[index] == 1 and Peer.saves == before + 2
@@ -5180,16 +5716,16 @@ async def qualify(directory, phase):
 
         matrix_checkpoint("persistent flags PASS")
         # Never remove the last proven function-block predicate.
-        first = entity("Anlage_Wf5_Funktionsblock_OThermostat1", "switch")
-        second = entity("Anlage_Wf5_Funktionsblock_OThermostat2", "switch")
-        differential = entity("Anlage_Wf5_Funktionsblock_ODifferenz", "switch")
+        first = matrix_entity("Anlage_Wf5_Funktionsblock_OThermostat1", "switch")
+        second = matrix_entity("Anlage_Wf5_Funktionsblock_OThermostat2", "switch")
+        differential = matrix_entity("Anlage_Wf5_Funktionsblock_ODifferenz", "switch")
         before_thermal = Peer.saves
         for option in (second, differential):
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_off", {"entity_id": option}, blocking=True
             )
         try:
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_off", {"entity_id": first}, blocking=True
             )
         except HomeAssistantError:
@@ -5198,30 +5734,30 @@ async def qualify(directory, phase):
             raise AssertionError("Last function-block predicate removed")
         assert Peer.saves == before_thermal + 2
         for option in (second, differential):
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_on", {"entity_id": option}, blocking=True
             )
         assert Peer.saves == before_thermal + 4
 
-        seasonal = entity("Heizung_Heizkreis1_Heizgrenze", "select")
-        night = entity("Heizung_Heizkreis1_TSommerNacht", "number")
+        seasonal = matrix_entity("Heizung_Heizkreis1_Heizgrenze", "select")
+        night = matrix_entity("Heizung_Heizkreis1_TSommerNacht", "number")
         before_seasonal = Peer.saves
-        await set_mode(seasonal, "Day")
+        await matrix_set_mode(seasonal, "Day")
         assert Peer.settings[13740] == 0
         assert hass.states.get(night).state == "unavailable"
-        await set_mode(seasonal, "Day/Night")
+        await matrix_set_mode(seasonal, "Day/Night")
         assert Peer.settings[13740] == 1
         assert hass.states.get(night).state != "unavailable"
-        await set_mode(seasonal, "Day/Night")
+        await matrix_set_mode(seasonal, "Day/Night")
         assert Peer.saves == before_seasonal + 2
 
-        heating_mode = entity("Heizung_Heizkreis1_Betriebsart", "select")
+        heating_mode = matrix_entity("Heizung_Heizkreis1_Betriebsart", "select")
         assert heating_mode and hass.states.get(heating_mode).state == "Auto"
-        assert not entity("Heizung_Heizkreis2_Betriebsart", "select")
+        assert not matrix_entity("Heizung_Heizkreis2_Betriebsart", "select")
 
         async def reject_mode(target, option):
             try:
-                await set_mode(target, option)
+                await matrix_set_mode(target, option)
             except HomeAssistantError as error:
                 return str(error)
             raise AssertionError("Invalid heating mode accepted")
@@ -5264,27 +5800,29 @@ async def qualify(directory, phase):
             "outcome": "observed",
             "value": "Day",
         }
-        await set_mode(heating_mode, "Day")
+        await matrix_set_mode(heating_mode, "Day")
         assert Peer.saves == before + 1 and Peer.settings[14014] == 1
-        await number("Urlaubsfunktion_Tage", 7)
-        await set_mode(heating_mode, "Holiday")
+        await matrix_number("Urlaubsfunktion_Tage", 7)
+        await matrix_set_mode(heating_mode, "Holiday")
         assert Peer.settings[14014] == 4
-        holiday = entity("Heizung_Heizkreis1_OUrlaub", "switch")
+        holiday = matrix_entity("Heizung_Heizkreis1_OUrlaub", "switch")
         assert holiday
-        await native_action("switch", "turn_on", {"entity_id": holiday}, blocking=True)
+        await matrix_native_action(
+            "switch", "turn_on", {"entity_id": holiday}, blocking=True
+        )
         assert Peer.settings[14176] == 1
         assert Peer.settings[14014] == 4  # not an implicit operating-mode write
         await reject_mode(heating_mode, "Auto")
         assert Peer.saves == before + 4
-        await number("Urlaubsfunktion_Tage", 0)
-        await set_mode(heating_mode, "Day")
+        await matrix_number("Urlaubsfunktion_Tage", 0)
+        await matrix_set_mode(heating_mode, "Day")
         assert Peer.saves == before + 6 and Peer.settings[14014] == 1
         Peer.extra_values[14534] = 0
         await refresh_external_inventory(vbus_owner(entry.runtime_data), 14534)
         await hass.async_block_till_done()
-        independent = entity("Heizung_Heizkreis2_Betriebsart", "select")
+        independent = matrix_entity("Heizung_Heizkreis2_Betriebsart", "select")
         assert independent
-        await set_mode(independent, "Night")
+        await matrix_set_mode(independent, "Night")
         previous = hass.states.get(independent)
         assert previous.state == "Night", previous
         mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
@@ -5301,7 +5839,7 @@ async def qualify(directory, phase):
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations, evidence
         controls = await native_configuration_evidence(hass, entry)
         require_inactive_configuration(hass, independent, previous, controls)
-        assert entity("Heizung_Heizkreis1_Betriebsart", "select") == heating_mode
+        assert matrix_entity("Heizung_Heizkreis1_Betriebsart", "select") == heating_mode
         assert hass.states.get(heating_mode).state == "Day"
 
         matrix_checkpoint("heating modes PASS")
@@ -5323,15 +5861,15 @@ async def qualify(directory, phase):
             uid = f"isolated-gateway_7112_{name}_configuration"
             assert Peer.settings[index] == 0, (name, Peer.settings[index])
             snapshot = relay.data
-            initial = entity(name, "switch")
+            initial = matrix_entity(name, "switch")
             initial_state = hass.states.get(initial) if initial else None
             started = time.monotonic()
             try:
                 await await_native_control_recovery(relay, {uid})
                 await hass.async_block_till_done()
-                switch = entity(name, "switch")
+                switch = matrix_entity(name, "switch")
                 assert switch, name
-                assert await observed_state(switch) == "off", name
+                assert await matrix_observed_state(switch) == "off", name
             except AssertionError as error:
                 current = relay.data
                 controls = await native_configuration_evidence(hass, entry)
@@ -5365,31 +5903,31 @@ async def qualify(directory, phase):
                 flush=True,
             )
             before_coordination = Peer.saves
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_on", {"entity_id": switch}, blocking=True
             )
             assert Peer.settings[index] == 1
             assert Peer.saves == before_coordination + 1
 
-        arrangement_activity = entity("Anlage_Wf1_Aktiviert_Modus", "select")
+        arrangement_activity = matrix_entity("Anlage_Wf1_Aktiviert_Modus", "select")
         assert arrangement_activity
-        target = entity("Anlage_Wf1_Mischer_TZiel", "number")
+        target = matrix_entity("Anlage_Wf1_Mischer_TZiel", "number")
         assert target
         before_activity = Peer.saves
         previous_target = Peer.settings[6629]
-        await set_mode(arrangement_activity, "Deactivated")
+        await matrix_set_mode(arrangement_activity, "Deactivated")
         assert Peer.settings[6566] == 0
         assert hass.states.get(target).state == "unavailable"
-        await set_mode(arrangement_activity, "Deactivated")
+        await matrix_set_mode(arrangement_activity, "Deactivated")
         assert Peer.saves == before_activity + 1
-        await set_mode(arrangement_activity, "External switch")
+        await matrix_set_mode(arrangement_activity, "External switch")
         assert Peer.settings[6566] == 2
-        await set_mode(arrangement_activity, "Activated")
+        await matrix_set_mode(arrangement_activity, "Activated")
         assert Peer.settings[6566] == 1
         assert Peer.settings[6629] == previous_target
         assert hass.states.get(target).state != "unavailable"
         assert Peer.saves == before_activity + 3
-        circulation_activity = entity("Heizung_Wf1_Aktiviert_Modus", "select")
+        circulation_activity = matrix_entity("Heizung_Wf1_Aktiviert_Modus", "select")
         assert circulation_activity
         # Change only the independent peer's installed variant. The native HA
         # action edits activity, not allocation, sensor or variant preferences.
@@ -5397,7 +5935,7 @@ async def qualify(directory, phase):
             Peer.extra_values[11405] = variant
             await refresh_external_inventory(vbus_owner(entry.runtime_data), 11405)
             await hass.async_block_till_done()
-            await set_mode(circulation_activity, "Deactivated")
+            await matrix_set_mode(circulation_activity, "Deactivated")
             before = Peer.saves
             if variant in (1, 2, 4):
                 Peer.extra_values[18427] = 0
@@ -5409,9 +5947,9 @@ async def qualify(directory, phase):
                 await reject_mode(circulation_activity, "External switch")
                 assert Peer.saves == before
                 Peer.extra_values[11311] = 3
-            await set_mode(circulation_activity, "External switch")
-            await set_mode(circulation_activity, "Activated")
-            await set_mode(circulation_activity, "Activated")
+            await matrix_set_mode(circulation_activity, "External switch")
+            await matrix_set_mode(circulation_activity, "Activated")
+            await matrix_set_mode(circulation_activity, "Activated")
             assert Peer.saves == before + 2
             assert Peer.settings[11273] == 1
             assert Peer.extra_values[11405] == variant
@@ -5426,30 +5964,30 @@ async def qualify(directory, phase):
             ("Solar_Wf1_CsBypass", 3981, "_Einstrahlung"),
             ("Solar_Wf1_Zieltemperatur", 4335, "_Zieltemperatur"),
         ):
-            activity = entity(root + "_Aktiviert_Modus", "select")
-            target = entity(root + companion, "number")
+            activity = matrix_entity(root + "_Aktiviert_Modus", "select")
+            target = matrix_entity(root + companion, "number")
             assert activity and target
             before = Peer.saves
             previous_value = hass.states.get(target).state
-            await set_mode(activity, "Deactivated")
+            await matrix_set_mode(activity, "Deactivated")
             assert Peer.settings[index] == 0
             assert hass.states.get(target).state == "unavailable"
-            await set_mode(activity, "External switch")
+            await matrix_set_mode(activity, "External switch")
             assert Peer.settings[index] == 2
-            await set_mode(activity, "Activated")
-            await set_mode(activity, "Activated")
+            await matrix_set_mode(activity, "Activated")
+            await matrix_set_mode(activity, "Activated")
             assert Peer.saves == before + 3
             assert hass.states.get(target).state == previous_value
 
         matrix_checkpoint("activity variants PASS")
         delay_root = "Anlage_Wf5_Funktionsblock"
-        delay_flag = entity(delay_root + "_OMindestausschaltzeit", "switch")
-        delay = entity(delay_root + "_dtMindestausschaltzeit", "number")
+        delay_flag = matrix_entity(delay_root + "_OMindestausschaltzeit", "switch")
+        delay = matrix_entity(delay_root + "_dtMindestausschaltzeit", "number")
         assert delay_flag and delay
         before = Peer.saves
         original_duration = Peer.settings[7748]
         for service, raw in (("turn_off", 0), ("turn_on", 1), ("turn_on", 1)):
-            await native_action(
+            await matrix_native_action(
                 "switch", service, {"entity_id": delay_flag}, blocking=True
             )
             assert Peer.settings[7747] == raw
@@ -5465,47 +6003,42 @@ async def qualify(directory, phase):
             ("Anlage_Wf9_Parallelrelais", "ONachlauf", 8629),
             ("Anlage_Wf9_Parallelrelais", "OVerzoegerung", 8631),
         ):
-            flag = entity(root + "_" + suffix, "switch")
+            flag = matrix_entity(root + "_" + suffix, "switch")
             assert flag
             before = Peer.saves
-            await native_action("switch", "turn_on", {"entity_id": flag}, blocking=True)
+            await matrix_native_action(
+                "switch", "turn_on", {"entity_id": flag}, blocking=True
+            )
             assert Peer.settings[index] == 1 and Peer.saves == before + 1
-            await native_action("switch", "turn_on", {"entity_id": flag}, blocking=True)
+            await matrix_native_action(
+                "switch", "turn_on", {"entity_id": flag}, blocking=True
+            )
             assert Peer.saves == before + 1
-        logic = entity("Anlage_Wf5_Funktionsblock_Bezugsrelais_Modus", "select")
-        assert logic
-        before = Peer.saves
-        await set_mode(logic, "NOR")
-        assert Peer.settings[7740] == 2
-        Peer.extra_values[7741] = 259  # self-reference to actor 4's relay 3
-        await reject_mode(logic, "AND")
-        assert Peer.settings[7740] == 2 and Peer.saves == before + 1
-        Peer.extra_values[7741] = 257
-        await refresh_external_inventory(vbus_owner(entry.runtime_data), 7741)
-        await hass.async_block_till_done()
-        await set_mode(logic, "OR")
-        assert Peer.settings[7740] == 0
-        assert Peer.extra_values[7596] == 4 and Peer.extra_values[7741] == 257
+        await native_arrangement_activity_dependencies(hass, entry, registry)
 
-        parallel_activity = entity("Anlage_Wf9_Aktiviert_Modus", "select")
+        parallel_activity = matrix_entity("Anlage_Wf9_Aktiviert_Modus", "select")
         assert parallel_activity
         before = Peer.saves
-        await set_mode(parallel_activity, "Deactivated")
+        await matrix_set_mode(parallel_activity, "Deactivated")
         assert Peer.settings[8574] == 0
-        await set_mode(parallel_activity, "External switch")
+        await matrix_set_mode(parallel_activity, "External switch")
         assert Peer.settings[8574] == 2
-        await set_mode(parallel_activity, "Activated")
+        await matrix_set_mode(parallel_activity, "Activated")
         assert Peer.settings[8574] == 1 and Peer.saves == before + 3
         assert Peer.extra_values[8600] == 71 and Peer.extra_values[8624] == 257
         assert Peer.settings[8629] == Peer.settings[8631] == 1
 
-        runtime = entity("Heizung_RelaisAnforderung1_OMindestlaufzeit", "switch")
-        duration = entity("Heizung_RelaisAnforderung1_Mindestlaufzeit_tMin", "number")
+        runtime = matrix_entity("Heizung_RelaisAnforderung1_OMindestlaufzeit", "switch")
+        duration = matrix_entity(
+            "Heizung_RelaisAnforderung1_Mindestlaufzeit_tMin", "number"
+        )
         assert runtime and duration
         before = Peer.saves
         original_duration = Peer.settings[10799]
         for action, expected in (("turn_off", 0), ("turn_on", 1)):
-            await native_action("switch", action, {"entity_id": runtime}, blocking=True)
+            await matrix_native_action(
+                "switch", action, {"entity_id": runtime}, blocking=True
+            )
             assert Peer.settings[10798] == expected
             if expected:
                 assert hass.states.get(duration).state != "unavailable"
@@ -5514,18 +6047,20 @@ async def qualify(directory, phase):
             assert Peer.settings[10799] == original_duration
         assert Peer.saves == before + 2
 
-        room_activation = entity(
+        room_activation = matrix_entity(
             "Heizung_Heizkreis1_Raumthermostat1_Aktiviert", "select"
         )
         assert room_activation
         before_room = Peer.saves
-        await set_mode(room_activation, "Deactivated")
+        await matrix_set_mode(room_activation, "Deactivated")
         assert Peer.settings[13820] == 0
         assert Peer.settings[13830] > 0
-        await set_mode(room_activation, "Activated")
+        await matrix_set_mode(room_activation, "Activated")
         assert Peer.settings[13820] == 1
         assert Peer.saves == before_room + 2
-        room_target = entity("Heizung_Heizkreis1_Raumthermostat1_TRaum", "number")
+        room_target = matrix_entity(
+            "Heizung_Heizkreis1_Raumthermostat1_TRaum", "number"
+        )
         assert room_target
         room_state = hass.states.get(room_target)
         original = float(room_state.state)
@@ -5550,100 +6085,107 @@ async def qualify(directory, phase):
             ("Heizung_RelaisPumpe1_Anlauf_Modus", ("Temperature", "Time"), 11178),
             ("Heizung_Heizkreis1_Nachheizung_Modus", ("On/Off", "Thermostat"), 13706),
         ):
-            mode_entity = entity(native, "select")
+            mode_entity = matrix_entity(native, "select")
             assert mode_entity
             before = Peer.saves
             original = Peer.settings[index]
             for choice in choices:
-                await set_mode(mode_entity, choice)
+                await matrix_set_mode(mode_entity, choice)
             assert Peer.settings[index] == original
             assert Peer.saves == before + 2
-        dhw_mode = entity("Heizung_Wf2_ThBwErwaermung_Modus", "select")
-        cooling_mode = entity("Heizung_Heizkreis1_Kuehlung_Modus", "select")
+        dhw_mode = matrix_entity("Heizung_Wf2_ThBwErwaermung_Modus", "select")
+        cooling_mode = matrix_entity("Heizung_Heizkreis1_Kuehlung_Modus", "select")
         assert dhw_mode and cooling_mode
         before_modes = Peer.saves
-        await set_mode(dhw_mode, "Zone")
+        await matrix_set_mode(dhw_mode, "Zone")
         assert Peer.settings[11529] == 1
-        await set_mode(dhw_mode, "Zone")
+        await matrix_set_mode(dhw_mode, "Zone")
         assert Peer.saves == before_modes + 1
-        await set_mode(dhw_mode, "Thermostat")
-        await set_mode(cooling_mode, "Both")
+        await matrix_set_mode(dhw_mode, "Thermostat")
+        await matrix_set_mode(cooling_mode, "Both")
         assert Peer.settings[14066] == 2
-        await set_mode(cooling_mode, "Outdoor")
+        await matrix_set_mode(cooling_mode, "Outdoor")
         assert Peer.saves == before_modes + 4
         for name, index in (
             ("Heizung_Wf2_OBetriebsartenschalterAus", 11438),
             ("Heizung_Wf2_ThBwErwaermung_OManuelleAufheizung", 11538),
             ("Solar_Kol1_Omin", 3533),
         ):
-            option = entity(name, "switch")
+            option = matrix_entity(name, "switch")
             assert option and hass.states.get(option).state == "off"
             before_option = Peer.saves
-            await native_action(
+            await matrix_native_action(
                 "switch", "turn_on", {"entity_id": option}, blocking=True
             )
             assert Peer.settings[index] == 1
             assert Peer.saves == before_option + 1
 
-        loading = entity("Solar_Beladungstyp", "select")
-        store_activity = entity("Solar_Sp1_Aktiviert_Modus", "select")
+        loading = matrix_entity("Solar_Beladungstyp", "select")
+        store_activity = matrix_entity("Solar_Sp1_Aktiviert_Modus", "select")
         assert loading and store_activity
         before_solar = Peer.saves
-        await set_mode(loading, "Successive")
+        await matrix_set_mode(loading, "Successive")
         assert Peer.settings[3417] == 1
-        await set_mode(loading, "Pendulum")
+        await matrix_set_mode(loading, "Pendulum")
         assert Peer.settings[3417] == 0
         before_store = {i: Peer.settings[i] for i in (3579, 3582, 3585, 3588, 3591)}
-        await set_mode(store_activity, "Deactivated")
+        await matrix_set_mode(store_activity, "Deactivated")
         assert Peer.settings[3604] == 0
         assert (
-            hass.states.get(entity("Solar_Sp1_dTein", "number")).state == "unavailable"
+            hass.states.get(matrix_entity("Solar_Sp1_dTein", "number")).state
+            == "unavailable"
         )
-        await set_mode(store_activity, "Activated")
+        await matrix_set_mode(store_activity, "Activated")
         assert Peer.settings[3604] == 1
         assert all(Peer.settings[i] == value for i, value in before_store.items())
         assert Peer.saves == before_solar + 4
 
-        pulse = entity("Solar_Losreissimpuls", "number")
+        pulse = matrix_entity("Solar_Losreissimpuls", "number")
         assert pulse
         before_pulse = Peer.saves
-        await native_action(
+        await matrix_native_action(
             "number", "set_value", {"entity_id": pulse, "value": 25}, blocking=True
         )
         assert Peer.settings[3438] == 25 and Peer.saves == before_pulse + 1
         assert float(hass.states.get(pulse).state) == 25
 
-        circuit_activity = entity("Heizung_Heizkreis1_Aktiviert_Modus", "select")
-        analog_manual = entity("Ausgang_Regler_A1_Handbetrieb", "select")
+        circuit_activity = matrix_entity("Heizung_Heizkreis1_Aktiviert_Modus", "select")
+        analog_manual = matrix_entity("Ausgang_Regler_A1_Handbetrieb", "select")
         assert circuit_activity and analog_manual
         before_circuit = Peer.saves
         assignments = {
             i: Peer.extra_values[i] for i in (13764, 13772, 13780, 13796, 13800)
         }
-        await set_mode(circuit_activity, "Deactivated")
+        await matrix_set_mode(circuit_activity, "Deactivated")
         assert Peer.settings[13689] == 0
-        await set_mode(circuit_activity, "External switch")
+        await matrix_set_mode(circuit_activity, "External switch")
         assert Peer.settings[13689] == 2
-        await set_mode(circuit_activity, "Activated")
+        await matrix_set_mode(circuit_activity, "Activated")
         assert Peer.settings[13689] == 1 and Peer.saves == before_circuit + 3
         assert all(Peer.extra_values[i] == value for i, value in assignments.items())
         before_manual = Peer.writes
         before_save = Peer.saves
         await reject_mode(analog_manual, "Min")
-        await set_mode(analog_manual, "On")
-        await set_mode(analog_manual, "Auto")
+        await matrix_set_mode(analog_manual, "On")
+        await matrix_set_mode(analog_manual, "Auto")
         assert Peer.extra_values[2612] == 2
         assert Peer.writes == before_manual + 2 and Peer.saves == before_save
 
         matrix_checkpoint("remaining native options PASS")
-        timer = entity("Anlage_Wf8_OSchaltuhr", "switch")
+
+    async def matrix_weekly(admin, resident):
+        from homeassistant.helpers import device_registry as dr
+
+        timer = matrix_entity("Anlage_Wf8_OSchaltuhr", "switch")
         assert timer and hass.states.get(timer).state == "off"
         assert hass.states.get(timer).attributes["weekly_program_reference"] == 2
         before_timer = Peer.saves
         week_before = {idx: list(Peer.weekly_words[idx]) for idx in range(18432, 18439)}
 
         async def timer_action(action):
-            await native_action("switch", action, {"entity_id": timer}, blocking=True)
+            await matrix_native_action(
+                "switch", action, {"entity_id": timer}, blocking=True
+            )
 
         print("NATIVE_CONTRACT expired weekly enable begin", flush=True)
         Peer.extra_values[18427] = 0
@@ -5663,7 +6205,7 @@ async def qualify(directory, phase):
         relay = vbus_owner(entry.runtime_data)
         before_recovery = (Peer.writes, Peer.saves, Peer.bulk_saves)
         await refresh_external_inventory(relay, 8331, 8377)
-        assert entity("Anlage_Wf8_OSchaltuhr", "switch") == timer
+        assert matrix_entity("Anlage_Wf8_OSchaltuhr", "switch") == timer
         assert hass.states.get(timer).state == "off"
         assert hass.states.get(timer).attributes["weekly_program_reference"] == 2
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before_recovery
@@ -5677,7 +6219,7 @@ async def qualify(directory, phase):
             Peer.weekly_words[idx] == words for idx, words in week_before.items()
         )
 
-        schedule = entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text")
+        schedule = matrix_entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text")
         assert (
             schedule and hass.states.get(schedule).state == "08:00-10:00, 18:00-20:00"
         )
@@ -5712,7 +6254,7 @@ async def qualify(directory, phase):
         # The reviewed HA action itself must reject an unauthorized caller,
         # independently of dashboard visibility and websocket checks.
         try:
-            await native_action(
+            await matrix_native_action(
                 "deltasol",
                 "save_reviewed_weekly_program",
                 {
@@ -5758,7 +6300,7 @@ async def qualify(directory, phase):
         assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
         assert Peer.weekly_words[18419] == [0x50482822, -1, -1]
         assert Peer.bulk_saves == 1
-        await native_action(
+        await matrix_native_action(
             "text",
             "set_value",
             {"entity_id": schedule, "value": "08:30-10:00, 18:00-20:00"},
@@ -5768,7 +6310,7 @@ async def qualify(directory, phase):
 
         async def rejected_schedule(value):
             try:
-                await native_action(
+                await matrix_native_action(
                     "text",
                     "set_value",
                     {"entity_id": schedule, "value": value},
@@ -5783,14 +6325,14 @@ async def qualify(directory, phase):
         # Wsu1 intentionally contains a valid Monday and a refused Tuesday
         # packed word. Wsu2 separately exercises the full seven-day cohort.
         await native_weekly_allocation_withdrawal(hass, registry, entry, 1, ("Mo",))
-        assert entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text") == schedule
+        assert matrix_entity("Wsu1_Schaltuhr_Woche_TagMo_Daten", "text") == schedule
         assert hass.states.get(schedule).state == "08:30-10:00, 18:00-20:00"
         assert Peer.bulk_saves == 1
 
         # Use the real admin panel after the native concurrency/negative cases.
         # Restore both values through the same UI so all downstream lifecycle
         # and rollback assertions continue from the original fixture state.
-        numeric = entity("Anlage_Wf1_Mischer_dtIntervall", "number")
+        numeric = matrix_entity("Anlage_Wf1_Mischer_dtIntervall", "number")
         original = float(hass.states.get(numeric).state)
         raw_before = Peer.settings[6625]
         saves_before = Peer.saves
@@ -5813,7 +6355,6 @@ async def qualify(directory, phase):
         # active capture shutdown/restart lifecycle cases.
         semantic_pacing.close()
         print("ISOLATED_HA native semantic matrix PASS", flush=True)
-        return admin.id
 
     async def native_write_recovery(admin):
         async def undo_schedule(entity_id, token):
@@ -5833,6 +6374,9 @@ async def qualify(directory, phase):
 
         await native_partial_dependency_readback(hass, registry)
 
+        phase_checkpoint("partial weekly and dependency readback PASS")
+
+    async def connection_recovery():
         # The shipped candidate must exercise the optional mode as well as
         # the complete original reconnect-mode matrix above.
         await keep_connected_lifecycle(hass, entry, registry, exercise_overlap=True)
@@ -5865,7 +6409,7 @@ async def qualify(directory, phase):
         )
         stopped = True
 
-    async def save_upgrade_boundary(next_phase, *, admin_id=None):
+    async def save_upgrade_boundary(next_phase, *, admin_id=None, roles=None):
         nonlocal stopped
         runtime = entry.runtime_data
         relay = vbus_owner(runtime)
@@ -5881,14 +6425,30 @@ async def qualify(directory, phase):
             "capture_started_at": runtime.capture.started_at,
             "capture_offset": runtime.capture.offset,
             "admin_id": admin_id,
+            "roles": roles,
         }
+        if next_phase in UPGRADE_MATRIX_CONTINUATIONS:
+            assert roles and len(set(roles.values())) == 3
+            assert runtime.capture.catalog.matches(ADDRESS, CHANGESET)
+            assert runtime.capture.offset == len(qualification_names)
+            assert {d.name for d in runtime.capture.candidates} == qualification_names
         await hass.async_stop(force=True)
         stopped = True
         assert not Peer.owner.locked()
+        if next_phase in (
+            *UPGRADE_MATRIX_CONTINUATIONS,
+            "upgrade-connection",
+            "upgrade-passive",
+        ):
+            verify_durable_native_inventory(directory, boundary)
         write_qualification_boundary(directory, boundary)
         phase_checkpoint(f"persisted boundary {next_phase} PASS")
 
     try:
+        # These new real process boundaries continue the same accelerated
+        # loopback semantic workload; never change production recovery pacing.
+        if phase in UPGRADE_MATRIX_CONTINUATIONS:
+            accelerate_semantics()
         with initial_catalog:
             assert await bootstrap.async_from_config_dict(config, hass) is hass
             await hass.async_start()
@@ -5964,16 +6524,64 @@ async def qualify(directory, phase):
             assert runtime.capture.status == "complete"
             assert runtime.capture.started_at == boundary["capture_started_at"]
             assert runtime.capture.offset == boundary["capture_offset"]
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == tuple(
+                boundary["peer"][key] for key in ("writes", "saves", "bulk_saves")
+            )
             if phase == "upgrade-native":
-                admin_id = await native_matrix()
-                await save_upgrade_boundary("upgrade-recovery", admin_id=admin_id)
+                # Preserve actual wire work and all pre-existing checks, while
+                # moving independent positive-control work to durable phases.
+                accelerate_semantics()
+                phase_checkpoint("browser and archive start")
+                roles = await matrix_archive()
+                await save_upgrade_boundary("upgrade-native-topology", roles=roles)
+            elif phase in UPGRADE_MATRIX_CONTINUATIONS:
+                assert runtime.capture.catalog.matches(ADDRESS, CHANGESET)
+                assert runtime.capture.offset == len(qualification_names)
+                assert {
+                    d.name for d in runtime.capture.candidates
+                } == qualification_names
+                roles = boundary["roles"]
+                assert set(roles) == {"admin", "resident", "readonly"}
+                assert len(set(roles.values())) == 3
+                admin, resident, readonly = [
+                    await hass.auth.async_get_user(roles[role])
+                    for role in ("admin", "resident", "readonly")
+                ]
+                assert admin and admin.is_admin
+                assert resident and not resident.is_admin
+                assert readonly and not readonly.is_admin
+                assert resident.name == "Qualification resident"
+                assert readonly.name == "Qualification reader"
+                assert entry.options["enable_dashboard"]
+                await hass.async_block_till_done()
+                matrix_checkpoint(f"{phase} restored exact archive and live cohort")
+                if phase == "upgrade-native-topology":
+                    await matrix_topology()
+                    await save_upgrade_boundary(
+                        "upgrade-native-configuration", roles=roles
+                    )
+                elif phase == "upgrade-native-configuration":
+                    await matrix_configuration(admin, resident)
+                    await save_upgrade_boundary("upgrade-native-operating", roles=roles)
+                elif phase == "upgrade-native-operating":
+                    await matrix_operating(admin, resident, readonly)
+                    await save_upgrade_boundary("upgrade-native-weekly", roles=roles)
+                else:
+                    assert phase == "upgrade-native-weekly"
+                    await matrix_weekly(admin, resident)
+                    await save_upgrade_boundary("upgrade-recovery", admin_id=admin.id)
             elif phase == "upgrade-recovery":
                 admin = await hass.auth.async_get_user(boundary["admin_id"])
                 assert admin and admin.is_admin
                 await native_write_recovery(admin)
+                await save_upgrade_boundary("upgrade-connection")
+            elif phase == "upgrade-connection":
+                await connection_recovery()
                 await save_upgrade_boundary("upgrade-fallback")
             elif phase == "upgrade-fallback":
                 await fallback_recovery()
+                await save_upgrade_boundary("upgrade-passive")
+            elif phase == "upgrade-passive":
                 await native_passive_bootstrap(hass, entry, registry, directory)
                 await save_upgrade_boundary("upgrade-priority-local")
             elif phase == "upgrade-priority-local":
@@ -6112,7 +6720,24 @@ async def qualify(directory, phase):
             await refresh
             await hass.async_block_till_done()
             assert relay.last_update_success
-            assert hass.states.get(select).state == "On"
+            select_state = hass.states.get(select)
+            capability = relay.data.capabilities.get(SELECT_UID)
+            assert select_state and select_state.state == "On", {
+                "phase": phase,
+                "entity_state": select_state.as_dict() if select_state else None,
+                "current_mode": capability.current_option if capability else None,
+                "known_mode": (
+                    relay.data.known_relays[SELECT_UID].current_option
+                    if SELECT_UID in relay.data.known_relays
+                    else None
+                ),
+                "last_observation_at": relay.data.observation_times.get(SELECT_UID),
+                "peer_mode": Peer.mode,
+                "peer_raw_mode": Peer.settings.get(2019),
+                "peer_writes": Peer.writes,
+                "recent_relay_action": relay.last_relay_action,
+                "transport": relay.api.parameter_transport_health(),
+            }
             assert Peer.writes == 0 and Peer.saves == 0
             metrics = {
                 "action_seconds": action_seconds,
@@ -6143,9 +6768,93 @@ async def qualify(directory, phase):
                 + json.dumps(metrics["cadence"], sort_keys=True),
                 flush=True,
             )
-            metrics["control_recovery"] = await paired_control_recovery(
-                hass, entry, registry, comparison_ids
+            faulthandler.dump_traceback_later(60, repeat=True, file=sys.stderr)
+            paired_relay = vbus_owner(entry.runtime_data)
+            paired_api = paired_relay.api
+            paired_health = paired_api.parameter_transport_health() or {}
+            paired_peer_before = (Peer.grants, Peer.reads, Peer.lookups)
+            paired_service_cursor = paired_health.get("sessions", 0)
+            paired_receipt_gaps = 0
+            paired_service = {}
+            paired_started = time.monotonic()
+
+            def paired_progress():
+                nonlocal paired_service_cursor, paired_receipt_gaps
+                health = paired_api.parameter_transport_health() or {}
+                rows = sorted(
+                    (
+                        row
+                        for row in health.get("recent_sessions", ())
+                        if type(row.get("attempt_id")) is int
+                        and row["attempt_id"] > paired_service_cursor
+                    ),
+                    key=lambda row: row["attempt_id"],
+                )
+                for row in rows:
+                    attempt_id = row["attempt_id"]
+                    if attempt_id > paired_service_cursor + 1:
+                        paired_receipt_gaps += attempt_id - paired_service_cursor - 1
+                    record_priority_service(paired_service, row)
+                    paired_service_cursor = attempt_id
+                session_count = health.get("sessions", paired_service_cursor)
+                if session_count > paired_service_cursor:
+                    paired_receipt_gaps += session_count - paired_service_cursor
+                    paired_service_cursor = session_count
+                capture = entry.runtime_data.capture
+                return {
+                    "elapsed_seconds": round(time.monotonic() - paired_started, 1),
+                    "last_update_success": paired_relay.last_update_success,
+                    "coordinator_lock_locked": paired_relay._lock.locked(),
+                    "peer_grants": Peer.grants - paired_peer_before[0],
+                    "peer_reads": Peer.reads - paired_peer_before[1],
+                    "peer_lookups": Peer.lookups - paired_peer_before[2],
+                    "peer_owner_locked": Peer.owner.locked(),
+                    "physical_grants": health.get("physical_grants", 0)
+                    - paired_health.get("physical_grants", 0),
+                    "healthy_grants": health.get("healthy_physical_grants", 0)
+                    - paired_health.get("healthy_physical_grants", 0),
+                    "occupied_seconds": round(
+                        health.get("occupied_grant_seconds", 0)
+                        - paired_health.get("occupied_grant_seconds", 0),
+                        3,
+                    ),
+                    "failed_sessions": health.get("failed_sessions", 0)
+                    - paired_health.get("failed_sessions", 0),
+                    "release_failures": health.get("release_failures", 0)
+                    - paired_health.get("release_failures", 0),
+                    "release_recoveries": health.get("release_recoveries", 0)
+                    - paired_health.get("release_recoveries", 0),
+                    "read_resync_attempts": health.get("read_resync_attempts", 0)
+                    - paired_health.get("read_resync_attempts", 0),
+                    "read_resync_successes": health.get("read_resync_successes", 0)
+                    - paired_health.get("read_resync_successes", 0),
+                    "load_wait_remaining": round(paired_api.parameter_load_wait(), 3),
+                    "cooldown_remaining": round(
+                        paired_api.parameter_cooldown_remaining(), 3
+                    ),
+                    "physical_recovery_pending": health.get(
+                        "physical_recovery_pending"
+                    ),
+                    "capture_status": getattr(capture, "status", None),
+                    "capture_offset": getattr(capture, "offset", None),
+                    "grant_service": priority_service_summary(
+                        paired_service, paired_receipt_gaps
+                    ),
+                }
+
+            task_trace = asyncio.create_task(
+                trace_asyncio_tasks(
+                    "NATIVE_PAIRED_ASYNC_TASKS", progress=paired_progress
+                )
             )
+            try:
+                metrics["control_recovery"] = await paired_control_recovery(
+                    hass, entry, registry, comparison_ids
+                )
+            finally:
+                task_trace.cancel()
+                await asyncio.gather(task_trace, return_exceptions=True)
+                faulthandler.cancel_dump_traceback_later()
             print(
                 f"QUALIFICATION_RECOVERY {phase} "
                 + json.dumps(metrics["control_recovery"], sort_keys=True),
@@ -6197,7 +6906,32 @@ async def qualify(directory, phase):
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
             return
 
-        assert hass.states.get(select).state == "On"
+        relay = vbus_owner(entry.runtime_data)
+        select_state = hass.states.get(select)
+        capability = relay.data.capabilities.get(SELECT_UID)
+        select_diagnostics = {
+            "phase": phase,
+            "entity_state": select_state.as_dict() if select_state else None,
+            "current_mode": capability.current_option if capability else None,
+            "known_mode": (
+                relay.data.known_relays[SELECT_UID].current_option
+                if SELECT_UID in relay.data.known_relays
+                else None
+            ),
+            "last_observation_at": relay.data.observation_times.get(SELECT_UID),
+            "peer_mode": Peer.mode,
+            "peer_raw_mode": Peer.settings.get(2019),
+            "peer_writes": Peer.writes,
+            "recent_relay_action": relay.last_relay_action,
+            "transport": repr(relay.api.parameter_transport_health())[:1200],
+        }
+        if not select_state or select_state.state != "On":
+            print(
+                "NATIVE_UPGRADE_SELECT_STATE_MISMATCH "
+                + json.dumps(select_diagnostics, default=str, sort_keys=True),
+                flush=True,
+            )
+        assert select_state and select_state.state == "On", select_diagnostics
         assert hass.states.get(select).attributes["options"] == ["Auto", "Off", "On"]
         em = registry.async_get_entity_id("select", "deltasol", EM_UID)
         assert em and hass.states.get(em).state == "Auto"
@@ -6247,10 +6981,16 @@ async def qualify(directory, phase):
                 subentries_data=None,
             )
             sessions_before = Peer.sessions
+            transport_before = relay.api.parameter_transport_health()
+            assert transport_before is not None
             await hass.config_entries.async_add(duplicate)
             await hass.async_block_till_done()
             assert duplicate.state == ConfigEntryState.SETUP_ERROR
-            assert Peer.sessions == sessions_before
+            transport_after = relay.api.parameter_transport_health()
+            assert Peer.sessions - sessions_before == (
+                transport_after["tcp_connections"] - transport_before["tcp_connections"]
+            )
+            assert getattr(duplicate, "runtime_data", None) is None
             assert await hass.config_entries.async_remove(duplicate.entry_id)
             assert entry.state == ConfigEntryState.LOADED
         diagnostic = await async_get_config_entry_diagnostics(hass, entry)
@@ -6711,11 +7451,13 @@ async def qualify(directory, phase):
             health = entry.runtime_data.coordinator.api.parameter_transport_health()
             before = health["read_resync_successes"]
             sessions = Peer.sessions
-            make_relay_observations_due(vbus_owner(entry.runtime_data))
-            Peer.silence_relay_response = True
             await observed(
                 "fresh connection response recovery after confirmed release",
-                vbus_owner(entry.runtime_data).async_refresh(),
+                await_relay_response_fault(
+                    vbus_owner(entry.runtime_data),
+                    "silence_relay_response",
+                    expected_resync=before + 1,
+                ),
             )
             assert not Peer.silence_relay_response
             assert vbus_owner(entry.runtime_data).last_update_success
@@ -6725,9 +7467,10 @@ async def qualify(directory, phase):
             assert Peer.writes == 0
             relay = vbus_owner(entry.runtime_data)
             expected = operational_ids(relay.data)
-            make_relay_observations_due(relay)
-            Peer.drop_relay_response = True
-            await observed("reconnect response recovery", relay.async_refresh())
+            await observed(
+                "reconnect response recovery",
+                await_relay_response_fault(relay, "drop_relay_response"),
+            )
             await await_native_control_recovery(relay, expected)
             assert not Peer.drop_relay_response
             assert vbus_owner(entry.runtime_data).last_update_success
@@ -7354,6 +8097,178 @@ async def native_solar_assignment_dependencies(hass, registry, entry):
         f"seconds={time.monotonic() - started:.2f} grants={Peer.sessions - sessions}",
         flush=True,
     )
+
+
+async def native_arrangement_activity_dependencies(hass, entry, registry):
+    """Shared real HA Type 6/9 activity and four-mode reference journey.
+
+    Only the isolated protocol peer changes external assignments. No physical
+    command or synthetic HA state; every successful service has native readback.
+    Restore the original reference flag for the developer workload.
+    """
+    from homeassistant.exceptions import HomeAssistantError
+
+    def entity(name, kind):
+        uid = f"isolated-gateway_7112_{name}_configuration"
+        target = registry.async_get_entity_id(kind, "deltasol", uid)
+        assert target, (name, kind)
+        return target
+
+    def mutations():
+        return Peer.writes, Peer.saves, Peer.bulk_saves
+
+    async def action(target, option, index, raw, saves):
+        before = mutations()
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": target, "option": option},
+            blocking=True,
+        )
+        assert hass.states.get(target).state == option
+        assert Peer.settings[index] == raw
+        assert mutations() == (before[0], before[1] + saves, before[2])
+
+    async def reject(target, option, index, raw):
+        before = mutations()
+        try:
+            await hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": target, "option": option},
+                blocking=True,
+            )
+        except HomeAssistantError:
+            pass
+        else:
+            raise AssertionError(("Invalid native activity/reference accepted", target))
+        assert Peer.settings[index] == raw
+        assert mutations() == before
+
+    async def external(index, raw):
+        Peer.extra_values[index] = raw
+        await refresh_external_inventory(vbus_owner(entry.runtime_data), index)
+        await hass.async_block_till_done()
+
+    identities = {}
+
+    def remember(target):
+        row = registry.async_get(target)
+        identities[row.unique_id] = (
+            target,
+            row.device_id,
+            hass.states.get(target).state,
+        )
+
+    root = "Anlage_Wf5_Funktionsblock"
+    flag = entity(root + "_OBezugsrelais", "switch")
+    original_flag = Peer.settings[7739]
+    assert original_flag in (0, 1)
+    if not original_flag:
+        before = mutations()
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": flag}, blocking=True
+        )
+        assert Peer.settings[7739] == 1
+        assert hass.states.get(flag).state == "on"
+        assert mutations() == (before[0], before[1] + 1, before[2])
+    logic = entity(root + "_Bezugsrelais_Modus", "select")
+    assert Peer.settings[7740] == 0
+    # RESOL's BX Plus reference logic defines NOR as inverse OR and NAND
+    # as inverse AND. The controller owns evaluation; HA owns the exact
+    # setting, readback and dependency guard, never a second relay evaluator.
+    await action(logic, "NOR", 7740, 2, 1)
+    await action(logic, "NOR", 7740, 2, 0)
+    assert Peer.extra_values[7596] == 4 and Peer.extra_values[7741] == 257
+    # Live command preflight must reject a self-reference even before periodic
+    # discovery has seen the external change. Never apply or replay a write.
+    assert Peer.extra_values[7741] == 257
+    Peer.extra_values[7741] = 259
+    try:
+        await reject(logic, "AND", 7740, 2)
+    finally:
+        await external(7741, 257)
+    for option, raw in (("AND", 1), ("NAND", 3), ("OR", 0)):
+        await action(logic, option, 7740, raw, 1)
+        await action(logic, option, 7740, raw, 0)
+        assert Peer.extra_values[7596] == 4 and Peer.extra_values[7741] == 257
+
+    def configured(inventory, root, expected):
+        state = hass.states.get(inventory)
+        assert state.attributes["native_function_slot"] == root
+        assert state.attributes["native_function_status"] == "configured"
+        assert state.attributes["configured_activity"] == expected
+
+    for slot, index, companion_index, companion_name, sensor in (
+        (2, 6817, 6914, "Feststoffkessel_dTEin", 6831),
+        (5, 7570, 7711, "Funktionsblock_dTEin", 7580),
+    ):
+        root = f"Anlage_Wf{slot}"
+        mode = entity(root + "_Aktiviert_Modus", "select")
+        companion = entity(root + "_" + companion_name, "number")
+        inventory = registry.async_get_entity_id(
+            "sensor",
+            "deltasol",
+            f"isolated-gateway_00_7112_function_{root}_inventory",
+        )
+        assert inventory, root
+
+        original = Peer.settings[companion_index]
+        native_value = hass.states.get(companion).state
+        assert native_value not in ("unknown", "unavailable")
+        assert Peer.settings[index] == 1
+        assert hass.states.get(mode).state == "Activated"
+        configured(inventory, root, "enabled")
+        await action(mode, "Deactivated", index, 0, 1)
+        await action(mode, "Deactivated", index, 0, 0)
+        configured(inventory, root, "disabled")
+        assert hass.states.get(companion).state == "unavailable"
+
+        assigned = Peer.extra_values[sensor]
+        # The real action reads its own fresh prerequisites. Inject the
+        # external change at the peer, not the HA snapshot.
+        Peer.extra_values[sensor] = 0
+        try:
+            await reject(mode, "Activated", index, 0)
+        finally:
+            await external(sensor, assigned)
+        switch = index + 2
+        assigned = Peer.extra_values[switch]
+        Peer.extra_values[switch] = 0
+        try:
+            await reject(mode, "External switch", index, 0)
+            Peer.extra_values[switch] = 4
+            await action(mode, "External switch", index, 2, 1)
+            await action(mode, "External switch", index, 2, 0)
+            configured(inventory, root, "switch_controlled")
+            await action(mode, "Activated", index, 1, 1)
+            await action(mode, "Activated", index, 1, 0)
+            configured(inventory, root, "enabled")
+        finally:
+            await external(switch, assigned)
+        assert Peer.settings[companion_index] == original
+        assert entity(root + "_" + companion_name, "number") == companion
+        assert hass.states.get(companion).state == native_value
+        assert entity(root + "_Aktiviert_Modus", "select") == mode
+        remember(mode)
+        remember(companion)
+        remember(inventory)
+
+    if not original_flag:
+        before = mutations()
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": flag}, blocking=True
+        )
+        assert Peer.settings[7739] == 0
+        assert hass.states.get(flag).state == "off"
+        assert mutations() == (before[0], before[1] + 1, before[2])
+    await hass.async_block_till_done()
+    expected_logic = "OR" if original_flag else "unavailable"
+    assert hass.states.get(logic).state == expected_logic, hass.states.get(logic)
+    remember(flag)
+    remember(logic)
+    print("NATIVE_CONTRACT Type 6/9 and four reference modes PASS", flush=True)
+    return identities
 
 
 async def native_hqm_dependencies(hass, registry, *, restore=False):
@@ -8063,7 +8978,7 @@ async def scheduled_cadence(relay, ids, seconds):
     sampled_ticks = 0
     fresh = dict.fromkeys(sorted(ids), 0)
     stale = dict.fromkeys(sorted(ids), 0)
-    age_thresholds = (5, 10, 30, 60)
+    age_thresholds = (5, 10, 15, 30, 60)
     age_bands = dict.fromkeys(age_thresholds, 0)
     unavailable_ticks = dict.fromkeys(sorted(ids), 0)
     http_before = {
@@ -8364,13 +9279,326 @@ async def field_paced_cadence(relay, ids, normal_read_gap):
         await telemetry.async_refresh()
 
 
-async def representative_refresh(hass, entry, registry, directory, button):
-    """Fail early on real archive refresh amplification, before the release gate."""
-    from homeassistant.exceptions import HomeAssistantError
+def assert_native_function_completion(native):
+    """DIA-04: verify the native report against the independent wire fixture."""
+    functions = native["functions"]
+    summary = native["evidence_summary"]
+    rows = summary["by_slot"]
+    # These are the eight arrangement types configured by this peer, not a
+    # claim about the physical site or eight already understood functions.
+    for number, expected_type in enumerate((2, 6, 11, 9, 9, 5, 8, 3), 1):
+        slot = f"Anlage_Wf{number}"
+        function = functions[slot]
+        assert function["status"] == "configured", function
+        assert function["type_value"] == expected_type, function
+        row = rows[slot]
+        evidence = row["completion_evidence"]
+        assert evidence["activity"] == "confirmed", (slot, evidence)
+        assert evidence["scope_confirmed"], (slot, evidence)
+        assert evidence["expected_property_count"] > 0, (slot, evidence)
+        assert evidence["expected_reference_count"] > 0, (slot, evidence)
+        assert not row["fully_understood"], (slot, evidence)
+        assert (
+            not evidence["identity_confirmed"]
+            or evidence["unresolved_properties"]
+            or evidence["unresolved_references"]
+        ), (slot, evidence)
 
-    from custom_components import deltasol
+    # The peer supplies a valid type-6 identity and measured control, but
+    # deliberately leaves its weekly reference unassigned. Wf4 has a known
+    # type yet refuses the reference-enable lookup; absence is not inactive.
+    solid_fuel = rows["Anlage_Wf2"]["completion_evidence"]
+    assert solid_fuel["identity_confirmed"], solid_fuel
+    assert "Anlage_Wf2_Feststoffkessel_dTEin" in solid_fuel["verified_controls"]
+    assert solid_fuel["unresolved_references"]["Anlage_Wf2_SchaltuhrNr"] == "unassigned"
+    block = rows["Anlage_Wf4"]["completion_evidence"]
+    assert not block["identity_confirmed"], block  # Peer supplies no instance number.
+    assert (
+        block["unresolved_properties"]["Anlage_Wf4_Funktionsblock_OBezugsrelais"]
+        == "read_refused"
+    )
+    assert (
+        block["unresolved_properties"]["Anlage_Wf4_Funktionsblock_dTEin"]
+        == "applicability_not_confirmed"
+    )
 
-    normal_read_gap = deltasol.DISCOVERY_BATCH_GAP_SECONDS
+    # The same peer supplies this complete solar store. A report that always
+    # counts zero must also fail against the actual native discovery entity.
+    solar = rows["Solar_Sp1"]
+    assert solar["fully_understood"], solar
+    assert solar["completion_evidence"]["expected_property_count"] == 10, solar
+    assert solar["completion_evidence"]["expected_reference_count"] == 2, solar
+    assert len(solar["completion_evidence"]["verified_controls"]) == 10, solar
+    assert not solar["completion_evidence"]["unresolved_properties"], solar
+    assert not solar["completion_evidence"]["unresolved_references"], solar
+
+    configured = {
+        slot
+        for slot, function in functions.items()
+        if function["family"] != "weekly"
+        and function["status"] == "configured"
+        and not function.get("identity_conflict")
+    }
+    assert set(rows) == configured
+    assert summary["configured_slots"] == len(configured)
+    assert summary["fully_understood"] == sum(
+        row["fully_understood"] for row in rows.values()
+    )
+    assert summary["completion_semantics"] == "verified_configuration_and_mapping"
+    print(
+        "NATIVE_CONTRACT DIA-04 eight configured arrangement slots PASS "
+        f"configured={len(configured)} fully_understood={summary['fully_understood']}",
+        flush=True,
+    )
+
+
+def record_priority_service(priority_service, row):
+    key = (
+        row.get("base_priority") or "unknown",
+        row.get("effective_priority") or "unknown",
+    )
+    stats = priority_service.setdefault(
+        key,
+        {
+            "sessions": 0,
+            "physical_grants": 0,
+            "healthy_grants": 0,
+            "occupied_seconds": 0.0,
+            "operation_seconds": 0.0,
+            "session_seconds": 0.0,
+            "read_requests": 0,
+            "lookup_requests": 0,
+            "request_kinds": Counter(),
+            "hard_reasons": Counter(),
+            "hard_grants_by_reason": Counter(),
+            "transport_failures": 0,
+            "release_recoveries": 0,
+            "semantic_complete": 0,
+            "semantic_partial": 0,
+            "semantic_no_progress": 0,
+            "semantic_receipt_missing": 0,
+            "semantic_expected_members": 0,
+            "semantic_completed_members": 0,
+            "plan_identities": Counter(),
+        },
+    )
+    physical_grants = row.get("physical_grants", 0)
+    stats["sessions"] += 1
+    stats["physical_grants"] += physical_grants
+    stats["healthy_grants"] += int(
+        physical_grants > 0 and row.get("healthy_grant") is True
+    )
+    stats["occupied_seconds"] += row.get("occupied_seconds", 0.0)
+    stats["operation_seconds"] += row.get("phase_seconds", {}).get("operation", 0.0)
+    stats["session_seconds"] += row.get("phase_seconds", {}).get("session", 0.0)
+    stats["read_requests"] += row.get("read_requests", 0)
+    stats["lookup_requests"] += row.get("lookup_requests", 0)
+    stats["request_kinds"][row.get("request_kind") or "unknown"] += physical_grants
+    if row.get("hard_reason"):
+        stats["hard_reasons"][row["hard_reason"]] += 1
+        if physical_grants:
+            stats["hard_grants_by_reason"][row["hard_reason"]] += physical_grants
+    stats["transport_failures"] += int(
+        row.get("failure") is not None and not row.get("deferred")
+    )
+    stats["release_recoveries"] += int(bool(row.get("release_recovered")))
+    completion = row.get("semantic_completion")
+    if physical_grants:
+        plan = row.get("plan_identity")
+        if isinstance(plan, tuple) and plan and isinstance(plan[0], str):
+            stats["plan_identities"][plan[0]] += physical_grants
+        if completion is not None:
+            expected = completion.get("expected_members", ())
+            completed = completion.get("completed_members", ())
+            stats["semantic_expected_members"] += len(expected)
+            stats["semantic_completed_members"] += len(completed)
+            stats["semantic_no_progress"] += int(not completed)
+        else:
+            stats["semantic_receipt_missing"] += physical_grants
+    if completion:
+        stats["semantic_complete"] += int(completion.get("complete") is True)
+        stats["semantic_partial"] += int(
+            completion.get("complete") is False
+            and bool(completion.get("completed_members"))
+        )
+
+
+def priority_service_summary(priority_service, receipt_gaps):
+    request_kinds = Counter()
+    hard_grants = Counter()
+    for stats in priority_service.values():
+        request_kinds.update(stats["request_kinds"])
+        hard_grants.update(stats["hard_grants_by_reason"])
+    return {
+        "receipt_count": sum(stats["sessions"] for stats in priority_service.values()),
+        "receipt_gaps": receipt_gaps,
+        "request_kinds": dict(request_kinds),
+        "hard_grants_by_reason": dict(hard_grants),
+        "by_priority": {
+            f"{base}/{effective}": {
+                **stats,
+                "request_kinds": dict(stats["request_kinds"]),
+                "hard_reasons": dict(stats["hard_reasons"]),
+                "hard_grants_by_reason": dict(stats["hard_grants_by_reason"]),
+                "repeated_plan_identities": {
+                    identity: count
+                    for identity, count in stats["plan_identities"].most_common()
+                    if count > 1
+                },
+                "occupied_seconds": round(stats["occupied_seconds"], 3),
+                "operation_seconds": round(stats["operation_seconds"], 3),
+                "session_seconds": round(stats["session_seconds"], 3),
+            }
+            for (base, effective), stats in sorted(priority_service.items())
+        },
+    }
+
+
+async def observe_capture_completion(hass, entry, registry, *, phase, button=None):
+    """Black-box capture liveness: public native state and independent peer frames.
+
+    This observer neither advances the scheduler nor calculates its priorities.
+    The calling journey retains its original timeout/watchdog and exact coverage
+    assertions. Log intermediate evidence even if the outer watchdog terminates.
+    """
+    status_id = registry.async_get_entity_id(
+        "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_status"
+    )
+    progress_id = registry.async_get_entity_id(
+        "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_progress"
+    )
+    assert status_id and progress_id
+    previous = hass.states.get(status_id)
+    assert previous is not None, phase
+    initial_count = 0 if button else previous.attributes.get("scanned_count", 0)
+    control_id = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
+    control = hass.states.get(control_id) if control_id else None
+    observation = control.attributes.get("last_observed_at") if control else None
+    renewals = 0
+    trace = []
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    started = time.monotonic()
+    last_report = started - 5
+    sampled_at = started
+    wait_seconds = Counter()
+    budget_wait_seconds = 0.0
+    cooldown_wait_seconds = 0.0
+    relay = vbus_owner(entry.runtime_data)
+    assert relay is not None
+    health = relay.api.parameter_transport_health() or {}
+    session_cursor = health.get("sessions", 0)
+    priority_service = {}
+    receipt_gaps = 0
+    assert Peer.cadence_trace is None
+    Peer.cadence_trace = trace
+    count = initial_count
+    try:
+        if button:
+            await hass.services.async_call(
+                "button", "press", {"entity_id": button}, blocking=True
+            )
+        while True:
+            status = hass.states.get(status_id)
+            progress = hass.states.get(progress_id)
+            assert status and progress
+            count = status.attributes.get("scanned_count", 0)
+            observed_at = time.monotonic()
+            sample_seconds = max(0.0, observed_at - sampled_at)
+            wait_reason = status.attributes.get("grant_wait_reason")
+            load_wait = relay.api.parameter_load_wait()
+            cooldown = relay.api.parameter_cooldown_remaining()
+            health = relay.api.parameter_transport_health() or {}
+            sessions = sorted(
+                (
+                    row
+                    for row in health.get("recent_sessions", ())
+                    if type(row.get("attempt_id")) is int
+                    and row["attempt_id"] > session_cursor
+                ),
+                key=lambda row: row["attempt_id"],
+            )
+            for row in sessions:
+                attempt_id = row["attempt_id"]
+                if attempt_id > session_cursor + 1:
+                    receipt_gaps += attempt_id - session_cursor - 1
+                session_cursor = attempt_id
+                record_priority_service(priority_service, row)
+            if wait_reason and not Peer.owner.locked():
+                wait_seconds[wait_reason] += sample_seconds
+                if wait_reason == "transport_wait" and load_wait > 0:
+                    budget_wait_seconds += sample_seconds
+                if wait_reason == "transport_wait" and cooldown > 0:
+                    cooldown_wait_seconds += sample_seconds
+            sampled_at = observed_at
+            control = hass.states.get(control_id) if control_id else None
+            current = control.attributes.get("last_observed_at") if control else None
+            if observation and current and current > observation:
+                renewals += 1
+            observation = current or observation
+            assert count >= initial_count, (phase, status.state, count, initial_count)
+            if status.state == "complete" and float(progress.state) == 100:
+                assert count == len(qualification_fixture_names()), (phase, count)
+                break
+            assert status.state not in (
+                "incomplete",
+                "paused",
+                "awaiting_controller",
+            ), (phase, status.state, status.attributes.get("last_error"))
+            if time.monotonic() - last_report >= 5:
+                completed = [row for row in trace if row["end"] is not None]
+                occupied = [
+                    row["end"] - row["start"]
+                    for row in completed
+                    if row["end"] >= row["start"]
+                ]
+                print(
+                    "NATIVE_CAPTURE progress "
+                    f"phase={phase} elapsed={time.monotonic() - started:.1f}s "
+                    f"status={status.state} scanned={count} "
+                    f"progress={progress.state} "
+                    f"released_peer_grants={len(completed)} "
+                    "peer_read_responses="
+                    f"{sum(len(row['read_responses']) for row in completed)} "
+                    f"remaining_candidates="
+                    f"{max(0, len(qualification_fixture_names()) - count)} "
+                    f"peer_occupied_seconds={sum(occupied):.1f} "
+                    f"mean_grant_seconds="
+                    f"{sum(occupied) / len(occupied) if occupied else 0:.2f} "
+                    f"max_grant_seconds={max(occupied, default=0):.2f} "
+                    f"selected_control_timestamp_renewals={renewals} "
+                    f"capture_wait_reason={wait_reason} "
+                    f"sampled_capture_wait_seconds={dict(wait_seconds)} "
+                    f"sampled_budget_wait_seconds={budget_wait_seconds:.1f} "
+                    f"sampled_cooldown_wait_seconds={cooldown_wait_seconds:.1f} "
+                    f"load_wait_remaining={load_wait:.2f} "
+                    f"cooldown_remaining={cooldown:.2f} "
+                    f"receipts_by_priority={priority_service} "
+                    f"unseen_receipts={receipt_gaps} "
+                    f"error={status.attributes.get('last_error')}",
+                    flush=True,
+                )
+                last_report = time.monotonic()
+            await asyncio.sleep(0.2)
+        if button and count > initial_count:
+            # Progress must be backed by released physical reads, not a local
+            # offset or an implementation-specific scheduling counter.
+            assert any(row["end"] and row["read_responses"] for row in trace), phase
+        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        print(
+            f"NATIVE_CAPTURE {phase} PASS scanned={count} "
+            f"released_peer_grants={sum(row['end'] is not None for row in trace)} "
+            f"selected_control_timestamp_renewals={renewals} "
+            f"receipts_by_priority={priority_service} "
+            f"unseen_receipts={receipt_gaps} "
+            f"elapsed={time.monotonic() - started:.1f}s",
+            flush=True,
+        )
+    finally:
+        Peer.cadence_trace = None
+
+
+async def representative_archive_refresh(hass, entry, registry, directory, button):
+    """Measure and verify one complete exact-catalogue native discovery."""
     archive = directory / "deltasol" / "BXPLUS_2.08.zip"
     archive.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile("/reference/BXPLUS_2.08.zip", archive)
@@ -8381,14 +9609,6 @@ async def representative_refresh(hass, entry, registry, directory, button):
         assert result, name
         return result
 
-    async def select_option(target, option):
-        await hass.services.async_call(
-            "select",
-            "select_option",
-            {"entity_id": target, "option": option},
-            blocking=True,
-        )
-
     # Only idle peer pacing is accelerated. Every native operation, layout
     # check, physical protocol frame, readback and assertion stays real.
     with (
@@ -8396,12 +9616,9 @@ async def representative_refresh(hass, entry, registry, directory, button):
         patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
         patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
     ):
-        # This is the unique archive/restoration and rotation regression.
-        # Bound setup/discovery, dependency journeys and final rotation
-        # separately in the same HA process. Keep the outer 600s watchdog,
-        # independent full/scoped inventory bounds and all assertions intact.
-        # Equal-window cadence comparisons belong to the exact package job.
-        async with asyncio.timeout(300) as archive_watchdog:
+        # The existing 300s setup/discovery and 240s inventory limits remain.
+        # Return only after real capture, full convergence and native assertions.
+        async with asyncio.timeout(300):
             phase_started = time.monotonic()
             assert await hass.config_entries.async_reload(entry.entry_id), (
                 entry.state,
@@ -8416,20 +9633,36 @@ async def representative_refresh(hass, entry, registry, directory, button):
             reload_ready = time.monotonic()
             await independent_inventory_recovery(hass, entry)
             recovery_ready = time.monotonic()
-            await hass.services.async_call(
-                "button", "press", {"entity_id": button}, blocking=True
+            await observe_capture_completion(
+                hass, entry, registry, phase="manual_archive", button=button
             )
-            await runtime.capture_task
+            # Join persistence after externally observed completion.
+            if runtime.capture_task:
+                await runtime.capture_task
             assert runtime.capture.status == "complete"
-            assert runtime.capture.offset == len(qualification_fixture_names())
+            expected_names = qualification_fixture_names()
+            captured_names = {d.name for d in runtime.capture.candidates}
+            assert runtime.capture.offset == len(expected_names), (
+                runtime.capture.offset,
+                len(expected_names),
+                sorted(captured_names - expected_names),
+                sorted(expected_names - captured_names),
+                runtime.capture.summary(),
+            )
+            assert captured_names == expected_names
             assert len(runtime.capture.catalog.definitions) == 15680
             relay = vbus_owner(runtime)
             before = Peer.sessions
+            peer_grants_before = Peer.grants
             transport_before = relay.api.parameter_transport_health()
             mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
             started = time.monotonic()
             # Measure the actual native refresh, including the failing case.
             # Inclusive stage times can overlap; do not sum them as CPU time.
+            from contextlib import asynccontextmanager
+            from contextvars import ContextVar
+
+            import custom_components.deltasol as integration
             from custom_components.deltasol import (
                 configuration_entity,
                 parameters,
@@ -8443,6 +9676,312 @@ async def representative_refresh(hass, entry, registry, directory, button):
             calls = Counter()
             elapsed = Counter()
             notifications = Counter()
+            priority_service = {}
+            receipt_cursor = transport_before["sessions"]
+            receipt_gaps = 0
+            slot_observations = []
+            budget_wait_started = {}
+            slot_context = ContextVar(f"archive_slot_{id(relay)}", default=None)
+            original_physical_grant = relay._async_physical_grant
+            original_slot = parameters.parameter_read_slot
+            original_candidate_cost = relay.api.parameter_candidate_cost
+            original_load_wait = relay.api.parameter_load_wait
+            original_cooldown_remaining = relay.api.parameter_cooldown_remaining
+            original_due_measurements = relay._due_measurement_plans
+            original_fetch_snapshot = relay.telemetry._async_fetch_snapshot
+            offered_measurement_members = {}
+            offered_measurement_demand = {}
+            http_satisfied_measurements = {}
+            measurement_results_by_plan = {}
+            source_snapshot_count = 0
+            last_due_snapshot = {"snapshot": None, "members": {}}
+            original_async_refresh = relay.async_refresh
+            refresh_calls = 0
+            refresh_elapsed = 0.0
+            refresh_max_seconds = 0.0
+            refresh_grants = Counter()
+
+            def observed_candidate_cost(identity):
+                result = original_candidate_cost(identity)
+                observation = slot_context.get()
+                if observation is not None:
+                    observation["plan_identity"] = identity
+                return result
+
+            def observed_load_wait(*args, **kwargs):
+                result = original_load_wait(*args, **kwargs)
+                observation = slot_context.get()
+                if observation is not None:
+                    observation["budget_delay"] = max(
+                        observation["budget_delay"], result or 0
+                    )
+                return result
+
+            def observed_cooldown_remaining(*args, **kwargs):
+                result = original_cooldown_remaining(*args, **kwargs)
+                observation = slot_context.get()
+                if observation is not None:
+                    observation["cooldown_delay"] = max(
+                        observation["cooldown_delay"], result or 0
+                    )
+                return result
+
+            def observed_due_measurements(*args, **kwargs):
+                nonlocal last_due_snapshot
+                result = original_due_measurements(*args, **kwargs)
+                plans, missing, _ = result
+                if kwargs.get("http_failed") or relay.data is None:
+                    return result
+                catalog = args[2] if len(args) > 2 else kwargs.get("catalog")
+                promoted = relay._promoted_measurements(
+                    missing, retries=kwargs.get("retries")
+                )
+                members = {}
+                for key, plan in missing.items():
+                    observation = relay.telemetry.telemetry_observations.get(key)
+                    if observation is None:
+                        continue
+                    priority = "P1" if key in promoted else "P2"
+                    identity = repr((key, plan, observation))
+                    offered_measurement_members.setdefault(priority, set()).add(
+                        identity
+                    )
+                    offered_measurement_demand.setdefault(priority, {})[identity] = {
+                        "kind": plan[0],
+                        "components": [
+                            {"name": name, "index": index} for name, index in plan[1]
+                        ],
+                        "observation_time": (
+                            observation[1].isoformat()
+                            if observation[1] is not None
+                            else None
+                        ),
+                    }
+                    members[key] = {
+                        "identity": identity,
+                        "plan": plans[key],
+                        "observation": observation,
+                        "catalog": catalog,
+                        "priority": priority,
+                    }
+                last_due_snapshot = {"snapshot": relay.data, "members": members}
+                return result
+
+            async def observed_fetch_snapshot(*args, **kwargs):
+                nonlocal source_snapshot_count
+                demand = last_due_snapshot
+                snapshot = relay.data
+                before = relay.api.parameter_transport_health() or {}
+                data = await original_fetch_snapshot(*args, **kwargs)
+                if data is not None:
+                    source_snapshot_count += 1
+                after = relay.api.parameter_transport_health() or {}
+                if (
+                    data is None
+                    or snapshot is None
+                    or demand["snapshot"] is not snapshot
+                    or relay.data is not snapshot
+                    or before.get("sessions") != after.get("sessions")
+                    or before.get("active_session_started_at") is not None
+                    or after.get("active_session_started_at") is not None
+                    or integration.find_profile(integration.device_inventory(data))[1]
+                    != snapshot.controller
+                ):
+                    return data
+                for key, member in demand["members"].items():
+                    previous = member["observation"]
+                    current = relay.telemetry.telemetry_observations.get(key)
+                    if current == previous:
+                        continue
+                    if (
+                        parameters.telemetry_read_observation(
+                            member["plan"],
+                            data,
+                            previous[0].unit,
+                            member["catalog"],
+                        )
+                        is None
+                    ):
+                        continue
+                    http_satisfied_measurements.setdefault(member["priority"], {})[
+                        member["identity"]
+                    ] = tuple(member["plan"][1])
+                return data
+
+            @asynccontextmanager
+            async def observed_read_slot(*args, **kwargs):
+                observation = {
+                    "budget_delay": 0.0,
+                    "cooldown_delay": 0.0,
+                }
+                token = slot_context.set(observation)
+                wait_started = time.monotonic()
+                try:
+                    async with original_slot(*args, **kwargs) as admitted:
+                        finished_wait = time.monotonic()
+                        observation["admitted"] = bool(admitted)
+                        observation["wait_seconds"] = finished_wait - wait_started
+                        identity = observation.get("plan_identity")
+                        try:
+                            hash(identity)
+                        except TypeError:
+                            identity = None
+                        if (
+                            identity is not None
+                            and observation["budget_delay"] > 0
+                            and not admitted
+                        ):
+                            budget_wait_started.setdefault(identity, wait_started)
+                        elif (
+                            identity is not None
+                            and admitted
+                            and identity in budget_wait_started
+                        ):
+                            observation["protected_budget_wait_seconds"] = (
+                                finished_wait - budget_wait_started.pop(identity)
+                            )
+                        yield admitted
+                finally:
+                    slot_context.reset(token)
+                    slot_observations.append(observation)
+
+            async def observed_physical_grant(*args, **kwargs):
+                nonlocal receipt_cursor, receipt_gaps
+                result = None
+                new_receipts = []
+                try:
+                    result = await original_physical_grant(*args, **kwargs)
+                    return result
+                finally:
+                    health = relay.api.parameter_transport_health() or {}
+                    for receipt in sorted(
+                        health.get("recent_sessions", ()),
+                        key=lambda row: row.get("attempt_id", 0),
+                    ):
+                        attempt_id = receipt.get("attempt_id", 0)
+                        if attempt_id <= receipt_cursor:
+                            continue
+                        if attempt_id > receipt_cursor + 1:
+                            receipt_gaps += attempt_id - receipt_cursor - 1
+                        record_priority_service(priority_service, receipt)
+                        new_receipts.append(receipt)
+                        receipt_cursor = attempt_id
+                    measurement_receipts = [
+                        receipt
+                        for receipt in new_receipts
+                        if receipt.get("request_kind")
+                        in ("measurement", "promoted_measurement")
+                    ]
+                    if measurement_receipts:
+                        identities = {
+                            receipt["plan_identity"][0]
+                            for receipt in measurement_receipts
+                            if isinstance(receipt.get("plan_identity"), tuple)
+                            and receipt["plan_identity"]
+                            and isinstance(receipt["plan_identity"][0], str)
+                        }
+                        for identity in identities:
+                            stats = measurement_results_by_plan.setdefault(
+                                identity,
+                                {
+                                    "operations": 0,
+                                    "physical_grants": 0,
+                                    "none_results": 0,
+                                    "result_types": Counter(),
+                                    "returned_names": Counter(),
+                                    "returned_statuses": Counter(),
+                                },
+                            )
+                            stats["operations"] += 1
+                            stats["physical_grants"] += sum(
+                                receipt.get("physical_grants", 0)
+                                for receipt in measurement_receipts
+                                if isinstance(receipt.get("plan_identity"), tuple)
+                                and receipt["plan_identity"]
+                                and receipt["plan_identity"][0] == identity
+                            )
+                            stats["none_results"] += int(result is None)
+                            stats["result_types"][type(result).__name__] += 1
+                            if isinstance(result, dict):
+                                stats["returned_names"].update(
+                                    str(name) for name in result
+                                )
+                                stats["returned_statuses"].update(
+                                    str(
+                                        getattr(
+                                            observation,
+                                            "status",
+                                            type(observation).__name__,
+                                        )
+                                    )
+                                    for observation in result.values()
+                                )
+
+            async def observed_async_refresh(*args, **kwargs):
+                nonlocal refresh_calls, refresh_elapsed, refresh_max_seconds
+                started_at = time.monotonic()
+                grants_before_refresh = Peer.grants
+                try:
+                    return await original_async_refresh(*args, **kwargs)
+                finally:
+                    elapsed_seconds = time.monotonic() - started_at
+                    refresh_calls += 1
+                    refresh_elapsed += elapsed_seconds
+                    refresh_max_seconds = max(refresh_max_seconds, elapsed_seconds)
+                    refresh_grants[Peer.grants - grants_before_refresh] += 1
+
+            def admission_wait_summary(finished):
+                completed_budget_wait = sum(
+                    row.get("protected_budget_wait_seconds", 0)
+                    for row in slot_observations
+                )
+                outstanding = sum(
+                    max(0, finished - started_at)
+                    for started_at in budget_wait_started.values()
+                )
+                load_deferrals = sum(
+                    row.get("admitted") is False and row["budget_delay"] > 0
+                    for row in slot_observations
+                )
+                cooldown_wait = sum(
+                    min(row.get("wait_seconds", 0), row["cooldown_delay"])
+                    for row in slot_observations
+                    if row.get("admitted")
+                    and row["cooldown_delay"] > 0
+                    and row["budget_delay"] <= 0
+                )
+                admitted_load_wait = sum(
+                    min(row.get("wait_seconds", 0), row["budget_delay"])
+                    for row in slot_observations
+                    if row.get("admitted") and row["budget_delay"] > 0
+                )
+                return {
+                    "slot_attempts": len(slot_observations),
+                    "admitted": sum(
+                        row.get("admitted") is True for row in slot_observations
+                    ),
+                    "deferred": sum(
+                        row.get("admitted") is False for row in slot_observations
+                    ),
+                    "budget_deferrals": load_deferrals,
+                    "max_candidate_budget_delay_seconds": round(
+                        max(
+                            (row["budget_delay"] for row in slot_observations),
+                            default=0,
+                        ),
+                        3,
+                    ),
+                    "protected_budget_wait_seconds": round(
+                        completed_budget_wait + outstanding, 3
+                    ),
+                    "protected_budget_waits_outstanding": len(budget_wait_started),
+                    "admitted_load_wait_seconds": round(admitted_load_wait, 3),
+                    "cooldown_only_wait_seconds": round(cooldown_wait, 3),
+                    "admission_call_wait_seconds": round(
+                        sum(row.get("wait_seconds", 0) for row in slot_observations),
+                        3,
+                    ),
+                }
 
             def measured(owner, name):
                 original = getattr(owner, name)
@@ -8489,6 +10028,55 @@ async def representative_refresh(hass, entry, registry, directory, button):
             refresh_completed = False
             try:
                 with ExitStack() as stack:
+                    stack.enter_context(
+                        patch.object(
+                            relay, "_async_physical_grant", observed_physical_grant
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(relay, "async_refresh", observed_async_refresh)
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            parameters, "parameter_read_slot", observed_read_slot
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            integration, "parameter_read_slot", observed_read_slot
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            relay.api,
+                            "parameter_candidate_cost",
+                            observed_candidate_cost,
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            relay.api, "parameter_load_wait", observed_load_wait
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            relay.api,
+                            "parameter_cooldown_remaining",
+                            observed_cooldown_remaining,
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            relay, "_due_measurement_plans", observed_due_measurements
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            relay.telemetry,
+                            "_async_fetch_snapshot",
+                            observed_fetch_snapshot,
+                        )
+                    )
                     stack.enter_context(
                         patch.object(parameters, "run_parameter_job", measured_job)
                     )
@@ -8541,13 +10129,88 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             )
                     await refresh_external_inventory(relay)
                     refresh_completed = True
-                    await hass.async_block_till_done()
+                    drain_started = time.monotonic()
+                    drain_loop = asyncio.get_running_loop()
+                    qualification_task = asyncio.current_task()
+
+                    def report_pending_tasks():
+                        pending = []
+                        for task in asyncio.all_tasks(drain_loop):
+                            if task is qualification_task or task.done():
+                                continue
+                            stack = task.get_stack(limit=1)
+                            frame = stack[-1] if stack else None
+                            coroutine = task.get_coro()
+                            pending.append(
+                                {
+                                    "name": task.get_name(),
+                                    "coroutine": getattr(
+                                        coroutine,
+                                        "__qualname__",
+                                        type(coroutine).__name__,
+                                    ),
+                                    "location": (
+                                        {
+                                            "file": Path(frame.f_code.co_filename).name,
+                                            "line": frame.f_lineno,
+                                            "function": frame.f_code.co_name,
+                                        }
+                                        if frame is not None
+                                        else None
+                                    ),
+                                }
+                            )
+                        pending.sort(
+                            key=lambda row: (
+                                row["name"],
+                                row["coroutine"],
+                                row["location"]["line"] if row["location"] else 0,
+                            )
+                        )
+                        print(
+                            "DEVELOPER_DISCOVERY_DRAIN_PENDING "
+                            + json.dumps(
+                                {
+                                    "elapsed_seconds": round(
+                                        time.monotonic() - drain_started, 3
+                                    ),
+                                    "task_count": len(pending),
+                                    "tasks": pending[:24],
+                                },
+                                sort_keys=True,
+                            ),
+                            flush=True,
+                        )
+
+                    drain_watch = drain_loop.call_later(20, report_pending_tasks)
+                    print("DEVELOPER_DISCOVERY_DRAIN start", flush=True)
+                    try:
+                        await hass.async_block_till_done()
+                    finally:
+                        drain_watch.cancel()
+                    print(
+                        "DEVELOPER_DISCOVERY_DRAIN complete "
+                        f"elapsed={time.monotonic() - drain_started:.3f}s",
+                        flush=True,
+                    )
             finally:
                 Peer.cadence_trace = None
                 finished = time.monotonic()
-                wire = archive_wire_summary(trace, finished)
+                wire = archive_wire_summary(trace, started, finished)
+                selector_plan = relay.data.selector_plan
+                unattempted_selectors = (
+                    sorted(
+                        name
+                        for name, _ in selector_plan.selectors
+                        if name not in relay.data.selector_hints
+                    )
+                    if selector_plan is not None
+                    else None
+                )
                 wire["initial_grant_active"] = initial_grant_active
-                wire["untraced_grants"] = max(0, Peer.sessions - before - len(trace))
+                wire["untraced_grants"] = max(
+                    0, Peer.grants - peer_grants_before - len(trace)
+                )
                 print(
                     "DEVELOPER_DISCOVERY_STAGE_COST "
                     + json.dumps(
@@ -8599,8 +10262,65 @@ async def representative_refresh(hass, entry, registry, directory, button):
                                 "property_reasons": relay.data.property_reasons,
                                 "retry_counts": relay.data.retry_counts,
                             },
-                            "grants": Peer.sessions - before,
+                            "connections": Peer.sessions - before,
+                            "grants": Peer.grants - peer_grants_before,
                             "notifications": dict(notifications),
+                            "source_reduction": {
+                                "successful_http_snapshots": source_snapshot_count,
+                                "offered_measurement_members_by_priority": {
+                                    priority: len(members)
+                                    for priority, members in sorted(
+                                        offered_measurement_members.items()
+                                    )
+                                },
+                                "offered_measurement_demand": {
+                                    priority: list(members.values())
+                                    for priority, members in sorted(
+                                        offered_measurement_demand.items()
+                                    )
+                                },
+                                "http_satisfied_measurement_members_by_priority": {
+                                    priority: len(members)
+                                    for priority, members in sorted(
+                                        http_satisfied_measurements.items()
+                                    )
+                                },
+                                "satisfied_plan_components_by_priority": {
+                                    priority: sum(
+                                        len(components)
+                                        for components in members.values()
+                                    )
+                                    for priority, members in sorted(
+                                        http_satisfied_measurements.items()
+                                    )
+                                },
+                            },
+                            "measurement_results_by_plan": {
+                                identity: {
+                                    "operations": stats["operations"],
+                                    "physical_grants": stats["physical_grants"],
+                                    "none_results": stats["none_results"],
+                                    "result_types": dict(stats["result_types"]),
+                                    "returned_names": dict(stats["returned_names"]),
+                                    "returned_statuses": dict(
+                                        stats["returned_statuses"]
+                                    ),
+                                }
+                                for identity, stats in sorted(
+                                    measurement_results_by_plan.items()
+                                )
+                            },
+                            "grant_service": priority_service_summary(
+                                priority_service, receipt_gaps
+                            ),
+                            "admission_wait": admission_wait_summary(finished),
+                            "coordinator_refreshes": {
+                                "calls": refresh_calls,
+                                "cumulative_wall_seconds": round(refresh_elapsed, 3),
+                                "max_call_seconds": round(refresh_max_seconds, 3),
+                                "physical_grants_per_call": dict(refresh_grants),
+                            },
+                            "unattempted_selectors": unattempted_selectors,
                             "wire": wire,
                         },
                         sort_keys=True,
@@ -8664,6 +10384,7 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
             assert discovery, "Missing native hardware discovery entity"
             hardware = hass.states.get(discovery).attributes["hardware_discovery"]
+            assert_native_function_completion(hardware["native_function_inventory"])
             coverage = hardware["hardware_coverage"]
             # Exact archive: 312 registry descriptors plus 45 switch states.
             # Native-only inversion words do not establish physical ports.
@@ -8675,10 +10396,37 @@ async def representative_refresh(hass, entry, registry, directory, button):
             assert coverage["outputs"]["attempted"] == 49, coverage
             assert coverage["modules"]["attempted"] == 10, coverage
             assert coverage["status"] in ("observed", "unresolved"), coverage
+            # Reconcile the independent peer's full native registry exactly:
+            # virtual and unmapped slots cannot be counted as physical ports.
+            for registry_kind in ("modules", "outputs", "inputs"):
+                parts = [
+                    group["registry_coverage"][registry_kind]
+                    for group in hardware["groups"].values()
+                ] + [coverage["without_physical_mapping"][registry_kind]]
+                for metric in (
+                    "expected",
+                    "attempted",
+                    "read",
+                    "unresolved",
+                    "pending",
+                ):
+                    assert (
+                        sum(row[metric] for row in parts)
+                        == coverage[registry_kind][metric]
+                    ), (registry_kind, metric, parts)
+                if registry_kind == "inputs":
+                    assert (
+                        sum(row["definitions_verified"] for row in parts)
+                        == coverage[registry_kind]["definitions_verified"]
+                    ), parts
             analog = hardware["output_registry"]["analog/A1"]
             assert analog["status"] == "read" and analog["raw_role"] == 7, analog
             assert analog["physical_port"] == "output/A", analog
             assert analog["observed_at"], analog
+            # A separate registry observation must not suppress the typed
+            # entity that owns the live manual read and guarded command.
+            analog_manual = entity("Ausgang_Regler_A1_Handbetrieb")
+            assert hass.states.get(analog_manual).state == "Auto"
             for slot, name, index in (
                 ("S17", "SensorGrundfosAnalog_Regler_S17_Type", 737),
                 ("S18", "SensorGrundfosAnalog_Regler_S18_Type", 743),
@@ -8717,7 +10465,60 @@ async def representative_refresh(hass, entry, registry, directory, button):
             )
 
             print("DEVELOPER_ARCHIVE_PHASE setup/discovery PASS", flush=True)
-            archive_watchdog.reschedule(asyncio.get_running_loop().time() + 300)
+            return full_sessions
+
+
+async def representative_archive_actions(
+    hass, entry, registry, full_sessions, normal_read_gap
+):
+    """Continue the same observed live archive with dependencies and rotation."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components import deltasol
+
+    assert type(full_sessions) is int and full_sessions > 0
+    runtime = entry.runtime_data
+    relay = vbus_owner(runtime)
+    assert relay.last_update_success
+    assert runtime.capture and runtime.capture.status == "complete"
+    assert runtime.capture.catalog.matches(ADDRESS, CHANGESET)
+    assert len(relay.data.configuration) >= 184
+    discovery = registry.async_get_entity_id(
+        "sensor", "deltasol", f"{entry.entry_id}_configuration_discovery_status"
+    )
+    assert discovery and hass.states.get(discovery)
+
+    def entity(name):
+        uid = f"isolated-gateway_7112_{name}_configuration"
+        result = registry.async_get_entity_id("select", "deltasol", uid)
+        assert result, name
+        return result
+
+    async def select_option(target, option):
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": target, "option": option},
+            blocking=True,
+        )
+
+    activity = entity("Anlage_Wf1_Aktiviert_Modus")
+    heating = entity("Heizung_Heizkreis1_Betriebsart")
+    circulation = entity("Heizung_Wf1_Aktiviert_Modus")
+    analog_manual = entity("Ausgang_Regler_A1_Handbetrieb")
+    assert hass.states.get(activity).state == "Activated"
+    assert hass.states.get(heating).state == "Auto"
+    assert hass.states.get(circulation).state == "Activated"
+    assert hass.states.get(analog_manual).state == "Auto"
+    # Preserve the measured full scan, the existing independent dependency
+    # and rotation deadlines, and production cooldown inside the tested journeys.
+    with (
+        qualification_capture_filter(),
+        patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05),
+        patch("custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02),
+    ):
+        async with asyncio.timeout(300) as archive_watchdog:
+            phase_started = time.monotonic()
 
             # Archive-specific restoration and production-pacing checks.
             # The general partial-readback journey runs on the packaged upgrade.
@@ -8867,6 +10668,20 @@ async def representative_refresh(hass, entry, registry, directory, button):
             await select_option(activity, "Activated")
             assert Peer.settings[6566] == 1
             assert hass.states.get(circulation).state == "Activated"
+            analog_saves = (Peer.saves, Peer.bulk_saves)
+            try:
+                await select_option(analog_manual, "Min")
+            except HomeAssistantError:
+                pass
+            else:
+                raise AssertionError("Fixed analog output accepted Min")
+            await select_option(analog_manual, "On")
+            assert Peer.extra_values[2612] == 4
+            assert hass.states.get(analog_manual).state == "On"
+            await select_option(analog_manual, "Auto")
+            assert Peer.extra_values[2612] == 2
+            assert hass.states.get(analog_manual).state == "Auto"
+            assert (Peer.saves, Peer.bulk_saves) == analog_saves
             print(
                 "DEVELOPER_PERFORMANCE representative native actions PASS", flush=True
             )
@@ -8879,9 +10694,21 @@ async def representative_refresh(hass, entry, registry, directory, button):
             expected = set(relay.data.capabilities) | set(relay.data.configuration)
             await await_native_control_recovery(relay, expected)
             # Recovery may intentionally leave a normal revalidation due.
-            # Finish it before measuring an ordinary inventory rotation.
-            await refresh_external_inventory(relay)
+            # Drain that existing demand; do not invalidate a second complete
+            # archive just to prepare the subsequent periodic rotation. The
+            # initial full scan and paired cold/restored scans remain forced.
+            continuation_identity = (relay.data.controller, relay.data.changeset)
+            continuation_mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+            await refresh_external_inventory(relay, continue_inventory=True)
             await hass.async_block_till_done()
+            assert (
+                relay.data.controller,
+                relay.data.changeset,
+            ) == continuation_identity
+            assert expected <= (
+                relay.data.capabilities.keys() | relay.data.configuration.keys()
+            )
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == continuation_mutations
             assert relay.last_update_success
             assert relay._last_full_attempt is not None
             assert not relay._control_recovery and not relay._pending_relay_recovery
@@ -8953,6 +10780,80 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             state.attributes["native_function_status"] == "configured"
                         )
 
+                from custom_components.deltasol import parameters as native_parameters
+
+                if hasattr(native_parameters, "bx_plus_function_status_definition"):
+                    slot = "Anlage_Wf2"
+                    name = slot + "_Status"
+                    status = native["read_only_settings"][slot][name]
+                    assert status["value"] == "Aktiv", status
+                    assert status["quality"] == "read" and status["observed_at"], status
+                    assert status["value_kind"] == "status", status
+                    assert status["write_access"] == "not_confirmed", status
+                    uid = f"isolated-gateway_00_7112_function_{slot}_inventory"
+                    entity_id = registry.async_get_entity_id("sensor", "deltasol", uid)
+                    state = hass.states.get(entity_id)
+                    assert state and state.attributes["rpt_settings"][name] == status, (
+                        status
+                    )
+
+                if hasattr(native_parameters, "bx_plus_heating_reason_definition"):
+                    slot = "Heizung_Heizkreis1"
+                    reason = native["read_only_settings"][slot][
+                        slot + "_Betriebsstatus"
+                    ]
+                    assert (
+                        reason["value"] == "Frostschutz" and reason["quality"] == "read"
+                    ), reason
+                    target = native["read_only_settings"][slot][slot + "_TVorlaufSoll"]
+                    assert target["value"] == (108.5 if Peer.settings[60] else 42.5), (
+                        target
+                    )
+                    assert target["quality"] == "read" and target["observed_at"], target
+                    health = hass.states.get(discovery).attributes[
+                        "hardware_discovery"
+                    ]["read_only_controller_settings"]
+                    assert health["SDKarte_Status_KarteVorhanden"]["value"] is True, (
+                        health
+                    )
+                    assert (
+                        health["SDKarte_Status_KarteVorhanden"]["quality"] == "read"
+                    ), health
+                    assert health["SDKarte_Status_Restzeit"]["value"] == 12, health
+                    assert health["SDKarte_Status_Restzeit"]["quality"] == "read", (
+                        health
+                    )
+                    assert health["SDKarte_Status_Schreibfehler"]["value"] is False, (
+                        health
+                    )
+                    # Independent peer message flags: false, present-only and
+                    # new-message cases, not inferred from HTTP error masks.
+                    for ordinal, kind in enumerate(
+                        (
+                            "Unterbrechung",
+                            "Kurzschluss",
+                            "dTZuHoch",
+                            "Nachtzirkulation",
+                            "VlRlVertauscht",
+                            "Ueberdruck",
+                            "Minderdruck",
+                            "Neustarts",
+                            "SpeicherMaximal",
+                            "Datenspeicher",
+                            "Echtzeituhr",
+                            "Volumenstromueberwachung",
+                        )
+                    ):
+                        root = f"Solar_Funktionskontrolle_{kind}_Basis_"
+                        for suffix, expected in (
+                            ("MeldungVorhanden", ordinal % 3 != 0),
+                            ("NeueMeldungVorhanden", ordinal % 3 == 2),
+                        ):
+                            row = health[root + suffix]
+                            assert row["value"] is expected, row
+                            assert row["quality"] == "read" and row["observed_at"], row
+                            assert row["write_access"] == "not_confirmed", row
+
                 def primary(rows):
                     matches = [
                         row
@@ -9023,7 +10924,15 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     user = await hass.auth.async_create_user(
                         "Native relationship qualification", group_ids=[GROUP_ID_ADMIN]
                     )
-                    traffic = (Peer.sessions, Peer.writes, Peer.saves, Peer.bulk_saves)
+                    traffic = (
+                        Peer.grants,
+                        Peer.sessions,
+                        Peer.lookups,
+                        Peer.reads,
+                        Peer.writes,
+                        Peer.saves,
+                        Peer.bulk_saves,
+                    )
                     view = next(
                         item
                         for item in dashboard.dashboard_objects(hass, user)
@@ -9142,7 +11051,10 @@ async def representative_refresh(hass, entry, registry, directory, button):
                     finally:
                         await hass.auth.async_remove_user(reader)
                     assert (
+                        Peer.grants,
                         Peer.sessions,
+                        Peer.lookups,
+                        Peer.reads,
                         Peer.writes,
                         Peer.saves,
                         Peer.bulk_saves,
@@ -9274,12 +11186,31 @@ async def representative_refresh(hass, entry, registry, directory, button):
                         )
                     await entry.runtime_data.coordinator.async_refresh()
                     await hass.async_block_till_done()
-                    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == traffic[1:]
+                    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == traffic[-3:]
                 print(
                     "NATIVE_CONTRACT RES-02/03 native relationship parity PASS",
                     flush=True,
                 )
+            # The relationship journey adds and removes real HTTP routes
+            # while the ordinary scheduler runs. A source change can leave
+            # a legitimate deferred inventory turn after the earlier drain.
+            # Settle that existing work, not a second forced full scan,
+            # before measuring a NEW production-paced periodic rotation.
+            if inventory_refresh_pending(relay, include_controls=True):
+                boundary = (relay.data.controller, relay.data.changeset)
+                controls = (
+                    relay.data.configuration.keys() | relay.data.capabilities.keys()
+                )
+                mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+                await refresh_external_inventory(relay, continue_inventory=True)
+                assert relay.last_update_success
+                assert (relay.data.controller, relay.data.changeset) == boundary
+                assert controls <= (
+                    relay.data.configuration.keys() | relay.data.capabilities.keys()
+                )
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
             # Begin from the genuine converged snapshot, not an edited cursor.
+            assert not inventory_refresh_pending(relay, include_controls=True)
             assert relay.data.inventory_cursor is None
             assert relay.data.inventory_pending is None
             assert not relay.data.hardware_pending
@@ -9424,6 +11355,18 @@ async def representative_refresh(hass, entry, registry, directory, button):
                             "renewed": sorted(renewed),
                             "attempted": sorted(settled),
                             "unproven": sorted(requested - settled),
+                            "pending": sorted(relay.data.inventory_pending[0])
+                            if relay.data.inventory_pending
+                            else [],
+                            "cursor": relay.data.inventory_cursor,
+                            "reasons": {
+                                name: relay.data.property_reasons.get(name)
+                                for name in sorted(requested - settled)
+                            },
+                            "operating_target_seconds": relay._operational_refresh_interval().total_seconds(),
+                            "operating_samples": relay._operating_timing_cycles,
+                            "operating_remaining": len(relay._operating_timing_pending),
+                            "priority_pending": relay.has_priority_control_work(),
                             "grants": len(trace),
                         }
                     ),
@@ -9618,6 +11561,21 @@ async def await_native_measurement_outcome(relay, label, predicate, evidence):
         f"evidence={evidence()}",
         flush=True,
     )
+
+
+def parameter_read_job_contains(operation, reader, args, name):
+    """Recognize the same bound reader in plain and mixed-grant executor jobs."""
+    # The worker now receives native physical authority plus an exact callable.
+    if (
+        getattr(operation, "__name__", None) == "execute_parameter_grant"
+        and getattr(operation, "__self__", None) is getattr(reader, "__self__", None)
+        and len(args) >= 2
+    ):
+        operation, args = args[1], args[2:]
+    while isinstance(operation, partial):
+        args = (*operation.args, *args)
+        operation = operation.func
+    return operation == reader and len(args) > 2 and name in args[2]
 
 
 async def native_hqm_fallback(hass, entry, registry):
@@ -9842,6 +11800,170 @@ async def native_hqm_fallback(hass, entry, registry):
         finally:
             Peer.hqm_power_missing = False
             Peer.hqm_fields.clear()
+            await telemetry.async_refresh()
+
+
+async def native_actual_output_fallback(hass, entry, registry):
+    """Actual controller and EM1 output entities through native HTTP/TCP reads."""
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = vbus_owner(runtime)
+    fields = {
+        "7112": {f"{39 + n:03d}_1_0": 100 if n == 4 else 20 + n for n in range(1, 6)},
+        "7E61": {f"{11 + n:03d}_1_0": 30 + n for n in range(1, 6)},
+    }
+    fields["7112"].update({"064_1_0": 65, "065_1_0": 66})
+    # The independent peer responds to numeric native registers, never
+    # semantic lookup for these volatile zero-hash values.
+    indices = {
+        f"{address}/{offset + n:03d}_1_0": base + 14 * (n - 1)
+        for address, offset, base in (("7112", 39, 1972), ("7E61", 11, 2168))
+        for n in range(1, 6)
+    }
+    indices.update({"7112/064_1_0": 2603, "7112/065_1_0": 2618})
+    values = {index: 40 + i for i, index in enumerate(indices.values())}
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    assert Peer.em_present
+    entities = {}
+    identity = {}
+    with (
+        patch.dict(Peer.output_fields, fields, clear=True),
+        patch.dict(Peer.extra_values, values),
+        patch.dict(Peer.module_temperature_packets, {"7E61": (30, "°C")}),
+    ):
+        try:
+            await telemetry.async_refresh()
+            await hass.async_block_till_done()
+            for route in indices:
+                address, field = route.split("/")
+                uid = f"isolated-gateway_00_0010_{address}_0100__{field}"
+                entity = registry.async_get_entity_id("sensor", "deltasol", uid)
+                assert entity, (route, uid)
+                entities[route] = entity
+                row = registry.async_get(entity)
+                identity[route] = (row.id, row.device_id)
+                state = hass.states.get(entity)
+                assert state and float(state.state) == fields[address][field], (
+                    route,
+                    state,
+                )
+
+            def observed(route):
+                state = hass.states.get(entities[route])
+                return (
+                    state is not None
+                    and state.state not in ("unknown", "unavailable")
+                    and float(state.state) == values[indices[route]]
+                    and state.attributes.get("source") == "vbus"
+                    and state.attributes.get("source_mapping", "").endswith(
+                        f"/{indices[route]}"
+                    )
+                )
+
+            def evidence():
+                return {
+                    route: str(hass.states.get(entity))
+                    for route, entity in entities.items()
+                }
+
+            Peer.output_missing.update(indices)
+            await telemetry.async_refresh()
+            await await_native_measurement_outcome(
+                relay,
+                "actual physical output readback",
+                lambda: all(map(observed, indices)),
+                evidence,
+            )
+            # Recovery uses the same registered sensor, not a second output
+            # entity; the live packet always takes precedence.
+            Peer.output_missing.clear()
+            await telemetry.async_refresh()
+            for route, entity in entities.items():
+                address, field = route.split("/")
+                state = hass.states.get(entity)
+                row = registry.async_get(entity)
+                assert (row.id, row.device_id) == identity[route]
+                assert float(state.state) == fields[address][field], (route, state)
+                assert state.attributes["source"] == "http", (route, state)
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            print(
+                "NATIVE_CONTRACT physical output readback (12 ports) PASS", flush=True
+            )
+        finally:
+            Peer.output_missing.clear()
+            Peer.output_fields.clear()
+            await telemetry.async_refresh()
+
+
+async def native_heating_packet_fallback(hass, entry, registry):
+    """Native sensor identity through independent circuit packet and register reads."""
+    runtime = entry.runtime_data
+    telemetry = runtime.coordinator
+    relay = vbus_owner(runtime)
+    fields = {
+        "000_2_0": ("Flow set temperature", "°C", 41.0),
+        "002_1_0": ("Operating state", "", 7),
+    }
+    mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+    entities = {}
+    registered = {}
+    with (
+        patch.dict(Peer.heating_packet_fields, fields, clear=True),
+        patch.dict(Peer.extra_values, {13684: 1, 13685: 1, 13687: 8, 13812: 425}),
+    ):
+        try:
+            assert Peer.settings[60] == 0
+            await telemetry.async_refresh()
+            await hass.async_block_till_done()
+            for field, (_, _, value) in fields.items():
+                uid = f"isolated-gateway_00_0010_7121_0100__{field}"
+                entity = registry.async_get_entity_id("sensor", "deltasol", uid)
+                assert entity
+                entities[field] = entity
+                row = registry.async_get(entity)
+                registered[field] = (row.id, row.device_id)
+                assert float(hass.states.get(entity).state) == value
+            # Keep each sibling independently live; remove the exact target
+            # first, then the native operating reason. No extra HA entities.
+            for field, index, expected in (
+                ("000_2_0", 13812, 42.5),
+                ("002_1_0", 13687, 8),
+            ):
+                Peer.heating_packet_fields.pop(field)
+                await telemetry.async_refresh()
+
+                def observed(field=field, expected=expected, index=index):
+                    state = hass.states.get(entities[field])
+                    return (
+                        state is not None
+                        and state.state not in ("unknown", "unavailable")
+                        and float(state.state) == expected
+                        and state.attributes.get("source") == "vbus"
+                        and state.attributes.get("source_mapping", "").endswith(
+                            f"/{index}"
+                        )
+                    )
+
+                await await_native_measurement_outcome(
+                    relay,
+                    f"heating circuit {field} fallback",
+                    observed,
+                    lambda: {f: str(hass.states.get(e)) for f, e in entities.items()},
+                )
+                Peer.heating_packet_fields[field] = fields[field]
+                await telemetry.async_refresh()
+                state = hass.states.get(entities[field])
+                assert float(state.state) == fields[field][2], state
+                assert state.attributes["source"] == "http", state
+                row = registry.async_get(entities[field])
+                assert (row.id, row.device_id) == registered[field]
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            print(
+                "NATIVE_CONTRACT heating target and Betriebsstatus readback PASS",
+                flush=True,
+            )
+        finally:
+            Peer.heating_packet_fields.clear()
             await telemetry.async_refresh()
 
 
@@ -10217,8 +12339,86 @@ async def native_monitoring_lifecycle(hass, entry, registry):
             assert state is not None and state.state not in ("unknown", "unavailable")
         Peer.temperature_missing = True
         before = Peer.temperature_reads
+        parent_before = Peer.temperature_parent_reads
         await telemetry.async_refresh()
-        await relay.async_refresh()
+
+        def restored_measurement():
+            state = hass.states.get(sensor)
+            return (
+                Peer.temperature_reads > before
+                and state is not None
+                and state.state == "43.7"
+                and state.attributes.get("source") == "vbus"
+            )
+
+        measurement_attempts = {"opportunities": 0, "entered": 0, "after_operating": 0}
+        original_measurement = relay._async_refresh_missing_measurements
+
+        async def observed_measurement(*args, **kwargs):
+            # Instrument only the native method's outcome; never change
+            # admission, pacing, source data or the actual controller read.
+            measurement_attempts["opportunities"] += 1
+            measurement_attempts["after_operating"] += bool(
+                kwargs.get("completed_operating")
+            )
+            entered = await original_measurement(*args, **kwargs)
+            measurement_attempts["entered"] += entered is True
+            return entered
+
+        def restored_evidence():
+            from datetime import UTC, datetime
+
+            state = hass.states.get(sensor)
+            live = telemetry.data or {}
+            catalog = relay._configuration_catalog()
+            plans, due, _ = relay._due_measurement_plans(
+                relay.data.controller, live, catalog, http_failed=False
+            )
+            historical = telemetry.telemetry_observations.get(SENSOR_UID)
+            return {
+                "reads": Peer.temperature_reads - before,
+                "parent_reads": Peer.temperature_parent_reads - parent_before,
+                "live_route_present": SENSOR_UID in live,
+                "historical_unit": historical[0].unit if historical else None,
+                "catalogue_current": catalog is not None,
+                "registry_enabled": registry.async_get(sensor).disabled_by is None,
+                "fallback_plan": plans.get(SENSOR_UID),
+                "due_plan": due.get(SENSOR_UID),
+                "p1_deadline_seconds": relay.data.operational_deadline(
+                    datetime.now(UTC), relay._operational_refresh_interval()
+                ),
+                "budget_wait_seconds": relay.api.parameter_load_wait(),
+                "background_gap_seconds": relay._background_read_gap(),
+                "cooldown_wait_seconds": relay.api.parameter_cooldown_remaining(
+                    relay._background_read_gap()
+                ),
+                "measurement_attempts": dict(measurement_attempts),
+                "capture_waiting": relay._capture_waiting,
+                "fallback_keys": sorted(telemetry.fallback_keys),
+                "state": state.state if state else None,
+                "source": state.attributes.get("source") if state else None,
+            }
+
+        # Use the same bounded native outcome as the other measurement
+        # journeys. A legitimate P1 turn must not be bypassed to force the
+        # very first coordinator refresh, but P2 must actually read and publish.
+        # Prove the fixture actually withdrew the exact field and that a
+        # retained source is available to the production eligibility planner.
+        # Diagnose a missing demand before spending the full native deadline.
+        evidence = restored_evidence()
+        assert not evidence["live_route_present"] and evidence["historical_unit"], (
+            evidence
+        )
+        print(
+            "NATIVE_MEASUREMENT reenabled monitoring demand " + json.dumps(evidence),
+            flush=True,
+        )
+        with patch.object(
+            relay, "_async_refresh_missing_measurements", observed_measurement
+        ):
+            await await_native_measurement_outcome(
+                relay, "reenabled monitoring", restored_measurement, restored_evidence
+            )
         assert Peer.temperature_reads > before
         assert float(hass.states.get(sensor).state) == 43.7
         assert hass.states.get(sensor).attributes["source"] == "vbus"
@@ -10608,8 +12808,13 @@ async def native_legacy_command_history(hass, entry, registry, excluded):
                 (row,) = rows
                 assert row["availability"] == "available"
                 assert row["role"] == "module_command" and not row["control"]
+                assert row["depth"] == "engineering" and row["transport_only"]
                 assert row["last_observed_at"] == stamp.isoformat()
+                assert float(row["last_observed_value"]) == endpoint.value
                 assert row["name"] == "Legacy command"
+                native = hass.states.get(registered.entity_id)
+                assert native.attributes["Measurement status"] == "module_not_observed"
+                assert native.attributes["freshness"] == "stale_last_known"
 
         verify_projection()
         # A healthy poll may omit the historical command packet altogether.
@@ -10915,8 +13120,9 @@ async def native_temperature_fallback(hass, entry, registry):
             target = (
                 owner is None
                 and task in fallback_tasks
-                and operation == original_read
-                and "Sensor_Regler_S1_Wert_C" in args[2]
+                and parameter_read_job_contains(
+                    operation, original_read, args, "Sensor_Regler_S1_Wert_C"
+                )
             )
             if target:
                 owner = task
@@ -10932,6 +13138,15 @@ async def native_temperature_fallback(hass, entry, registry):
                 await asyncio.wait_for(release.wait(), 10)
             return result
 
+        async def drive_refresh(stop):
+            # A normal refresh may legitimately serve earlier priority work.
+            # Drive the existing scheduler, not a private read or forced grant.
+            while not stop.is_set():
+                await relay.async_refresh()
+                assert relay.last_update_success, relay.last_exception
+                if not stop.is_set():
+                    await asyncio.sleep(0.1)
+
         async def overlap_measurement(recover):
             nonlocal owner
             owner = None
@@ -10946,9 +13161,23 @@ async def native_temperature_fallback(hass, entry, registry):
                 ),
                 patch.object(deltasol, "run_parameter_job", held_measurement),
             ):
-                refresh = asyncio.create_task(relay.async_refresh())
+                refresh = asyncio.create_task(drive_refresh(release))
                 try:
-                    await asyncio.wait_for(ready.wait(), 10)
+                    try:
+                        await asyncio.wait_for(ready.wait(), 10)
+                    except TimeoutError as error:
+                        raise AssertionError(
+                            "No intercepted native temperature read",
+                            {
+                                "recover": recover,
+                                "wire_reads": Peer.temperature_reads - before,
+                                "measurement": measurement_evidence(),
+                                "priority_work": relay.has_priority_control_work(),
+                                "pending_names": sorted(relay._pending_names),
+                                "pending_relays": sorted(relay._pending_relay_recovery),
+                                "transport": relay.api.parameter_transport_health(),
+                            },
+                        ) from error
                     assert Peer.temperature_reads > before, evidence
                     if recover:
                         Peer.packet_timestamp = Peer.snapshot_timestamp
@@ -10979,6 +13208,11 @@ async def native_temperature_fallback(hass, entry, registry):
             assert state.state not in ("unknown", "unavailable"), evidence
             assert float(state.state) == expected, evidence
             assert state.attributes["source"] == source, evidence
+            print(
+                f"NATIVE_MEASUREMENT overlapping HTTP recover={recover} "
+                f"wire={evidence['wire_result']} source={source} value={expected} PASS",
+                flush=True,
+            )
 
         # The exact real VBus response must survive an intervening HTTP poll
         # in which this temperature remains missing.
@@ -11036,13 +13270,6 @@ async def native_temperature_fallback(hass, entry, registry):
                     slot_results.append(admitted)
                 yield admitted
 
-        async def drive_refresh():
-            while not resume.is_set():
-                await relay.async_refresh()
-                assert relay.last_update_success, relay.last_exception
-                if not planned.is_set():
-                    await asyncio.sleep(0.1)
-
         for recover in (False, True):
             planned.clear()
             resume.clear()
@@ -11062,7 +13289,7 @@ async def native_temperature_fallback(hass, entry, registry):
                     Peer.snapshot_timestamp += 30
                     await telemetry.async_refresh()
                     assert SENSOR_UID not in telemetry.data
-                    queued = asyncio.create_task(drive_refresh())
+                    queued = asyncio.create_task(drive_refresh(resume))
                     try:
                         await asyncio.wait_for(planned.wait(), 10)
                     except TimeoutError as error:
@@ -11071,7 +13298,6 @@ async def native_temperature_fallback(hass, entry, registry):
                             {
                                 "recover": recover,
                                 "priority_work": relay.has_priority_control_work(),
-                                "routine_priority": relay._routine_priority,
                                 "pending_names": sorted(relay._pending_names),
                                 "pending_relays": sorted(relay._pending_relay_recovery),
                                 "stale_http_keys": sorted(telemetry.stale_http_keys),
@@ -11683,7 +13909,7 @@ async def keep_connected_lifecycle(
                 options.get("vbus_maximum_load", 0)
             )
             for key, expected in (
-                ("vbus_operational_minimum_seconds", 0),
+                ("vbus_operational_minimum_seconds", 0 if comparison_only else 15),
                 ("static_refresh_seconds", 60),
                 ("structural_refresh_seconds", 60 if comparison_only else 900),
                 ("performance_recalibration_days", 7),
@@ -11697,7 +13923,7 @@ async def keep_connected_lifecycle(
                 telemetry = entry.runtime_data.coordinator
                 new_owner = vbus_owner(entry.runtime_data)
                 assert new_owner.operational_minimum_seconds == submitted.get(
-                    "vbus_operational_minimum_seconds", 0
+                    "vbus_operational_minimum_seconds", 15
                 )
                 assert (
                     new_owner.static_refresh_interval.total_seconds()
@@ -11862,15 +14088,19 @@ async def keep_connected_lifecycle(
                 assert Peer.active_connections == {retained}
                 assert not Peer.owner.locked()
 
-            make_relay_observations_due(relay)
-            before = api.parameter_transport_health()
-            await refresh_with_budget(relay, "reuse after idle interval")
-            after = api.parameter_transport_health()
-            assert after["sessions"] > before["sessions"]
-            assert after["tcp_connections"] == before["tcp_connections"]
-            assert after["reused_connections"] > before["reused_connections"]
-            assert await retained_connection() == retained
-            assert_parity(relay.data, live=True)
+            for _ in range(2):
+                make_relay_observations_due(relay)
+                before = api.parameter_transport_health()
+                peer_connections = Peer.sessions
+                await refresh_with_budget(relay, "reuse after idle interval")
+                after = api.parameter_transport_health()
+                assert after["sessions"] > before["sessions"]
+                assert after["tcp_connections"] == before["tcp_connections"]
+                assert after["reused_connections"] > before["reused_connections"]
+                assert Peer.sessions == peer_connections
+                assert await retained_connection() == retained
+                assert not Peer.owner.locked()
+                assert_parity(relay.data, live=True)
 
             # Actual native persistent write and restoration, one save each.
             # The mutation may reuse TCP; post-save verification must use
@@ -12011,12 +14241,41 @@ class InventoryRefreshTimeout(AssertionError):
     """Retain measured deadline failure, distinct from other assertions."""
 
 
-async def refresh_external_inventory(relay, *changed_indices):
+def inventory_refresh_pending(relay, *, include_controls=False):
+    """Use the production inventory boundary, retaining predecessor support."""
+    snapshot = relay.data
+    rotation = getattr(snapshot, "inventory_rotation_pending", None)
+    return bool(
+        relay._last_full_attempt is None
+        or snapshot.inventory_cursor is not None
+        or getattr(snapshot, "inventory_pending", None) is not None
+        or snapshot.selector_coverage["pending"] > 0
+        or snapshot.cached_selectors
+        or snapshot.hardware_pending
+        or (
+            rotation is not None
+            and rotation(getattr(relay, "_hardware_refresh_after", None))
+        )
+        or (
+            include_controls
+            and (
+                relay._control_recovery
+                or relay._pending_relay_recovery
+                or relay._pending_names
+                or relay._pending_weekly_owners
+            )
+        )
+    )
+
+
+async def refresh_external_inventory(relay, *changed_indices, continue_inventory=False):
     """Observe real fixture changes through the existing scoped read owner.
 
-    Without indices, keep the full discovery scenario. Indexed calls exercise
-    native semantics with explicit read demand, not autonomous change detection.
+    Without indices, keep the full discovery scenario unless explicitly
+    draining an existing post-action inventory. Indexed calls exercise native
+    semantics with explicit read demand, not autonomous change detection.
     """
+    assert not (changed_indices and continue_inventory)
     before = Peer.sessions
     if changed_indices:
         snapshot = relay.data
@@ -12035,39 +14294,450 @@ async def refresh_external_inventory(relay, *changed_indices):
         names = changed | dependents
         relay._pending_names.update(names)
         relay._pending_weekly_owners.update(owners)
-    else:
+    elif not continue_inventory:
         relay.invalidate_inventory_refresh()
     # Full discovery is bounded independently of scoped recovery. Keep
     # every completion predicate and measure real cost, not the watchdog.
     started = time.monotonic()
+    initial_health = relay.api.parameter_transport_health() or {}
+    session_cursor = max(
+        (
+            row.get("attempt_id", 0)
+            for row in initial_health.get("recent_sessions", ())
+            if type(row.get("attempt_id")) is int
+        ),
+        default=0,
+    )
+    receipt_gaps = 0
+    service_ledger = {}
+    load_wait_samples = 0
+    maximum_load_wait = 0.0
+    cooldown_wait_samples = 0
+    maximum_cooldown_wait = 0.0
+    last_progress = started
+    task_trace = None
+
+    def record_service():
+        nonlocal session_cursor, receipt_gaps
+        health = relay.api.parameter_transport_health() or {}
+        sessions = sorted(
+            (
+                row
+                for row in health.get("recent_sessions", ())
+                if type(row.get("attempt_id")) is int
+                and row["attempt_id"] > session_cursor
+            ),
+            key=lambda row: row["attempt_id"],
+        )
+        for session in sessions:
+            attempt_id = session["attempt_id"]
+            if attempt_id > session_cursor + 1:
+                receipt_gaps += attempt_id - session_cursor - 1
+            session_cursor = attempt_id
+            record_priority_service(service_ledger, session)
+        summary = priority_service_summary(service_ledger, receipt_gaps)
+        for stats in summary["by_priority"].values():
+            stats["distinct_plan_identities"] = len(stats.pop("plan_identities"))
+            stats.pop("repeated_plan_identities")
+        return summary
+
+    def trace_progress():
+        snapshot = relay.data
+        health = relay.api.parameter_transport_health() or {}
+        return {
+            "elapsed_seconds": round(time.monotonic() - started, 1),
+            "last_update_success": relay.last_update_success,
+            "coordinator_lock_locked": relay._lock.locked(),
+            "peer_owner_locked": Peer.owner.locked(),
+            "cached_selector_count": len(snapshot.cached_selectors),
+            "cached_selectors": sorted(snapshot.cached_selectors)[:12],
+            "inventory_cursor": snapshot.inventory_cursor,
+            "inventory_pending_name_count": len(
+                (snapshot.inventory_pending or ((), None))[0]
+            ),
+            "inventory_rotation_pending": snapshot.inventory_rotation_pending(
+                getattr(relay, "_hardware_refresh_after", None)
+            ),
+            "fair_cycle": {
+                "phase": relay._grant_cycle.phase,
+                "positions": relay._grant_cycle.positions,
+                "shared_wait": repr(relay._grant_cycle.shared_wait),
+            },
+            "load_wait_seconds": relay.api.parameter_load_wait(),
+            "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+            "transport": {
+                key: health.get(key)
+                for key in (
+                    "sessions",
+                    "physical_grants",
+                    "physical_recovery_pending",
+                    "consecutive_transport_failures",
+                    "last_failure",
+                )
+            },
+        }
+
+    def inventory_state(snapshot):
+        parameters = sys.modules.get("custom_components.deltasol.parameters")
+        profile = getattr(snapshot, "profile", None)
+        refresh_after = getattr(snapshot, "hardware_refresh_after", None)
+        cached = getattr(snapshot, "cached_hardware", ())
+        due = getattr(parameters, "hardware_roles_due", None)
+        output_registry = getattr(profile, "native_output_registry", None)
+        outputs = output_registry() if callable(output_registry) else {}
+        input_layout = getattr(snapshot, "input_layout", {})
+        rotation = getattr(snapshot, "inventory_rotation_pending", None)
+        selector_plan = getattr(snapshot, "selector_plan", None)
+        selector_hints = getattr(snapshot, "selector_hints", {})
+        selector_times = getattr(snapshot, "selector_observation_times", {})
+        cached_selectors = getattr(snapshot, "cached_selectors", ()) or ()
+        boundary = getattr(relay, "_hardware_refresh_after", None)
+        structural = getattr(selector_plan, "structural", ()) or ()
+        structural_pending = [
+            {
+                "name": name,
+                "index": index,
+                "status": getattr(selector_hints.get(name), "status", None),
+                "observed_at": repr(selector_times.get(name)),
+                "cached": name in cached_selectors,
+            }
+            for name, index in structural
+            if (
+                name not in selector_hints
+                or name in cached_selectors
+                or selector_times.get(name) is None
+                or (boundary is not None and selector_times[name] < boundary)
+            )
+        ]
+        pending_inventory = getattr(snapshot, "inventory_pending", None)
+        pending_names = pending_inventory[0] if pending_inventory is not None else ()
+        input_names = (name for name, row in input_layout.items() if row[4] is not None)
+        module_flags = getattr(snapshot, "module_flags", {})
+        pending_modules = getattr(snapshot, "pending_module_registry", None)
+        attempted = getattr(snapshot, "inventory_attempted", ())
+
+        def due_names(names, observations, kind):
+            if not callable(due):
+                return None
+            return sorted(due(names, observations, cached, kind, refresh_after))
+
+        module_rows = (
+            {
+                slot: {
+                    "missing": sorted(
+                        name
+                        for name, _ in flags
+                        if name not in module_flags.get(slot, {})
+                    ),
+                    "observed": sorted(module_flags.get(slot, {})),
+                }
+                for slot, flags in pending_modules.items()
+            }
+            if isinstance(pending_modules, dict)
+            else None
+        )
+        return {
+            "hardware_refresh_after": (
+                refresh_after.isoformat()
+                if hasattr(refresh_after, "isoformat")
+                else repr(refresh_after)
+            ),
+            "coordinator_hardware_refresh_after": repr(
+                getattr(relay, "_hardware_refresh_after", None)
+            ),
+            "input_catalog_status": getattr(snapshot, "input_catalog_status", None),
+            "cached_hardware_count": len(cached),
+            "cached_hardware_sample": sorted(cached)[:12],
+            "pending_module_slots": (
+                sorted(pending_modules) if isinstance(pending_modules, dict) else None
+            ),
+            "pending_module_rows": module_rows,
+            "pending_module_flag_times": (
+                {
+                    slot: repr(getattr(snapshot, "module_flag_times", {}).get(slot))
+                    for slot in pending_modules
+                }
+                if isinstance(pending_modules, dict)
+                else None
+            ),
+            "output_role_count": len(getattr(snapshot, "output_roles", {})),
+            "output_roles_due": due_names(
+                outputs,
+                getattr(snapshot, "output_roles", {}),
+                "output",
+            ),
+            "input_role_count": len(getattr(snapshot, "input_roles", {})),
+            "input_roles_due": due_names(
+                input_names,
+                getattr(snapshot, "input_roles", {}),
+                "input",
+            ),
+            "hardware_pending": getattr(snapshot, "hardware_pending", None),
+            "inventory_rotation_pending": (
+                rotation(boundary) if callable(rotation) else None
+            ),
+            "inventory_pending_checkpoint_present": pending_inventory is not None,
+            "inventory_pending_name_count": len(pending_names),
+            "structural_selector_count": len(structural),
+            "structural_renewal_pending": (
+                snapshot.structural_renewal_pending(boundary)
+                if callable(getattr(snapshot, "structural_renewal_pending", None))
+                else None
+            ),
+            "structural_renewal_pending_count": len(structural_pending),
+            "structural_renewal_pending_sample": structural_pending[:12],
+            "inventory_attempted_count": len(attempted),
+            "inventory_attempted_sample": sorted(attempted)[:12],
+            "incomplete": getattr(snapshot, "incomplete", None),
+            "failed_object_count": len(getattr(snapshot, "failed_objects", ())),
+        }
+
     try:
         async with asyncio.timeout(90 if changed_indices else 240):
+            # Start the cohort once; the existing coordinator owns all
+            # serialized continuations after each physical receipt.
+            await relay.async_refresh()
             while True:
-                await relay.async_refresh()
-                assert relay.last_update_success
+                ledger = record_service()
+                load_wait = relay.api.parameter_load_wait()
+                cooldown_wait = relay.api.parameter_cooldown_remaining()
+                maximum_load_wait = max(maximum_load_wait, load_wait)
+                maximum_cooldown_wait = max(maximum_cooldown_wait, cooldown_wait)
+                load_wait_samples += load_wait > 0
+                cooldown_wait_samples += cooldown_wait > 0
+                if not relay.last_update_success:
+                    last_exception = getattr(relay, "last_exception", None)
+                    health = relay.api.parameter_transport_health() or {}
+                    recent_sessions = list(health.get("recent_sessions", ()))
+                    raise AssertionError(
+                        "Coordinator update failed during inventory refresh",
+                        {
+                            "last_exception": repr(last_exception),
+                            "last_exception_traceback": (
+                                "".join(traceback.format_exception(last_exception))
+                                if last_exception is not None
+                                else None
+                            ),
+                            "last_update_time": repr(
+                                getattr(relay, "last_update_time", None)
+                            ),
+                            "transport": {
+                                key: health.get(key)
+                                for key in (
+                                    "sessions",
+                                    "last_failure",
+                                    "consecutive_transport_failures",
+                                    "release_recoveries",
+                                    "release_unconfirmed_sessions",
+                                    "physical_recovery_pending",
+                                    "cooldown_seconds",
+                                )
+                            },
+                            "recent_sessions": [
+                                {
+                                    key: row.get(key)
+                                    for key in (
+                                        "attempt_id",
+                                        "request_kind",
+                                        "failure",
+                                        "deferred",
+                                        "physical_grants",
+                                        "release_recovered",
+                                        "base_priority",
+                                        "effective_priority",
+                                        "hard_reason",
+                                    )
+                                }
+                                for row in recent_sessions[-3:]
+                            ],
+                            "selector_coverage": relay.data.selector_coverage,
+                            "inventory_cursor": relay.data.inventory_cursor,
+                            "hardware_pending": relay.data.hardware_pending,
+                            "pending_names": sorted(relay._pending_names),
+                            "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+                            "load_wait_seconds": relay.api.parameter_load_wait(),
+                        },
+                    )
                 if changed_indices:
                     pending = bool(
                         names & relay._pending_names
                         or owners & relay._pending_weekly_owners
                     )
                 else:
-                    pending = (
-                        relay._last_full_attempt is None
-                        or relay.data.inventory_cursor is not None
-                        or getattr(relay.data, "inventory_pending", None) is not None
-                        or relay.data.selector_coverage["pending"] > 0
-                        or bool(relay.data.cached_selectors)
-                        or relay.data.hardware_pending
+                    pending = inventory_refresh_pending(
+                        relay, include_controls=continue_inventory
                     )
                 if not pending:
                     break
                 await asyncio.sleep(0.1)
+                now = time.monotonic()
+                if now - last_progress >= 15:
+                    snapshot = relay.data
+                    if (
+                        continue_inventory
+                        and task_trace is None
+                        and now - started >= 150
+                    ):
+                        faulthandler.dump_traceback_later(
+                            45, repeat=True, file=sys.stderr
+                        )
+                        task_trace = asyncio.create_task(
+                            trace_asyncio_tasks(
+                                "NATIVE_INVENTORY_ASYNC_TASKS",
+                                progress=trace_progress,
+                            )
+                        )
+                    print(
+                        "NATIVE_INVENTORY_REFRESH_PROGRESS "
+                        + json.dumps(
+                            {
+                                "elapsed_seconds": round(now - started, 1),
+                                "sessions_since_request": Peer.sessions - before,
+                                "selectors": dict(snapshot.selector_coverage),
+                                "inventory_cursor": snapshot.inventory_cursor,
+                                "inventory_pending": (
+                                    len(snapshot.inventory_pending[0])
+                                    if snapshot.inventory_pending is not None
+                                    else 0
+                                ),
+                                "inventory_state": inventory_state(snapshot),
+                                "service_ledger": ledger,
+                                "unobserved_attempt_gaps": receipt_gaps,
+                                "unattributed_elapsed_seconds": round(
+                                    now
+                                    - started
+                                    - sum(
+                                        stats["session_seconds"]
+                                        for stats in ledger["by_priority"].values()
+                                    ),
+                                    3,
+                                ),
+                                "load_wait_remaining_seconds": load_wait,
+                                "load_wait_samples": load_wait_samples,
+                                "cooldown_remaining_seconds": cooldown_wait,
+                                "cooldown_wait_samples": cooldown_wait_samples,
+                                "maximum_load_wait_remaining_seconds": round(
+                                    maximum_load_wait, 3
+                                ),
+                                "maximum_cooldown_remaining_seconds": round(
+                                    maximum_cooldown_wait, 3
+                                ),
+                            },
+                            sort_keys=True,
+                        ),
+                        flush=True,
+                    )
+                    last_progress = now
     except TimeoutError as error:
         snapshot = relay.data
+        ledger = record_service()
+        pending_inventory = (
+            snapshot.inventory_pending[0]
+            if snapshot.inventory_pending is not None
+            else ()
+        )
+        pending_inventory_details = []
+        if pending_inventory and snapshot.profile is not None:
+            from custom_components.deltasol.parameters import (
+                scheduled_setting_names,
+            )
+
+            inventory = relay.telemetry.observed_inventory
+            catalog = relay._configuration_catalog()
+            contracts = tuple(
+                snapshot.profile.settings_for(snapshot.changeset, catalog)
+            )
+            hints = {
+                **relay._configuration_hints(),
+                **snapshot.selector_hints,
+            }
+            scheduled = scheduled_setting_names(contracts, hints)
+            inventory_addresses = {device.address for device in inventory}
+
+            def observation_state(name, index):
+                row = hints.get(name)
+                return {
+                    "name": name,
+                    "expected_index": index,
+                    "observed_index": getattr(row, "index", None),
+                    "status": getattr(row, "status", "pending"),
+                }
+
+            for name in sorted(pending_inventory):
+                known = [
+                    capability
+                    for capability in snapshot.known_settings.values()
+                    if capability.setting.name == name
+                ]
+                candidates = [setting for setting in contracts if setting.name == name]
+                pending_inventory_details.append(
+                    {
+                        "name": name,
+                        "scheduled": name in scheduled,
+                        "live": any(
+                            capability.setting.name == name
+                            for capability in snapshot.configuration.values()
+                        ),
+                        "property_reason": snapshot.property_reasons.get(name),
+                        "retry_count": snapshot.retry_counts.get(name, 0),
+                        "suspended": snapshot.discovery_suspended(name),
+                        "known": [
+                            {
+                                "index": capability.setting.index,
+                                "owner_address": capability.device.address,
+                                "owner_present": capability.device.address
+                                in inventory_addresses,
+                                "observation_contract": repr(
+                                    capability.setting.observation_contract
+                                ),
+                            }
+                            for capability in known
+                        ],
+                        "current_candidates": [
+                            {
+                                "index": setting.index,
+                                "owner_address": setting.owner_address,
+                                "observation_contract": repr(
+                                    setting.observation_contract
+                                ),
+                                "dependencies": [
+                                    observation_state(dependency, index)
+                                    for dependency, index in (
+                                        setting.reference_observation_layout().items()
+                                    )
+                                    if dependency != name
+                                ],
+                            }
+                            for setting in candidates
+                        ],
+                    }
+                )
+        ordinary_requests = (
+            relay._ordinary_requests_for_interval(
+                snapshot,
+                interval=relay._operational_refresh_interval(),
+                lead=relay._operational_refresh_lead(),
+                persist_targets=False,
+            )
+            if snapshot is not None
+            else {}
+        )
+        ordinary_kind = (
+            relay._grant_cycle.preview(
+                ordinary_requests,
+                current_wait=lambda kind: relay._ordinary_wait_members(
+                    snapshot, ordinary_requests, kind
+                ),
+            )
+            if snapshot is not None
+            else None
+        )
+        rotation = getattr(snapshot, "inventory_rotation_pending", None)
         raise InventoryRefreshTimeout(
             "Inventory refresh timed out",
             {
                 "changed_indices": changed_indices,
+                "continue_inventory": continue_inventory,
                 "elapsed_seconds": time.monotonic() - started,
                 "sessions_since_request": Peer.sessions - before,
                 "live_controls": len(snapshot.configuration),
@@ -12076,6 +14746,40 @@ async def refresh_external_inventory(relay, *changed_indices):
                 "inventory_pending": sorted(
                     (getattr(snapshot, "inventory_pending", None) or ((), None))[0]
                 ),
+                "inventory_pending_details": pending_inventory_details,
+                "inventory_state": inventory_state(snapshot),
+                "inventory_refresh_pending": inventory_refresh_pending(
+                    relay, include_controls=continue_inventory
+                ),
+                "hardware_pending": getattr(snapshot, "hardware_pending", None),
+                "inventory_rotation_pending": (
+                    rotation(getattr(relay, "_hardware_refresh_after", None))
+                    if callable(rotation)
+                    else None
+                ),
+                "scheduler": {
+                    "selected_ordinary_kind": ordinary_kind,
+                    "hard_work_pending": relay.has_priority_control_work(),
+                    "ordinary_requests": {
+                        kind: {
+                            "name_count": len(scope.names),
+                            "names": sorted(scope.names)[:8],
+                            "owner_count": len(scope.owners),
+                            "owners": sorted(scope.owners)[:8],
+                            "object_count": len(scope.objects),
+                            "objects": [
+                                repr(item)
+                                for item in sorted(scope.objects, key=repr)[:8]
+                            ],
+                            "relays": scope.relays,
+                            "recovery_relay_count": len(scope.recovery_relays),
+                            "recovery_relays": sorted(scope.recovery_relays)[:8],
+                            "rotate_inventory": scope.rotate_inventory,
+                            "hardware_only": scope.hardware_only,
+                        }
+                        for kind, scope in ordinary_requests.items()
+                    },
+                },
                 "selectors": snapshot.selector_coverage,
                 "failed_objects": snapshot.failed_objects,
                 "pending_names": sorted(relay._pending_names),
@@ -12087,14 +14791,44 @@ async def refresh_external_inventory(relay, *changed_indices):
                 )(),
                 "timing": getattr(relay.api, "parameter_timing", dict)(),
                 "transport": relay.api.parameter_transport_health(),
+                "service_ledger": ledger,
+                "unobserved_attempt_gaps": receipt_gaps,
+                "unattributed_elapsed_seconds": round(
+                    time.monotonic()
+                    - started
+                    - sum(
+                        stats["session_seconds"]
+                        for stats in ledger["by_priority"].values()
+                    ),
+                    3,
+                ),
+                "load_wait_samples": load_wait_samples,
+                "maximum_load_wait_remaining_seconds": round(maximum_load_wait, 3),
+                "cooldown_wait_samples": cooldown_wait_samples,
+                "maximum_cooldown_remaining_seconds": round(maximum_cooldown_wait, 3),
             },
         ) from error
-    assert Peer.sessions > before, "Expected a real VBus inventory observation"
+    finally:
+        if task_trace is not None:
+            task_trace.cancel()
+            await asyncio.gather(task_trace, return_exceptions=True)
+            faulthandler.cancel_dump_traceback_later()
+    if not continue_inventory:
+        assert Peer.sessions > before, "Expected a real VBus inventory observation"
+    kind = (
+        "scoped"
+        if changed_indices
+        else "continuation"
+        if continue_inventory
+        else "full"
+    )
     print(
-        f"NATIVE_INVENTORY {'scoped' if changed_indices else 'full'} "
+        f"NATIVE_INVENTORY {kind} "
         f"elapsed={time.monotonic() - started:.3f}s "
         f"grants={Peer.sessions - before} controls={len(relay.data.configuration)} "
-        f"selectors={relay.data.selector_coverage}",
+        f"selectors={relay.data.selector_coverage} "
+        f"service={json.dumps(record_service(), sort_keys=True)} "
+        f"unobserved_attempt_gaps={receipt_gaps}",
         flush=True,
     )
 
@@ -12128,13 +14862,387 @@ def make_relay_observations_due(relay):
     )
 
 
+async def await_relay_response_fault(relay, fault, *, expected_resync=None):
+    """Require the actual target request, then observe normal recovery."""
+    assert fault in ("silence_relay_response", "drop_relay_response")
+    assert not getattr(Peer, fault)
+    make_relay_observations_due(relay)
+    setattr(Peer, fault, True)
+    await relay.async_refresh()
+    async with asyncio.timeout(90):
+        while getattr(Peer, fault) or (
+            expected_resync is not None
+            and relay.api.parameter_transport_health()["read_resync_successes"]
+            < expected_resync
+        ):
+            # A queued settings/restoration turn can precede the due relay.
+            # Do not fake the target observation or force an extra grant.
+            await asyncio.sleep(0.1)
+        await await_native_control_recovery(relay)
+    assert not getattr(Peer, fault)
+    if expected_resync is not None:
+        assert relay.api.parameter_transport_health()["read_resync_successes"] == (
+            expected_resync
+        )
+    print(f"NATIVE_CONTRACT actual target relay fault {fault} consumed", flush=True)
+
+
+async def trace_asyncio_tasks(label, interval=15, progress=None):
+    """Report pending coroutine locations while a native wait is stalled."""
+    current = asyncio.current_task()
+    while True:
+        await asyncio.sleep(interval)
+        tasks = []
+        for task in sorted(asyncio.all_tasks(), key=lambda item: item.get_name()):
+            if task is current or task.done():
+                continue
+            coroutine = task.get_coro()
+            awaitable = coroutine
+            await_chain = []
+            for _ in range(16):
+                frame = getattr(awaitable, "cr_frame", None) or getattr(
+                    awaitable, "gi_frame", None
+                )
+                if frame is not None:
+                    await_chain.append(f"{frame.f_code.co_name}:{frame.f_lineno}")
+                awaited = getattr(awaitable, "cr_await", None) or getattr(
+                    awaitable, "gi_yieldfrom", None
+                )
+                if awaited is None:
+                    break
+                awaitable = awaited
+            await_chain.append(type(awaitable).__name__)
+            tasks.append(
+                {
+                    "name": task.get_name(),
+                    "coroutine": getattr(
+                        coroutine, "__qualname__", type(coroutine).__name__
+                    ),
+                    "await_chain": await_chain,
+                    "stack": [
+                        f"{frame.f_code.co_name}:{frame.f_lineno}"
+                        for frame in task.get_stack(limit=4)
+                    ],
+                }
+            )
+        report = {"count": len(tasks), "tasks": tasks[:80]}
+        if progress is not None:
+            report["progress"] = progress()
+        print(label + " " + json.dumps(report), flush=True)
+
+
 async def await_native_control_recovery(
-    relay, expected=(), *, timeout=90, require_idle=False
+    relay, expected=(), *, timeout=90, require_idle=False, observed_after=None
 ):
     """Observe autonomous HA polling; do not trigger recovery from the test."""
     # The exact predecessor and candidate must regain the same positive
     # native capability set before the shared lifecycle continues.
     expected = set(expected)
+    if observed_after is not None and not expected:
+        raise ValueError("An exact observation boundary requires expected members")
+    started = time.monotonic()
+    last_progress = started
+    last_service_sample = started
+    peer_before = (Peer.grants, Peer.reads, Peer.lookups)
+    api = getattr(relay, "api", None)
+
+    def transport_health():
+        getter = getattr(api, "parameter_transport_health", None)
+        return getter() or {} if getter is not None else {}
+
+    def admission_wait(method):
+        getter = getattr(api, method, None)
+        return getter() if getter is not None else None
+
+    initial_sessions = transport_health()
+    session_floor = max(
+        (
+            row.get("attempt_id", 0)
+            for row in initial_sessions.get("recent_sessions", ())
+            if type(row.get("attempt_id")) is int
+        ),
+        default=0,
+    )
+    seen_sessions = set()
+    service_ledger = {}
+    semantic_members = {}
+    trace = Peer.cadence_trace
+    owns_trace = trace is None
+    if owns_trace:
+        trace = []
+        Peer.cadence_trace = trace
+    listener_publication = {"calls": 0, "seconds": 0.0, "maximum_seconds": 0.0}
+    sensor_module = sys.modules.get("custom_components.deltasol.sensor")
+    original_discovery_summary = getattr(
+        sensor_module, "controller_discovery_summary", None
+    )
+    discovery_profiled = False
+
+    def profile_discovery_summary(*args, **kwargs):
+        nonlocal discovery_profiled
+        runtime = args[0] if args else kwargs.get("runtime")
+        owner = getattr(runtime, "vbus_coordinator", None)
+        snapshot = getattr(owner, "data", None)
+        if discovery_profiled or len(getattr(snapshot, "configuration", ())) < 100:
+            return original_discovery_summary(*args, **kwargs)
+        profiler = cProfile.Profile()
+        profiler.enable()
+        try:
+            return original_discovery_summary(*args, **kwargs)
+        finally:
+            profiler.disable()
+            discovery_profiled = True
+            output = io.StringIO()
+            pstats.Stats(profiler, stream=output).sort_stats("cumulative").print_stats(
+                25
+            )
+            print(
+                "NATIVE_DISCOVERY_PROJECTION_PROFILE "
+                + json.dumps(
+                    {
+                        "configuration_count": len(snapshot.configuration),
+                        "profile": output.getvalue(),
+                    }
+                ),
+                flush=True,
+            )
+
+    if callable(original_discovery_summary):
+        sensor_module.controller_discovery_summary = profile_discovery_summary
+    settings_plan_timing = {
+        "available": False,
+        "reason": "runtime_plan_identity_unavailable",
+        "calls": 0,
+        "seconds": 0.0,
+        "maximum_seconds": 0.0,
+    }
+    latest_ordinary_request = {}
+    original_ordinary_requests = getattr(relay, "_ordinary_requests", None)
+    request_patch = None
+    if callable(original_ordinary_requests):
+
+        def observe_ordinary_requests(snapshot, *args, **kwargs):
+            requests = original_ordinary_requests(snapshot, *args, **kwargs)
+            latest_ordinary_request.update(snapshot=snapshot, requests=requests)
+            return requests
+
+        request_patch = patch.object(
+            relay, "_ordinary_requests", new=observe_ordinary_requests
+        )
+        request_patch.start()
+
+    parameters_module = (
+        sys.modules.get("custom_components.deltasol.parameters")
+        if api is not None
+        else None
+    )
+    original_plan_identity = getattr(parameters_module, "physical_plan_identity", None)
+    plan_patch = None
+    if callable(original_plan_identity):
+        settings_plan_timing.update(available=True, reason=None)
+
+        def measure_settings_plan(*parts):
+            if not parts or parts[0] != "settings":
+                return original_plan_identity(*parts)
+            before = time.perf_counter()
+            try:
+                return original_plan_identity(*parts)
+            finally:
+                elapsed = time.perf_counter() - before
+                settings_plan_timing["calls"] += 1
+                settings_plan_timing["seconds"] += elapsed
+                settings_plan_timing["maximum_seconds"] = max(
+                    settings_plan_timing["maximum_seconds"], elapsed
+                )
+
+        plan_patch = patch.object(
+            parameters_module, "physical_plan_identity", new=measure_settings_plan
+        )
+        plan_patch.start()
+    no_instance_override = object()
+    instance_listener_override = getattr(relay, "__dict__", {}).get(
+        "async_update_listeners", no_instance_override
+    )
+    original_update_listeners = getattr(relay, "async_update_listeners", None)
+
+    def measure_listener_publication(*args, **kwargs):
+        before = time.monotonic()
+        try:
+            return original_update_listeners(*args, **kwargs)
+        finally:
+            elapsed = time.monotonic() - before
+            listener_publication["calls"] += 1
+            listener_publication["seconds"] += elapsed
+            listener_publication["maximum_seconds"] = max(
+                listener_publication["maximum_seconds"], elapsed
+            )
+
+    def planner_evidence(missing, snapshot):
+        if snapshot is None:
+            return {}
+        requests_snapshot = latest_ordinary_request.get("snapshot")
+        requests = latest_ordinary_request.get("requests", {})
+        scopes = {}
+        for kind, scope in requests.items():
+            scopes[kind] = (
+                None
+                if scope is None
+                else {
+                    "names": sorted(scope.names)[:40],
+                    "static_names": sorted(scope.static_names)[:40],
+                    "relay_members": sorted(scope.relay_members)[:40],
+                    "objects": [
+                        repr(item) for item in sorted(scope.objects, key=repr)[:12]
+                    ],
+                    "rotate_inventory": scope.rotate_inventory,
+                    "hardware_only": scope.hardware_only,
+                }
+            )
+        catalog = relay._configuration_catalog()
+        inventory = relay.telemetry.observed_inventory
+        missing_names = {
+            capability.setting.name
+            for uid, capability in snapshot.known_settings.items()
+            if uid in missing
+        }
+        p1 = snapshot.restoration_read_names(
+            first_attempt=True,
+            inventory=inventory,
+            catalog=catalog,
+            priority="P1",
+        )
+        p3 = snapshot.restoration_read_names(
+            first_attempt=True,
+            inventory=inventory,
+            catalog=catalog,
+            priority="P3",
+        )
+        return {
+            "last_request_snapshot_current": requests_snapshot is snapshot,
+            "scopes": scopes,
+            "missing_runnable": {
+                "P1": sorted(missing_names & p1),
+                "P3": sorted(missing_names & p3),
+                "unclassified": sorted(missing_names - p1 - p3)[:40],
+            },
+            "failed_objects": sorted(map(repr, snapshot.failed_objects)),
+            "inventory_pending": repr(snapshot.inventory_pending),
+            "retry_counts": {
+                name: snapshot.retry_counts.get(name, 0) for name in missing_names
+            },
+            "property_reasons": {
+                name: snapshot.property_reasons.get(name) for name in missing_names
+            },
+            "fair_cycle": {
+                "phase": relay._grant_cycle.phase,
+                "positions": list(relay._grant_cycle.positions),
+                "shared_wait_kind": (
+                    relay._grant_cycle.shared_wait[0]
+                    if relay._grant_cycle.shared_wait is not None
+                    else None
+                ),
+                "shared_wait_members": (
+                    len(relay._grant_cycle.shared_wait[1])
+                    if relay._grant_cycle.shared_wait is not None
+                    else 0
+                ),
+            },
+        }
+
+    if callable(original_update_listeners):
+        relay.async_update_listeners = measure_listener_publication
+
+    def record_service(transport):
+        for session in transport.get("recent_sessions", ()):
+            attempt_id = session.get("attempt_id")
+            if (
+                type(attempt_id) is not int
+                or attempt_id <= session_floor
+                or attempt_id in seen_sessions
+            ):
+                continue
+            seen_sessions.add(attempt_id)
+            key = (
+                session.get("base_priority"),
+                session.get("effective_priority"),
+                session.get("request_kind"),
+                session.get("hard_reason"),
+                bool(session.get("healthy_grant")),
+            )
+            totals = service_ledger.setdefault(
+                key,
+                {
+                    "sessions": 0,
+                    "physical_grants": 0,
+                    "occupied_seconds": 0.0,
+                    "service_seconds": 0.0,
+                    "read_requests": 0,
+                    "lookup_requests": 0,
+                    "complete_plans": 0,
+                    "expected_members": 0,
+                    "completed_members": 0,
+                },
+            )
+            completion = session.get("semantic_completion")
+            if not isinstance(completion, dict):
+                completion = {}
+            plan_context = session.get("plan_identity")
+            plan = (
+                plan_context[0]
+                if isinstance(plan_context, (tuple, list)) and plan_context
+                else None
+            )
+            for member in set(completion.get("expected_members") or ()):
+                evidence = semantic_members.setdefault(
+                    member,
+                    {
+                        "expected_grants": 0,
+                        "completed_grants": 0,
+                        "physical_grants": 0,
+                        "request_kinds": {},
+                        "plan_identities": {},
+                    },
+                )
+                evidence["expected_grants"] += 1
+                evidence["completed_grants"] += member in set(
+                    completion.get("completed_members") or ()
+                )
+                evidence["physical_grants"] += session.get("physical_grants") or 0
+                for field, value in (
+                    ("request_kinds", session.get("request_kind")),
+                    ("plan_identities", plan),
+                ):
+                    if value is not None:
+                        counts = evidence[field]
+                        counts[value] = counts.get(value, 0) + 1
+            phase_seconds = session.get("phase_seconds")
+            if not isinstance(phase_seconds, dict):
+                phase_seconds = {}
+            totals["sessions"] += 1
+            totals["physical_grants"] += session.get("physical_grants") or 0
+            totals["occupied_seconds"] += session.get("occupied_seconds") or 0.0
+            totals["service_seconds"] += phase_seconds.get("session") or 0.0
+            totals["read_requests"] += session.get("read_requests") or 0
+            totals["lookup_requests"] += session.get("lookup_requests") or 0
+            totals["complete_plans"] += completion.get("complete") is True
+            totals["expected_members"] += len(completion.get("expected_members") or ())
+            totals["completed_members"] += len(
+                completion.get("completed_members") or ()
+            )
+        return [
+            {
+                "base_priority": key[0],
+                "effective_priority": key[1],
+                "request_kind": key[2],
+                "hard_reason": key[3],
+                "healthy_grant": key[4],
+                **values,
+            }
+            for key, values in sorted(
+                service_ledger.items(), key=lambda item: repr(item[0])
+            )
+        ]
+
     try:
         async with asyncio.timeout(timeout):
             while (
@@ -12148,7 +15256,118 @@ async def await_native_control_recovery(
                 or relay.data is None
                 or not expected
                 <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
+                or (
+                    observed_after is not None
+                    and any(
+                        (observed := relay.data.last_observation(uid)[1]) is None
+                        or observed <= observed_after
+                        for uid in expected
+                    )
+                )
             ):
+                now = time.monotonic()
+                if now - last_service_sample >= 1:
+                    record_service(transport_health())
+                    last_service_sample = now
+                if now - last_progress >= 15:
+                    snapshot = relay.data
+                    live = (
+                        snapshot.capabilities.keys() | snapshot.configuration.keys()
+                        if snapshot is not None
+                        else set()
+                    )
+                    transport = transport_health()
+                    missing = expected - live
+                    missing_kind = Counter()
+                    if snapshot is not None:
+                        for uid in missing:
+                            if uid in getattr(snapshot, "known_relays", {}):
+                                kind = "relay"
+                            elif uid in getattr(snapshot, "known_settings", {}):
+                                kind = "setting"
+                            else:
+                                kind = "unknown"
+                            missing_kind[kind] += 1
+                    wire_trace = trace or ()
+                    completed_wire = [
+                        row for row in wire_trace if row["end"] is not None
+                    ]
+                    progress = {
+                        "elapsed_seconds": round(now - started, 1),
+                        "expected_count": len(expected),
+                        "missing_count": len(missing),
+                        "missing_by_kind": dict(sorted(missing_kind.items())),
+                        "missing_sample": sorted(missing)[:12],
+                        "last_update_success": relay.last_update_success,
+                        "control_recovery": getattr(relay, "_control_recovery", False),
+                        "pending_relays": sorted(relay._pending_relay_recovery)[:12],
+                        "pending_properties": sorted(relay._pending_names)[:12],
+                        "load_wait_seconds": admission_wait("parameter_load_wait"),
+                        "cooldown_seconds": admission_wait(
+                            "parameter_cooldown_remaining"
+                        ),
+                        "physical_grants": transport.get("physical_grants"),
+                        "healthy_grants": transport.get("healthy_physical_grants"),
+                        "occupied_seconds": transport.get("occupied_grant_seconds"),
+                        "peer_grants_since_wait": Peer.grants - peer_before[0],
+                        "peer_reads_since_wait": Peer.reads - peer_before[1],
+                        "peer_lookups_since_wait": Peer.lookups - peer_before[2],
+                        "wire_service": {
+                            "traced_grants": len(wire_trace),
+                            "completed_grants": len(completed_wire),
+                            "read_requests": sum(
+                                len(row["read_indices"]) for row in wire_trace
+                            ),
+                            "read_responses": sum(
+                                len(row["read_responses"]) for row in wire_trace
+                            ),
+                            "read_refusals": sum(
+                                refused
+                                for row in wire_trace
+                                for _, _, refused in row["read_responses"]
+                            ),
+                            "recent_grants": [
+                                {
+                                    "grant": row["grant"],
+                                    "start_seconds": round(row["start"] - started, 3),
+                                    "duration_seconds": (
+                                        round(row["end"] - row["start"], 3)
+                                        if row["end"] is not None
+                                        else None
+                                    ),
+                                    "lookup_count": len(row["lookup_hashes"]),
+                                    "read_count": len(row["read_indices"]),
+                                    "read_indices": sorted(
+                                        {index for _, index in row["read_indices"]}
+                                    )[:40],
+                                    "responses": row["read_responses"][:40],
+                                }
+                                for row in wire_trace[-8:]
+                            ],
+                        },
+                        "listener_publication": {
+                            **listener_publication,
+                            "seconds": round(listener_publication["seconds"], 3),
+                            "maximum_seconds": round(
+                                listener_publication["maximum_seconds"], 3
+                            ),
+                        },
+                        "settings_plan_identity": {
+                            "calls": settings_plan_timing["calls"],
+                            "seconds": round(settings_plan_timing["seconds"], 6),
+                            "maximum_seconds": round(
+                                settings_plan_timing["maximum_seconds"], 6
+                            ),
+                        },
+                        "planner": planner_evidence(missing, snapshot),
+                        "service_ledger": record_service(transport),
+                    }
+                    print(
+                        "NATIVE_CONTROL_COHORT_RECOVERY_PROGRESS "
+                        + json.dumps(progress, sort_keys=True),
+                        flush=True,
+                    )
+                    last_progress = now
                 await asyncio.sleep(0.1)
     except TimeoutError as error:
         snapshot = relay.data
@@ -12162,31 +15381,433 @@ async def await_native_control_recovery(
             if snapshot is not None
             else set()
         )
+        transport = transport_health()
+        service = record_service(transport)
+        trace_rows = trace if trace is not None else ()
+        trace_origin = trace_rows[0]["start"] if trace_rows else started
+        missing_ids = expected - live
+        restoration = {}
+        missing_details = []
+        ordinary_requests = {}
+        pending_selectors = []
+        if snapshot is not None:
+            from datetime import UTC, datetime
+
+            inventory = relay.telemetry.observed_inventory
+            catalog = relay._configuration_catalog()
+            p1 = snapshot.restoration_read_names(
+                first_attempt=True,
+                inventory=inventory,
+                catalog=catalog,
+                priority="P1",
+            )
+            p3 = snapshot.restoration_read_names(
+                first_attempt=True,
+                inventory=inventory,
+                catalog=catalog,
+                priority="P3",
+            )
+            restoration = {
+                "P1_runnable": sorted(p1),
+                "P3_runnable": sorted(p3),
+                "P1_known": sorted(
+                    snapshot.restoration_read_names(first_attempt=True, priority="P1")
+                ),
+                "P3_known": sorted(
+                    snapshot.restoration_read_names(first_attempt=True, priority="P3")
+                ),
+            }
+            from custom_components.deltasol.configuration import (
+                is_operating_control,
+            )
+
+            current_contracts = (
+                tuple(snapshot.profile.settings_for(snapshot.changeset, catalog))
+                if snapshot.profile is not None
+                else ()
+            )
+            from custom_components.deltasol.parameters import (
+                scheduled_setting_names,
+            )
+
+            effective_hints = {
+                **relay._configuration_hints(),
+                **snapshot.selector_hints,
+            }
+            currently_scheduled = scheduled_setting_names(
+                current_contracts, effective_hints
+            )
+            selector_names = (
+                dict(snapshot.selector_plan.selectors)
+                if snapshot.selector_plan is not None
+                else {}
+            )
+
+            def dependency_state(name, index):
+                row = effective_hints.get(name)
+                return {
+                    "name": name,
+                    "expected_index": index,
+                    "observed_index": getattr(row, "index", None),
+                    "status": getattr(row, "status", "pending"),
+                    "cached": name in snapshot.cached_selectors,
+                }
+
+            pending_selectors = [
+                dependency_state(name, index)
+                for name, index in selector_names.items()
+                if name not in snapshot.selector_hints
+            ]
+            inventory_addresses = {device.address for device in inventory}
+            for uid in sorted(missing_ids):
+                capability = snapshot.known_settings.get(uid)
+                if capability is None:
+                    missing_details.append(
+                        {
+                            "uid": uid,
+                            "kind": (
+                                "relay" if uid in snapshot.known_relays else "unknown"
+                            ),
+                        }
+                    )
+                    continue
+                setting = capability.setting
+                name = setting.name
+                owner = setting.owner_address
+                if owner is None and snapshot.controller is not None:
+                    owner = snapshot.controller.address
+                priority = "P1" if is_operating_control(setting) else "P3"
+                candidates = [
+                    candidate
+                    for candidate in current_contracts
+                    if candidate.name == name
+                ]
+                candidate_details = []
+                for candidate in candidates:
+                    layout = candidate.reference_observation_layout()
+                    candidate_details.append(
+                        {
+                            "index": candidate.index,
+                            "observation_contract_matches": (
+                                candidate.observation_contract
+                                == setting.observation_contract
+                            ),
+                            "scheduled": name in currently_scheduled,
+                            "dependencies": [
+                                dependency_state(dependency, index)
+                                for dependency, index in layout.items()
+                                if dependency != name
+                            ],
+                        }
+                    )
+                missing_details.append(
+                    {
+                        "uid": uid,
+                        "name": name,
+                        "priority": priority,
+                        "retained": uid in snapshot.retained_settings,
+                        "current_observation_contract": any(
+                            candidate.observation_contract
+                            == setting.observation_contract
+                            for candidate in candidates
+                        ),
+                        "currently_scheduled": name in currently_scheduled,
+                        "current_candidates": candidate_details,
+                        "owner_address": owner,
+                        "owner_present": (
+                            owner in inventory_addresses if owner is not None else False
+                        ),
+                        "runnable": name in (p1 if priority == "P1" else p3),
+                        "property_reason": snapshot.property_reasons.get(name),
+                        "retry_count": snapshot.retry_counts.get(name, 0),
+                        "suspended": snapshot.discovery_suspended(name),
+                        "semantic_member_receipts": [],
+                        "observed_at": (
+                            snapshot.last_observation(uid)[1].isoformat()
+                            if snapshot.last_observation(uid)[1]
+                            else None
+                        ),
+                    }
+                )
+            if snapshot.profile is not None:
+                from custom_components.deltasol.grant_protocol import plan_identity
+
+                for item in missing_details:
+                    capability = snapshot.known_settings.get(item["uid"])
+                    if capability is None:
+                        continue
+                    item["semantic_member_receipts"] = []
+                    for setting in current_contracts:
+                        if (
+                            setting.name != item["name"]
+                            or setting.observation_contract
+                            != capability.setting.observation_contract
+                        ):
+                            continue
+                        member = plan_identity(
+                            "setting_member_completion",
+                            snapshot.controller,
+                            snapshot.changeset,
+                            setting.object_key(snapshot.profile.address),
+                            setting.name,
+                            setting.index,
+                            tuple(sorted(setting.expected.items())),
+                            setting.observation_contract,
+                        )
+                        item["semantic_member_receipts"].append(
+                            {
+                                "index": setting.index,
+                                "member_identity": member,
+                                **semantic_members.get(
+                                    member,
+                                    {
+                                        "expected_grants": 0,
+                                        "completed_grants": 0,
+                                        "physical_grants": 0,
+                                        "request_kinds": {},
+                                        "plan_identities": {},
+                                    },
+                                ),
+                            }
+                        )
+            requests = relay._ordinary_requests_for_interval(
+                snapshot,
+                now=datetime.now(UTC),
+                interval=relay._operational_refresh_interval(),
+                lead=relay._operational_refresh_lead(),
+                persist_targets=False,
+            )
+            ordinary_requests = {
+                kind: {
+                    "names": sorted(scope.names),
+                    "objects": sorted(scope.objects, key=repr),
+                    "relays": scope.relays,
+                    "rotate_inventory": scope.rotate_inventory,
+                    "hardware_only": scope.hardware_only,
+                }
+                for kind, scope in requests.items()
+            }
+        missing_indices = {
+            candidate["index"]
+            for item in missing_details
+            for candidate in item.get("current_candidates", ())
+        } | {
+            dependency["expected_index"]
+            for item in missing_details
+            for candidate in item.get("current_candidates", ())
+            for dependency in candidate.get("dependencies", ())
+        }
+        traced_grants = [
+            {
+                "grant": row["grant"],
+                "start_seconds": round(row["start"] - trace_origin, 3),
+                "duration_seconds": (
+                    round(row["end"] - row["start"], 3)
+                    if row["end"] is not None
+                    else None
+                ),
+                "lookup_count": len(row["lookup_hashes"]),
+                "read_indices": sorted({index for _, index in row["read_indices"]})[
+                    :40
+                ],
+                "read_count": len(row["read_indices"]),
+                "refused_indices": sorted(
+                    {index for index, _, refused in row["read_responses"] if refused}
+                )[:20],
+                "missing_member_responses": [
+                    (index, value, refused)
+                    for index, value, refused in row["read_responses"]
+                    if index in missing_indices
+                ],
+            }
+            for row in trace_rows[-12:]
+        ]
+        missing_member_responses = [
+            {
+                "grant": row["grant"],
+                "start_seconds": round(row["start"] - trace_origin, 3),
+                "duration_seconds": (
+                    round(row["end"] - row["start"], 3)
+                    if row["end"] is not None
+                    else None
+                ),
+                "index": index,
+                "value": value,
+                "refused": refused,
+            }
+            for row in trace_rows
+            for index, value, refused in row["read_responses"]
+            if index in missing_indices
+        ]
+        completed_trace = [row for row in trace_rows if row["end"] is not None]
+        intergrant_gaps = [
+            max(0.0, current["start"] - prior["end"])
+            for prior, current in pairwise(completed_trace)
+        ]
+        recent_sessions = tuple(transport.get("recent_sessions", ()))
+        recent_service = {}
+        for session in recent_sessions:
+            key = (
+                f"{session.get('base_priority')}/"
+                f"{session.get('request_kind')}/"
+                f"healthy={bool(session.get('healthy_grant'))}"
+            )
+            recent_service[key] = recent_service.get(key, 0) + 1
+        details = {
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+            "expected_count": len(expected),
+            "missing": sorted(missing_ids),
+            "missing_count": len(missing_ids),
+            "missing_details": missing_details,
+            "current": relay.last_update_success,
+            "last_exception": repr(relay.last_exception)[:500],
+            "live_controls": len(live),
+            "control_recovery": getattr(relay, "_control_recovery", False),
+            "pending_relays": sorted(relay._pending_relay_recovery)[:20],
+            "pending_relays_count": len(relay._pending_relay_recovery),
+            "pending_properties": sorted(relay._pending_names)[:20],
+            "pending_properties_count": len(relay._pending_names),
+            "pending_weekly_owners": sorted(relay._pending_weekly_owners)[:20],
+            "pending_weekly_owners_count": len(relay._pending_weekly_owners),
+            "known_inventory": len(known),
+            "missing_from_known_inventory": sorted(missing_ids - known),
+            "missing_from_known_inventory_count": len(expected - live - known),
+            "inventory_deadline": repr(getattr(relay, "_last_full_attempt", None)),
+            "observed_after": (
+                observed_after.isoformat() if observed_after is not None else None
+            ),
+            "expected_observations": {
+                uid: (
+                    (stamp.isoformat() if stamp is not None else None)
+                    if snapshot is not None
+                    else None
+                )
+                for uid in expected
+                for stamp in (
+                    snapshot.last_observation(uid)[1] if snapshot is not None else None,
+                )
+            },
+            "inventory_cursor": getattr(snapshot, "inventory_cursor", None),
+            "selector_cursor": getattr(snapshot, "selector_cursor", None),
+            "inventory_pending": (
+                {
+                    "names": sorted(snapshot.inventory_pending[0]),
+                    "cursor": snapshot.inventory_pending[1],
+                }
+                if snapshot.inventory_pending is not None
+                else None
+            ),
+            "selectors": getattr(snapshot, "selector_coverage", None),
+            "selector_pending_members": pending_selectors,
+            "selector_pending_member_count": len(pending_selectors),
+            "missing_currently_scheduled": sum(
+                item.get("currently_scheduled", False) for item in missing_details
+            ),
+            "restoration": restoration,
+            "ordinary_requests": ordinary_requests,
+            "admission_wait": {
+                "load_seconds": admission_wait("parameter_load_wait"),
+                "cooldown_seconds": admission_wait("parameter_cooldown_remaining"),
+            },
+            "pending_property_reasons": {
+                name: repr(snapshot.property_reasons.get(name))
+                for name in sorted(relay._pending_names)[:20]
+            }
+            if snapshot is not None
+            else {},
+            "transport": repr(transport)[:1200],
+            "recent_service": recent_service,
+            "recent_service_count": len(recent_sessions),
+            "service_ledger": service,
+            "listener_publication": {
+                **listener_publication,
+                "seconds": round(listener_publication["seconds"], 3),
+                "maximum_seconds": round(listener_publication["maximum_seconds"], 3),
+            },
+            "settings_plan_identity": {
+                "calls": settings_plan_timing["calls"],
+                "seconds": round(settings_plan_timing["seconds"], 6),
+                "maximum_seconds": round(settings_plan_timing["maximum_seconds"], 6),
+            },
+            "planner": planner_evidence(missing_ids, snapshot),
+            "intergrant_gap_seconds": {
+                "count": len(intergrant_gaps),
+                "mean": (
+                    round(sum(intergrant_gaps) / len(intergrant_gaps), 3)
+                    if intergrant_gaps
+                    else None
+                ),
+                "maximum": round(max(intergrant_gaps), 3) if intergrant_gaps else None,
+            },
+            "missing_member_read_responses": missing_member_responses,
+            "recent_sessions": [
+                {
+                    key: session.get(key)
+                    for key in (
+                        "attempt_id",
+                        "base_priority",
+                        "effective_priority",
+                        "request_kind",
+                        "hard_reason",
+                        "healthy_grant",
+                        "plan_identity",
+                        "semantic_completion",
+                        "read_requests",
+                        "lookup_requests",
+                        "occupied_seconds",
+                        "physical_grants",
+                        "success",
+                    )
+                }
+                for session in recent_sessions[-12:]
+            ],
+            "physical_trace": {
+                "records": len(trace_rows),
+                "completed": sum(row["end"] is not None for row in trace_rows),
+                "occupied_seconds": round(
+                    sum(
+                        row["end"] - row["start"]
+                        for row in trace_rows
+                        if row["end"] is not None
+                    ),
+                    3,
+                ),
+                "last_grants": traced_grants,
+            },
+            "peer": {
+                "grants": Peer.grants,
+                "reads": Peer.reads,
+                "lookups": Peer.lookups,
+                "grants_since_wait": Peer.grants - peer_before[0],
+                "reads_since_wait": Peer.reads - peer_before[1],
+                "lookups_since_wait": Peer.lookups - peer_before[2],
+                "writes": Peer.writes,
+                "saves": Peer.saves,
+            },
+        }
+        print(
+            "NATIVE_CONTROL_COHORT_RECOVERY_TIMEOUT "
+            + json.dumps(details, sort_keys=True),
+            flush=True,
+        )
         raise AssertionError(
             "Native control cohort did not recover autonomously",
-            {
-                "missing": sorted(expected - live),
-                "current": relay.last_update_success,
-                "last_exception": repr(relay.last_exception),
-                "live_controls": len(live),
-                "control_recovery": getattr(relay, "_control_recovery", False),
-                "pending_relays": sorted(relay._pending_relay_recovery),
-                "pending_properties": sorted(relay._pending_names),
-                "pending_weekly_owners": sorted(relay._pending_weekly_owners),
-                "pending_property_reasons": {
-                    name: snapshot.property_reasons.get(name)
-                    for name in sorted(relay._pending_names)
-                }
-                if snapshot is not None
-                else {},
-                "known_inventory": len(known),
-                "missing_from_known_inventory": sorted(expected - live - known),
-                "inventory_deadline": relay._last_full_attempt,
-                "inventory_cursor": getattr(snapshot, "inventory_cursor", None),
-                "selectors": getattr(snapshot, "selector_coverage", None),
-                "transport": relay.api.parameter_transport_health(),
-            },
+            details,
         ) from error
+    finally:
+        if callable(original_update_listeners):
+            if instance_listener_override is no_instance_override:
+                del relay.async_update_listeners
+            else:
+                relay.async_update_listeners = instance_listener_override
+        if callable(original_discovery_summary):
+            sensor_module.controller_discovery_summary = original_discovery_summary
+        if plan_patch is not None:
+            plan_patch.stop()
+        if request_patch is not None:
+            request_patch.stop()
+        if owns_trace and Peer.cadence_trace is trace:
+            Peer.cadence_trace = None
 
 
 async def start_held_capture(hass, entry, button, *, after_offset=0):
@@ -12258,11 +15879,13 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
                 "http_current": runtime.coordinator.last_update_success,
                 "parameter_current": relay.last_update_success,
                 "control_recovery": getattr(relay, "_control_recovery", False),
+                "grant_wait_reason": getattr(
+                    runtime.capture, "grant_wait_reason", None
+                ),
                 "pending_relays": len(relay._pending_relay_recovery),
                 "pending_properties": len(relay._pending_names),
                 "pending_weekly_owners": len(relay._pending_weekly_owners),
                 "owner_locked": relay._lock.locked(),
-                "routine_priority": relay._routine_priority,
                 "capture_waiting": relay._capture_waiting,
                 "capture_turn": relay._capture_turn.is_set(),
                 "observations_restored": relay._observations_restored,
@@ -12349,7 +15972,8 @@ async def native_active_capture_reload(hass, entry, registry, button):
     from homeassistant.exceptions import HomeAssistantError
 
     async with asyncio.timeout(120):
-        active = await start_held_capture(hass, entry, button)
+        with patch("custom_components.deltasol.discovery.BATCH_SIZE", 1):
+            active = await start_held_capture(hass, entry, button, after_offset=1)
         started_at = active.started_at
         retiring = vbus_owner(entry.runtime_data)
         mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
@@ -12381,7 +16005,28 @@ async def native_active_capture_reload(hass, entry, registry, button):
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         await await_parameter_start(entry)
         resumed = entry.runtime_data.capture
-        assert resumed.started_at == started_at and resumed.offset >= 1
+        relay = vbus_owner(entry.runtime_data)
+        capture_task = entry.runtime_data.capture_task
+        assert resumed.started_at == started_at and resumed.offset >= 1, {
+            "started_at": resumed.started_at,
+            "expected_started_at": started_at,
+            "offset": resumed.offset,
+            "status": resumed.status,
+            "error": resumed.error,
+            "resume_on_load": entry.runtime_data.resume_on_load,
+            "capture_task_done": (
+                capture_task.done() if capture_task is not None else None
+            ),
+            "grant_wait_reason": resumed.grant_wait_reason,
+            "parameter_current": relay.last_update_success,
+            "control_recovery": relay._control_recovery,
+            "pending_relays": sorted(relay._pending_relay_recovery),
+            "pending_properties": sorted(relay._pending_names),
+            "pending_weekly_owners": sorted(relay._pending_weekly_owners),
+            "load_wait": relay.api.parameter_load_wait(),
+            "cooldown": relay.api.parameter_cooldown_remaining(),
+            "transport": relay.api.parameter_transport_health(),
+        }
         if entry.runtime_data.capture_task:
             await entry.runtime_data.capture_task
         assert resumed.status == "complete" and resumed.offset == 3
@@ -13034,25 +16679,126 @@ async def native_transport_fault_recovery(relay):
     make_relay_observations_due(relay)
     await relay.async_refresh()
     assert relay.last_update_success
+    fault_peer_before = (Peer.grants, Peer.reads, Peer.lookups)
     Peer.failed_release_sessions = 1
     Peer.silent_offers = 1
     make_relay_observations_due(relay)
     await relay.async_refresh()
+    fault_stage = "fault_injection_consumption"
+    fault_started = time.monotonic()
+    fault_deadline = fault_started + 90
+    last_fault_progress = fault_started
     try:
-        await await_native_control_recovery(relay, expected)
+        async with asyncio.timeout_at(fault_deadline):
+            while Peer.failed_release_sessions or Peer.silent_offers:
+                # Another eligible grant may precede the injected fault. A
+                # still-healthy cohort does not prove that it was exercised.
+                now = time.monotonic()
+                if now - last_fault_progress >= 15:
+                    transport = relay.api.parameter_transport_health() or {}
+                    progress = {
+                        "elapsed_seconds": round(now - fault_started, 1),
+                        "failed_release_sessions": Peer.failed_release_sessions,
+                        "silent_offers": Peer.silent_offers,
+                        "physical_grants": transport.get("physical_grants"),
+                        "healthy_grants": transport.get("healthy_physical_grants"),
+                        "occupied_seconds": transport.get("occupied_grant_seconds"),
+                        "load_wait_seconds": relay.api.parameter_load_wait(),
+                        "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+                        "peer_grants_since_fault": Peer.grants - fault_peer_before[0],
+                        "peer_reads_since_fault": Peer.reads - fault_peer_before[1],
+                        "peer_lookups_since_fault": Peer.lookups - fault_peer_before[2],
+                    }
+                    print(
+                        "NATIVE_TRANSPORT_FAULT_INJECTION_PROGRESS "
+                        + json.dumps(progress, sort_keys=True),
+                        flush=True,
+                    )
+                    last_fault_progress = now
+                await asyncio.sleep(0.1)
+        fault_stage = "cohort_recovery"
+        remaining = fault_deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        # Let cohort recovery report its exact timeout state within the same
+        # overall acceptance window instead of canceling it with a second timer.
+        await await_native_control_recovery(relay, expected, timeout=remaining)
     except TimeoutError as error:
         missing = expected - (
             relay.data.capabilities.keys() | relay.data.configuration.keys()
         )
+        transport = relay.api.parameter_transport_health() or {}
+        recent_sessions = transport.get("recent_sessions", ())
+        details = {
+            "stage": fault_stage,
+            "elapsed_seconds": round(time.monotonic() - fault_started, 3),
+            "missing": sorted(missing),
+            "missing_count": len(missing),
+            "update_success": relay.last_update_success,
+            "control_recovery": relay._control_recovery,
+            "pending_relays": sorted(relay._pending_relay_recovery),
+            "pending_properties": sorted(relay._pending_names)[:20],
+            "fault_flags": {
+                "failed_release_sessions": Peer.failed_release_sessions,
+                "silent_offers": Peer.silent_offers,
+            },
+            "peer_grants_since_fault": Peer.grants - fault_peer_before[0],
+            "peer_reads_since_fault": Peer.reads - fault_peer_before[1],
+            "peer_lookups_since_fault": Peer.lookups - fault_peer_before[2],
+            "admission_wait": {
+                "load_seconds": relay.api.parameter_load_wait(),
+                "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
+            },
+            "transport": {
+                key: transport.get(key)
+                for key in (
+                    "sessions",
+                    "physical_grants",
+                    "healthy_physical_grants",
+                    "read_requests",
+                    "lookup_requests",
+                    "occupied_grant_seconds",
+                    "failed_sessions",
+                    "release_failures",
+                    "release_deadline_misses",
+                    "release_recoveries",
+                    "physical_recovery_pending",
+                    "read_resync_attempts",
+                    "read_resync_successes",
+                )
+            },
+            "recent_sessions": [
+                {
+                    key: session.get(key)
+                    for key in (
+                        "attempt_id",
+                        "base_priority",
+                        "effective_priority",
+                        "request_kind",
+                        "hard_reason",
+                        "physical_grants",
+                        "healthy_grant",
+                        "occupied_seconds",
+                        "success",
+                        "release_confirmation",
+                        "release_deadline_misses",
+                        "release_unconfirmed",
+                        "release_recovered",
+                        "read_requests",
+                        "lookup_requests",
+                    )
+                }
+                for session in recent_sessions[-8:]
+            ],
+        }
+        print(
+            "NATIVE_TRANSPORT_FAULT_RECOVERY_TIMEOUT "
+            + json.dumps(details, sort_keys=True),
+            flush=True,
+        )
         raise AssertionError(
             "Autonomous pre-fault cohort recovery incomplete",
-            {
-                "missing": sorted(missing),
-                "update_success": relay.last_update_success,
-                "control_recovery": relay._control_recovery,
-                "pending_relays": sorted(relay._pending_relay_recovery),
-                "transport": relay.api.parameter_transport_health(),
-            },
+            details,
         ) from error
     assert not Peer.release_silence and not Peer.release_other_first
     assert not Peer.failed_release_sessions and not Peer.silent_offers
@@ -13168,22 +16914,74 @@ async def native_vbus_performance_test(hass, entry, registry):
                 Peer.packet_timestamp = Peer.snapshot_timestamp = None
                 await telemetry.async_refresh()
                 assert telemetry.http_timing_evidence(telemetry.data or {})[0] is None
-                previous = test.latest
+                diagnostic = registry.async_get_entity_id(
+                    "sensor", "deltasol", f"{entry.entry_id}_vbus_performance"
+                )
+                assert diagnostic
+                initial = hass.states.get(diagnostic).attributes.get("latest")
+                previous_finished = initial["finished_at"] if initial else None
                 mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
                 reads_before = Peer.reads
-                await hass.services.async_call(
-                    "button", "press", {"entity_id": button}, blocking=True
-                )
-                # Complete the combined button's HTTP attempt using the real
-                # HTTP owner, before driving the scalar read-only workload.
-                await telemetry.async_refresh()
+                trace = []
+                assert Peer.cadence_trace is None
+                Peer.cadence_trace = trace
+                try:
+                    await hass.services.async_call(
+                        "button", "press", {"entity_id": button}, blocking=True
+                    )
+                    # Completion is a public entity report backed by actual
+                    # correlated TCP replies. Do not query scheduler due(),
+                    # active, pending flags or invoke its refresh method.
+                    while True:
+                        state = hass.states.get(diagnostic)
+                        latest = state.attributes.get("latest")
+                        if (
+                            latest
+                            and latest["finished_at"] != previous_finished
+                            and state.state == "idle"
+                        ):
+                            break
+                        await asyncio.sleep(0.1)
+                finally:
+                    Peer.cadence_trace = None
+                    print(
+                        "DEVELOPER_UNTIMED_CALIBRATION_WIRE "
+                        + json.dumps(
+                            {
+                                "state": hass.states.get(diagnostic).state,
+                                "public": dict(hass.states.get(diagnostic).attributes),
+                                "released_grants": [
+                                    {
+                                        "grant": row["grant"],
+                                        "reads": [i for _, i in row["read_indices"]],
+                                    }
+                                    for row in trace
+                                    if row["end"] is not None
+                                ],
+                            },
+                            default=str,
+                        ),
+                        flush=True,
+                    )
+                # At least 12 independently released grants and positive
+                # scalar replies; the application's own sample count alone
+                # is not proof of dispatch or completion.
+                completed = [row for row in trace if row["end"] is not None]
+                assert len(completed) >= 12, trace
+                assert sum(len(row["read_responses"]) for row in completed) >= 87
+                assert latest["status"] == "complete", latest
+                assert latest["stages"].keys() == {"1", "4", "8", "16"}
+                assert all(
+                    stage["samples"] == stage["passed"] == 3
+                    and stage["failed_sessions"] == stage["release_failures"] == 0
+                    for stage in latest["stages"].values()
+                ), latest
+                # Retain exact sample/report validation for report contents;
+                # it is not used to select, advance or await priority work.
+                report = test.latest
+                assert report["finished_at"] == latest["finished_at"]
                 assert not telemetry.http_timing.active
                 assert not telemetry.http_timing.requested
-                while test.latest is previous or test.due(datetime.now(UTC)):
-                    await relay.async_refresh()
-                    if test.latest is previous or test.due(datetime.now(UTC)):
-                        await asyncio.sleep(0.1)
-                report = test.latest
                 assert report["status"] == "complete", report
                 assert report["release_version"] == release_version, report
                 assert report["maximum_verified_batch"] == 16, report
@@ -13227,7 +17025,7 @@ async def native_vbus_performance_test(hass, entry, registry):
                     flush=True,
                 )
             # Exercise the actual options flow without replacing either owner.
-            # Only the isolated test's recurrence clock is accelerated.
+            # Only the isolated test's recurrence/recovery clock is accelerated.
             async with asyncio.timeout(120):
                 engineering = entry.options.get("show_engineering", False)
                 relay, test = await configure_periodic(True, not engineering)
@@ -13235,6 +17033,13 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert test.next_due() > datetime.now(UTC)
                 await relay.async_refresh()
                 assert test.latest == report and not test.active
+                if test.recovery_at is not None:
+                    # An unverified completed workload has a required retry
+                    # independent of the periodic preference. Accelerate that
+                    # existing deadline in this isolated lifecycle test.
+                    assert test.next_due() == test.recovery_at
+                    assert not test.due(datetime.now(UTC))
+                    test.recovery_at = datetime.now(UTC)
                 with patch.object(test, "recurrence", timedelta(0)):
                     assert test.due(datetime.now(UTC))
                     while test.latest == report:
@@ -13251,9 +17056,13 @@ async def native_vbus_performance_test(hass, entry, registry):
                 assert repeated["maximum_verified_batch"] == 16
                 assert previous_attempt and test.report()["comparable"]
                 assert test.next_due() > datetime.now(UTC)
+                pending_recovery = test.recovery_at
                 relay, test = await configure_periodic(False, engineering)
                 assert test.latest == repeated and test.previous == previous_attempt
                 assert not test.due(datetime.now(UTC))
+                assert test.recovery_at == pending_recovery
+                if pending_recovery is not None:
+                    assert test.due(pending_recovery)
                 assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
                 print(
                     "NATIVE_CONTRACT periodic VBus live options PASS",
@@ -13380,13 +17189,245 @@ async def paired_control_recovery(hass, entry, registry, cohort):
     """Measure the same read-only outage on the predecessor and candidate."""
     from datetime import UTC, datetime
 
+    started = time.monotonic()
     runtime = entry.runtime_data
     telemetry = runtime.coordinator
     relay = vbus_owner(runtime)
     api = relay.api
     manual = registry.async_get_entity_id("select", "deltasol", MAIN_R1_UID)
+    sibling = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
     assert manual and MAIN_R1_UID in cohort
+    assert sibling
     assert cohort <= operational_ids(relay.data)
+    # Independent exact fixture properties, not the integration's request
+    # classifications or its live/retained planner. Both artifacts must
+    # restore the same user-visible values and actually read the peer.
+    preferences = {
+        60: (
+            registry.async_get_entity_id(
+                "select",
+                "deltasol",
+                "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
+            ),
+            "°C",
+            0,
+        ),
+        56: (
+            registry.async_get_entity_id(
+                "switch",
+                "deltasol",
+                "isolated-gateway_7112_AutoSommerWinterzeit_configuration",
+            ),
+            "on",
+            1,
+        ),
+    }
+    assert all(
+        entity and Peer.settings[index] == raw
+        for index, (entity, _, raw) in preferences.items()
+    )
+    preference_trace = []
+    preference_names = {
+        60: "TemperatureHysteresisSelector",
+        56: "AutoSommerWinterzeit",
+    }
+    request_evidence = {
+        "captured_at": None,
+        "scopes": {},
+        "preferences": {},
+        "selected_kind": None,
+        "cursor": None,
+    }
+    original_ordinary_requests = getattr(relay, "_ordinary_requests", None)
+    original_ordinary_kind = getattr(relay, "_ordinary_kind", None)
+
+    def observe_ordinary_requests(snapshot, *args, **kwargs):
+        from custom_components.deltasol.configuration import is_operating_control
+
+        requests = original_ordinary_requests(snapshot, *args, **kwargs)
+        now = datetime.now(UTC)
+        scopes = {}
+        for kind, scope in requests.items():
+            if scope is None:
+                scopes[kind] = None
+                continue
+            scopes[kind] = {
+                "name_count": len(scope.names),
+                "names": sorted(scope.names)[:24],
+                "static_names": sorted(scope.static_names)[:24],
+                "relay_members": sorted(scope.relay_members)[:24],
+                "object_count": len(scope.objects),
+                "objects": [repr(item) for item in sorted(scope.objects, key=repr)[:8]],
+                "rotate_inventory": scope.rotate_inventory,
+                "hardware_only": scope.hardware_only,
+            }
+        preferences_state = {}
+        for uid, capability in snapshot.known_settings.items():
+            name = capability.setting.name
+            if name not in preference_names.values():
+                continue
+            stamp = snapshot.observation_times.get(uid)
+            if uid in snapshot.retained_settings and uid not in snapshot.configuration:
+                stamp = snapshot.retained_settings[uid][1]
+            valid_stamp = stamp is not None and stamp.tzinfo is not None
+            interval = (
+                relay._operational_refresh_interval()
+                if is_operating_control(capability.setting)
+                else relay.static_refresh_interval
+            )
+            due_at = stamp + interval if valid_stamp else None
+            scope_kinds = [
+                kind
+                for kind, scope in requests.items()
+                if scope is not None and name in scope.names
+            ]
+            preferences_state[name] = {
+                "uid": uid,
+                "operating_control": is_operating_control(capability.setting),
+                "observed_at": stamp.isoformat() if stamp is not None else None,
+                "age_seconds": (
+                    round((now - stamp).total_seconds(), 3) if valid_stamp else None
+                ),
+                "due_at": due_at.isoformat() if due_at is not None else None,
+                "due_in_seconds": (
+                    round((due_at - now).total_seconds(), 3)
+                    if due_at is not None
+                    else None
+                ),
+                "current": uid in snapshot.configuration,
+                "retained": uid in snapshot.retained_settings,
+                "reason": snapshot.property_reasons.get(name),
+                "offered_by": scope_kinds,
+                "owners": repr(capability.owners),
+                "active_owners": repr(capability.active_owners),
+            }
+        live = relay.telemetry.observed_inventory
+        catalog = relay._configuration_catalog()
+        contracts = (
+            tuple(snapshot.profile.settings_for(snapshot.changeset, catalog))
+            if snapshot.profile is not None
+            else ()
+        )
+        controller_address = (
+            snapshot.controller.address if snapshot.controller is not None else None
+        )
+        controller_serial = (
+            snapshot.controller.serial if snapshot.controller is not None else None
+        )
+        retained_settings = {
+            name: [
+                {
+                    "uid": uid,
+                    "observed_at": stamp.isoformat() if stamp is not None else None,
+                    "owner_address": capability.setting.owner_address,
+                    "owners": repr(capability.owners),
+                    "active_owners": repr(capability.active_owners),
+                }
+                for uid, (capability, stamp) in snapshot.retained_settings.items()
+                if capability.setting.name == name
+            ]
+            for name in preference_names.values()
+        }
+        planner_state = {
+            "profile": type(snapshot.profile).__name__ if snapshot.profile else None,
+            "controller": {
+                "address": controller_address,
+                "serial": controller_serial,
+            },
+            "inventory": [
+                {"address": device.address, "serial": device.serial} for device in live
+            ],
+            "physical_owner_addresses": sorted(
+                device.address for device in live if device.serial == controller_serial
+            ),
+            "contracts": [
+                {
+                    "name": setting.name,
+                    "index": setting.index,
+                    "owner_address": setting.owner_address,
+                    "object_key": setting.object_key(controller_address),
+                }
+                for setting in contracts
+                if setting.name in preference_names.values()
+            ],
+            "retained_settings": retained_settings,
+            "restoration_p3": sorted(
+                snapshot.restoration_read_names(
+                    first_attempt=True,
+                    inventory=live,
+                    catalog=catalog,
+                    priority="P3",
+                )
+                & set(preference_names.values())
+            ),
+            "restoration_p3_unfiltered": sorted(
+                snapshot.restoration_read_names(priority="P3")
+                & set(preference_names.values())
+            ),
+            "failed_objects": sorted(map(repr, snapshot.failed_objects)),
+            "inventory_pending": repr(snapshot.inventory_pending),
+            "retry_counts": {
+                name: snapshot.retry_counts.get(name, 0)
+                for name in preference_names.values()
+            },
+            "property_reasons": {
+                name: snapshot.property_reasons.get(name)
+                for name in preference_names.values()
+            },
+        }
+        request_evidence.update(
+            {
+                "captured_at": now.isoformat(),
+                "scopes": scopes,
+                "preferences": preferences_state,
+                "planner_state": planner_state,
+                "selected_kind": None,
+                "cursor": None,
+            }
+        )
+        return requests
+
+    def observe_ordinary_kind(snapshot, *args, **kwargs):
+        selected = original_ordinary_kind(snapshot, *args, **kwargs)
+        cycle = relay._grant_cycle
+        request_evidence["selected_kind"] = selected
+        request_evidence["cursor"] = {
+            "phase": cycle.phase,
+            "positions": list(cycle.positions),
+            "shared_wait_kind": (
+                cycle.shared_wait[0] if cycle.shared_wait is not None else None
+            ),
+            "shared_wait_member_count": (
+                len(cycle.shared_wait[1]) if cycle.shared_wait is not None else 0
+            ),
+        }
+        return selected
+
+    request_patches = []
+    if callable(original_ordinary_requests):
+        request_patches.append(
+            patch.object(relay, "_ordinary_requests", new=observe_ordinary_requests)
+        )
+    if callable(original_ordinary_kind):
+        request_patches.append(
+            patch.object(relay, "_ordinary_kind", new=observe_ordinary_kind)
+        )
+    request_trace_started = False
+
+    def start_request_trace():
+        nonlocal request_trace_started
+        if not request_trace_started:
+            for request_patch in request_patches:
+                request_patch.start()
+            request_trace_started = bool(request_patches)
+
+    def stop_request_trace():
+        nonlocal request_trace_started
+        if request_trace_started:
+            for request_patch in reversed(request_patches):
+                request_patch.stop()
+            request_trace_started = False
+
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
     # A local controller change on the independent peer establishes a
     # confirmed manual mode in both artifacts without modifying write counts.
@@ -13399,8 +17440,11 @@ async def paired_control_recovery(hass, entry, registry, cohort):
     )
     batches = api.relay_discovery_batches
     armed = False
+    fault_injections = None
     first_verified = None
     cohort_verified = None
+    restore_started = None
+    restore_stamp = None
     refresh = None
 
     def inject_faults(*args, **kwargs):
@@ -13415,9 +17459,28 @@ async def paired_control_recovery(hass, entry, registry, cohort):
     try:
         Peer.extra_values[1977] = 1  # independent R1 Min wire value
         Peer.mode = 2  # independent R4 Auto wire value
+        observation_boundary = datetime.now(UTC)
         make_relay_observations_due(relay)
         await relay.async_refresh()
-        assert hass.states.get(manual).state == "Min"
+        await await_native_control_recovery(
+            relay, {MAIN_R1_UID}, observed_after=observation_boundary
+        )
+        snapshot = relay.data
+        manual_state = hass.states.get(manual)
+        observed_at = snapshot.last_observation(MAIN_R1_UID)[1]
+        assert (
+            manual_state is not None
+            and manual_state.state == "Min"
+            and snapshot.capabilities[MAIN_R1_UID].value == 1
+            and observed_at is not None
+            and observed_at > observation_boundary
+        ), {
+            "state": manual_state.state if manual_state is not None else None,
+            "capability": snapshot.capabilities.get(MAIN_R1_UID),
+            "observed_at": observed_at.isoformat() if observed_at else None,
+            "observation_boundary": observation_boundary.isoformat(),
+            "peer_mode": Peer.extra_values[1977],
+        }
         Peer.all_packet_timestamps = True
         Peer.packet_timestamp = int(time.time())
         Peer.snapshot_timestamp = Peer.packet_timestamp
@@ -13431,9 +17494,13 @@ async def paired_control_recovery(hass, entry, registry, cohort):
         before = api.parameter_transport_health()["failed_sessions"]
         stamp = datetime.now(UTC)
         started = time.monotonic()
+        assert Peer.cadence_trace is None
+        Peer.cadence_trace = preference_trace
+        start_request_trace()
         # This is an observation window, not a production timeout or
         # a claim that the predecessor has to recover within it.
         window = 150
+        last_progress = started
         with patch.object(api, "relay_discovery_batches", new=inject_faults):
             refresh = asyncio.create_task(relay.async_refresh())
             while time.monotonic() - started < window:
@@ -13441,10 +17508,48 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                     "Config entry reloaded during paired recovery"
                 )
                 health = api.parameter_transport_health()
+                now = time.monotonic()
+                if now - last_progress >= 15:
+                    print(
+                        "NATIVE_PAIRED_CONTROL_RECOVERY_PROGRESS "
+                        + json.dumps(
+                            {
+                                "elapsed_seconds": round(now - started, 1),
+                                "failed_sessions": health["failed_sessions"] - before,
+                                "drop_next_offer": Peer.drop_next_offer,
+                                "silent_offers": Peer.silent_offers,
+                                "failed_release_sessions": (
+                                    Peer.failed_release_sessions
+                                ),
+                                "last_update_success": relay.last_update_success,
+                                "telemetry_update_success": (
+                                    telemetry.last_update_success
+                                ),
+                                "physical_grants": health.get("physical_grants"),
+                                "healthy_grants": health.get("healthy_physical_grants"),
+                                "occupied_seconds": health.get(
+                                    "occupied_grant_seconds"
+                                ),
+                                "load_wait_seconds": api.parameter_load_wait(),
+                                "cooldown_seconds": (
+                                    api.parameter_cooldown_remaining()
+                                ),
+                                "cohort_verified": cohort_verified,
+                                "refresh_done": refresh.done(),
+                                "ordinary_demand": request_evidence,
+                            },
+                            sort_keys=True,
+                        ),
+                        flush=True,
+                    )
+                    last_progress = now
                 if (
                     health["failed_sessions"] >= before + 3
                     and relay.last_update_success
                     and telemetry.last_update_success
+                    and not Peer.drop_next_offer
+                    and Peer.silent_offers == 0
+                    and Peer.failed_release_sessions == 0
                 ):
                     snapshot = relay.data
                     verified = set()
@@ -13463,8 +17568,14 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                         break
                 await asyncio.sleep(0.1)
         assert armed
+        fault_injections = {
+            "drop_next_offer_consumed": not Peer.drop_next_offer,
+            "silent_offer_consumed": Peer.silent_offers == 0,
+            "failed_release_consumed": Peer.failed_release_sessions == 0,
+        }
+        assert all(fault_injections.values()), fault_injections
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
-        return {
+        result = {
             "window_seconds": window,
             "first_verified_seconds": first_verified,
             "cohort_verified_seconds": cohort_verified,
@@ -13474,23 +17585,227 @@ async def paired_control_recovery(hass, entry, registry, cohort):
             "cohort": sorted(cohort),
         }
     finally:
+        fault_state = {
+            "drop_next_offer": Peer.drop_next_offer,
+            "silent_offers": Peer.silent_offers,
+            "failed_release_sessions": Peer.failed_release_sessions,
+        }
         Peer.drop_next_offer = False
         Peer.silent_offers = 0
         Peer.failed_release_sessions = 0
-        if refresh is not None:
-            await refresh
-        Peer.extra_values[1977] = original_mode
-        Peer.mode = original_sibling
-        (
-            Peer.all_packet_timestamps,
-            Peer.packet_timestamp,
-            Peer.snapshot_timestamp,
-        ) = original_packets
-        await telemetry.async_refresh()
-        make_relay_observations_due(relay)
-        await relay.async_refresh()
-        assert relay.last_update_success
-        assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        try:
+            if refresh is not None:
+                print(
+                    "NATIVE_PAIRED_CONTROL_RECOVERY_DRAIN_START "
+                    + json.dumps(
+                        {
+                            "elapsed_seconds": round(time.monotonic() - started, 1),
+                            "refresh_done": refresh.done(),
+                            **fault_state,
+                        },
+                        sort_keys=True,
+                    ),
+                    flush=True,
+                )
+                await refresh
+                print(
+                    "NATIVE_PAIRED_CONTROL_RECOVERY_DRAIN_COMPLETE "
+                    + json.dumps(
+                        {
+                            "elapsed_seconds": round(time.monotonic() - started, 1),
+                            "refresh_done": refresh.done(),
+                            "last_update_success": relay.last_update_success,
+                        },
+                        sort_keys=True,
+                    ),
+                    flush=True,
+                )
+            Peer.extra_values[1977] = original_mode
+            Peer.mode = original_sibling
+            restore_started = time.monotonic()
+            restore_stamp = datetime.now(UTC)
+            (
+                Peer.all_packet_timestamps,
+                Peer.packet_timestamp,
+                Peer.snapshot_timestamp,
+            ) = original_packets
+            print(
+                "NATIVE_PAIRED_CONTROL_RECOVERY_TELEMETRY_RESTORE_START",
+                flush=True,
+            )
+            await telemetry.async_refresh()
+            print(
+                "NATIVE_PAIRED_CONTROL_RECOVERY_TELEMETRY_RESTORE_COMPLETE",
+                flush=True,
+            )
+            make_relay_observations_due(relay)
+            print(
+                "NATIVE_PAIRED_CONTROL_RECOVERY_RELAY_RESTORE_START",
+                flush=True,
+            )
+            await relay.async_refresh()
+            print(
+                "NATIVE_PAIRED_CONTROL_RECOVERY_RELAY_RESTORE_COMPLETE "
+                + json.dumps(
+                    {
+                        "last_update_success": relay.last_update_success,
+                        "elapsed_seconds": round(time.monotonic() - started, 1),
+                    },
+                    sort_keys=True,
+                ),
+                flush=True,
+            )
+            assert relay.last_update_success
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+        finally:
+            Peer.cadence_trace = None
+            stop_request_trace()
+
+    # The operating cohort's first recovery ends its latency measurement,
+    # not the independent whole-inventory recovery contract. Observe the
+    # same native values autonomously, within 90s of the original fault
+    # (not an additional timeout). No refresh or priority flags in this wait.
+    assert Peer.cadence_trace is None
+    Peer.cadence_trace = preference_trace
+    start_request_trace()
+    last_progress = time.monotonic()
+    try:
+        while True:
+            assert entry.runtime_data is runtime
+            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+            verified_preferences = {
+                index
+                for row in preference_trace
+                if row["end"] is not None and row["start"] >= started
+                for index, value, refused in row["read_responses"]
+                if index in preferences
+                and not refused
+                and value == preferences[index][2]
+            }
+            states = {
+                index: getattr(hass.states.get(entity), "state", None)
+                for index, (entity, _, _) in preferences.items()
+            }
+            select_state = hass.states.get(sibling)
+            select_capability = relay.data.capabilities.get(SELECT_UID)
+            select_observation = (
+                relay.data.last_observation(SELECT_UID)[1]
+                if SELECT_UID in relay.data.known_relays
+                else None
+            )
+            expected_select_mode = {0: "Off", 2: "Auto", 4: "On"}.get(original_sibling)
+            select_wire_verified = any(
+                row["end"] is not None
+                and row["start"] >= restore_started
+                and any(
+                    index == RELAY and not refused and value == original_sibling
+                    for index, value, refused in row["read_responses"]
+                )
+                for row in preference_trace
+            )
+            elapsed = time.monotonic() - started
+            now = time.monotonic()
+            if now - last_progress >= 15:
+                print(
+                    "NATIVE_PAIRED_CONTROL_RESTORATION_PROGRESS "
+                    + json.dumps(
+                        {
+                            "elapsed_seconds": round(elapsed, 1),
+                            "preferences_verified": sorted(verified_preferences),
+                            "preference_states": states,
+                            "select_wire_verified": select_wire_verified,
+                            "recent_grants": [
+                                {
+                                    "grant": row["grant"],
+                                    "start_seconds": round(row["start"] - started, 3),
+                                    "duration_seconds": (
+                                        round(row["end"] - row["start"], 3)
+                                        if row["end"] is not None
+                                        else None
+                                    ),
+                                    "lookup_count": len(row["lookup_hashes"]),
+                                    "read_count": len(row["read_indices"]),
+                                    "read_indices": sorted(
+                                        {index for _, index in row["read_indices"]}
+                                    )[:40],
+                                    "responses": row["read_responses"][:40],
+                                }
+                                for row in preference_trace[-8:]
+                            ],
+                            "select_observed_at": (
+                                select_observation.isoformat()
+                                if select_observation is not None
+                                else None
+                            ),
+                            "physical_grants": len(preference_trace),
+                            "load_wait_seconds": api.parameter_load_wait(),
+                            "cooldown_seconds": (api.parameter_cooldown_remaining()),
+                            "ordinary_demand": request_evidence,
+                        },
+                        sort_keys=True,
+                    ),
+                    flush=True,
+                )
+                last_progress = now
+            assert elapsed <= 90, {
+                "elapsed_seconds": elapsed,
+                "preferences": states,
+                "peer_verified_indices": sorted(verified_preferences),
+                "preference_wire_responses": {
+                    index: [
+                        {
+                            "grant": row["grant"],
+                            "start_seconds": round(row["start"] - started, 3),
+                            "duration_seconds": (
+                                round(row["end"] - row["start"], 3)
+                                if row["end"] is not None
+                                else None
+                            ),
+                            "value": value,
+                            "refused": refused,
+                        }
+                        for row in preference_trace
+                        for response_index, value, refused in row["read_responses"]
+                        if response_index == index
+                    ]
+                    for index in preferences
+                },
+                "fault_injections": fault_injections,
+                "grant_count": len(preference_trace),
+                "load_wait_seconds": api.parameter_load_wait(),
+                "cooldown_seconds": api.parameter_cooldown_remaining(),
+                "select_state": (
+                    select_state.state if select_state is not None else None
+                ),
+                "select_readback": select_wire_verified,
+                "select_observed_at": select_observation,
+                "ordinary_demand": request_evidence,
+            }
+            if (
+                verified_preferences == preferences.keys()
+                and all(
+                    states[index] == expected
+                    for index, (_, expected, _) in preferences.items()
+                )
+                and (
+                    select_wire_verified
+                    and select_observation is not None
+                    and restore_stamp is not None
+                    and select_observation > restore_stamp
+                    and select_capability is not None
+                    and select_capability.current_option == expected_select_mode
+                    and select_state is not None
+                    and select_state.state == expected_select_mode
+                )
+            ):
+                result["preferences_verified_seconds"] = elapsed
+                result["select_verified_seconds"] = elapsed
+                break
+            await asyncio.sleep(0.1)
+    finally:
+        Peer.cadence_trace = None
+        stop_request_trace()
+    return result
 
 
 def require_stale_module_admission(hass, entity_id, relay, uid):
@@ -13646,7 +17961,6 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             verify_cadence()
             if direct_presence:
                 require_stale_module_admission(hass, manual, relay, uid)
-            make_relay_observations_due(relay)
             await hass.async_add_executor_job(api.close_parameter_connection)
             baseline = api.parameter_transport_health()
             before = baseline["failed_sessions"]
@@ -13656,11 +17970,29 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5),
                 patch.object(api, "relay_discovery_batches", new=observe_batches),
             ):
-                await relay.async_refresh()
-                health = api.parameter_transport_health()
+                # Age the observations after the asynchronous connection close,
+                # inside the injected read boundary. A budget-deferred turn
+                # must not be mistaken for an attempted failing grant.
+                async with asyncio.timeout(30):
+                    while True:
+                        make_relay_observations_due(relay)
+                        await relay.async_refresh()
+                        health = api.parameter_transport_health()
+                        if armed and health["failed_sessions"] != before:
+                            break
+                        assert health["failed_sessions"] == before, (
+                            armed,
+                            recovery_evidence(),
+                        )
+                        assert relay.last_update_success, recovery_evidence()
+                        await asyncio.sleep(0.1)
                 # The first failure returns control to the scheduler; no
                 # exhausted three-attempt background plan.
-                assert armed and health["failed_sessions"] == before + 1
+                assert armed and health["failed_sessions"] == before + 1, (
+                    armed,
+                    before,
+                    recovery_evidence(),
+                )
                 assert not relay.last_update_success, (scopes, health)
                 assert hass.states.get(manual).state == "unavailable", (
                     hass.states.get(manual),
@@ -13821,11 +18153,19 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert Peer.writes == mutations[0] + 1
                 Peer.module_packet_timestamp = None
                 Peer.post_write_renewal["hold"] = False
-                await await_post_write_renewal(relay, packet_before)
+                await await_post_write_renewal(
+                    relay, packet_before, require_current=True
+                )
                 assert Peer.post_write_renewal["renewed"] > 0
                 assert Peer.packet_timestamp > packet_before
                 assert Peer.writes == mutations[0] + 1
-                assert not telemetry.stale_http_keys
+                assert not telemetry.stale_http_keys, {
+                    "stale_keys": sorted(telemetry.stale_http_keys),
+                    "packet": Peer.packet_timestamp,
+                    "snapshot": Peer.snapshot_timestamp,
+                    "module_packet": Peer.module_packet_timestamp,
+                    "post_write_status": relay.post_write_status,
+                }
                 verify_cadence()
                 print(
                     "NATIVE_CONTRACT priority control recovery PASS "
@@ -14003,7 +18343,7 @@ def performance_delta(before, started):
     }
 
 
-def archive_wire_summary(trace, finished):
+def archive_wire_summary(trace, started, finished):
     """Report observed request repetition, not presumed redundant reads."""
     lookup_names = {}
     for name in sorted(qualification_fixture_names()):
@@ -14036,11 +18376,80 @@ def archive_wire_summary(trace, finished):
             if count > 1
         ]
 
+    completed = [
+        row for row in trace if row["end"] is not None and row["end"] <= finished
+    ]
+    completed.sort(key=lambda row: row["start"])
+    trace.sort(key=lambda row: row["start"])
+    read_responses = [
+        response for row in completed for response in row["read_responses"]
+    ]
+    refused_read_indices = Counter(
+        index for index, _, refused in read_responses if refused
+    )
+    unfinished = [
+        row for row in trace if row["end"] is None and row["start"] <= finished
+    ]
+    occupied = [
+        row["end"] - row["start"] for row in completed if row["end"] >= row["start"]
+    ]
+    intergrant_gaps = [
+        max(0.0, current["start"] - previous["end"])
+        for previous, current in pairwise(trace)
+        if previous["end"] is not None
+    ]
+    pre_first_grant = (
+        max(0.0, trace[0]["start"] - started) if trace else max(0.0, finished - started)
+    )
+    post_last_grant = (
+        max(0.0, finished - trace[-1]["end"])
+        if trace and trace[-1]["end"] is not None
+        else 0.0
+    )
+    unfinished_grant_seconds = sum(
+        max(0.0, finished - row["start"]) for row in unfinished
+    )
     return {
         "traced_grants": len(trace),
-        "completed_grants": sum(
-            row["end"] is not None and row["end"] <= finished for row in trace
+        "completed_grants": len(completed),
+        "unfinished_grants": len(unfinished),
+        "unfinished_grant_elapsed_seconds": round(unfinished_grant_seconds, 3),
+        "unfinished_grant_requests": [
+            {
+                "grant": row["grant"],
+                "lookup_ids": [
+                    value for stamp, value in row["lookup_hashes"] if stamp <= finished
+                ],
+                "read_indices": [
+                    index for stamp, index in row["read_indices"] if stamp <= finished
+                ],
+            }
+            for row in unfinished
+        ],
+        "wire_lookup_requests": sum(
+            sum(stamp <= finished for stamp, _ in row["lookup_hashes"]) for row in trace
         ),
+        "wire_read_requests": sum(
+            sum(stamp <= finished for stamp, _ in row["read_indices"]) for row in trace
+        ),
+        "wire_read_responses": len(read_responses),
+        "wire_read_refusals": sum(refused_read_indices.values()),
+        "wire_refused_read_indices": [
+            {"index": index, "refusals": count}
+            for index, count in refused_read_indices.most_common(20)
+        ],
+        "peer_occupied_seconds": round(sum(occupied), 3),
+        "mean_completed_grant_seconds": round(
+            sum(occupied) / len(occupied) if occupied else 0, 4
+        ),
+        "max_completed_grant_seconds": round(max(occupied, default=0), 4),
+        "pre_first_grant_seconds": round(pre_first_grant, 3),
+        "intergrant_idle_seconds": round(sum(intergrant_gaps), 3),
+        "mean_intergrant_idle_seconds": round(
+            sum(intergrant_gaps) / len(intergrant_gaps) if intergrant_gaps else 0, 4
+        ),
+        "max_intergrant_idle_seconds": round(max(intergrant_gaps, default=0), 4),
+        "post_last_grant_seconds": round(post_last_grant, 3),
         "repeated_lookups": repeated("lookup_hashes"),
         "repeated_scalar_reads": repeated("read_indices"),
     }
@@ -14197,11 +18606,35 @@ async def paired_performance(
     initial_grant_active = Peer.owner.locked()
     assert Peer.cadence_trace is None
     Peer.cadence_trace = trace
+    # Measure the same real archive workload for both exact artifacts.
+    # A lightweight loop callback records delay, not extra HA/VBus work.
+    loop = asyncio.get_running_loop()
+    sample_interval = 0.1
+    loop_delays = []
+    missed_slots = 0
+    expected = loop.time() + sample_interval
+    cpu_started = time.process_time()
+    loop_cpu_started = time.thread_time()
+
+    def sample_loop():
+        nonlocal expected, missed_slots, handle
+        now = loop.time()
+        delay = max(0.0, now - expected)
+        loop_delays.append(delay)
+        missed = int(delay / sample_interval)
+        missed_slots += missed
+        expected += (missed + 1) * sample_interval
+        handle = loop.call_at(expected, sample_loop)
+
+    handle = loop.call_at(expected, sample_loop)
     try:
         await refresh_external_inventory(relay)
         await hass.async_block_till_done()
     finally:
+        handle.cancel()
         Peer.cadence_trace = None
+    loop_cpu_seconds = time.thread_time() - loop_cpu_started
+    process_cpu_seconds = time.process_time() - cpu_started
     finished = time.monotonic()
     scan_finished_at = time.time()
     archive = performance_delta(scan_before, scan_started)
@@ -14211,7 +18644,7 @@ async def paired_performance(
     import resource
 
     archive_peak_rss_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    archive_wire = archive_wire_summary(trace, finished)
+    archive_wire = archive_wire_summary(trace, scan_started, finished)
     archive_wire["initial_grant_active"] = initial_grant_active
     archive_wire["untraced_grants"] = max(0, archive["grants"] - len(trace))
     assert relay.last_update_success
@@ -14232,6 +18665,20 @@ async def paired_performance(
         "operational": sorted(operational_ids(relay.data)),
         "entry_id": entry.entry_id,
         "archive_process_peak_rss_kib": archive_peak_rss_kib,
+        "archive_resource_usage": {
+            "process_cpu_seconds": process_cpu_seconds,
+            "event_loop_thread_cpu_seconds": loop_cpu_seconds,
+            "event_loop_sample_interval_seconds": sample_interval,
+            "event_loop_sample_count": len(loop_delays),
+            "event_loop_missed_slots": missed_slots,
+            "event_loop_max_delay_seconds": max(loop_delays, default=None),
+            "event_loop_p95_delay_seconds": (
+                sorted(loop_delays)[(95 * len(loop_delays) - 1) // 100]
+                if loop_delays
+                else None
+            ),
+            "basis": "isolated HA process including peer and test workload",
+        },
     }
     metrics["archive_recorder"] = await native_archive_recorder(
         hass,
@@ -14496,6 +18943,21 @@ async def native_automatic_vbus_profile(hass, entry, registry):
     )
 
 
+# One definition for actual persisted developer continuations and full archive
+# restoration. The initial small catalogue transition remains separate.
+SMALL_ARCHIVE_CONTINUATIONS = (
+    "smoke-actions-stored",
+    "smoke-recovery-stored",
+    "smoke-archive-stored",
+)
+FULL_ARCHIVE_CONTINUATIONS = (
+    "smoke-arrangement-stored",
+    "smoke-monitoring-stored",
+    "smoke-fallback-stored",
+)
+DEVELOPER_CONTINUATIONS = (*SMALL_ARCHIVE_CONTINUATIONS, *FULL_ARCHIVE_CONTINUATIONS)
+
+
 async def developer_smoke(directory, phase):
     """Short real-HA startup/auth/panel check; not artifact qualification."""
     from datetime import UTC, datetime, timedelta
@@ -14554,10 +19016,7 @@ async def developer_smoke(directory, phase):
     # initial trial and must reuse stable storage with no YAML on restart.
     if phase not in (
         "smoke-restart-stored",
-        "smoke-actions-stored",
-        "smoke-recovery-stored",
-        "smoke-archive-stored",
-        "smoke-monitoring-stored",
+        *DEVELOPER_CONTINUATIONS,
         "smoke-performance-restored",
         "smoke-restoration-stored",
         "smoke-communication",
@@ -14569,8 +19028,7 @@ async def developer_smoke(directory, phase):
             "custom_components.deltasol.load_catalog",
             return_value=small_capture_catalog(),
         )
-        if phase
-        in ("smoke-actions-stored", "smoke-recovery-stored", "smoke-archive-stored")
+        if phase in SMALL_ARCHIVE_CONTINUATIONS
         else nullcontext()
     )
     from custom_components import deltasol
@@ -14587,6 +19045,15 @@ async def developer_smoke(directory, phase):
     pacing = ExitStack()
     boundary = None
     stopped = False
+    restoration_trace = []
+    if early_restore:
+        # External controller changes while HA is stopped. The persisted
+        # registry and observations remain untouched; only real protocol
+        # reads can publish the new ordinary preference value.
+        assert Peer.settings[18260] == 0
+        Peer.settings[18260] = 1
+        assert Peer.cadence_trace is None
+        Peer.cadence_trace = restoration_trace
 
     def developer_capture_boundary(next_phase):
         runtime = entry.runtime_data
@@ -14677,27 +19144,48 @@ async def developer_smoke(directory, phase):
             patch("custom_components.deltasol.discovery.BATCH_SIZE", 1),
         ):
             async with asyncio.timeout(45):
+                status = registry.async_get_entity_id(
+                    "sensor",
+                    "deltasol",
+                    f"{entry.entry_id}_configuration_discovery_status",
+                )
+                progress = registry.async_get_entity_id(
+                    "sensor",
+                    "deltasol",
+                    f"{entry.entry_id}_configuration_discovery_progress",
+                )
+                assert status and progress
+                mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
+                Peer.hold_next_grant = True
                 try:
-                    capture = await start_held_capture(hass, entry, button)
-                    assert capture.status == "running"
-                    assert SELECT_UID in relay.data.capabilities, sorted(
-                        relay.data.capabilities
+                    await hass.services.async_call(
+                        "button", "press", {"entity_id": button}, blocking=True
                     )
-                    assert (
-                        registry.async_get(display).unique_id
-                        in relay.data.configuration
+                    async with asyncio.timeout(10):
+                        while not Peer.offer_waiting.is_set():
+                            await asyncio.sleep(0.01)
+                    assert Peer.owner.locked()
+                    assert hass.states.get(status).state == "running"
+                    assert hass.states.get(select).state not in (
+                        "unknown",
+                        "unavailable",
                     )
-                    assert relay.last_update_success
-                    assert relay.telemetry.last_update_success
+                    assert hass.states.get(display).state == "°F"
                     relay_action = asyncio.create_task(select_option(select, "Off"))
                     unit_action = asyncio.create_task(select_option(display, "°C"))
                     await asyncio.sleep(0.1)
                     assert not relay_action.done() and not unit_action.done()
+                    assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
+                    assert "missing" not in Peer.events
                 finally:
+                    Peer.hold_next_grant = False
                     Peer.offer_release.set()
                 await asyncio.gather(relay_action, unit_action)
-                await runtime.capture_task
-        assert capture.status == "complete" and capture.offset == 3
+                while hass.states.get(status).state != "complete":
+                    await asyncio.sleep(0.05)
+                assert float(hass.states.get(progress).state) == 100
+                assert hass.states.get(status).attributes["candidate_count"] == 3
+                assert hass.states.get(status).attributes["scanned_count"] == 3
         assert Peer.events.index("relay_write") < Peer.events.index("missing")
         assert Peer.events.index("save") < Peer.events.index("missing")
         assert Peer.mode == 0 and Peer.settings[60] == 0
@@ -14804,7 +19292,7 @@ async def developer_smoke(directory, phase):
             performance
             or restoration_prepare
             or early_restore
-            or phase == "smoke-monitoring-stored"
+            or phase in FULL_ARCHIVE_CONTINUATIONS
         ):
             pacing.enter_context(qualification_capture_filter())
             pacing.enter_context(
@@ -14820,10 +19308,7 @@ async def developer_smoke(directory, phase):
             await hass.async_start()
             await hass.async_block_till_done()
             if phase in (
-                "smoke-actions-stored",
-                "smoke-recovery-stored",
-                "smoke-archive-stored",
-                "smoke-monitoring-stored",
+                *DEVELOPER_CONTINUATIONS,
                 "smoke-restoration-stored",
             ):
                 (entry,) = hass.config_entries.async_entries("deltasol")
@@ -14923,6 +19408,12 @@ async def developer_smoke(directory, phase):
                 if runtime.auto_start_task:
                     await runtime.auto_start_task
                 if runtime.capture_task:
+                    await observe_capture_completion(
+                        hass,
+                        entry,
+                        registry,
+                        phase="communication_prepare",
+                    )
                     await runtime.capture_task
                 assert runtime.capture and runtime.capture.status == "complete"
                 assert runtime.capture.offset == len(qualification_fixture_names())
@@ -14958,6 +19449,9 @@ async def developer_smoke(directory, phase):
             runtime = entry.runtime_data
             if runtime.auto_start_task:
                 await runtime.auto_start_task
+            await observe_capture_completion(
+                hass, entry, registry, phase="automatic_restart_fixture"
+            )
             if runtime.capture_task:
                 await runtime.capture_task
             assert runtime.capture and runtime.capture.status == "complete"
@@ -14982,6 +19476,19 @@ async def developer_smoke(directory, phase):
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
             boundary = developer_capture_boundary("smoke-restoration-stored")
             boundary["sensor"] = sensor
+            priority_identity = {}
+            for name, kind, expected in (
+                ("Heizung_Heizkreis1_Betriebsart", "select", "Auto"),
+                ("Display_Invertiert", "switch", "off"),
+            ):
+                uid = f"isolated-gateway_7112_{name}_configuration"
+                entity_id = registry.async_get_entity_id(kind, "deltasol", uid)
+                assert entity_id and hass.states.get(entity_id).state == expected
+                priority_identity[uid] = [
+                    entity_id,
+                    registry.async_get(entity_id).device_id,
+                ]
+            boundary["priority_identity"] = priority_identity
             print(
                 "NATIVE_CONTRACT restart fixture inventory ready "
                 f"controls={len(boundary['cohort'])}",
@@ -15000,16 +19507,70 @@ async def developer_smoke(directory, phase):
             runtime = entry.runtime_data
             relay = vbus_owner(runtime)
             started = time.monotonic()
-            await await_native_control_recovery(relay, prior["cohort"])
-            if runtime.auto_start_task:
-                await runtime.auto_start_task
-            if runtime.capture_task:
-                await runtime.capture_task
-            capture = runtime.capture
-            assert capture and capture.status == "complete"
-            assert capture.started_at == prior["capture_started_at"]
-            assert capture.offset == prior["capture_offset"]
-            assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
+            faulthandler.dump_traceback_later(45, repeat=True, file=sys.stderr)
+            task_trace = asyncio.create_task(
+                trace_asyncio_tasks("NATIVE_RESTART_ASYNC_TASKS")
+            )
+            try:
+                print("NATIVE_RESTART_RECOVERY_WAIT_START", flush=True)
+                await await_native_control_recovery(relay, prior["cohort"])
+                print("NATIVE_RESTART_RECOVERY_WAIT_COMPLETE", flush=True)
+                if runtime.auto_start_task:
+                    print("NATIVE_RESTART_AUTOSTART_WAIT_START", flush=True)
+                    await runtime.auto_start_task
+                    print("NATIVE_RESTART_AUTOSTART_WAIT_COMPLETE", flush=True)
+                if runtime.capture_task:
+                    print("NATIVE_RESTART_CAPTURE_WAIT_START", flush=True)
+                    await runtime.capture_task
+                    print("NATIVE_RESTART_CAPTURE_WAIT_COMPLETE", flush=True)
+                capture = runtime.capture
+                assert capture and capture.status == "complete"
+                assert capture.started_at == prior["capture_started_at"]
+                assert capture.offset == prior["capture_offset"]
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
+                print("NATIVE_RESTART_LISTENERS_WAIT_START", flush=True)
+                await hass.async_block_till_done()
+                print("NATIVE_RESTART_LISTENERS_WAIT_COMPLETE", flush=True)
+            finally:
+                task_trace.cancel()
+                await asyncio.gather(task_trace, return_exceptions=True)
+                faulthandler.cancel_dump_traceback_later()
+            # Independent priority oracle: genuine released peer reads, and
+            # HA's public state/registry after the real persisted restart.
+            # Do not compute expected order from runtime scopes or flags.
+            for name, kind, expected in (
+                ("Heizung_Heizkreis1_Betriebsart", "select", "Auto"),
+                ("Display_Invertiert", "switch", "on"),
+            ):
+                uid = f"isolated-gateway_7112_{name}_configuration"
+                entity_id, device_id = prior["priority_identity"][uid]
+                assert registry.async_get_entity_id(kind, "deltasol", uid) == entity_id
+                assert registry.async_get(entity_id).device_id == device_id
+                assert hass.states.get(entity_id).state == expected
+
+            def first_released_read(index):
+                return next(
+                    grant["grant"]
+                    for grant in restoration_trace
+                    if grant["end"] is not None
+                    and any(
+                        address == index and not refused
+                        for address, _, refused in grant["read_responses"]
+                    )
+                )
+
+            operating_grant = first_released_read(14014)
+            ordinary_grant = first_released_read(18260)
+            assert operating_grant < ordinary_grant, (
+                operating_grant,
+                ordinary_grant,
+            )
+            print(
+                "NATIVE_CONTRACT retained operating before ordinary preference PASS "
+                f"operating_grant={operating_grant} ordinary_grant={ordinary_grant}",
+                flush=True,
+            )
+            Peer.cadence_trace = None
             print(
                 "NATIVE_CONTRACT full native restart restoration PASS "
                 f"controls={len(prior['cohort'])} "
@@ -15166,12 +19727,7 @@ async def developer_smoke(directory, phase):
             )
             return
 
-        if phase in (
-            "smoke-actions-stored",
-            "smoke-recovery-stored",
-            "smoke-archive-stored",
-            "smoke-monitoring-stored",
-        ):
+        if phase in DEVELOPER_CONTINUATIONS:
             identity = json.loads(
                 (directory / "developer-smoke-identity.json").read_text(
                     encoding="utf-8"
@@ -15207,6 +19763,7 @@ async def developer_smoke(directory, phase):
                 runtime = entry.runtime_data
                 assert runtime.capture.started_at == prior["capture_started_at"]
                 assert runtime.capture.offset >= prior["capture_offset"]
+            restoration_started = time.monotonic()
             await await_native_control_recovery(vbus_owner(runtime), prior["cohort"])
             if runtime.auto_start_task:
                 await runtime.auto_start_task
@@ -15232,6 +19789,18 @@ async def developer_smoke(directory, phase):
                 )
             else:
                 assert capture.offset == prior["capture_offset"]
+            if phase in (
+                "smoke-arrangement-stored",
+                "smoke-fallback-stored",
+            ):
+                assert capture.catalog.matches(ADDRESS, CHANGESET)
+                assert {
+                    d.name for d in capture.candidates
+                } == qualification_fixture_names()
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == tuple(
+                    prior["peer"][key] for key in ("writes", "saves", "bulk_saves")
+                )
+                print(f"NATIVE_CONTRACT exact archive restart {phase} PASS", flush=True)
             # Drain native entity registration after the positively verified
             # cohort returns; do not force a poll or relax the action checks.
             await hass.async_block_till_done()
@@ -15244,6 +19813,70 @@ async def developer_smoke(directory, phase):
                         | vbus_owner(runtime).data.configuration.keys()
                     ),
                 }
+            if phase == "smoke-monitoring-stored":
+                identities = prior["arrangement_identity"]
+
+                def mismatches():
+                    result = {}
+                    for uid, (entity_id, device_id, expected) in identities.items():
+                        kind = entity_id.split(".", 1)[0]
+                        row = registry.async_get(entity_id)
+                        actual = hass.states.get(entity_id)
+                        if (
+                            registry.async_get_entity_id(kind, "deltasol", uid)
+                            != entity_id
+                            or row is None
+                            or row.device_id != device_id
+                            or actual is None
+                            or actual.state != expected
+                        ):
+                            result[uid] = {
+                                "entity": entity_id,
+                                "expected": expected,
+                                "actual": actual.state if actual else None,
+                                "expected_device": device_id,
+                                "actual_device": row.device_id if row else None,
+                            }
+                    return result
+
+                # Restored writable controls and completed capture do not
+                # establish fresh read-only function identity/activity. Observe
+                # the same autonomous 90s recovery boundary, without forcing a
+                # refresh or accepting a different entity/state.
+                try:
+                    async with asyncio.timeout(
+                        max(0, 90 - (time.monotonic() - restoration_started))
+                    ):
+                        while mismatches():
+                            await asyncio.sleep(0.1)
+                except TimeoutError as error:
+                    relay = vbus_owner(runtime)
+                    raise AssertionError(
+                        "Native arrangement identity/state did not recover",
+                        {
+                            "mismatches": mismatches(),
+                            "function_inventory": {
+                                name: {
+                                    "status": fn.get("status"),
+                                    "activity_mode": fn.get("activity_mode"),
+                                    "identity_conflict": fn.get("identity_conflict"),
+                                }
+                                for name, fn in relay.data.native_functions(
+                                    relay._configuration_catalog()
+                                ).items()
+                                if fn.get("status") != "unused"
+                            },
+                            "selector_coverage": relay.data.selector_coverage,
+                            "pending_names": sorted(relay._pending_names),
+                            "inventory_cursor": relay.data.inventory_cursor,
+                            "transport": relay.api.parameter_transport_health(),
+                        },
+                    ) from error
+                assert not mismatches()
+                assert (Peer.writes, Peer.saves, Peer.bulk_saves) == tuple(
+                    prior["peer"][key] for key in ("writes", "saves", "bulk_saves")
+                )
+                print("NATIVE_CONTRACT arrangement activity restart PASS", flush=True)
             button = registry.async_get_entity_id(
                 "button", "deltasol", f"{entry.entry_id}_configuration_discovery"
             )
@@ -15273,13 +19906,37 @@ async def developer_smoke(directory, phase):
                 await developer_recovery()
                 boundary = developer_capture_boundary("smoke-archive-stored")
             elif phase == "smoke-archive-stored":
-                await representative_refresh(hass, entry, registry, directory, button)
+                full_sessions = await representative_archive_refresh(
+                    hass, entry, registry, directory, button
+                )
+                await representative_archive_actions(
+                    hass, entry, registry, full_sessions, normal_read_gap
+                )
+                boundary = developer_capture_boundary("smoke-arrangement-stored")
+            elif phase == "smoke-arrangement-stored":
+                pacing.close()
+                # Reuse the packaged semantic journey after the measured
+                # discovery/rotation workload; do not change its sample.
+                with (
+                    patch(
+                        "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
+                        0.05,
+                    ),
+                    patch(
+                        "custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02
+                    ),
+                ):
+                    async with asyncio.timeout(150):
+                        identities = await native_arrangement_activity_dependencies(
+                            hass, entry, registry
+                        )
                 prepared = developer_capture_boundary("smoke-monitoring-stored")
+                prepared["arrangement_identity"] = identities
                 # Exercise the packaged activation-only EM1 branch, not merely
                 # the ordinary positively registered module. Observe the actual
                 # failed presence lookup and new live relay capability first.
-                # representative_refresh reloads the config entry; the
-                # pre-archive runtime has been unloaded and cannot grant reads.
+                # Reacquire the actual current owner after the independent
+                # persisted archive and arrangement activity journey.
                 runtime = entry.runtime_data
                 relay = vbus_owner(runtime)
                 assert not runtime.closing and not relay.closing
@@ -15316,6 +19973,15 @@ async def developer_smoke(directory, phase):
                     )
                 finally:
                     Peer.presence_lookup = True
+                # Do not silently use a stale pre-fault state as the restart
+                # expectation. Require the exact native readbacks to survive
+                # the intervening EM recovery before shutting HA down.
+                await await_native_control_recovery(relay, prepared["cohort"])
+                await hass.async_block_till_done()
+                for uid, (entity_id, device_id, state) in identities.items():
+                    actual = hass.states.get(entity_id)
+                    assert actual and actual.state == state, (uid, state, actual)
+                    assert registry.async_get(entity_id).device_id == device_id
                 with qualification_capture_filter():
                     marker = await native_active_capture_shutdown(
                         hass,
@@ -15331,13 +19997,23 @@ async def developer_smoke(directory, phase):
                     "capture_offset": marker["offset"],
                     "active_capture": True,
                 }
-            else:
+            elif phase == "smoke-monitoring-stored":
                 async with asyncio.timeout(100):
                     await native_monitoring_lifecycle(hass, entry, registry)
                 async with asyncio.timeout(120):
                     await native_registry_rebuild_lifecycle(hass, entry, registry)
+                await await_native_control_recovery(
+                    vbus_owner(entry.runtime_data), prior["cohort"]
+                )
+                boundary = developer_capture_boundary("smoke-fallback-stored")
+            else:
+                assert phase == "smoke-fallback-stored"
                 async with asyncio.timeout(60):
                     await native_hqm_fallback(hass, entry, registry)
+                async with asyncio.timeout(60):
+                    await native_actual_output_fallback(hass, entry, registry)
+                async with asyncio.timeout(60):
+                    await native_heating_packet_fallback(hass, entry, registry)
                 # Reuse the packaged fallback journey before Ready, including
                 # the retained equivalent module observation after source loss.
                 async with asyncio.timeout(120):
@@ -15674,9 +20350,11 @@ async def developer_smoke(directory, phase):
                 relay = vbus_owner(runtime)
                 async with asyncio.timeout(60):
                     before = runtime.coordinator.api.parameter_transport_health()
-                    make_relay_observations_due(relay)
-                    Peer.silence_relay_response = True
-                    await relay.async_refresh()
+                    await await_relay_response_fault(
+                        relay,
+                        "silence_relay_response",
+                        expected_resync=before["read_resync_successes"] + 1,
+                    )
                     assert not Peer.silence_relay_response
                     assert relay.last_update_success
                     after = runtime.coordinator.api.parameter_transport_health()
@@ -15690,9 +20368,7 @@ async def developer_smoke(directory, phase):
                     expected = operational_ids(relay.data) | {
                         "isolated-gateway_7112_TemperatureHysteresisSelector_configuration",
                     }
-                    make_relay_observations_due(relay)
-                    Peer.drop_relay_response = True
-                    await relay.async_refresh()
+                    await await_relay_response_fault(relay, "drop_relay_response")
                     await await_native_control_recovery(relay, expected)
                     assert not Peer.drop_relay_response
                     assert relay.last_update_success
@@ -15712,42 +20388,21 @@ async def developer_smoke(directory, phase):
                 await hass.async_stop(force=True)
         finally:
             pacing.close()
+            if early_restore:
+                Peer.cadence_trace = None
+            if communication_prepare:
+                Peer.paced_wire = None
         # The body returns from individual journeys; persist only after a real
         # successful HA shutdown, never after an assertion or aborted process.
         if boundary is not None:
             if boundary["next_phase"] in (
                 "smoke-restoration-stored",
-                "smoke-monitoring-stored",
+                *FULL_ARCHIVE_CONTINUATIONS,
             ):
                 # Check the real durable inventory after HA shutdown, not a
                 # test-generated checkpoint. The next process must independently
                 # revalidate these observations; history cannot grant authority.
-                path = (
-                    directory
-                    / ".storage"
-                    / f"deltasol.{boundary['entry_id']}.discovery"
-                )
-                native = json.loads(path.read_text(encoding="utf-8"))["data"][
-                    "native_observations"
-                ]
-                _, address, _, serial = native["controller"]
-                saved = {
-                    f"{serial}_{address:04X}_{row['name']}_configuration"
-                    for row in native["inventory"]["settings"]
-                }
-                expected = {
-                    uid for uid in boundary["cohort"] if uid.endswith("_configuration")
-                }
-                assert expected <= saved, {
-                    "missing_from_persisted_inventory": sorted(expected - saved),
-                    "saved_settings": len(saved),
-                    "expected_settings": len(expected),
-                }
-                print(
-                    "DEVELOPER_VBUS durable native inventory PASS "
-                    f"saved={len(saved)} expected={len(expected)}",
-                    flush=True,
-                )
+                verify_durable_native_inventory(directory, boundary)
             write_qualification_boundary(directory, boundary)
 
 
@@ -15812,6 +20467,28 @@ def qualification_peer_state():
     return {name: getattr(Peer, name) for name in QUALIFICATION_PEER_FIELDS}
 
 
+def verify_durable_native_inventory(directory, boundary):
+    """Read the actual HA-owned native inventory after shutdown."""
+    path = directory / ".storage" / f"deltasol.{boundary['entry_id']}.discovery"
+    native = json.loads(path.read_text(encoding="utf-8"))["data"]["native_observations"]
+    _, address, _, serial = native["controller"]
+    saved = {
+        f"{serial}_{address:04X}_{row['name']}_configuration"
+        for row in native["inventory"]["settings"]
+    }
+    expected = {uid for uid in boundary["cohort"] if uid.endswith("_configuration")}
+    assert expected <= saved, {
+        "missing_from_persisted_inventory": sorted(expected - saved),
+        "saved_settings": len(saved),
+        "expected_settings": len(expected),
+    }
+    print(
+        "DEVELOPER_VBUS durable native inventory PASS "
+        f"saved={len(saved)} expected={len(expected)}",
+        flush=True,
+    )
+
+
 def write_qualification_boundary(directory, boundary):
     """Persist only real peer observations after the HA owner has stopped."""
     row = {**boundary, "peer": qualification_peer_state()}
@@ -15850,8 +20527,10 @@ def main():
         # A healthy loopback controller with no manual overrides.
         # This is external peer behavior, never a modified integration clock.
         Peer.mode = Peer.em_mode = 2
-    if phase == "smoke-communication":
+        # Keep the physical peer's grant timing unchanged across the persisted
+        # restart; only the later phase introduces packet timestamps.
         Peer.paced_wire = (0.05, 0.01, 0.05)
+    if phase == "smoke-communication":
         # Healthy independent HTTP acquisition must not depend on the exact
         # instant a request intersects a VBus grant. The separate field-paced
         # comparison retains the 2.5s cache/quiet-wire constraint.
@@ -15876,10 +20555,7 @@ def main():
         }
     if phase in (
         *UPGRADE_CONTINUATIONS,
-        "smoke-actions-stored",
-        "smoke-recovery-stored",
-        "smoke-archive-stored",
-        "smoke-monitoring-stored",
+        *DEVELOPER_CONTINUATIONS,
         "smoke-restoration-stored",
         "smoke-communication",
     ):

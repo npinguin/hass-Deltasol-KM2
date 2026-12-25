@@ -16,6 +16,7 @@ import requests
 from homeassistant.exceptions import IntegrationError
 from requests.exceptions import RequestException
 
+from .grant_protocol import GrantAuthority, GrantPermit
 from .parameters import (
     RelayDiscovery,
     RelayParameters,
@@ -381,8 +382,38 @@ class DeltasolApi:
             else 0
         )
 
-    def parameter_load_wait(self):
-        return self._parameters.load_wait() if self._parameters else 0
+    def bind_parameter_grant_owner(self, coordinator):
+        if self._parameters:
+            self._parameters.bind_grant_owner(coordinator)
+
+    def wake_parameter_offer(self):
+        if self._parameters:
+            self._parameters.wake_offer_wait()
+
+    def parameter_permit(self, **authority):
+        """Bind the existing coordinator's exact intent to this transport."""
+        if not self.supports_parameter_access:
+            raise VBusError("VBus parameter access is not configured")
+        return GrantPermit(GrantAuthority(transport=self._parameters, **authority))
+
+    def execute_parameter_grant(self, permit, operation, *args):
+        return self._parameters.execute_permitted(permit, operation, *args)
+
+    def parameter_candidate_cost(self, identity):
+        return self._parameters.candidate_cost(identity) if self._parameters else 0
+
+    def parameter_qualified_cost(self, identity):
+        return self._parameters.qualified_cost(identity) if self._parameters else None
+
+    def parameter_load_history(self):
+        return self._parameters.load_history() if self._parameters else None
+
+    def parameter_load_wait(self, *, candidate_cost=None):
+        return (
+            self._parameters.load_wait(candidate_cost=candidate_cost)
+            if self._parameters
+            else 0
+        )
 
     def parameter_timing(self):
         return self._parameters.timing() if self._parameters else {}
@@ -433,6 +464,20 @@ class DeltasolApi:
         )
         return result
 
+    def planned_relay_discovery_grants(
+        self, telemetry, *, configuration_hints=None, catalog=None, previous, scope
+    ):
+        """Expose the existing non-I/O planner without guessing missing plans."""
+        if not self.supports_parameter_access:
+            return None
+        return self._parameters.planned_discovery_grants(
+            telemetry,
+            configuration_hints=configuration_hints,
+            catalog=catalog,
+            previous=previous,
+            scope=scope,
+        )
+
     def read_configuration_batch(
         self,
         telemetry,
@@ -444,6 +489,8 @@ class DeltasolApi:
         probe_gap=None,
         *,
         catalog=None,
+        semantic_names=(),
+        completion=None,
     ):
         """Share the same parameter transport and lock as relay operations."""
         if not self.supports_parameter_access:
@@ -457,10 +504,20 @@ class DeltasolApi:
             **({"stable": stable} if stable else {}),
             **({"probe_gap": probe_gap} if probe_gap is not None else {}),
             **({"catalog": catalog} if catalog is not None else {}),
+            **({"semantic_names": semantic_names} if semantic_names else {}),
+            **({"completion": completion} if completion is not None else {}),
         )
 
     def read_temperatures_during_http_failure(
-        self, historical, controller, names, changeset, catalog, stable=None
+        self,
+        historical,
+        controller,
+        names,
+        changeset,
+        catalog,
+        stable=None,
+        *,
+        completion=None,
     ):
         """Re-identify the gateway independently of its bulk data service.
 
@@ -509,23 +566,39 @@ class DeltasolApi:
             names,
             changeset,
             **({"stable": stable} if stable else {}),
+            **({"completion": completion} if completion is not None else {}),
         )
 
     def set_configuration(
-        self, telemetry, capability, value, catalog=None, prepare=None
+        self,
+        telemetry,
+        capability,
+        value,
+        catalog=None,
+        prepare=None,
+        *,
+        grant_steps=False,
     ):
         """Route typed configuration through the existing parameter owner."""
         if not self.supports_parameter_access:
             raise VBusError("VBus parameter access is not configured")
-        return self._parameters.set_configuration(
-            telemetry, capability, value, catalog, prepare
+        operation = (
+            self._parameters.configuration_action_steps
+            if grant_steps
+            else self._parameters.set_configuration
         )
+        return operation(telemetry, capability, value, catalog, prepare)
 
-    def set_relay_mode(self, telemetry, capability, option):
+    def set_relay_mode(self, telemetry, capability, option, *, grant_steps=False):
         """Use the same capability-checked writer for all HA consumers."""
         if not self.supports_parameter_access:
             raise VBusError("VBus parameter access is not configured")
-        return self._parameters.set_mode(telemetry, capability, option)
+        operation = (
+            self._parameters.relay_action_steps
+            if grant_steps
+            else self._parameters.set_mode
+        )
+        return operation(telemetry, capability, option)
 
     def raw_protocol_step(
         self,
