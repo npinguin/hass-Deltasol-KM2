@@ -6818,9 +6818,7 @@ async def qualify(directory, phase):
                     - paired_health.get("read_resync_attempts", 0),
                     "read_resync_successes": health.get("read_resync_successes", 0)
                     - paired_health.get("read_resync_successes", 0),
-                    "load_wait_remaining": round(
-                        paired_api.parameter_load_wait(), 3
-                    ),
+                    "load_wait_remaining": round(paired_api.parameter_load_wait(), 3),
                     "cooldown_remaining": round(
                         paired_api.parameter_cooldown_remaining(), 3
                     ),
