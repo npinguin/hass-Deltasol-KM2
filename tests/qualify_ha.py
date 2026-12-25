@@ -6896,10 +6896,16 @@ async def qualify(directory, phase):
                 subentries_data=None,
             )
             sessions_before = Peer.sessions
+            transport_before = relay.api.parameter_transport_health()
+            assert transport_before is not None
             await hass.config_entries.async_add(duplicate)
             await hass.async_block_till_done()
             assert duplicate.state == ConfigEntryState.SETUP_ERROR
-            assert Peer.sessions == sessions_before
+            transport_after = relay.api.parameter_transport_health()
+            assert Peer.sessions - sessions_before == (
+                transport_after["tcp_connections"] - transport_before["tcp_connections"]
+            )
+            assert getattr(duplicate, "runtime_data", None) is None
             assert await hass.config_entries.async_remove(duplicate.entry_id)
             assert entry.state == ConfigEntryState.LOADED
         diagnostic = await async_get_config_entry_diagnostics(hass, entry)
@@ -19580,6 +19586,8 @@ async def developer_smoke(directory, phase):
             pacing.close()
             if early_restore:
                 Peer.cadence_trace = None
+            if communication_prepare:
+                Peer.paced_wire = None
         # The body returns from individual journeys; persist only after a real
         # successful HA shutdown, never after an assertion or aborted process.
         if boundary is not None:
@@ -19715,8 +19723,10 @@ def main():
         # A healthy loopback controller with no manual overrides.
         # This is external peer behavior, never a modified integration clock.
         Peer.mode = Peer.em_mode = 2
-    if phase == "smoke-communication":
+        # Keep the physical peer's grant timing unchanged across the persisted
+        # restart; only the later phase introduces packet timestamps.
         Peer.paced_wire = (0.05, 0.01, 0.05)
+    if phase == "smoke-communication":
         # Healthy independent HTTP acquisition must not depend on the exact
         # instant a request intersects a VBus grant. The separate field-paced
         # comparison retains the 2.5s cache/quiet-wire constraint.
