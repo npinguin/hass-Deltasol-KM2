@@ -14566,6 +14566,32 @@ async def await_native_control_recovery(
     )
     seen_sessions = set()
     service_ledger = {}
+    trace = Peer.cadence_trace
+    owns_trace = trace is None
+    if owns_trace:
+        trace = []
+        Peer.cadence_trace = trace
+    listener_publication = {"calls": 0, "seconds": 0.0, "maximum_seconds": 0.0}
+    no_instance_override = object()
+    instance_listener_override = getattr(relay, "__dict__", {}).get(
+        "async_update_listeners", no_instance_override
+    )
+    original_update_listeners = getattr(relay, "async_update_listeners", None)
+
+    def measure_listener_publication(*args, **kwargs):
+        before = time.monotonic()
+        try:
+            return original_update_listeners(*args, **kwargs)
+        finally:
+            elapsed = time.monotonic() - before
+            listener_publication["calls"] += 1
+            listener_publication["seconds"] += elapsed
+            listener_publication["maximum_seconds"] = max(
+                listener_publication["maximum_seconds"], elapsed
+            )
+
+    if callable(original_update_listeners):
+        relay.async_update_listeners = measure_listener_publication
 
     def record_service(transport):
         for session in transport.get("recent_sessions", ()):
@@ -14705,8 +14731,8 @@ async def await_native_control_recovery(
         )
         transport = transport_health()
         service = record_service(transport)
-        trace = Peer.cadence_trace or ()
-        trace_origin = trace[0]["start"] if trace else started
+        trace_rows = trace if trace is not None else ()
+        trace_origin = trace_rows[0]["start"] if trace_rows else started
         missing_ids = expected - live
         restoration = {}
         missing_details = []
@@ -14867,6 +14893,16 @@ async def await_native_control_recovery(
                 }
                 for kind, scope in requests.items()
             }
+        missing_indices = {
+            candidate["index"]
+            for item in missing_details
+            for candidate in item.get("current_candidates", ())
+        } | {
+            dependency["expected_index"]
+            for item in missing_details
+            for candidate in item.get("current_candidates", ())
+            for dependency in candidate.get("dependencies", ())
+        }
         traced_grants = [
             {
                 "grant": row["grant"],
@@ -14884,8 +14920,35 @@ async def await_native_control_recovery(
                 "refused_indices": sorted(
                     {index for index, _, refused in row["read_responses"] if refused}
                 )[:20],
+                "missing_member_responses": [
+                    (index, value, refused)
+                    for index, value, refused in row["read_responses"]
+                    if index in missing_indices
+                ],
             }
-            for row in trace[-12:]
+            for row in trace_rows[-12:]
+        ]
+        missing_member_responses = [
+            {
+                "grant": row["grant"],
+                "start_seconds": round(row["start"] - trace_origin, 3),
+                "duration_seconds": (
+                    round(row["end"] - row["start"], 3)
+                    if row["end"] is not None
+                    else None
+                ),
+                "index": index,
+                "value": value,
+                "refused": refused,
+            }
+            for row in trace_rows
+            for index, value, refused in row["read_responses"]
+            if index in missing_indices
+        ]
+        completed_trace = [row for row in trace_rows if row["end"] is not None]
+        intergrant_gaps = [
+            max(0.0, current["start"] - prior["end"])
+            for prior, current in pairwise(completed_trace)
         ]
         recent_sessions = tuple(transport.get("recent_sessions", ()))
         recent_service = {}
@@ -14962,29 +15025,49 @@ async def await_native_control_recovery(
             "recent_service": recent_service,
             "recent_service_count": len(recent_sessions),
             "service_ledger": service,
+            "listener_publication": {
+                **listener_publication,
+                "seconds": round(listener_publication["seconds"], 3),
+                "maximum_seconds": round(listener_publication["maximum_seconds"], 3),
+            },
+            "intergrant_gap_seconds": {
+                "count": len(intergrant_gaps),
+                "mean": (
+                    round(sum(intergrant_gaps) / len(intergrant_gaps), 3)
+                    if intergrant_gaps
+                    else None
+                ),
+                "maximum": round(max(intergrant_gaps), 3) if intergrant_gaps else None,
+            },
+            "missing_member_read_responses": missing_member_responses,
             "recent_sessions": [
                 {
                     key: session.get(key)
                     for key in (
+                        "attempt_id",
                         "base_priority",
                         "effective_priority",
                         "request_kind",
                         "hard_reason",
                         "healthy_grant",
+                        "plan_identity",
                         "semantic_completion",
+                        "read_requests",
+                        "lookup_requests",
                         "occupied_seconds",
+                        "physical_grants",
                         "success",
                     )
                 }
                 for session in recent_sessions[-12:]
             ],
             "physical_trace": {
-                "records": len(trace),
-                "completed": sum(row["end"] is not None for row in trace),
+                "records": len(trace_rows),
+                "completed": sum(row["end"] is not None for row in trace_rows),
                 "occupied_seconds": round(
                     sum(
                         row["end"] - row["start"]
-                        for row in trace
+                        for row in trace_rows
                         if row["end"] is not None
                     ),
                     3,
@@ -15011,6 +15094,14 @@ async def await_native_control_recovery(
             "Native control cohort did not recover autonomously",
             details,
         ) from error
+    finally:
+        if callable(original_update_listeners):
+            if instance_listener_override is no_instance_override:
+                del relay.async_update_listeners
+            else:
+                relay.async_update_listeners = instance_listener_override
+        if owns_trace and Peer.cadence_trace is trace:
+            Peer.cadence_trace = None
 
 
 async def start_held_capture(hass, entry, button, *, after_offset=0):
@@ -16441,6 +16532,7 @@ async def paired_control_recovery(hass, entry, registry, cohort):
     )
     batches = api.relay_discovery_batches
     armed = False
+    fault_injections = None
     first_verified = None
     cohort_verified = None
     restore_started = None
@@ -16511,6 +16603,9 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                     health["failed_sessions"] >= before + 3
                     and relay.last_update_success
                     and telemetry.last_update_success
+                    and not Peer.drop_next_offer
+                    and Peer.silent_offers == 0
+                    and Peer.failed_release_sessions == 0
                 ):
                     snapshot = relay.data
                     verified = set()
@@ -16529,6 +16624,12 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                         break
                 await asyncio.sleep(0.1)
         assert armed
+        fault_injections = {
+            "drop_next_offer_consumed": not Peer.drop_next_offer,
+            "silent_offer_consumed": Peer.silent_offers == 0,
+            "failed_release_consumed": Peer.failed_release_sessions == 0,
+        }
+        assert all(fault_injections.values()), fault_injections
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
         result = {
             "window_seconds": window,
@@ -16608,6 +16709,29 @@ async def paired_control_recovery(hass, entry, registry, cohort):
                 "elapsed_seconds": elapsed,
                 "preferences": states,
                 "peer_verified_indices": sorted(verified_preferences),
+                "preference_wire_responses": {
+                    index: [
+                        {
+                            "grant": row["grant"],
+                            "start_seconds": round(row["start"] - started, 3),
+                            "duration_seconds": (
+                                round(row["end"] - row["start"], 3)
+                                if row["end"] is not None
+                                else None
+                            ),
+                            "value": value,
+                            "refused": refused,
+                        }
+                        for row in preference_trace
+                        for response_index, value, refused in row["read_responses"]
+                        if response_index == index
+                    ]
+                    for index in preferences
+                },
+                "fault_injections": fault_injections,
+                "grant_count": len(preference_trace),
+                "load_wait_seconds": api.parameter_load_wait(),
+                "cooldown_seconds": api.parameter_cooldown_remaining(),
                 "select_state": (
                     select_state.state if select_state is not None else None
                 ),
