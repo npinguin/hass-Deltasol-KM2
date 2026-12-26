@@ -475,8 +475,8 @@ and controlled loopback peer passed the complete `smoke-archive-stored`
 scenario: 597/597 capture candidates, full inventory in 70.843 seconds with
 189 controls, zero steady-state inventory grants, dependency journeys, native
 browser and durable inventory. This is local candidate evidence, not an
-independent CI result; the later projection changes still require the scenario
-on the final candidate. For the deliberately filtered synthetic capture,
+independent CI result; the final candidate still requires the scenario.
+For the deliberately filtered synthetic capture,
 the native backup report found 7,493 required records / 8,214 words: 475
 readable records, 7,015 unscanned, one incomplete packed record and two
 protected records, with 507 words observed. Even assuming current identity,
@@ -489,6 +489,46 @@ skipped because the
 private native SET input was unavailable. Format and lint passed on the
 changed Python files with F402 excluded; the F402 finding in
 `tests/test_parameters.py` is also present at `b0104cd`.
+
+Local experiments reduced projection and catalogue classification CPU, but
+did not close the native communication watchdog. The projection shortcut,
+ASCII classification and smaller hint-intersection experiments were reverted;
+their local observations do not establish end-to-end acceptance. In the last
+combined trial the last sample was 557/597 at 56.0 seconds of capture
+observation, followed by the unchanged 60-second timeout. This sample is not
+the result at the deadline, and the synthetic peer is not a calibrated
+physical-site capacity model.
+
+Another instrumented run assigned 57.875 seconds of capture observation by
+exclusive precedence: 41.776 seconds of peer occupancy, 5.684 seconds of
+peer-offer delay, 3.737 seconds of fair planning, 3.597 seconds of native
+publication, 1.262 seconds in executor work or its enclosing call, 0.104
+seconds applying capture results, 0.027 seconds of checkpoint waiting, 0.033
+seconds in the remaining enclosing physical-grant calls and 1.654 seconds
+otherwise unattributed. These categories allocate overlapping intervals by
+precedence; peer occupancy is not proof of unavoidable wire latency, and
+checkpoint waiting is not total storage cost. Capture observation excludes
+onboarding and capture preparation. This instrumented run also timed out and
+cannot establish the outcome or full wall time of an uninstrumented run.
+
+The same native contention workload produced two complete calibration
+reports of 12 grants each, with no usable timing samples. Timing is accepted
+only when the preceding physical session was the previous calibration
+probe. A continuously eligible competing ordinary kind receives turns under
+the existing grant rotation, so calibration cannot obtain adjacent physical
+sessions while that competition persists. This is a conditional progress
+conflict, not proof that the 60-second watchdog is physically infeasible:
+finite competing work may finish. Resolving it requires an explicitly
+justified timing-evidence and fairness contract, not treating grant
+occupancy as qualified timing or silently relaxing either invariant.
+Index overlap between capture and inventory alone is not evidence that the
+same observations may replace one another.
+
+Native physical and logical registry lookups use all matching claims when
+the HA registry supports that API, and retain the existing lookup on older
+HA. Ambiguous local or foreign claims cannot become a unique owner. These
+source and focused regression results do not replace native lifecycle and
+registry qualification on the final candidate.
 
 For an unpublished candidate the existing full Developer Acceptance route is
 the explicit Draft title transition from `dev: DeltaSol 1.3.36` to

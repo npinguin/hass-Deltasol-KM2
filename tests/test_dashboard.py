@@ -144,6 +144,7 @@ class DashboardTests(unittest.TestCase):
             and node.name
             in (
                 "native_function_device_plan",
+                "native_registry_matches",
                 "native_physical_matches",
                 "native_read_only_owner",
                 "native_function_publishable",

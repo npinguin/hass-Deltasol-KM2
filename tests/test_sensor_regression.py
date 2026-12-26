@@ -4451,6 +4451,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             in (
                 "exclusive_entry_devices",
                 "native_setting_root",
+                "native_registry_matches",
                 "native_physical_matches",
                 "native_read_only_owner",
                 "native_function_publishable",
@@ -4943,13 +4944,21 @@ class ConfigurationPresentationTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "native_physical_matches"
         )
+        registry_matches = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "native_registry_matches"
+        )
         namespace = {
             "DOMAIN": "deltasol",
             "physical_registry_identifiers": configuration.physical_registry_identifiers,
         }
         exec(  # noqa: S102
             compile(
-                ast.Module(body=[physical_matches, method], type_ignores=[]),
+                ast.Module(
+                    body=[registry_matches, physical_matches, method], type_ignores=[]
+                ),
                 str(path),
                 "exec",
             ),
@@ -4978,6 +4987,65 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertIsNone(resolve(registry, {"local", "foreign"}, physical))
         devices.clear()
         self.assertIsNone(resolve(registry, {"local"}, physical))
+
+        owner.identifiers = {native, legacy}
+        devices.append(owner)
+        modern = SimpleNamespace(
+            async_get_devices=lambda *, identifiers: [
+                device for device in devices if identifiers & device.identifiers
+            ],
+            async_get_device=Mock(side_effect=AssertionError("ambiguous lookup")),
+        )
+        self.assertEqual(resolve(modern, {"local"}, physical), (owner, native))
+        foreign.identifiers = {native}
+        devices.append(foreign)
+        self.assertIsNone(resolve(modern, {"local"}, physical))
+        self.assertIsNone(resolve(modern, {"local", "foreign"}, physical))
+        modern.async_get_device.assert_not_called()
+
+    def test_modern_registry_rejects_duplicate_logical_function_claims(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        methods = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("native_registry_matches", "logical_function_device_info")
+        ]
+        namespace = {"DOMAIN": "deltasol", "DeviceInfo": dict}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        controller = SimpleNamespace(serial="gateway", channel=0, address=0x7112)
+        function = {
+            "family": "function",
+            "slot": 1,
+            "number": 1,
+            "type": "Funktionsblock",
+        }
+        identifier = ("deltasol", "gateway_00_7112_function_Anlage_Wf1")
+        owner = SimpleNamespace(id="owner", identifiers={identifier})
+        foreign = SimpleNamespace(id="foreign", identifiers={identifier})
+        devices = [owner]
+        registry = SimpleNamespace(
+            async_get_devices=lambda *, identifiers: [
+                device for device in devices if identifiers & device.identifiers
+            ]
+        )
+        resolve = namespace["logical_function_device_info"]
+        info, target, _ = resolve(
+            registry, {"owner"}, controller, "Anlage_Wf1", function
+        )
+        self.assertIs(target, owner)
+        self.assertEqual(info["identifiers"], {identifier})
+        devices.append(foreign)
+        info, target, claims = resolve(
+            registry, {"owner", "foreign"}, controller, "Anlage_Wf1", function
+        )
+        self.assertIsNone(info)
+        self.assertIsNone(target)
+        self.assertIn(("device", "foreign"), claims)
 
     def test_native_function_sensor_keeps_configuration_and_runtime_distinct(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
@@ -5117,6 +5185,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 "current_function_matches",
                 "native_function_device_plan",
                 "logical_function_device_info",
+                "native_registry_matches",
                 "native_physical_matches",
                 "native_read_only_owner",
                 "exclusive_entry_devices",

@@ -168,15 +168,21 @@ def exclusive_entry_devices(registry, entry_id):
     ]
 
 
-def native_physical_matches(registry, physical):
-    """Exact native and legacy registry claims, including nonlocal conflicts."""
-    identifiers = physical_registry_identifiers(physical, DOMAIN)
-    matches = {
+def native_registry_matches(registry, identifiers):
+    """Resolve all current claims, retaining legacy HA compatibility."""
+    if callable(lookup := getattr(registry, "async_get_devices", None)):
+        return {device.id: device for device in lookup(identifiers=set(identifiers))}
+    return {
         device.id: device
         for identifier in identifiers
         if (device := registry.async_get_device(identifiers={identifier}))
     }
-    return identifiers, matches
+
+
+def native_physical_matches(registry, physical):
+    """Exact native and legacy registry claims, including nonlocal conflicts."""
+    identifiers = physical_registry_identifiers(physical, DOMAIN)
+    return identifiers, native_registry_matches(registry, identifiers)
 
 
 def native_read_only_owner(registry, local, physical):
@@ -338,11 +344,7 @@ def logical_function_device_info(registry, local, controller, slot, function):
             "heating_valve": "Heating valve",
         }.get(function["type"], function["type"])
         name = f"{label} {suffix}"
-    matches = {
-        device.id: device
-        for identifier in identifiers
-        if (device := registry.async_get_device(identifiers={identifier}))
-    }
+    matches = native_registry_matches(registry, identifiers)
     claims = {("identifier", identifier) for identifier in identifiers} | {
         ("device", key) for key in matches
     }
