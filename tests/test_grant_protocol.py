@@ -1998,6 +1998,72 @@ class GrantProtocolTests(unittest.TestCase):
         )
         self.assertEqual(scope.names, {setting.name for setting in older})
 
+    def test_next_operating_projection_reuses_the_current_cohort(self):
+        from datetime import timedelta
+
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        function = next(
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_next_operating_projection_plan"
+        )
+        namespace = {
+            "monotonic": lambda: 100,
+            "timedelta": timedelta,
+            "disabled_static_setting_names": Mock(return_value=set()),
+            "er": types.SimpleNamespace(
+                async_get=Mock(), async_entries_for_config_entry=Mock(return_value=())
+            ),
+            "dr": types.SimpleNamespace(async_get=Mock()),
+            "RefreshScope": parameters.RefreshScope,
+            "is_operating_control": parameters.is_operating_control,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[function], type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        now = datetime.now(UTC)
+        operating = parameters.Setting("HC1_Betriebsart", 1, "A", "switch", True)
+        static = parameters.Setting("HC1_Static", 2, "A", "switch", True)
+        snapshot = types.SimpleNamespace(
+            configuration={
+                "first": types.SimpleNamespace(setting=operating),
+                "second": types.SimpleNamespace(setting=static),
+            },
+            observation_times={"first": now, "second": now, "retired": now},
+            due_scope=Mock(
+                return_value=types.SimpleNamespace(
+                    names=frozenset({operating.name, static.name, "missing"}),
+                    relay_members=frozenset(),
+                )
+            ),
+        )
+        targets = {
+            uid: types.SimpleNamespace(observation_at=now, eligible_monotonic=100)
+            for uid in ("first", "second", "retired")
+        }
+        owner = types.SimpleNamespace(
+            _anchor_operating_targets=Mock(return_value=targets),
+            _operating_ids=Mock(return_value={"first", "second"}),
+            _operating_projection_grants=Mock(
+                return_value=(("plan",), {"first"}, targets, None)
+            ),
+            _operational_refresh_interval=Mock(return_value=timedelta(seconds=15)),
+            _operational_refresh_lead=Mock(return_value=timedelta()),
+            static_refresh_interval=timedelta(minutes=1),
+            telemetry=types.SimpleNamespace(entry_id="entry"),
+            hass=object(),
+        )
+        result = namespace["_next_operating_projection_plan"](owner, snapshot, {}, now)
+        self.assertEqual(result, (("plan",), {"first"}, targets))
+        owner._operating_ids.assert_called_once_with(snapshot)
+        scope = owner._operating_projection_grants.call_args.args[1]
+        self.assertEqual(scope.names, {operating.name})
+
     def test_projection_prices_the_same_exact_measurement_as_dispatch(self):
         from datetime import UTC, datetime, timedelta
 
@@ -2217,6 +2283,36 @@ class GrantProtocolTests(unittest.TestCase):
             project(coordinator, snapshot, requests, now)["reason"],
             "preceding_work_or_invalid_evidence",
         )
+        api.parameter_qualified_cost.side_effect = lambda _key: None
+        coordinator._due_measurement_plans.reset_mock()
+        for phase in range(len(protocol.ORDINARY_KINDS)):
+            coordinator._grant_cycle.phase = phase
+            unknown = project(coordinator, snapshot, requests, now)
+            self.assertEqual(unknown["reason"], "compatible_cost_unknown")
+            self.assertEqual(unknown["member_targets"], {})
+        coordinator._due_measurement_plans.assert_not_called()
+        coordinator._grant_cycle.defer_shared("measurement", {"owed"})
+        coordinator._ordinary_wait_members.return_value = {"owed"}
+        project(coordinator, snapshot, requests, now)
+        coordinator._due_measurement_plans.assert_called()
+        self.assertIsNotNone(coordinator._grant_cycle.shared_wait)
+        coordinator._grant_cycle.shared_wait = None
+        coordinator._due_measurement_plans.reset_mock()
+        coordinator.has_priority_control_work.return_value = True
+        coordinator._mandatory_projection_costs.return_value = ((1, 2),)
+        project(coordinator, snapshot, requests, now)
+        coordinator._due_measurement_plans.assert_called()
+        coordinator.has_priority_control_work.return_value = False
+        api.parameter_load_history.return_value = ((101, 102),)
+        self.assertEqual(
+            project(coordinator, snapshot, requests, now)["reason"],
+            "preceding_work_or_invalid_evidence",
+        )
+        api.parameter_load_history.return_value = ()
+        api.parameter_qualified_cost.side_effect = lambda key: (
+            (2, 3) if key == "operating-plan" else None
+        )
+        coordinator._grant_cycle.phase = 1
         coordinator.data = types.SimpleNamespace(controller=controller, changeset=8)
         api.parameter_qualified_cost.reset_mock()
         self.assertEqual(
@@ -2276,6 +2372,7 @@ class GrantProtocolTests(unittest.TestCase):
                 return_value=(
                     (types.SimpleNamespace(name="archive-a", index=10),),
                     (types.SimpleNamespace(name="archive-b", index=11),),
+                    (types.SimpleNamespace(name="archive-c", index=12),),
                 )
             ),
         )
@@ -2294,15 +2391,33 @@ class GrantProtocolTests(unittest.TestCase):
         api.parameter_qualified_cost.side_effect = {
             archive_identities[0]: (5, 7),
             archive_identities[1]: (4, 6),
+            archive_identities[2]: (3, 5),
         }.get
         self.assertEqual(
             coordinator._ordinary_projection_costs(
                 snapshot, {"capture": None}, "capture", catalog
             ),
-            [(5, 7), (4, 6)],
+            [(5, 7), (4, 6), (3, 5)],
         )
         api.parameter_qualified_cost.assert_any_call(archive_identities[0])
         api.parameter_qualified_cost.assert_any_call(archive_identities[1])
+        api.parameter_qualified_cost.reset_mock()
+        api.parameter_qualified_cost.side_effect = {
+            archive_identities[0]: (5, 7),
+            archive_identities[2]: (3, 5),
+        }.get
+        prefix = coordinator._ordinary_projection_costs(
+            snapshot, {"capture": None}, "capture", catalog
+        )
+        self.assertEqual(prefix, [(5, 7), None])
+        self.assertEqual(api.parameter_qualified_cost.call_count, 2)
+        for phase in range(len(protocol.ORDINARY_KINDS)):
+            cycle = protocol.GrantCycle(phase=phase)
+            args = ([(2, 3)] * 3, 1.5, None, (), 0, 0)
+            self.assertEqual(
+                cycle.projection({"capture": prefix}, *args),
+                cycle.projection({"capture": [*prefix, (3, 5)]}, *args),
+            )
         coordinator._measurement_retries = {"promoted": (1, 2, 3, 1, 5)}
         coordinator._measurement_first_due = {"first": (("context",), 90)}
         coordinator._due_measurement_plans.return_value = (missing, missing, None)

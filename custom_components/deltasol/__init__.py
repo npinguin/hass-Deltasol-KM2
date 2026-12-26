@@ -204,6 +204,7 @@ class RuntimeData:
     )
     # One verified catalogue, independent of historical capture compatibility.
     catalogue_identity: tuple[object, int, Catalog] | None = None
+    catalogue_lock: asyncio.Lock = dataclass_field(default_factory=asyncio.Lock)
     capture: ConfigurationCapture | None = None
     capture_needs_confirmation: bool = False
     previous_capture: ConfigurationCapture | None = None
@@ -1072,26 +1073,33 @@ async def _async_catalog(hass, source, *, acquire=False, runtime=None):
             source.address, source.changeset
         ):
             return catalog
-    path = hass.config.path("deltasol", source.filename)
+    async with runtime.catalogue_lock if runtime else asyncio.Lock():
+        if runtime and runtime.catalogue_identity:
+            _, changeset, catalog = runtime.catalogue_identity
+            if changeset == source.changeset and catalog.matches(
+                source.address, source.changeset
+            ):
+                return catalog
+        path = hass.config.path("deltasol", source.filename)
 
-    def load():
-        try:
-            catalog = load_catalog(path, source)
-        except CatalogMissing:
-            if not acquire:
-                raise
-            catalog = download_catalog(path, source)
-        # Static binding can take seconds. Compile on the existing executor,
-        # not on HA's event loop during the next entity refresh.
-        if catalog.matches(source.address, source.changeset):
-            from .parameters import PROFILES
+        def load():
+            try:
+                catalog = load_catalog(path, source)
+            except CatalogMissing:
+                if not acquire:
+                    raise
+                catalog = download_catalog(path, source)
+            # Static binding can take seconds. Compile on the existing executor,
+            # not on HA's event loop during the next entity refresh.
+            if catalog.matches(source.address, source.changeset):
+                from .parameters import PROFILES
 
-            for profile in PROFILES:
-                if profile.address == source.address:
-                    profile.settings_for(source.changeset, catalog)
-        return catalog
+                for profile in PROFILES:
+                    if profile.address == source.address:
+                        profile.settings_for(source.changeset, catalog)
+            return catalog
 
-    return await hass.async_add_executor_job(load)
+        return await run_parameter_job(hass, load)
 
 
 def _remember_catalogue(runtime, controller, source, catalog):
@@ -4319,10 +4327,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         scope = requests.get("operating")
         if scope is None:
+            operating_ids = self._operating_ids(snapshot)
             candidates = {
                 uid: target
                 for uid, target in targets.items()
-                if uid in self._operating_ids(snapshot)
+                if uid in operating_ids
                 and target.observation_at == snapshot.observation_times.get(uid)
             }
             if not candidates:
@@ -4347,12 +4356,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 clock=next_due,
             )
             operating_names = frozenset(
-                name
-                for name in due.names
-                if any(
-                    cap.setting.name == name and is_operating_control(cap.setting)
-                    for cap in snapshot.configuration.values()
-                )
+                cap.setting.name
+                for cap in snapshot.configuration.values()
+                if cap.setting.name in due.names and is_operating_control(cap.setting)
             )
             scope = RefreshScope(
                 names=operating_names,
@@ -4447,7 +4453,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 identity, _ = capture_read_plan(capture, names)
                 if first_identity is None:
                     first_identity = identity
-                costs.append(self.api.parameter_qualified_cost(identity))
+                cost = self.api.parameter_qualified_cost(identity)
+                costs.append(cost)
+                if cost is None:
+                    # Projection stops at the first unqualified grant.
+                    break
             return costs if costs and first_identity == current[0] else None
 
         if kind == "calibration":
@@ -4600,6 +4610,31 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         load = target / 100 if target is not None else None
         gap = self._background_read_gap()
         available = clock + self.api.parameter_cooldown_remaining(gap)
+
+        if (
+            target_costs
+            and target_costs[0] is None
+            and not mandatory
+            and self._grant_cycle.shared_wait is None
+        ):
+            # No target member can be projected beyond its first unknown cost.
+            projected = self._grant_cycle.projection(
+                {kind: [None] for kind in requests if kind != "operating"},
+                target_costs,
+                gap,
+                load,
+                history,
+                clock,
+                available,
+                target_members=groups,
+            )
+            if projected is None:
+                return {**result, "reason": "preceding_work_or_invalid_evidence"}
+            return {
+                **result,
+                "member_targets": {},
+                "reason": "compatible_cost_unknown",
+            }
 
         def current_wait(kind):
             return self._ordinary_wait_members(snapshot, requests, kind)
@@ -6108,8 +6143,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             boundary = (
                 saved_boundary
                 if saved_boundary is not None
-                and snapshot.inventory_rotation_pending(saved_boundary)
-                else now
+                and (
+                    snapshot.inventory_rotation_pending(saved_boundary)
+                    or snapshot.hardware_pending
+                )
+                else None
             )
         full_due = (
             self._last_full_attempt is None
@@ -6119,6 +6157,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         rotate = full_due
         hardware_only = snapshot.hardware_pending and not rotate
+        if rotate and boundary is None:
+            boundary = now
         objects = objects - promoted_objects
         if rotate or hardware_only or objects:
             requests["inventory"] = RefreshScope(
@@ -7745,7 +7785,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 selected = self._ordinary_kind(self.data)
                 return None if selected == kind else "ordinary_grant_owed"
 
-            reason = admission_reason()
+            # Fair selection is re-derived under the existing owner slot by
+            # admit_capture. Do not repeatedly plan while another grant holds it.
+            reason = (
+                "control_work_pending" if self.has_priority_control_work() else None
+            )
             if reason:
                 if capture is not None:
                     capture.grant_wait_reason = reason

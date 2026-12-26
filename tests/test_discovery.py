@@ -11162,6 +11162,96 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_concurrent_catalogue_load_reuses_verified_owner_result(self):
+        path = Path(package.__path__[0]) / "__init__.py"
+        function = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_async_catalog"
+        )
+        source = SimpleNamespace(address=0xEEEE, changeset=1, filename="catalog.zip")
+        vendor = SimpleNamespace(matches=MagicMock(return_value=True))
+        loads = MagicMock(return_value=vendor)
+        ns = {
+            "__package__": PACKAGE,
+            "load_catalog": loads,
+            "download_catalog": MagicMock(),
+            "CatalogMissing": catalog.CatalogMissing,
+            "run_parameter_job": importlib.import_module(
+                f"{PACKAGE}.parameters"
+            ).run_parameter_job,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
+            ns,
+        )
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        executor_calls = 0
+
+        async def execute(load):
+            nonlocal executor_calls
+            executor_calls += 1
+            entered.set()
+            await release.wait()
+            return load()
+
+        hass = SimpleNamespace(
+            config=SimpleNamespace(path=lambda *parts: "/".join(parts)),
+            async_add_executor_job=execute,
+        )
+        runtime = SimpleNamespace(
+            catalogue_identity=None, catalogue_lock=asyncio.Lock()
+        )
+
+        async def request():
+            result = await ns["_async_catalog"](hass, source, runtime=runtime)
+            runtime.catalogue_identity = ("controller", source.changeset, result)
+            return result
+
+        first = asyncio.create_task(request())
+        await entered.wait()
+        second = asyncio.create_task(request())
+        cancelled = asyncio.create_task(request())
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await cancelled
+        release.set()
+        self.assertEqual(await asyncio.gather(first, second), [vendor, vendor])
+        self.assertEqual(executor_calls, 1)
+        loads.assert_called_once()
+        other = SimpleNamespace(address=0xEEEE, changeset=2, filename="other.zip")
+        self.assertIs(await ns["_async_catalog"](hass, other, runtime=runtime), vendor)
+        self.assertEqual(executor_calls, 2)
+        loads.side_effect = catalog.CatalogMissing("missing")
+        ns["download_catalog"].return_value = vendor
+        with self.assertRaises(catalog.CatalogMissing):
+            await ns["_async_catalog"](hass, other, runtime=runtime)
+        ns["download_catalog"].assert_not_called()
+        self.assertIs(
+            await ns["_async_catalog"](hass, other, acquire=True, runtime=runtime),
+            vendor,
+        )
+        ns["download_catalog"].assert_called_once()
+        loads.side_effect = None
+        runtime.catalogue_identity = None
+        entered.clear()
+        release.clear()
+        prior_calls = executor_calls
+        first = asyncio.create_task(request())
+        await entered.wait()
+        first.cancel()
+        second = asyncio.create_task(request())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        self.assertEqual(executor_calls, prior_calls + 1)
+        release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        self.assertIs(await second, vendor)
+        self.assertEqual(executor_calls, prior_calls + 2)
+
     async def test_checkpoint_merge_keeps_capture_and_observations(self):
         path = Path(package.__path__[0]) / "__init__.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))

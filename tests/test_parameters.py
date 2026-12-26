@@ -16608,6 +16608,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "restored_controls",
             "restoration_pending",
             "resumed_monitoring_only",
+            "settled_structural_rotation",
             "inventory_cursor_pending",
             "hardware_pending",
             "hardware_cycle_with_failed_object",
@@ -16733,6 +16734,54 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock(return_value={})
+                if phase == "settled_structural_rotation":
+                    now = datetime.now(UTC)
+                    boundary = now - timedelta(seconds=10)
+                    snapshot.selector_plan = SimpleNamespace(structural=(("type", 1),))
+                    snapshot.selector_hints = {"type": object()}
+                    snapshot.selector_observation_times = {"type": boundary}
+                    snapshot.hardware_refresh_after = boundary
+                    requests = owner._ordinary_requests_for_interval(
+                        snapshot,
+                        now=now,
+                        interval=timedelta(seconds=30),
+                        lead=timedelta(0),
+                    )
+                    self.assertNotIn("inventory", requests)
+                    snapshot.selector_observation_times["type"] = boundary - timedelta(
+                        seconds=1
+                    )
+                    requests = owner._ordinary_requests_for_interval(
+                        snapshot,
+                        now=now,
+                        interval=timedelta(seconds=30),
+                        lead=timedelta(0),
+                    )
+                    self.assertEqual(
+                        requests["inventory"].hardware_refresh_after, boundary
+                    )
+                    snapshot.selector_observation_times["type"] = boundary
+                    snapshot.hardware_pending = True
+                    requests = owner._ordinary_requests_for_interval(
+                        snapshot,
+                        now=now,
+                        interval=timedelta(seconds=30),
+                        lead=timedelta(0),
+                    )
+                    self.assertTrue(requests["inventory"].hardware_only)
+                    self.assertEqual(
+                        requests["inventory"].hardware_refresh_after, boundary
+                    )
+                    snapshot.hardware_pending = False
+                    owner._last_full_attempt = 0
+                    requests = owner._ordinary_requests_for_interval(
+                        snapshot,
+                        now=now,
+                        interval=timedelta(seconds=30),
+                        lead=timedelta(0),
+                    )
+                    self.assertEqual(requests["inventory"].hardware_refresh_after, now)
+                    continue
                 if phase == "capture_handoff":
                     health.return_value = {"consecutive_transport_failures": 0}
                     owner._capture_waiting = True
@@ -19561,6 +19610,39 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await namespace["_async_capture_grant"](coordinator, capture, {"value": 1})
         )
         coordinator._capture_wait_identity.assert_not_called()
+
+        # A held physical owner cannot admit capture. Wait for the existing
+        # slot before deriving the fair selection; recheck it under that slot.
+        coordinator.runtime.stop_capture = False
+        coordinator.runtime.capture = capture
+        coordinator._async_read_ordinary = types.MethodType(
+            namespace["_async_read_ordinary"], coordinator
+        )
+        coordinator._ordinary_kind.reset_mock()
+        read.reset_mock()
+        await coordinator._lock.acquire()
+        task = asyncio.create_task(
+            namespace["_async_capture_grant"](coordinator, capture, {"value": 1})
+        )
+        await asyncio.sleep(0)
+        coordinator._ordinary_kind.assert_not_called()
+        read.assert_not_awaited()
+        coordinator._lock.release()
+        self.assertEqual(await asyncio.wait_for(task, timeout=1), {"value": 1})
+        coordinator._ordinary_kind.assert_called()
+
+        # A free slot is still not permission to bypass an owed fair turn.
+        read.reset_mock()
+        coordinator._ordinary_kind.return_value = "inventory"
+        task = asyncio.create_task(
+            namespace["_async_capture_grant"](coordinator, capture, {"value": 1})
+        )
+        await asyncio.sleep(0)
+        read.assert_not_awaited()
+        self.assertEqual(capture.grant_wait_reason, "ordinary_grant_owed")
+        coordinator._ordinary_kind.return_value = "capture"
+        coordinator._capture_turn.set()
+        self.assertEqual(await asyncio.wait_for(task, timeout=1), {"value": 1})
 
     async def test_cancelled_executor_drains_before_releasing_ownership(self):
         started = asyncio.Event()

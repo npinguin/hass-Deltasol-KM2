@@ -335,8 +335,11 @@ This is architecture-level validation, not a native acceptance run. The independ
 #### Exact-head qualification hold (26 December 2026)
 
 Exact PR head `000cfd2181d24a20750204857a8780a147f3e8e0` passed source,
-Ruff, frontend, HACS, Hassfest, exact package/build, native archive,
-and packaged upgrade archive qualification in run `51990757929`.
+Ruff, frontend, HACS, Hassfest, exact package/build, packaged upgrade archive
+and restoration in run `51990757929`. This run did not rerun
+`smoke-archive-stored`; the failure in run `51988756238` still requires
+independent requalification. The earlier native-archive PASS claim was
+incorrect.
 
 The same run held at `smoke-communication-prepare`: 320 of 597 candidates
 were scanned in 41.0 seconds under 63 healthy P3 grants. No sampled
@@ -345,6 +348,96 @@ The existing 60-second acceptance timeout was reached before the capture
 completed. No timeout, retry, priority or acceptance limit was changed.
 The remaining communication-completion and comparative-performance gates
 remain HOLD. This is not a GO or a physical infeasibility finding.
+
+**Continuation diagnosis.** `RelayDiscovery` owns the current hardware
+evidence; the coordinator owns the inventory cohort boundary and its bounded
+continuation. For a compatible controller/profile/changeset, completion
+requires the current cohort's module observations, output roles and applicable
+verified-catalogue input roles to have been attempted without retained cached
+hardware. A refusal is an attempted observation, not a positive capability or
+write authority. `hardware_pending == false` with no compatible owner is not
+proof that hardware was discovered.
+
+The earlier native archive trace showed hardware complete at 30–136 seconds
+but pending again after the HA task drain. Source reproduction identified a
+settled scan being given a fresh cutoff during every planning evaluation,
+creating another rotation before its configured interval. The continuation
+retains an active cohort's original cutoff and starts a new cutoff only for a
+genuinely due rotation. It also removes the broad incomplete-inventory
+presentation suppression introduced in `000cfd2`; the existing scoped
+progress coalescing remains, while incomplete/failure evidence is publishable.
+These corrections require native requalification; the trace alone is not a
+successful `smoke-archive-stored` result.
+
+An isolated native communication reproduction of `b0104cd` also failed the
+unchanged 60-second watchdog. A separate instrumented diagnostic observed
+two concurrent loads of the same catalogue, an 11.858-second wait for
+automatic capture startup, and 1,689 ordinary request projections consuming
+11.704 seconds of event-loop thread CPU. Inclusive timings overlap and are
+not additive. This is not evidence that the hardware scan alone caused the
+capture timeout. The existing catalogue owner now serializes acquisition and
+reuses its verified result; capture's fair selection is rechecked under the
+existing owner slot rather than repeatedly planned before acquiring it.
+Native end-to-end timing, exact workload completion and independent CI remain
+required.
+
+On the subsequent uninstrumented local candidate, the same watchdog still
+expired: the last sample was 448/597 after 51.0 seconds of capture observation,
+with 86 released peer grants and 30.2 seconds of peer occupancy. A separate
+instrumented run measured 7.456 seconds waiting for automatic capture startup,
+8.127 seconds of event-loop CPU in 742 operating projections, 6.344 seconds in
+97 coordinator listener notifications, and 14.538 seconds of cumulative
+100-ms sampler lateness. These measurements overlap, include test-peer and HA
+work, and are not an additive wall-clock decomposition. No sampled budget or
+cooldown wait explains the remaining time. Qualified projection now stops
+planning archive batches after its first unknown-cost grant, exactly where the
+existing projection must stop; this alone has not established a watchdog PASS.
+When the first operating target has no qualified cost and there is no hard
+work or shared wait, the projection likewise validates the unknown outcome
+without planning unrelated competing grants. A later instrumented run measured
+1.484 seconds of inventory projection CPU in 208 calls, versus 5.224 seconds
+in 742 calls before that change. A subsequent uninstrumented run still expired
+at 460/597 in its last 51.3-second capture sample; independent qualification
+remains open. A diagnostic wire trace contained 2,157 responses at 852 distinct
+16-bit indices and 416 lookups at 99 distinct hashes. Repeated indices or hashes
+alone do not establish redundant reads: subindices, owner, freshness, layout
+verification and calibration attempts must be distinguished before reuse.
+A separate diagnostic observed 294 repeated read indices within individual
+grants and no repeated lookup hashes within a grant; the mandatory before/after
+changeset checks are among the possible repeated reads, so these counts do not
+by themselves justify omitting a physical request.
+
+The local stored-archive diagnostic completed the 597-candidate synthetic
+capture and full inventory in 72.280 seconds with 189 controls, followed by
+zero steady-state inventory grants. Its dependency journeys passed, but the
+scenario then failed because that isolated run had no browser; it is not a
+`smoke-archive-stored` PASS. A subsequent local run with an isolated Chromium
+and controlled loopback peer passed the complete `smoke-archive-stored`
+scenario: 597/597 capture candidates, full inventory in 70.843 seconds with
+189 controls, zero steady-state inventory grants, dependency journeys, native
+browser and durable inventory. This is local candidate evidence, not an
+independent CI result; the later projection changes still require the scenario
+on the final candidate. For the deliberately filtered synthetic capture,
+the native backup report found 7,493 required records / 8,214 words: 475
+readable records, 7,015 unscanned, one incomplete packed record and two
+protected records, with 507 words observed. Even assuming current identity,
+`recovery_set_complete` is false. These fixture figures neither establish
+real-site coverage nor prove a restorable SET.
+
+The local source suites for parameters, discovery, native status, grant
+protocol, packaged workflow and backup ran 715 tests: 714 passed and one
+skipped because the
+private native SET input was unavailable. Format and lint passed on the
+changed Python files with F402 excluded; the F402 finding in
+`tests/test_parameters.py` is also present at `b0104cd`.
+
+For an unpublished candidate the existing full Developer Acceptance route is
+the explicit Draft title transition from `dev: DeltaSol 1.3.36` to
+`release: DeltaSol 1.3.36 TEST` after code completion.
+The separate `qualify: DeltaSol 1.3.36` route requires an already published
+TEST and its tag. Draft qualification builds the candidate; the publication
+job requires a non-Draft PR and verified evidence. Neither route is a release
+authorization here.
 
 | Scenario family | Protocol result / invariant |
 | --- | --- |

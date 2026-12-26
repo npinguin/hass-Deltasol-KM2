@@ -2217,14 +2217,7 @@ class DiscoveryStatusSensor(DiscoverySensor):
 
     @callback
     def _publish_relay_inventory(self):
-        relay = self.runtime.vbus_coordinator
-        snapshot = relay.data
-        if (
-            not relay.defer_inventory_projection
-            and not getattr(snapshot, "incomplete", False)
-            and getattr(snapshot, "inventory_cursor", None) is None
-            and getattr(snapshot, "inventory_pending", None) is None
-        ):
+        if not self.runtime.vbus_coordinator.defer_inventory_projection:
             self._publish_capture()
 
     def _projection(self):
