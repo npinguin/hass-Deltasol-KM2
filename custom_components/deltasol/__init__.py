@@ -5625,16 +5625,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         )
         if not captures:
             return {}
-        contracts = profile.settings_for(
-            profile.configuration_changeset, self._configuration_catalog()
-        )
-        selectors = {
-            setting.installed_by.name
-            for setting in contracts
-            if setting.installed_by and setting.weekly_slot is None
-        }
-        if any(setting.weekly_slot is not None for setting in contracts):
-            selectors.update(owner.name for owner in profile.weekly_owners)
+        selectors = profile.capture_hint_selectors(self._configuration_catalog())
         hints = {}
         # The previous completed capture avoids temporarily losing controls
         # during a new scan. The newer observations replace previous hints.

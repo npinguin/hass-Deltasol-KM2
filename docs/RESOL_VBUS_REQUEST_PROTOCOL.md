@@ -445,6 +445,27 @@ communication test still reached the same watchdog; its last sample was
 477/597 after 51.3 seconds of capture observation, with 99 peer grants and
 35.9 seconds of peer occupancy. This is diagnostic progress, not a PASS.
 
+A separate instrumented trace partitioned 54.474 seconds of capture
+observation by precedence: 37.688 seconds with the loopback peer occupied,
+2.984 seconds in native listener publication outside that occupancy, 5.682
+seconds in fair planning outside both, 0.107 seconds in capture application,
+0.016 seconds in checkpoint waiting, 6.088 seconds within the enclosing
+physical-grant calls outside the preceding categories, and 1.909 seconds
+otherwise unattributed. The partition assigns overlaps to the first listed
+category; enclosing-grant time includes setup and scheduling, not just wire
+traffic, and checkpoint time is not total storage latency. It excludes
+automatic capture preparation before observation and uses diagnostic
+instrumentation, not acceptance timing. It therefore narrows the unexplained
+interval without proving its causes or a physical limit.
+
+Fair-planning profiling found repeated traversal of the same static bound
+profile to enumerate capture-hint names. Those names are now derived once per
+exact profile/catalogue binding; capture values and their precedence remain
+live and are not cached. The subsequent uninstrumented native communication
+test still reached the unchanged watchdog, with its last sample at 477/597 in
+51.3 seconds of capture observation. The required correction and native
+qualification therefore remain open.
+
 The local stored-archive diagnostic completed the 597-candidate synthetic
 capture and full inventory in 72.280 seconds with 189 controls, followed by
 zero steady-state inventory grants. Its dependency journeys passed, but the
@@ -463,7 +484,7 @@ protected records, with 507 words observed. Even assuming current identity,
 real-site coverage nor prove a restorable SET.
 
 The local source suites for parameters, discovery, native status, grant
-protocol, packaged workflow and backup ran 717 tests: 716 passed and one
+protocol, packaged workflow and backup ran 720 tests: 719 passed and one
 skipped because the
 private native SET input was unavailable. Format and lint passed on the
 changed Python files with F402 excluded; the F402 finding in

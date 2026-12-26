@@ -395,6 +395,10 @@ class ProfileBinding:
         return self.profile._selector_layout(self.bound, self.catalog)
 
     @cached_property
+    def capture_hint_selectors(self):
+        return self.profile._capture_hint_selectors(self.bound)
+
+    @cached_property
     def native_input_layout(self):
         return MappingProxyType(
             self.profile.native_input_registry(self.catalog)

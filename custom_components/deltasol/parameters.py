@@ -315,6 +315,28 @@ class ControllerProfile:
     def _selector_layout(self, contracts, catalog):
         return tuple(_build_selector_layout(self, contracts, catalog))
 
+    def _capture_hint_selectors(self, contracts):
+        names = {
+            setting.installed_by.name
+            for setting in contracts
+            if setting.installed_by and setting.weekly_slot is None
+        }
+        if any(setting.weekly_slot is not None for setting in contracts):
+            names.update(owner.name for owner in self.weekly_owners)
+        return frozenset(names)
+
+    @cached_property
+    def _unbound_capture_hint_selectors(self):
+        return self._capture_hint_selectors(self.settings)
+
+    def capture_hint_selectors(self, catalog):
+        """Static hint names for this exact profile binding, never observations."""
+        if catalog is None:
+            return self._unbound_capture_hint_selectors
+        if not catalog.matches(self.address, self.configuration_changeset):
+            return frozenset()
+        return catalog.bound_profile(self, self._bind_catalog).capture_hint_selectors
+
     def _hardware_preference_layout(self, catalog):
         return _native_hardware_preference_layout(self, catalog)
 

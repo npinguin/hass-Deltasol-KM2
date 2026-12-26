@@ -7829,6 +7829,78 @@ class ParameterTests(unittest.TestCase):
                 )
             self.assertEqual(build.call_count, 5)
 
+    def test_capture_hint_selectors_are_scoped_to_exact_static_binding(self):
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        base = parameters.PROFILES[0]
+        setting = next(s for s in base.settings if s.installed_by)
+        weekly = replace(setting, weekly_slot=1)
+        profile = replace(base, settings=(setting, weekly), weekly_factory=None)
+        source = catalogue.source_for(base.address, base.configuration_changeset)
+        vendor = catalogue.Catalog(source.digest, (), source)
+        binding = vendor.bound_profile(profile, lambda _: ((setting,), {}))
+        self.assertEqual(
+            profile.capture_hint_selectors(vendor),
+            frozenset({setting.installed_by.name}),
+        )
+        self.assertIs(
+            profile.capture_hint_selectors(vendor), binding.capture_hint_selectors
+        )
+        unbound = {setting.installed_by.name} | {
+            owner.name for owner in profile.weekly_owners
+        }
+        self.assertEqual(profile.capture_hint_selectors(None), unbound)
+        replacement = catalogue.Catalog(source.digest, (), source)
+        replacement.bound_profile(profile, lambda _: ((weekly,), {}))
+        self.assertEqual(
+            profile.capture_hint_selectors(replacement),
+            {owner.name for owner in profile.weekly_owners},
+        )
+        self.assertEqual(
+            profile.capture_hint_selectors(catalogue.Catalog("other", ())), frozenset()
+        )
+
+    def test_capture_hints_read_current_results_and_preserve_newer_precedence(self):
+        source = Path(parameters.__file__).with_name("__init__.py")
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_configuration_hints"
+        )
+        controller = object()
+        profile = SimpleNamespace(
+            configuration_changeset=123,
+            capture_hint_selectors=lambda _: frozenset({"selector", "other"}),
+        )
+        namespace = {"find_profile": lambda _: (profile, controller)}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        previous = SimpleNamespace(
+            controller=controller, changeset=123, results={"selector": 1, "other": 2}
+        )
+        current = SimpleNamespace(
+            controller=controller, changeset=123, results={"selector": 3}
+        )
+        owner = SimpleNamespace(
+            runtime=SimpleNamespace(
+                capture_needs_confirmation=False,
+                previous_capture=previous,
+                capture=current,
+            ),
+            telemetry=SimpleNamespace(observed_inventory={}),
+            _configuration_catalog=lambda: None,
+        )
+        hints = namespace["_configuration_hints"]
+        self.assertEqual(hints(owner), {"selector": 3, "other": 2})
+        current.results["other"] = 4
+        self.assertEqual(hints(owner), {"selector": 3, "other": 4})
+        current.controller = object()
+        self.assertEqual(hints(owner), {"selector": 1, "other": 2})
+        owner.runtime.capture_needs_confirmation = True
+        self.assertEqual(hints(owner), {})
+
     def test_verified_archive_reuses_only_exact_contents(self):
         import hashlib
         import io
