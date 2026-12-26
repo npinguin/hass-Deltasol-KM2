@@ -1,6 +1,6 @@
 # Deterministic VBus request protocol — ownership, fairness and resilience
 
-PR #59 / 1.3.36, 25 December 2026. Technical companion to [RESOL BX Plus research §5.3.2](RESOL_BX_PLUS_RESEARCH.md#532-deterministic-vbus-request-protocol). This specifies the admission, progress, failure, ownership and event-driven demand details of that existing protocol. It does not create a new runtime architecture, acceptance tracker, priority class, persistent scheduler, queue, transport, writer or observation store. Where scheduling wording is ambiguous, this refinement defines the shared fair boundary contract; the existing request classification, safety, observation provenance, exact recovery, grant budgets, acceptance requirements and functional deadlines remain. The coordinator implementation is integrated and source-validated on exact PR head `1371ba5b135c97eba917bb9bed2706ab706097ad`; exact-head independent native Development Acceptance remains outstanding. The physical-grant/ownership/capacity refinement below is normative for the previously underspecified boundaries; dated measurement sections remain historical evidence, not alternate policies. Current qualification and archive analysis are recorded in the companion research section.
+PR #59 / 1.3.36, 26 December 2026. Technical companion to [RESOL BX Plus research §5.3.2](RESOL_BX_PLUS_RESEARCH.md#532-deterministic-vbus-request-protocol). This specifies the admission, progress, failure, ownership and event-driven demand details of that existing protocol. It does not create a new runtime architecture, acceptance tracker, priority class, persistent scheduler, queue, transport, writer or observation store. Where scheduling wording is ambiguous, this refinement defines the shared fair boundary contract; the existing request classification, safety, observation provenance, exact recovery, grant budgets, acceptance requirements and functional deadlines remain. The coordinator implementation is integrated and source-validated on exact PR head `000cfd2181d24a20750204857a8780a147f3e8e0`; exact-head independent native Development Acceptance is held because the existing communication-prepare boundary remains unresolved. The physical-grant/ownership/capacity refinement below is normative for the previously underspecified boundaries; dated measurement sections remain historical evidence, not alternate policies. Current qualification and archive analysis are recorded in the companion research section.
 
 #### Fixed request classification
 
@@ -331,6 +331,20 @@ Independent finite selection graph: 72 cursors, all 512 eligibility masks; acros
 #### Protocol design validation (23 December 2026)
 
 This is architecture-level validation, not a native acceptance run. The independent finite symbolic model represents the three phase positions and the cyclic kind positions (3 × 3 × 2 × 4 = 72 cursor states) across all 512 eligibility masks. Check selection and work conservation for all 36,864 combinations; check 184,320 hard-preemption/global-guard cases; for each of the nine target kinds enumerate all 165,888 transitions with the target continuously eligible and arbitrary eligibility changes of the other kinds. Remove target-service edges from each transition graph: no remaining cycle exists, and the maximum paths to target service are 9 / 6 / 12 ordinary grants for the respective phases. Twenty-nine separate lifecycle, cohort, source, ordering and event-accounting checks cover the following contract outcomes. Nine additional small contract checks cover distinct attempted/reconciled predicates, affected-scope invalidation, partial restart, freshness ordering, oldest-first progress, calibration stop, zero-capacity preservation, isolated suspension and occupancy attribution. Six further small checks cover fresh exact event demand satisfaction, local SET versus exact verification, stale/wrong-owner events, scoped change invalidation, duplicate-event coalescing and base/effective occupancy accounting. The model uses symbolic legal released grant opportunities and exact outcomes, not implementation flags or real clocks, VBus frames, physical capacity, checkpoint storage or HA entities. It does not prove wall-clock renewal, all per-property backlog behavior or native resilience. Validate actual admission, exact grants, source freshness and terminal outcomes independently in DEV before qualification; do not replace the required peer and HA evidence with a model.
+
+#### Exact-head qualification hold (26 December 2026)
+
+Exact PR head `000cfd2181d24a20750204857a8780a147f3e8e0` passed source,
+Ruff, frontend, HACS, Hassfest, exact package/build, native archive,
+and packaged upgrade archive qualification in run `51990757929`.
+
+The same run held at `smoke-communication-prepare`: 320 of 597 candidates
+were scanned in 41.0 seconds under 63 healthy P3 grants. No sampled
+budget/cooldown wait or transport failure was recorded in that snapshot.
+The existing 60-second acceptance timeout was reached before the capture
+completed. No timeout, retry, priority or acceptance limit was changed.
+The remaining communication-completion and comparative-performance gates
+remain HOLD. This is not a GO or a physical infeasibility finding.
 
 | Scenario family | Protocol result / invariant |
 | --- | --- |
