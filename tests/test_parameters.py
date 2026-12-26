@@ -6222,6 +6222,160 @@ class ParameterTests(unittest.TestCase):
         self.assertIs(foreign.merge_restored_inventory(restored), foreign)
         restored = rebound
         named = parameters.RefreshScope(names=frozenset({day}))
+
+        # A fair ordinary turn releases after the reference grant. The
+        # following turn must resume with the verified day grant, not read
+        # the same complete reference pool indefinitely.
+        routine = replace(named, routine=True)
+        first_turn = self.api.discovery_batches(
+            telemetry(), {}, catalogue, restored, routine, progressive=True
+        )
+        header = next(first_turn)
+        header_result = header()
+        checkpoint = first_turn.send(header_result)
+        self.assertIsInstance(checkpoint, parameters.RelayDiscovery)
+        first_turn.close()
+        checkpoint = checkpoint.reconcile(restored)
+        second_turn = self.api.discovery_batches(
+            telemetry(), {}, catalogue, checkpoint, routine, progressive=True
+        )
+        plan = next(second_turn)
+        self.assertIsNone(getattr(plan, "grant_identity", None))
+        planned = plan()
+        read_day = second_turn.send(planned)
+        self.assertIsNotNone(getattr(read_day, "grant_identity", None))
+        self.session.read_parameter_observations.reset_mock()
+        observed, _, _ = read_day()
+        self.assertIn(cap.unique_id, observed)
+        reference_reads = [
+            set(call.args[1])
+            for call in self.session.read_parameter_observations.call_args_list
+        ]
+        self.assertTrue(any(owner.name in names for names in reference_reads))
+        self.assertTrue(any(day in names for names in reference_reads))
+        second_turn.close()
+
+        for stale in (
+            replace(
+                checkpoint,
+                cached_selectors=checkpoint.cached_selectors | {owner.name},
+            ),
+            replace(
+                checkpoint,
+                selector_observation_times={
+                    name: stamp
+                    for name, stamp in checkpoint.selector_observation_times.items()
+                    if name != owner.name
+                },
+            ),
+            replace(
+                checkpoint,
+                selector_hints={
+                    **checkpoint.selector_hints,
+                    owner.name: parameters.ParameterObservation(
+                        owner.index, None, "read_refused"
+                    ),
+                },
+            ),
+            replace(
+                checkpoint,
+                selector_hints={
+                    **checkpoint.selector_hints,
+                    owner.name: parameters.ParameterObservation(
+                        owner.index + 1, 1, "read"
+                    ),
+                },
+            ),
+            replace(
+                checkpoint,
+                selector_observation_times={
+                    **checkpoint.selector_observation_times,
+                    owner.name: (
+                        checkpoint.selector_observation_times[owner.name]
+                        - timedelta(seconds=1)
+                    ),
+                },
+            ),
+        ):
+            with self.subTest(stale=stale):
+                turn = self.api.discovery_batches(
+                    telemetry(), {}, catalogue, stale, routine, progressive=True
+                )
+                self.assertIsNotNone(getattr(next(turn), "grant_identity", None))
+                turn.close()
+
+        # A remembered reference selects a candidate only. The day grant
+        # must independently reject an owner that changed after the header.
+        self.values[owner.name] = (owner.index, 0)
+        changed_turn = self.api.discovery_batches(
+            telemetry(), {}, catalogue, checkpoint, routine, progressive=True
+        )
+        changed_plan = next(changed_turn)
+        changed_read = changed_turn.send(changed_plan())
+        observed, quality, _ = changed_read()
+        self.assertNotIn(cap.unique_id, observed)
+        self.assertEqual(quality[day], "inactive")
+        try:
+            changed_turn.send((observed, quality, {}))
+        except StopIteration:
+            pass
+        else:
+            self.fail("unexpected additional weekly grant")
+
+        other = next(item for item in bx_plus.WEEKLY_OWNERS if item != owner)
+        self.values[other.name] = (other.index, 1)
+        prior_conditions = {
+            condition.name: self.values.get(condition.name)
+            for condition in other.conditions
+        }
+        for condition in other.conditions:
+            self.values[condition.name] = (condition.index, condition.allowed[0])
+        changed_turn = self.api.discovery_batches(
+            telemetry(), {}, catalogue, checkpoint, routine, progressive=True
+        )
+        changed_plan = next(changed_turn)
+        changed_read = changed_turn.send(changed_plan())
+        observed, _, _ = changed_read()
+        self.assertEqual(observed[cap.unique_id].owners, (other.name,))
+        changed_turn.close()
+
+        def refuse_other_reference(address, names, changeset, **kwargs):
+            rows = observe(address, names, changeset, **kwargs)
+            if owner.name in rows:
+                rows[owner.name] = parameters.ParameterObservation(
+                    owner.index, None, "read_refused"
+                )
+            return rows
+
+        self.session.read_parameter_observations.side_effect = refuse_other_reference
+        uncertain_turn = self.api.discovery_batches(
+            telemetry(), {}, catalogue, checkpoint, routine, progressive=True
+        )
+        uncertain_plan = next(uncertain_turn)
+        uncertain_read = uncertain_turn.send(uncertain_plan())
+        observed, quality, _ = uncertain_read()
+        self.assertNotIn(cap.unique_id, observed)
+        self.assertEqual(quality[day], "parameter_unavailable")
+        uncertain_turn.close()
+        self.session.read_parameter_observations.side_effect = observe
+
+        owner_scope = replace(routine, owners=frozenset({owner.name}))
+        owner_turn = self.api.discovery_batches(
+            telemetry(), {}, catalogue, checkpoint, owner_scope, progressive=True
+        )
+        owner_header = next(owner_turn)
+        header_result = owner_header()
+        self.assertNotEqual(header_result[0].property_reasons.get(day), "inactive")
+        owner_turn.close()
+
+        self.values[other.name] = (other.index, 0)
+        for name, value in prior_conditions.items():
+            if value is None:
+                self.values.pop(name)
+            else:
+                self.values[name] = value
+        self.values[owner.name] = (owner.index, 1)
+
         recovered = self.api.discover(
             telemetry(), {}, catalogue, restored, scope=named
         ).reconcile(restored)

@@ -7832,6 +7832,7 @@ def _read_weekly_settings(
     catalog=None,
     schema_verified=False,
     allocation_observations=None,
+    full_reference_scan=False,
 ):
     """Read live program context through the same owner; full proof on mutation."""
     slots = {setting.weekly_slot for setting in settings}
@@ -7842,6 +7843,7 @@ def _read_weekly_settings(
         owner
         for owner in profile.weekly_owners
         if complete
+        or full_reference_scan
         or owner.name in known_owners
         or weekly_reference(hints, owner.name, owner.index) in slots
     )
@@ -10275,7 +10277,7 @@ class RelayParameters:
             # historical programs, before planning their normal verified reads.
             reference_candidates = (
                 {owner.name: owner.index for owner in profile.weekly_owners}
-                if recover_weekly_owners
+                if recover_weekly_owners and not weekly_references_current
                 else owners
             )
             observed = {
@@ -10451,7 +10453,11 @@ class RelayParameters:
                 setting for setting in contracts if setting.name in selected_names
             )
             detached = set()
-            if recover_weekly_owners and reference_candidates:
+            if (
+                recover_weekly_owners
+                and not weekly_references_current
+                and reference_candidates
+            ):
                 references = {
                     weekly_reference(observed, name, index)
                     for name, index in reference_candidates.items()
@@ -10799,6 +10805,32 @@ class RelayParameters:
             )
             for cap in previous.known_settings.values()
         )
+        reference_time = datetime.now(UTC)
+        weekly_references_current = bool(
+            recover_weekly_owners
+            and previous.profile == profile
+            and previous.changeset == profile.configuration_changeset
+            and profile.weekly_owners
+            and len(
+                {
+                    previous.selector_observation_times.get(owner.name)
+                    for owner in profile.weekly_owners
+                }
+            )
+            == 1
+            and all(
+                owner.name not in previous.cached_selectors
+                and weekly_reference(previous.selector_hints, owner.name, owner.index)
+                is not None
+                and isinstance(
+                    stamp := previous.selector_observation_times.get(owner.name),
+                    datetime,
+                )
+                and stamp.tzinfo is not None
+                and stamp <= reference_time
+                for owner in profile.weekly_owners
+            )
+        )
         local_plan = (
             scoped
             and (
@@ -10812,7 +10844,7 @@ class RelayParameters:
             and not scope.objects
             and not scope.owners
             and not scope.recovery_relays
-            and not recover_weekly_owners
+            and (not recover_weekly_owners or weekly_references_current)
             and previous.profile == profile
             and previous.changeset is not None
         )
@@ -10921,6 +10953,7 @@ class RelayParameters:
                     catalog=catalog,
                     schema_verified=entry_anchor,
                     allocation_observations=allocation,
+                    full_reference_scan=weekly_references_current,
                 )
                 return observed, quality, allocation
             renewals = {}
@@ -11116,6 +11149,7 @@ class RelayParameters:
                 changeset,
                 tuple(batch),
                 weekly_read,
+                weekly_references_current if weekly_read else False,
                 owner_context,
                 tuple(sorted(hints.items())) if weekly_read else (),
                 tuple(sorted(known_weekly_owners.get(batch[0].weekly_slot, ())))

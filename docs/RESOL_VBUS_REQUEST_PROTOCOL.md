@@ -264,6 +264,14 @@ identity pairs or packed words, substitute an unrelated value, overwrite a
 newer live selector, or carry a result across owner/scope supersession.
 Reconcile affected selector plans and invalidations before further admission.
 
+For restored weekly controls without live owners, a completed reference
+header can plan a later fair turn only when every exact reference is
+positive, uncached and timestamped together in the compatible live snapshot.
+The eventual weekly property grant independently rereads the complete
+reference pool, owner conditions, layout and values. The earlier header is
+not negative evidence: a partial scope, refusal or changed reference cannot
+establish that another owner is absent.
+
 The current shared-wait integration covers exact bounded measurements selected while HTTP is current, the selected setting members of an exactly replannable operating, static or promoted-static discovery grant, due relay members of the first physical discovery header with a current exact owner, the current capture owner's exact checkpointed batch and the current calibration trial. The existing coordinator retains its ephemeral physical-plan and owner-generation evidence only after a real shared cooldown or budget wait. It narrows measurement and discovery replanning to still-eligible protected generations, checks the selected physical plan, and correlates its members with the dispatched identity before a healthy ordinary receipt consumes the wait. Hard service and unrelated ordinary receipts do not consume it. A member no longer selected by the revalidated plan cannot protect another grant. The header identity does not predict later grants or live registration outcomes. The non-I/O coordinator forecast now prices every currently exact remaining measurement, discovery, capture batch and current calibration trial through those existing owners; opaque or future continuations remain unknown, not zero. This is still conditional on current demand and qualified cost evidence, not a guarantee of future event, grouping or registration outcomes.
 
 Let `H(t)` be occupied seconds of all actual own grant intervals in the existing rolling 60 s load window (including hard work and faults, once). Let `L` be the explicit load fraction, `B=60*L`, `b(g)` the compatible estimated occupied cost for the selected bounded plan. For an ordinary candidate, the earliest legal budget eligibility is the first time at or after legal spacing/transport recovery with `H(t) <= B - min(b(g), B)`. This is the existing admission convention with candidate-specific cost: one grant larger than the configured window budget is admitted only after prior budget drains, not as a claim that the configured number is a strict cap on every actual window. With Automatic load there is no invented fixed percentage; actual calibrated/base spacing, safety and physical availability remain. Preserve existing narrowly necessary hard exceptions; hard cost still increases `H`. Source outage alone does not grant blanket budget bypass to all P2. The current HTTP-failure path's `budgeted=not http_failed` must be classified according to the existing actual safety/recovery obligation, not availability alone; retain mandated exact safety service and report any otherwise infeasible functional deadline. Recheck the real current history, current compatible estimate and guards immediately before each admission; after a grant record actual interval and re-plan, including estimation error. Never guarantee strict rolling actual occupancy from a predicted cost. Projected intervals are diagnostic only and never update the actual observation.
@@ -555,6 +563,40 @@ still reached its unchanged watchdog; the last sample was 473/597 after
 The focused parameter, discovery, grant and backup suites ran 606 tests:
 605 passed and one private-SET case was skipped. Ruff passed with the
 pre-existing F402 excluded.
+
+On the subsequent local worktree based on `c819586`, a restored weekly
+property without owners reproduced a no-progress loop: a fair turn completed
+the 75-reference header, but the next turn repeated that header instead of
+reaching the property grant. The header is now reusable for planning only;
+the property grant still independently verifies the full reference pool.
+The regression fails without this change and checks changed owners, refusal,
+partial scope and stale or mismatched header evidence.
+
+The original clean native cold and restored performance phases passed with
+this worktree and a controlled loopback peer, not an independently packaged
+artifact. In the restored phase, full inventory was 35.771 seconds and 206
+grants, with 189 native configuration controls. Retained-connection recovery
+used 104 grants in 16.80 seconds; reconnect used 81 grants. The preceding
+`c819586` local restored run used 279 inventory grants, 369 retained-recovery
+grants in 61.20 seconds and 210 reconnect grants. These are isolated
+measurements, not physical-site or final-candidate qualification.
+The existing paired-comparison assertions also passed against the previously
+verified 1.3.34 release in both phases, with the same 13-control cadence
+cohort. Cold archive time was 208.303 versus 37.044 seconds, while
+capture-ready was slower at 17.307 versus 21.308 seconds and included
+concurrent work. Restored archive time was 168.988 versus 35.773 seconds.
+The selected maximum cadence gap was 3.205 versus 13.595 seconds; the
+candidate uses the configured 15-second default, unlike the predecessor's
+5-second target. Field-paced maximum gap was 45.407 versus 59.851 seconds,
+with 11 versus 10 HTTP renewals. These measurements do not establish physical
+site acceptance or isolate capture-only costs.
+
+The unchanged local `smoke-communication-prepare` still timed out on this
+worktree. Its last sample was 473/597 at 51.1 seconds of capture observation,
+with 99 released peer grants; this is not the final deadline count. Thus
+weekly-header recovery was a real separate problem, but has not resolved the
+communication watchdog. Independent `smoke-archive-stored`, full Development
+Acceptance and complete SET recoverability remain unproven.
 
 Native physical and logical registry lookups use all matching claims when
 the HA registry supports that API, and retain the existing lookup on older
