@@ -407,6 +407,30 @@ grants and no repeated lookup hashes within a grant; the mandatory before/after
 changeset checks are among the possible repeated reads, so these counts do not
 by themselves justify omitting a physical request.
 
+A later instrumented run confirmed matching controller, changeset and catalogue
+identity for the live selector snapshot and the capture. At its timeout, none
+of the remaining capture candidates had an exact fresh non-cached selector
+observation after capture start. That result does not prove that all repeated
+wire indices are necessary, but it does not support substituting those
+remaining capture reads with selector evidence. A native report profile showed
+repeated static actor-contract traversal; those immutable profile contracts are
+now indexed without caching live observations. Catalogue binding also reuses
+the sensitivity classification of each exact definition only within the same
+synchronous profile compilation. A local CPython profile of catalogue loading
+and binding decreased from 4.251 to 2.384 seconds under profiling; this is not
+a native wall-clock acceptance measurement.
+
+The subsequent uninstrumented native communication test still reached its
+unchanged 60-second watchdog. Its last sample was 460/597 after 51.4 seconds
+of capture observation, with 89 released peer grants and 31.8 seconds of peer
+occupancy. The receipt sample included 30 inventory, 30 capture and 24
+calibration grants; no sampled budget or cooldown wait or transport failure
+explained the remaining time. The manual communication action requests both
+HTTP and VBus recalibration on their existing independent owners, so these
+grants cannot be dismissed as duplicate work without further evidence. These
+overlapping measurements still do not provide a complete wall-clock
+decomposition or establish a runtime or physical feasibility limit.
+
 The local stored-archive diagnostic completed the 597-candidate synthetic
 capture and full inventory in 72.280 seconds with 189 controls, followed by
 zero steady-state inventory grants. Its dependency journeys passed, but the
@@ -425,7 +449,7 @@ protected records, with 507 words observed. Even assuming current identity,
 real-site coverage nor prove a restorable SET.
 
 The local source suites for parameters, discovery, native status, grant
-protocol, packaged workflow and backup ran 715 tests: 714 passed and one
+protocol, packaged workflow and backup ran 717 tests: 716 passed and one
 skipped because the
 private native SET input was unavailable. Format and lint passed on the
 changed Python files with F402 excluded; the F402 finding in

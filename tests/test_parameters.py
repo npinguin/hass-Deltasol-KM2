@@ -7586,6 +7586,49 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(profile.affected_weekly_owners(changeset, name), weekly[name])
         self.assertEqual(replacement.affected_weekly_owners(changeset, name), set())
 
+    def test_actor_physical_contract_index_preserves_exact_profile_dependencies(self):
+        from dataclasses import replace
+
+        profile = parameters.PROFILES[0]
+        pairs = {
+            (reference.name, reference.index)
+            for setting in profile.settings
+            for reference in setting.actor_references()
+        }
+        self.assertTrue(pairs)
+        self.assertTrue(
+            any(
+                parameters.native_actor_physical_contracts(profile, name, index)
+                for name, index in pairs
+            )
+        )
+        for name, index in pairs:
+            expected = {
+                reference.physical
+                for setting in profile.dependent_settings(
+                    profile.configuration_changeset, name
+                )
+                for reference in setting.actor_references()
+                if reference.name == name
+                and reference.index == index
+                and reference.physical
+            }
+            actual = parameters.native_actor_physical_contracts(profile, name, index)
+            self.assertEqual(actual, expected)
+            actual.clear()
+            self.assertEqual(
+                parameters.native_actor_physical_contracts(profile, name, index),
+                expected,
+            )
+        name, index = next(iter(pairs))
+        replacement = replace(profile, settings=())
+        self.assertEqual(
+            parameters.native_actor_physical_contracts(replacement, name, index), set()
+        )
+        self.assertEqual(
+            parameters.native_actor_physical_contracts(profile, name, -1), set()
+        )
+
     def test_profile_binding_review_reports_mismatch_and_keeps_valid_control(self):
         from dataclasses import replace
 
@@ -7646,6 +7689,38 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(profile.binding_review(source.changeset + 1, vendor), ((), {}))
         self.assertFalse(profile.weekly_owners)
         self.assertIsNone(profile.menu_review)
+
+    def test_profile_binding_reuses_sensitivity_only_within_one_catalogue(self):
+        from dataclasses import replace
+
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        configuration = importlib.import_module(f"{PACKAGE}.configuration")
+        base = parameters.PROFILES[0]
+        setting = next(s for s in base.settings if s.name == "AutoSommerWinterzeit")
+        profile = replace(base, settings=(setting, setting), weekly_factory=None)
+        source = catalogue.source_for(base.address, base.configuration_changeset)
+        definition = catalogue.Definition(
+            setting.name,
+            setting.index,
+            "unspecified",
+            "Boolean",
+            {"type_chain": ["Boolean"]},
+        )
+        vendor = catalogue.Catalog(source.digest, (definition,), source)
+        with patch.object(
+            configuration, "is_sensitive", wraps=configuration.is_sensitive
+        ) as classify:
+            self.assertEqual(
+                profile.binding_review(source.changeset, vendor)[0], (setting, setting)
+            )
+            classify.assert_called_once_with(definition)
+        sensitive = replace(definition, excluded="sensitive")
+        other = catalogue.Catalog(source.digest, (sensitive,), source)
+        bound, rejected = profile.binding_review(source.changeset, other)
+        self.assertFalse(bound)
+        self.assertEqual(
+            rejected, {setting.name: ("Catalogue contract layout differs",)}
+        )
 
     def test_profile_read_predicates_and_index_share_exact_binding(self):
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")

@@ -193,6 +193,18 @@ class ControllerProfile:
         return {name: tuple(settings) for name, settings in index.items()}
 
     @cached_property
+    def _actor_physical_contracts(self):
+        """Index immutable profile contracts independently of live evidence."""
+        contracts = {}
+        for setting in self.settings:
+            for reference in setting.actor_references():
+                if reference.physical and reference.name in setting.expected:
+                    contracts.setdefault((reference.name, reference.index), set()).add(
+                        reference.physical
+                    )
+        return {key: frozenset(values) for key, values in contracts.items()}
+
+    @cached_property
     def function_selection_contracts(self):
         """One exact native selection inventory, independent of write admission."""
         result = {}
@@ -326,9 +338,12 @@ class ControllerProfile:
             return (), {}
         bound = []
         rejected = {}
+        sensitivity = {}
         for setting in self.settings:
             try:
-                bound.append(bind_setting(setting, definitions))
+                bound.append(
+                    bind_setting(setting, definitions, _sensitivity=sensitivity)
+                )
             except CatalogError as error:
                 rejected.setdefault(setting.name, set()).add(str(error))
         if self.weekly_factory is not None:
@@ -5581,12 +5596,7 @@ def native_function_identities(catalog, profile, observed):
 
 def native_actor_physical_contracts(profile, name, index):
     """Reuse existing exact actor/physical ordinal dependencies for discovery."""
-    return {
-        reference.physical
-        for setting in profile.dependent_settings(profile.configuration_changeset, name)
-        for reference in setting.actor_references()
-        if reference.name == name and reference.index == index and reference.physical
-    }
+    return set(profile._actor_physical_contracts.get((name, index), ()))
 
 
 def native_hardware_preference_layout(profile, catalog, groups=None):

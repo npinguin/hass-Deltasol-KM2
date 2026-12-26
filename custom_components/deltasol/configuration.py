@@ -1294,7 +1294,7 @@ def _normalized_numeric(definition, limits):
     return normalized
 
 
-def bind_setting(setting, definitions):
+def bind_setting(setting, definitions, *, _sensitivity=None):
     """Bind an approved semantic contract to vendor metadata, fail closed.
 
     Catalogue data defines encoding, never access or save semantics. The
@@ -1303,14 +1303,17 @@ def bind_setting(setting, definitions):
     """
     for name, index in setting.expected.items():
         definition = definitions.get(name)
-        if (
-            definition is None
-            or definition.index != index
-            or is_sensitive(definition)
-            or (
-                definition.excluded
-                and not definition.metadata.get("compound_parent_read_candidate")
-            )
+        if definition is None or definition.index != index:
+            raise CatalogError("Catalogue contract layout differs")
+        if _sensitivity is None:
+            sensitive = is_sensitive(definition)
+        else:
+            if name not in _sensitivity:
+                _sensitivity[name] = is_sensitive(definition)
+            sensitive = _sensitivity[name]
+        if sensitive or (
+            definition.excluded
+            and not definition.metadata.get("compound_parent_read_candidate")
         ):
             raise CatalogError("Catalogue contract layout differs")
     target = definitions[setting.name]
