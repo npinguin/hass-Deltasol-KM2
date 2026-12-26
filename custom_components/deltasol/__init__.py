@@ -135,6 +135,7 @@ from .parameters import (
     parameter_read_slot,
     parse_protocol_test,
     raw_mutation,
+    reconcile_capture_selectors,
     reconcile_http_routes,
     refresh_relay_modes,
     run_parameter_job,
@@ -7807,13 +7808,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         "Controller parameter access is unavailable", "availability"
                     )
 
+            grant_snapshot = None
+
             def prepare():
+                nonlocal grant_snapshot
                 self._check_open()
                 if (self.data.controller, self.data.changeset) != (
                     capture.controller,
                     capture.changeset,
                 ):
                     raise VBusError("Configuration capture context changed")
+                grant_snapshot = self.data
                 physical, packed = capture_read_plan(capture, names)
                 expected = frozenset(names) | frozenset(
                     dependency
@@ -7911,6 +7916,28 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
                 if result is not None:
                     capture.grant_wait_reason = None
+                    if (
+                        self.data is grant_snapshot
+                        and self.runtime.capture is capture
+                        and not self.runtime.capture_needs_confirmation
+                        and not self.runtime.stop_capture
+                        and not self.runtime.closing
+                        and not self.closing
+                        and self.last_update_success
+                        and self.telemetry.last_update_success
+                    ):
+                        previous = self.data
+                        updated = reconcile_capture_selectors(
+                            previous,
+                            capture.catalog,
+                            self.telemetry.observed_inventory,
+                            names,
+                            result,
+                            datetime.now(UTC),
+                        )
+                        if updated is not previous:
+                            self.data = updated
+                            self._notify_progress(previous)
                     return result
                 if self.runtime.stop_capture:
                     return None

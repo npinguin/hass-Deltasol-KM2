@@ -6566,6 +6566,102 @@ def invalidate_native_function_context(catalog, hints, fresh, cached, *, profile
     return cached.union(invalidated & hints.keys()).difference(fresh)
 
 
+def reconcile_capture_selectors(snapshot, catalog, inventory, names, observations, now):
+    """Apply exact independent live capture reads to the existing selector owner."""
+    plan = snapshot.selector_plan
+    profile, controller = find_profile(inventory)
+    if (
+        not isinstance(plan, SelectorReadPlan)
+        or not isinstance(catalog, Catalog)
+        or profile is None
+        or controller is None
+        or plan.catalog is not catalog
+        or profile is not snapshot.profile
+        or controller != snapshot.controller
+        or not catalog.matches(controller.address, snapshot.changeset)
+    ):
+        return snapshot
+    physical_owners = {
+        device.address: device
+        for device in inventory
+        if device.serial == controller.serial
+        and find_device(inventory, device.address) == device
+    }
+    hardware_groups = {
+        group.key
+        for group in profile.groups
+        if (device := physical_owners.get(group.address)) is not None
+        and device.channel == controller.channel
+    }
+    if not plan.reusable_for(
+        plan.base,
+        catalog,
+        profile,
+        snapshot.selector_hints,
+        snapshot.native_observed_setting_names(catalog),
+        hardware_groups,
+    ):
+        return snapshot
+    paired = {
+        definition.name
+        for fields in catalog.function_inventory_fields.values()
+        if fields.get("type") is not None and fields.get("number") is not None
+        for role in ("type", "number")
+        if (definition := fields[role]) is not None
+    }
+    structural = dict(plan.structural)
+    fresh = {
+        name: row
+        for name, index in names.items()
+        if name in structural
+        and structural[name] == index
+        and (definition := catalog.by_name.get(name)) is not None
+        and definition.index == index
+        and index not in catalog.sensitive_indices
+        and name not in paired
+        and name not in catalog.packed_weekly_fields
+        and (name not in snapshot.selector_hints or name in snapshot.cached_selectors)
+        and (row := observations.get(name)) is not None
+        and row.status == "read"
+        and row.index == index
+        and type(row.value) is int
+        and -(2**31) <= row.value < 2**31
+    }
+    if not fresh:
+        return snapshot
+    hints = dict(snapshot.selector_hints)
+    cached = invalidate_native_function_context(
+        catalog, hints, fresh, snapshot.cached_selectors, profile=profile
+    )
+    hints.update(fresh)
+    times = {**snapshot.selector_observation_times, **dict.fromkeys(fresh, now)}
+    if not plan.matches(hints):
+        plan = selector_read_plan(
+            plan.base,
+            catalog,
+            hints,
+            profile=profile,
+            include_preferences=plan.include_preferences,
+            observed_settings=plan.observed_settings,
+            hardware_groups=plan.hardware_groups,
+        )
+    layout = dict(plan.selectors)
+    hints = {name: row for name, row in hints.items() if name in layout}
+    return replace(
+        snapshot,
+        selector_hints=hints,
+        selector_observation_times={
+            name: stamp for name, stamp in times.items() if name in hints
+        },
+        cached_selectors=cached.intersection(hints),
+        selector_plan=plan,
+        selector_total=len(plan.selectors),
+        selector_cursor=snapshot.selector_cursor % len(plan.selectors)
+        if plan.selectors
+        else 0,
+    )
+
+
 def scheduled_setting_names(contracts, hints):
     """Select installed candidates; a hint never grants live write authority."""
     eligible = set()

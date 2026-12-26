@@ -255,6 +255,15 @@ An action queued while an ordinary grant waits for an offer wakes the existing r
 
 For ordinary candidates use the saved phase/kind/oldest member ordering. A currently invalid, inapplicable, suspended, manual-override-blocked, unsafe, or genuinely non-runnable member is not entitled to block other work; preserve its applicable unresolved semantics and re-admit on meaningful change. Distinguish shared physical wait (cooldown/backoff/recovery/load) from semantic ineligibility. For an otherwise legal bounded owed ordinary plan, protect the next attainable resource opportunity: **do not fill its budget drain with another ordinary grant**. Wait outside the lock and return on existing meaningful wakeups, revalidate the same owed position, or serve hard work. No lifetime reservation or new queue: derive the owed plan again from the unchanged cursor and oldest valid member. When that member becomes satisfied/invalid/suspended, reconsider the next eligible one. If its safe dependency bundle exceeds a physical guard, split only via the existing legal packer at independent semantic boundaries; never split mandatory packed/identity/verification units. If it cannot be admitted at all, report the exact constraint and allow siblings. This constrained work-conservation rule prevents a feasible expensive grant being permanently denied by recurrent cheap grants; ordinary work cannot postpone its own or another earned phase by merely recalculating the candidate selection. Hard work may still exhaust actual supply and a continuously unavailable target is outside the fairness theorem.
 
+An actual completed capture grant may also supply the existing inventory
+owner with an exact independent structural selector read, timestamped on
+return from that grant, while the same controller, catalogue, layout and
+coordinator snapshot remain current. This is not permission to promote an
+archived capture or a restored checkpoint to live evidence. Do not split
+identity pairs or packed words, substitute an unrelated value, overwrite a
+newer live selector, or carry a result across owner/scope supersession.
+Reconcile affected selector plans and invalidations before further admission.
+
 The current shared-wait integration covers exact bounded measurements selected while HTTP is current, the selected setting members of an exactly replannable operating, static or promoted-static discovery grant, due relay members of the first physical discovery header with a current exact owner, the current capture owner's exact checkpointed batch and the current calibration trial. The existing coordinator retains its ephemeral physical-plan and owner-generation evidence only after a real shared cooldown or budget wait. It narrows measurement and discovery replanning to still-eligible protected generations, checks the selected physical plan, and correlates its members with the dispatched identity before a healthy ordinary receipt consumes the wait. Hard service and unrelated ordinary receipts do not consume it. A member no longer selected by the revalidated plan cannot protect another grant. The header identity does not predict later grants or live registration outcomes. The non-I/O coordinator forecast now prices every currently exact remaining measurement, discovery, capture batch and current calibration trial through those existing owners; opaque or future continuations remain unknown, not zero. This is still conditional on current demand and qualified cost evidence, not a guarantee of future event, grouping or registration outcomes.
 
 Let `H(t)` be occupied seconds of all actual own grant intervals in the existing rolling 60 s load window (including hard work and faults, once). Let `L` be the explicit load fraction, `B=60*L`, `b(g)` the compatible estimated occupied cost for the selected bounded plan. For an ordinary candidate, the earliest legal budget eligibility is the first time at or after legal spacing/transport recovery with `H(t) <= B - min(b(g), B)`. This is the existing admission convention with candidate-specific cost: one grant larger than the configured window budget is admitted only after prior budget drains, not as a claim that the configured number is a strict cap on every actual window. With Automatic load there is no invented fixed percentage; actual calibrated/base spacing, safety and physical availability remain. Preserve existing narrowly necessary hard exceptions; hard cost still increases `H`. Source outage alone does not grant blanket budget bypass to all P2. The current HTTP-failure path's `budgeted=not http_failed` must be classified according to the existing actual safety/recovery obligation, not availability alone; retain mandated exact safety service and report any otherwise infeasible functional deadline. Recheck the real current history, current compatible estimate and guards immediately before each admission; after a grant record actual interval and re-plan, including estimation error. Never guarantee strict rolling actual occupancy from a predicted cost. Projected intervals are diagnostic only and never update the actual observation.
@@ -523,6 +532,29 @@ justified timing-evidence and fairness contract, not treating grant
 occupancy as qualified timing or silently relaxing either invariant.
 Index overlap between capture and inventory alone is not evidence that the
 same observations may replace one another.
+
+An instrumented live-capture reconciliation prototype accepted exact
+independent structural observations into the current selector owner. Its
+last sample recorded 34 calls, 15 changed snapshots and 61 dated selector
+members; this demonstrates reconciliation, not 61 avoided physical grants.
+The same trial still reached the unchanged communication watchdog, with its
+last sample at 473/597 after 51.2 seconds of capture observation. Subsequent
+catalogue, sensitive-index and value-range guards were covered by local source
+tests but were not present in that native trial. The trial does not qualify
+the current worktree or establish an end-to-end speedup.
+
+On the later guarded worktree, the local isolated `smoke-archive-stored`
+scenario passed with its existing watchdogs, a matching stored checkpoint,
+Chromium and a controlled loopback peer: manual capture 597/597, full inventory
+43.589 seconds with 189 controls, zero continuation grants, dependency journeys,
+browser and durable inventory. This is not an independent CI result, packaged
+artifact qualification or evidence that the communication watchdog passed.
+An uninstrumented `smoke-communication-prepare` on the same product code
+still reached its unchanged watchdog; the last sample was 473/597 after
+51.7 seconds of capture observation, not the final value at the deadline.
+The focused parameter, discovery, grant and backup suites ran 606 tests:
+605 passed and one private-SET case was skipped. Ruff passed with the
+pre-existing F402 excluded.
 
 Native physical and logical registry lookups use all matching claims when
 the HA registry supports that API, and retain the existing lookup on older

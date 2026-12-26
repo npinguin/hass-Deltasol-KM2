@@ -3003,6 +3003,153 @@ class ParameterTests(unittest.TestCase):
         self.assertNotIn(("output", slot), rejected.cached_hardware)
         self.session.write_verified.assert_not_called()
 
+    def test_capture_reconciles_only_independent_current_selector_reads(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalog.source_for(0x7112, 0x2734DABC)
+        names = {
+            "pending": 100,
+            "cached": 101,
+            "current": 102,
+            "refused": 103,
+            "wrong_index": 104,
+            "pair_type": 105,
+            "pair_number": 106,
+            "packed": 107,
+            "boolean": 108,
+            "out_of_range": 109,
+            "sensitive": 110,
+        }
+        definitions = {
+            name: catalog.Definition(
+                name,
+                index,
+                "preferences",
+                "Number",
+                {"type_chain": ["Number"], "rpt_storage": "preferences"},
+            )
+            for name, index in names.items()
+        }
+        vendor = catalog.Catalog(source.digest, tuple(definitions.values()), source)
+        vendor.__dict__["function_inventory_fields"] = {
+            "pair": {
+                "type": definitions["pair_type"],
+                "number": definitions["pair_number"],
+            }
+        }
+        vendor.__dict__["packed_weekly_fields"] = {"packed": {}}
+        vendor.__dict__["sensitive_indices"] = frozenset({110})
+        inventory = parameters.device_inventory(telemetry())
+        profile, controller = parameters.find_profile(inventory)
+        layout = tuple(names.items())
+        plan = parameters.SelectorReadPlan(
+            layout,
+            layout,
+            (),
+            (),
+            vendor,
+            profile,
+            layout,
+            frozenset(),
+            frozenset({"controller"}),
+            True,
+        )
+        earlier = datetime.now(UTC) - timedelta(seconds=5)
+        now = datetime.now(UTC)
+        current = parameters.ParameterObservation(102, 42, "read")
+        cached = parameters.ParameterObservation(101, 2, "read")
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=profile.configuration_changeset,
+            selector_plan=plan,
+            selector_total=len(layout),
+            selector_hints={"current": current, "cached": cached},
+            selector_observation_times={"current": earlier},
+            cached_selectors=frozenset({"cached"}),
+        )
+        observations = {
+            name: parameters.ParameterObservation(index, 9, "read")
+            for name, index in names.items()
+        }
+        observations["refused"] = parameters.ParameterObservation(
+            103, None, "read_refused"
+        )
+        observations["wrong_index"] = parameters.ParameterObservation(999, 9, "read")
+        observations["boolean"] = parameters.ParameterObservation(108, True, "read")
+        observations["out_of_range"] = parameters.ParameterObservation(
+            109, 2**31, "read"
+        )
+        result = parameters.reconcile_capture_selectors(
+            snapshot, vendor, inventory, names, observations, now
+        )
+        self.assertEqual(result.selector_hints["pending"], observations["pending"])
+        self.assertEqual(result.selector_hints["cached"], observations["cached"])
+        self.assertEqual(result.selector_observation_times["pending"], now)
+        self.assertEqual(result.selector_observation_times["cached"], now)
+        self.assertNotIn("cached", result.cached_selectors)
+        self.assertEqual(result.selector_hints["current"], current)
+        self.assertEqual(result.selector_observation_times["current"], earlier)
+        before = parameters.pending_selector_batch(
+            layout,
+            vendor,
+            snapshot.selector_hints,
+            snapshot.cached_selectors,
+            profile,
+            references=(),
+        )
+        after = parameters.pending_selector_batch(
+            layout,
+            vendor,
+            result.selector_hints,
+            result.cached_selectors,
+            profile,
+            references=(),
+        )
+        self.assertTrue({"pending", "cached"} <= before.keys())
+        self.assertTrue({"pending", "cached"}.isdisjoint(after))
+        for name in (
+            "refused",
+            "wrong_index",
+            "pair_type",
+            "pair_number",
+            "packed",
+            "boolean",
+            "out_of_range",
+            "sensitive",
+        ):
+            self.assertNotIn(name, result.selector_hints)
+        self.assertNotIn("pending", snapshot.selector_hints)
+        replacement = catalog.Catalog(
+            source.digest, tuple(definitions.values()), source
+        )
+        self.assertIs(
+            parameters.reconcile_capture_selectors(
+                snapshot, replacement, inventory, names, observations, now
+            ),
+            snapshot,
+        )
+        stale = replace(snapshot, selector_plan=replace(plan, hardware_groups=None))
+        self.assertIs(
+            parameters.reconcile_capture_selectors(
+                stale, vendor, inventory, names, observations, now
+            ),
+            stale,
+        )
+        changing = replace(
+            snapshot, selector_plan=replace(plan, inputs=(("pending", None),))
+        )
+        refreshed_plan = replace(plan, inputs=(("pending", observations["pending"]),))
+        with patch.object(
+            parameters, "selector_read_plan", return_value=refreshed_plan
+        ) as replan:
+            replanned = parameters.reconcile_capture_selectors(
+                changing, vendor, inventory, names, observations, now
+            )
+        replan.assert_called_once()
+        self.assertIs(replanned.selector_plan, refreshed_plan)
+
     def test_late_checkpoint_keeps_exact_live_selector_scope(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
         source = catalog.source_for(0x7112, 0x2734DABC)
@@ -19719,6 +19866,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         capture = SimpleNamespace(
             controller="owner", changeset=1, packed_days={}, catalog=None
         )
+        coordinator.runtime.capture = capture
+        coordinator.runtime.capture_needs_confirmation = False
+        coordinator.runtime.closing = False
+        coordinator.closing = False
+        coordinator.telemetry.observed_inventory = {}
+        namespace["reconcile_capture_selectors"] = Mock(return_value=coordinator.data)
         read.return_value = {"value": 1}
         task = asyncio.create_task(
             namespace["_async_capture_grant"](coordinator, capture, {"value": 1})
@@ -19729,6 +19882,69 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         coordinator._capture_turn.set()
         self.assertEqual(await asyncio.wait_for(task, timeout=1), {"value": 1})
         read.assert_awaited_once()
+        namespace["reconcile_capture_selectors"].assert_called_once()
+
+        previous = coordinator.data
+        updated = SimpleNamespace(controller="owner", changeset=1)
+        coordinator._notify_progress = Mock()
+        namespace["reconcile_capture_selectors"].return_value = updated
+        self.assertEqual(
+            await namespace["_async_capture_grant"](coordinator, capture, {"value": 1}),
+            {"value": 1},
+        )
+        self.assertIs(coordinator.data, updated)
+        coordinator._notify_progress.assert_called_once_with(previous)
+        coordinator.data = previous
+        namespace["reconcile_capture_selectors"].return_value = previous
+
+        # A concurrent snapshot supersession cannot turn the old result
+        # into live selector evidence.
+        namespace["reconcile_capture_selectors"].reset_mock()
+        read.reset_mock()
+        earlier_snapshot = coordinator.data
+
+        async def supersede(_kind, _operation, *_args, **_authority):
+            coordinator.data = SimpleNamespace(controller="owner", changeset=1)
+            return {"value": 1}
+
+        coordinator._async_physical_grant = supersede
+        self.assertEqual(
+            await namespace["_async_capture_grant"](coordinator, capture, {"value": 1}),
+            {"value": 1},
+        )
+        namespace["reconcile_capture_selectors"].assert_not_called()
+        coordinator.data = earlier_snapshot
+
+        for owner, attribute, replacement in (
+            (coordinator.telemetry, "last_update_success", False),
+            (coordinator.runtime, "capture", SimpleNamespace()),
+            (coordinator.runtime, "stop_capture", True),
+        ):
+            original = getattr(owner, attribute)
+
+            async def change_context(
+                _kind,
+                _operation,
+                *_args,
+                owner=owner,
+                attribute=attribute,
+                replacement=replacement,
+                **_authority,
+            ):
+                setattr(owner, attribute, replacement)
+                return {"value": 1}
+
+            with self.subTest(attribute=attribute):
+                coordinator._async_physical_grant = change_context
+                self.assertEqual(
+                    await namespace["_async_capture_grant"](
+                        coordinator, capture, {"value": 1}
+                    ),
+                    {"value": 1},
+                )
+                namespace["reconcile_capture_selectors"].assert_not_called()
+                setattr(owner, attribute, original)
+        coordinator._async_physical_grant = physical
 
         # Stop remains distinct from granting permission to do a read.
         read.reset_mock()
