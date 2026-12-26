@@ -1453,6 +1453,23 @@ class TelemetryContinuityTests(unittest.TestCase):
             status._attr_extra_state_attributes["hardware_discovery"],
             {"status": "controller_unavailable"},
         )
+
+        relay.data = SimpleNamespace(
+            incomplete=True,
+            inventory_cursor=object(),
+            inventory_pending=(frozenset({"unresolved"}), None),
+        )
+        status._publish_relay_inventory()
+        self.assertEqual(status.async_write_ha_state.call_count, 2)
+        relay.data = SimpleNamespace(
+            incomplete=False,
+            inventory_cursor=None,
+            inventory_pending=None,
+        )
+        runtime.capture.status = "running"
+        runtime.capture.summary = lambda: {"scanned_count": 597}
+        status._publish_relay_inventory()
+        self.assertEqual(status.async_write_ha_state.call_count, 3)
         runtime.stop_capture = True
         status._publish_capture()
         self.assertEqual(status._attr_native_value, "pausing")
@@ -1482,7 +1499,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         progress._publish_capture()
         self.assertEqual(status._attr_native_value, "complete")
         self.assertEqual(progress._attr_native_value, 100)
-        self.assertEqual(hardware.call_count, 2)
+        self.assertEqual(hardware.call_count, 3)
         # Each independent hardware input invalidates the presentation.
         for change in (
             lambda: setattr(relay, "data", object()),
