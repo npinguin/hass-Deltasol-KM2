@@ -4139,6 +4139,59 @@ class TelemetryNamingTests(unittest.TestCase):
 
 
 class ConfigurationPresentationTests(unittest.TestCase):
+    def test_exclusive_devices_support_single_and_shared_registry_models(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "exclusive_entry_devices"
+        )
+
+        class SingleOwner:
+            config_entry_id = "entry"
+            is_composite_device = False
+
+            @property
+            def config_entries(self):
+                raise AssertionError("Deprecated property must not be accessed")
+
+        modern = SingleOwner()
+        foreign = SimpleNamespace(config_entry_id="other", is_composite_device=False)
+        legacy = SimpleNamespace(config_entries={"entry"})
+        shared = SimpleNamespace(config_entries={"entry", "other"})
+        composite = SimpleNamespace(
+            config_entry_id="entry",
+            is_composite_device=True,
+            config_entries={"entry", "other"},
+        )
+        composite_exclusive = SimpleNamespace(
+            config_entry_id="entry",
+            is_composite_device=True,
+            config_entries={"entry"},
+        )
+        namespace = {
+            "dr": SimpleNamespace(
+                async_entries_for_config_entry=lambda *_: (
+                    modern,
+                    foreign,
+                    legacy,
+                    shared,
+                    composite,
+                    composite_exclusive,
+                )
+            )
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        self.assertEqual(
+            namespace["exclusive_entry_devices"](object(), "entry"),
+            [modern, legacy, composite_exclusive],
+        )
+
     def test_native_function_publication_reconciles_only_changed_property_owners(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         method = next(

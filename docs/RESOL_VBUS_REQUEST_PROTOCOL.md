@@ -412,7 +412,11 @@ identity for the live selector snapshot and the capture. At its timeout, none
 of the remaining capture candidates had an exact fresh non-cached selector
 observation after capture start. That result does not prove that all repeated
 wire indices are necessary, but it does not support substituting those
-remaining capture reads with selector evidence. A native report profile showed
+remaining capture reads with selector evidence. Another trace found nine
+remaining candidates with a matching dated live scalar control observation,
+none in the next batch; this count is not proof of safe capture substitution,
+which also requires capture ordering, packed-word and ownership semantics.
+A native report profile showed
 repeated static actor-contract traversal; those immutable profile contracts are
 now indexed without caching live observations. Catalogue binding also reuses
 the sensitivity classification of each exact definition only within the same
@@ -430,6 +434,16 @@ HTTP and VBus recalibration on their existing independent owners, so these
 grants cannot be dismissed as duplicate work without further evidence. These
 overlapping measurements still do not provide a complete wall-clock
 decomposition or establish a runtime or physical feasibility limit.
+
+Listener-level profiling also exposed repeated use of the deprecated
+multi-entry Home Assistant device registry property during native publication.
+The exclusive-owner filter now uses the current single-entry API where
+available, retaining the multi-entry check for older HA and restored composite
+devices. Local tests include actual HA 2025.5 and 2026.12 registry objects,
+including exclusion of shared legacy ownership. A subsequent uninstrumented
+communication test still reached the same watchdog; its last sample was
+477/597 after 51.3 seconds of capture observation, with 99 peer grants and
+35.9 seconds of peer occupancy. This is diagnostic progress, not a PASS.
 
 The local stored-archive diagnostic completed the 597-candidate synthetic
 capture and full inventory in 72.280 seconds with 189 controls, followed by

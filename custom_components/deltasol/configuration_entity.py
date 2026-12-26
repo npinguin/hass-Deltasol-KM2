@@ -160,9 +160,10 @@ def exclusive_entry_devices(registry, entry_id):
         device
         for device in dr.async_entries_for_config_entry(registry, entry_id)
         if (
-            device.config_entries == {entry_id}
-            if hasattr(device, "config_entries")
-            else getattr(device, "config_entry_id", None) == entry_id
+            device.config_entry_id == entry_id
+            if hasattr(device, "config_entry_id")
+            and not getattr(device, "is_composite_device", False)
+            else getattr(device, "config_entries", set()) == {entry_id}
         )
     ]
 
