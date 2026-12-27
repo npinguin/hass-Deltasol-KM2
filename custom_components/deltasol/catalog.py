@@ -350,20 +350,25 @@ class Definition:
     metadata: dict
     excluded: str | None = None
 
+    @cached_property
+    def sensitive(self):
+        """Cache the immutable catalogue classification across owner projections."""
+        return self.excluded == "sensitive" or any(
+            SENSITIVE.search(str(value))
+            for value in (
+                self.name,
+                self.type_id,
+                self.metadata.get("struct_ref"),
+                self.metadata.get("compound_ref"),
+                *self.metadata.get("type_chain", []),
+            )
+            if value
+        )
+
 
 def is_sensitive(definition):
     """Shared fail-closed classifier for discovery, export and comparison."""
-    return definition.excluded == "sensitive" or any(
-        SENSITIVE.search(str(value))
-        for value in (
-            definition.name,
-            definition.type_id,
-            definition.metadata.get("struct_ref"),
-            definition.metadata.get("compound_ref"),
-            *definition.metadata.get("type_chain", []),
-        )
-        if value
-    )
+    return definition.sensitive
 
 
 @dataclass(frozen=True)

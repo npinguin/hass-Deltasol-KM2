@@ -9380,6 +9380,7 @@ def record_priority_service(priority_service, row):
             "semantic_expected_members": 0,
             "semantic_completed_members": 0,
             "plan_identities": Counter(),
+            "by_request_kind": {},
         },
     )
     physical_grants = row.get("physical_grants", 0)
@@ -9394,6 +9395,49 @@ def record_priority_service(priority_service, row):
     stats["read_requests"] += row.get("read_requests", 0)
     stats["lookup_requests"] += row.get("lookup_requests", 0)
     stats["request_kinds"][row.get("request_kind") or "unknown"] += physical_grants
+    request_kind = row.get("request_kind") or "unknown"
+    kind_stats = stats["by_request_kind"].setdefault(
+        request_kind,
+        {
+            "sessions": 0,
+            "physical_grants": 0,
+            "healthy_grants": 0,
+            "occupied_seconds": 0.0,
+            "operation_seconds": 0.0,
+            "session_seconds": 0.0,
+            "read_requests": 0,
+            "lookup_requests": 0,
+            "transport_failures": 0,
+            "release_recoveries": 0,
+            "semantic_complete": 0,
+            "semantic_partial": 0,
+            "semantic_no_progress": 0,
+            "semantic_receipt_missing": 0,
+            "semantic_expected_members": 0,
+            "semantic_completed_members": 0,
+            "phase_seconds": {},
+        },
+    )
+    kind_stats["sessions"] += 1
+    kind_stats["physical_grants"] += physical_grants
+    kind_stats["healthy_grants"] += int(
+        physical_grants > 0 and row.get("healthy_grant") is True
+    )
+    kind_stats["occupied_seconds"] += row.get("occupied_seconds", 0.0)
+    kind_stats["operation_seconds"] += row.get("phase_seconds", {}).get(
+        "operation", 0.0
+    )
+    kind_stats["session_seconds"] += row.get("phase_seconds", {}).get("session", 0.0)
+    kind_stats["read_requests"] += row.get("read_requests", 0)
+    kind_stats["lookup_requests"] += row.get("lookup_requests", 0)
+    kind_stats["transport_failures"] += int(
+        row.get("failure") is not None and not row.get("deferred")
+    )
+    kind_stats["release_recoveries"] += int(bool(row.get("release_recovered")))
+    for phase, seconds in row.get("phase_seconds", {}).items():
+        kind_stats["phase_seconds"][phase] = (
+            kind_stats["phase_seconds"].get(phase, 0.0) + seconds
+        )
     if row.get("hard_reason"):
         stats["hard_reasons"][row["hard_reason"]] += 1
         if physical_grants:
@@ -9413,11 +9457,20 @@ def record_priority_service(priority_service, row):
             stats["semantic_expected_members"] += len(expected)
             stats["semantic_completed_members"] += len(completed)
             stats["semantic_no_progress"] += int(not completed)
+            kind_stats["semantic_expected_members"] += len(expected)
+            kind_stats["semantic_completed_members"] += len(completed)
+            kind_stats["semantic_no_progress"] += int(not completed)
         else:
             stats["semantic_receipt_missing"] += physical_grants
+            kind_stats["semantic_receipt_missing"] += physical_grants
     if completion:
         stats["semantic_complete"] += int(completion.get("complete") is True)
         stats["semantic_partial"] += int(
+            completion.get("complete") is False
+            and bool(completion.get("completed_members"))
+        )
+        kind_stats["semantic_complete"] += int(completion.get("complete") is True)
+        kind_stats["semantic_partial"] += int(
             completion.get("complete") is False
             and bool(completion.get("completed_members"))
         )
@@ -9426,14 +9479,40 @@ def record_priority_service(priority_service, row):
 def priority_service_summary(priority_service, receipt_gaps):
     request_kinds = Counter()
     hard_grants = Counter()
+    by_request_kind = {}
     for stats in priority_service.values():
         request_kinds.update(stats["request_kinds"])
         hard_grants.update(stats["hard_grants_by_reason"])
+        for kind, row in stats["by_request_kind"].items():
+            aggregate = by_request_kind.setdefault(
+                kind,
+                {key: 0 for key in row if key != "phase_seconds"}
+                | {"phase_seconds": {}},
+            )
+            for key, value in row.items():
+                if key == "phase_seconds":
+                    for phase, seconds in value.items():
+                        aggregate[key][phase] = aggregate[key].get(phase, 0.0) + seconds
+                else:
+                    aggregate[key] += value
     return {
         "receipt_count": sum(stats["sessions"] for stats in priority_service.values()),
         "receipt_gaps": receipt_gaps,
         "request_kinds": dict(request_kinds),
         "hard_grants_by_reason": dict(hard_grants),
+        "by_request_kind": {
+            kind: {
+                **row,
+                "occupied_seconds": round(row["occupied_seconds"], 3),
+                "operation_seconds": round(row["operation_seconds"], 3),
+                "session_seconds": round(row["session_seconds"], 3),
+                "phase_seconds": {
+                    phase: round(seconds, 3)
+                    for phase, seconds in row["phase_seconds"].items()
+                },
+            }
+            for kind, row in sorted(by_request_kind.items())
+        },
         "by_priority": {
             f"{base}/{effective}": {
                 **stats,
@@ -9454,7 +9533,9 @@ def priority_service_summary(priority_service, receipt_gaps):
     }
 
 
-async def observe_capture_completion(hass, entry, registry, *, phase, button=None):
+async def observe_capture_completion(
+    hass, entry, registry, *, phase, button=None, trace=None, session_cursor=None
+):
     """Black-box capture liveness: public native state and independent peer frames.
 
     This observer neither advances the scheduler nor calculates its priorities.
@@ -9475,7 +9556,7 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
     control = hass.states.get(control_id) if control_id else None
     observation = control.attributes.get("last_observed_at") if control else None
     renewals = 0
-    trace = []
+    trace = [] if trace is None else trace
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
     started = time.monotonic()
     last_report = started - 5
@@ -9486,11 +9567,14 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
     relay = vbus_owner(entry.runtime_data)
     assert relay is not None
     health = relay.api.parameter_transport_health() or {}
-    session_cursor = health.get("sessions", 0)
+    if session_cursor is None:
+        session_cursor = health.get("sessions", 0)
     priority_service = {}
     receipt_gaps = 0
-    assert Peer.cadence_trace is None
-    Peer.cadence_trace = trace
+    if Peer.cadence_trace is None:
+        Peer.cadence_trace = trace
+    else:
+        assert Peer.cadence_trace is trace
     count = initial_count
     try:
         if button:
@@ -9504,6 +9588,28 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
             count = status.attributes.get("scanned_count", 0)
             observed_at = time.monotonic()
             sample_seconds = max(0.0, observed_at - sampled_at)
+            performance = relay.runtime.performance_test
+            timing_samples = [
+                performance._timing_sample(sample) for sample in performance.samples
+            ]
+            timing_samples = [sample for sample in timing_samples if sample]
+            timing_report = performance.latest or {}
+            calibration = {
+                "active": performance.active,
+                "requested": performance.requested,
+                "commissioning_status": performance.commissioning_status,
+                "wait_reason": performance.wait_reason,
+                "sample_count": len(performance.samples),
+                "valid_timing_samples": len(timing_samples),
+                "candidate_gaps": sorted(
+                    {sample["candidate"] for sample in timing_samples}
+                ),
+                "latest_status": timing_report.get("status"),
+                "latest_reason": timing_report.get("reason"),
+                "applied_profile": bool(
+                    (relay.api.parameter_timing() or {}).get("report")
+                ),
+            }
             wait_reason = status.attributes.get("grant_wait_reason")
             load_wait = relay.api.parameter_load_wait()
             cooldown = relay.api.parameter_cooldown_remaining()
@@ -9572,7 +9678,9 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
                     f"sampled_cooldown_wait_seconds={cooldown_wait_seconds:.1f} "
                     f"load_wait_remaining={load_wait:.2f} "
                     f"cooldown_remaining={cooldown:.2f} "
-                    f"receipts_by_priority={priority_service} "
+                    f"calibration={calibration} "
+                    "receipts_by_priority="
+                    f"{priority_service_summary(priority_service, receipt_gaps)} "
                     f"unseen_receipts={receipt_gaps} "
                     f"error={status.attributes.get('last_error')}",
                     flush=True,
@@ -9588,7 +9696,8 @@ async def observe_capture_completion(hass, entry, registry, *, phase, button=Non
             f"NATIVE_CAPTURE {phase} PASS scanned={count} "
             f"released_peer_grants={sum(row['end'] is not None for row in trace)} "
             f"selected_control_timestamp_renewals={renewals} "
-            f"receipts_by_priority={priority_service} "
+            f"receipts_by_priority="
+            f"{priority_service_summary(priority_service, receipt_gaps)} "
             f"unseen_receipts={receipt_gaps} "
             f"elapsed={time.monotonic() - started:.1f}s",
             flush=True,
@@ -17901,7 +18010,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             relay.data.known_relays[uid],
             Peer.presence_lookup,
         )
-        failure_count = 3 if uid == MAIN_R1_UID else 1
+        failure_count = 3 if uid == MAIN_R1_UID else 2
 
         async def renew_direct_module():
             # Only the existing independent EM packet renews. Controller
@@ -17938,15 +18047,13 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
 
         def observe_batches(*args, **kwargs):
             nonlocal armed
-            scopes.append(args[4] if len(args) > 4 else None)
+            scope = args[4] if len(args) > 4 else None
             if not armed:
-                scope = scopes[-1]
-                assert scope is None or scope.relays, scope
+                if scope is not None and not scope.relays:
+                    return batches(*args, **kwargs)
                 armed = True
-                Peer.drop_next_offer = True
-                if failure_count == 3:
-                    Peer.silent_offers = 1
-                    Peer.failed_release_sessions = 1
+                Peer.failed_release_sessions = 1
+            scopes.append(scope)
             return batches(*args, **kwargs)
 
         try:
@@ -18006,7 +18113,14 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     relay.update_interval.total_seconds()
                     <= max(1, health["cooldown_seconds"]) + 1
                 )
-                deadline = asyncio.get_running_loop().time() + 90
+                Peer.drop_next_offer = True
+                if failure_count == 3:
+                    Peer.silent_offers = 1
+                deadline = (
+                    asyncio.get_running_loop().time()
+                    + 90
+                    - (time.monotonic() - started)
+                )
                 try:
                     async with asyncio.timeout_at(deadline):
                         while True:
@@ -18045,7 +18159,10 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 failures = Counter(health["failure_counts"]) - Counter(
                     baseline["failure_counts"]
                 )
-                expected_failures = {"bus_acquisition": 1}
+                expected_failures = {
+                    "bus_acquisition": 1,
+                    "release_unconfirmed": 1,
+                }
                 if failure_count == 3:
                     expected_failures = {
                         "bus_acquisition": 2,
@@ -19404,21 +19521,296 @@ async def developer_smoke(directory, phase):
             # Capture is a separate prerequisite of the restored Automatic
             # scenario, not a prerequisite for proving the native HTTP action.
             print("COMMUNICATION_PREPARE capture start", flush=True)
-            async with asyncio.timeout(60):
-                if runtime.auto_start_task:
-                    await runtime.auto_start_task
-                if runtime.capture_task:
-                    await observe_capture_completion(
-                        hass,
-                        entry,
-                        registry,
-                        phase="communication_prepare",
+            capture_watchdog_started = time.monotonic()
+            try:
+                async with asyncio.timeout(60):
+                    relay = vbus_owner(runtime)
+                    assert relay is not None
+                    drain_started = time.monotonic()
+                    sessions_before_drain = (
+                        relay.api.parameter_transport_health() or {}
+                    ).get("sessions", 0)
+                    while Peer.owner.locked():
+                        await asyncio.sleep(0.01)
+                    session_cursor = (relay.api.parameter_transport_health() or {}).get(
+                        "sessions", 0
                     )
-                    await runtime.capture_task
-                assert runtime.capture and runtime.capture.status == "complete"
-                assert runtime.capture.offset == len(qualification_fixture_names())
+                    print(
+                        "COMMUNICATION_PREPARE prior grant drain "
+                        f"elapsed={time.monotonic() - drain_started:.2f}s "
+                        f"settled_receipts={session_cursor - sessions_before_drain}",
+                        flush=True,
+                    )
+                    trace = []
+                    assert Peer.cadence_trace is None
+                    Peer.cadence_trace = trace
+                    auto_start_started = time.monotonic()
+                    if runtime.auto_start_task:
+                        await runtime.auto_start_task
+                    print(
+                        "COMMUNICATION_PREPARE auto-start ready "
+                        f"elapsed={time.monotonic() - auto_start_started:.2f}s "
+                        f"capture_offset={runtime.capture.offset if runtime.capture else 0}",
+                        flush=True,
+                    )
+                    if runtime.capture_task:
+                        await observe_capture_completion(
+                            hass,
+                            entry,
+                            registry,
+                            phase="communication_prepare",
+                            trace=trace,
+                            session_cursor=session_cursor,
+                        )
+                        await runtime.capture_task
+                    assert runtime.capture and runtime.capture.status == "complete"
+                    assert runtime.capture.offset == len(qualification_fixture_names())
+            except TimeoutError:
+                capture = runtime.capture
+                coordinator = runtime.vbus_coordinator
+                snapshot = coordinator.data if coordinator else None
+                inventory_pending = (
+                    snapshot.inventory_pending if snapshot is not None else None
+                )
+                pending_names = (
+                    sorted(inventory_pending[0]) if inventory_pending else []
+                )
+                capture_positions = (
+                    {
+                        definition.name: index
+                        for index, definition in enumerate(capture.candidates)
+                    }
+                    if capture is not None
+                    else {}
+                )
+                capture_pending_configuration = []
+                if capture is not None and snapshot is not None:
+                    capture_started_at = datetime.fromisoformat(capture.started_at)
+                    for definition in capture.candidates[capture.offset :]:
+                        packed = definition.name in capture.packed_days
+                        matches = []
+                        for uid, capability in snapshot.configuration.items():
+                            if (
+                                capability.setting.name != definition.name
+                                or capability.setting.index != definition.index
+                            ):
+                                continue
+                            _, observed_at = snapshot.last_observation(uid)
+                            raw = capability.raw
+                            packed_words_complete = (
+                                isinstance(raw, tuple)
+                                and len(raw) == 3
+                                and all(type(word) is int for word in raw)
+                            )
+                            matches.append(
+                                {
+                                    "controller_match": (
+                                        capability.controller == capture.controller
+                                        and snapshot.controller == capture.controller
+                                    ),
+                                    "changeset_match": (
+                                        capability.changeset == capture.changeset
+                                        and snapshot.changeset == capture.changeset
+                                    ),
+                                    "index_match": (
+                                        capability.setting.index == definition.index
+                                    ),
+                                    "observed_at": (
+                                        observed_at.isoformat()
+                                        if observed_at is not None
+                                        else None
+                                    ),
+                                    "observed_after_capture_start": (
+                                        observed_at is not None
+                                        and observed_at >= capture_started_at
+                                    ),
+                                    "packed": packed,
+                                    "packed_words_complete": (
+                                        not packed or packed_words_complete
+                                    ),
+                                }
+                            )
+                        capture_pending_configuration.append(
+                            {
+                                "name": definition.name,
+                                "index": definition.index,
+                                "packed": packed,
+                                "live_matches": matches,
+                            }
+                        )
+                hardware_pending_details = None
+                if snapshot is not None and snapshot.profile is not None:
+                    from custom_components.deltasol.parameters import (
+                        hardware_roles_due,
+                    )
+
+                    output_registry = (
+                        snapshot.profile.native_output_registry()
+                        if snapshot.profile.native_output_registry
+                        else {}
+                    )
+                    input_names = {
+                        name
+                        for name, row in snapshot.input_layout.items()
+                        if row[4] is not None
+                    }
+                    output_due = hardware_roles_due(
+                        output_registry,
+                        snapshot.output_roles,
+                        snapshot.cached_hardware,
+                        "output",
+                        snapshot.hardware_refresh_after,
+                    )
+                    input_due = (
+                        hardware_roles_due(
+                            input_names,
+                            snapshot.input_roles,
+                            snapshot.cached_hardware,
+                            "input",
+                            snapshot.hardware_refresh_after,
+                        )
+                        if snapshot.input_catalog_status == "catalog_verified"
+                        else set()
+                    )
+
+                    def capture_role_overlap(members, expected, bounds):
+                        rows = []
+                        for member in sorted(members):
+                            name, index = expected[member]
+                            row = capture.results.get(name) if capture else None
+                            if row is None:
+                                continue
+                            lower, upper = bounds(name)
+                            exact = (
+                                row.status == "read"
+                                and row.index == index
+                                and type(row.value) is int
+                                and lower <= row.value <= upper
+                            )
+                            rows.append(
+                                {
+                                    "member": member,
+                                    "name": name,
+                                    "expected_index": index,
+                                    "observed_index": row.index,
+                                    "status": row.status,
+                                    "exact_positive": exact,
+                                }
+                            )
+                        return rows
+
+                    output_expected = {
+                        slot: (row[0], row[1]) for slot, row in output_registry.items()
+                    }
+                    input_expected = {
+                        name: (name, snapshot.input_layout[name][1])
+                        for name in input_due
+                    }
+                    output_overlap = capture_role_overlap(
+                        output_due, output_expected, lambda _name: (0, 0xFFFF)
+                    )
+                    input_overlap = capture_role_overlap(
+                        input_due,
+                        input_expected,
+                        lambda name: (
+                            (0, 1)
+                            if name.endswith("_Moeglich")
+                            else (-(2**31), 2**31 - 1)
+                        ),
+                    )
+                    hardware_pending_details = {
+                        "refresh_after": (
+                            snapshot.hardware_refresh_after.isoformat()
+                            if snapshot.hardware_refresh_after is not None
+                            else None
+                        ),
+                        "pending_modules": {
+                            slot: sorted(name for name, _ in flags)
+                            for slot, flags in snapshot.pending_module_registry.items()
+                        },
+                        "output_roles_expected": len(output_registry),
+                        "output_roles_due_count": len(output_due),
+                        "output_roles_due_sample": sorted(output_due)[:12],
+                        "input_roles_applicable": len(input_names),
+                        "input_roles_due_count": len(input_due),
+                        "input_roles_due_sample": sorted(input_due)[:12],
+                        "capture_overlap": {
+                            "output": {
+                                "count": len(output_overlap),
+                                "exact_positive": sum(
+                                    row["exact_positive"] for row in output_overlap
+                                ),
+                                "sample": output_overlap[:12],
+                            },
+                            "input": {
+                                "count": len(input_overlap),
+                                "exact_positive": sum(
+                                    row["exact_positive"] for row in input_overlap
+                                ),
+                                "sample": input_overlap[:12],
+                            },
+                        },
+                    }
+                inventory_state = (
+                    {
+                        "owner_valid": bool(
+                            snapshot.profile
+                            and snapshot.controller
+                            and snapshot.changeset
+                            == snapshot.profile.configuration_changeset
+                        ),
+                        "hardware_pending": snapshot.hardware_pending,
+                        "cursor": snapshot.inventory_cursor,
+                        "pending_members": (
+                            len(inventory_pending[0]) if inventory_pending else 0
+                        ),
+                        "pending_names": pending_names,
+                        "capture_pending_configuration": (
+                            capture_pending_configuration
+                        ),
+                        "attempted_members": len(snapshot.inventory_attempted),
+                        "module_pairs_due": sum(
+                            len(flags)
+                            for flags in snapshot.pending_module_registry.values()
+                        ),
+                        "output_roles": len(snapshot.output_roles),
+                        "input_roles": len(snapshot.input_roles),
+                        "input_catalog_status": snapshot.input_catalog_status,
+                        "cached_hardware": len(snapshot.cached_hardware),
+                        "hardware_pending_details": hardware_pending_details,
+                        "capture_overlap": [
+                            {
+                                "name": name,
+                                "position": capture_positions[name],
+                                "status": capture.results[name].status,
+                                "index": capture.results[name].index,
+                            }
+                            for name in pending_names
+                            if capture is not None and name in capture.results
+                        ],
+                    }
+                    if snapshot is not None
+                    else None
+                )
+                print(
+                    "COMMUNICATION_PREPARE watchdog expired "
+                    f"elapsed={time.monotonic() - capture_watchdog_started:.2f}s "
+                    f"capture_status={capture.status if capture else None} "
+                    f"capture_offset={capture.offset if capture else 0} "
+                    f"capture_remaining={len(capture.candidates) - capture.offset if capture else None} "
+                    f"capture_wait={capture.grant_wait_reason if capture else None} "
+                    f"auto_start_done={bool(runtime.auto_start_task and runtime.auto_start_task.done())} "
+                    f"capture_task_done={bool(runtime.capture_task and runtime.capture_task.done())} "
+                    f"inventory={json.dumps(inventory_state, sort_keys=True)}",
+                    flush=True,
+                )
+                raise
             assert (Peer.writes, Peer.saves, Peer.bulk_saves) == (0, 0, 0)
-            print("COMMUNICATION_PREPARE capture complete", flush=True)
+            print(
+                "COMMUNICATION_PREPARE capture complete "
+                f"elapsed={time.monotonic() - capture_watchdog_started:.2f}s",
+                flush=True,
+            )
             boundary = {
                 "next_phase": "smoke-communication",
                 "entry_id": entry.entry_id,
@@ -20391,6 +20783,7 @@ async def developer_smoke(directory, phase):
             if early_restore:
                 Peer.cadence_trace = None
             if communication_prepare:
+                Peer.cadence_trace = None
                 Peer.paced_wire = None
         # The body returns from individual journeys; persist only after a real
         # successful HA shutdown, never after an assertion or aborted process.

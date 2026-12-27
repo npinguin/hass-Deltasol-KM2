@@ -1534,6 +1534,52 @@ class RelayDiscovery:
             and not self._binding_disproved(cap)
         )
 
+    def current_capture_observations(
+        self, catalog, controller, changeset, started_at, names, packed_names=()
+    ):
+        """Reuse exact live scalar reads made during this capture's context."""
+        if (
+            controller is None
+            or self.controller != controller
+            or self.changeset != changeset
+            or not isinstance(catalog, Catalog)
+            or not catalog.matches(controller.address, changeset)
+        ):
+            return {}
+        started = datetime.fromisoformat(started_at)
+        if started.tzinfo is None:
+            return {}
+        now = datetime.now(UTC)
+        packed = set(packed_names)
+        matches = {}
+        for uid, capability in self.configuration.items():
+            name = capability.setting.name
+            if (
+                name not in names
+                or name in packed
+                or capability.setting.index != names[name]
+                or type(capability.raw) is not int
+                or uid not in self.observation_times
+                or not self.current_read_binding(uid, capability)
+            ):
+                continue
+            definition = catalog.by_name.get(name)
+            observed_at = self.observation_times[uid]
+            if (
+                definition is None
+                or definition.index != names[name]
+                or definition.excluded is not None
+                or definition.index in catalog.sensitive_indices
+                or observed_at is None
+                or observed_at.tzinfo is None
+                or not started < observed_at <= now
+            ):
+                continue
+            matches.setdefault(name, []).append(
+                ParameterObservation(definition.index, capability.raw, "read")
+            )
+        return {name: rows[0] for name, rows in matches.items() if len(rows) == 1}
+
     @cached_property
     def native_scalar_observations(self):
         """Index current exact observations from existing owners for read projection."""
@@ -8221,9 +8267,6 @@ async def parameter_read_slot(
                     yield False
                     return
                 delay = max(delay, budget_delay)
-            if admission is not None and not admission(delay):
-                yield False
-                return
             if delay <= 0:
                 yield True
                 return
@@ -8899,12 +8942,7 @@ class RelayParameters:
         # Only a successful, positively released read may bypass its
         # conservative healthy guard for a controlled read-only trial.
         # An outstanding failure or write guard remains authoritative.
-        if (
-            probe_gap is not None
-            and self._last_read_released
-            and not self._failure_streak
-            and self._last_session_end is not None
-        ):
+        if probe_gap is not None and self._timing_probe_gap_eligible():
             gap = max(probe_gap, minimum_gap)
             return max(0, self._last_session_end + gap - monotonic())
         if not self._next_session:
@@ -8917,6 +8955,13 @@ class RelayParameters:
         else:
             deadline = self._next_session + max(0, minimum_gap - self._cooldown())
         return max(0, deadline - monotonic())
+
+    def _timing_probe_gap_eligible(self):
+        return bool(
+            self._last_read_released
+            and not self._failure_streak
+            and self._last_session_end is not None
+        )
 
     def _cooldown(self):
         if not self._failure_streak:
@@ -9137,6 +9182,9 @@ class RelayParameters:
                         else None
                     ),
                     "occupied_seconds": occupied,
+                    "timing_probe_gap": (
+                        session.timing_probe_gap if healthy_grant else None
+                    ),
                     "grant_intervals": () if occupied_censored else grants,
                     "observed_occupied_intervals": grants,
                     "occupied_censored": occupied_censored,
@@ -9294,6 +9342,9 @@ class RelayParameters:
                 not reuse or mutation or not 0 <= probe_gap <= 5
             ):
                 raise ValueError("Invalid read-only timing trial")
+            probe_gap_applied = (
+                probe_gap is not None and self._timing_probe_gap_eligible()
+            )
             delay = self.cooldown_remaining(probe_gap=probe_gap)
             if permit is not None:
                 permit.claim_session(self, mutation=mutation)
@@ -9358,6 +9409,7 @@ class RelayParameters:
                 connect_seconds = 0.0 if reused else monotonic() - started
                 if reused:
                     session.reset_operation_metrics()
+                session.timing_probe_gap = probe_gap if probe_gap_applied else None
                 session.grant_attempt_guard = permit.claim_attempt if permit else None
                 session.grant_wait_guard = permit.check_entry if permit else None
                 session.grant_entry_guard = permit.claim_entry if permit else None

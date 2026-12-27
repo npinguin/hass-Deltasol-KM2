@@ -1186,6 +1186,83 @@ class QualificationFixtureTests(unittest.TestCase):
 
 
 class ParameterTests(unittest.TestCase):
+    def test_capture_reuses_only_exact_fresh_scalar_observations(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        profile = parameters.PROFILES[0]
+        source = catalog.source_for(0x7112, profile.configuration_changeset)
+        controller = parameters.DeviceIdentity(
+            0, source.address, "BX Plus", "capture-test"
+        )
+        definition = catalog.Definition(
+            "CaptureValue", 14076, "persistent", "Number", {}
+        )
+        vendor = catalog.Catalog(source.digest, (definition,), source)
+        setting = parameters.Setting(
+            definition.name, definition.index, definition.name, "Number", True
+        )
+        capability = parameters.ConfigurationCapability(
+            setting, controller, controller, source.changeset, 12
+        )
+        uid = capability.unique_id
+        now = datetime.now(UTC)
+        started = now - timedelta(seconds=2)
+        observed_at = now - timedelta(seconds=1)
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=controller,
+            changeset=source.changeset,
+            configuration={uid: capability},
+            observation_times={uid: observed_at},
+        )
+        request = {definition.name: definition.index}
+        self.assertEqual(
+            snapshot.current_capture_observations(
+                vendor, controller, source.changeset, started.isoformat(), request
+            ),
+            {
+                definition.name: parameters.ParameterObservation(
+                    definition.index, 12, "read"
+                )
+            },
+        )
+        self.assertFalse(
+            snapshot.current_capture_observations(
+                vendor,
+                controller,
+                source.changeset,
+                started.isoformat(),
+                request,
+                {definition.name},
+            )
+        )
+        self.assertFalse(
+            snapshot.current_capture_observations(
+                vendor,
+                controller,
+                source.changeset,
+                (now - timedelta(seconds=1)).isoformat(),
+                request,
+            )
+        )
+        self.assertFalse(
+            snapshot.current_capture_observations(
+                vendor,
+                replace(controller, serial="different"),
+                source.changeset,
+                started.isoformat(),
+                request,
+            )
+        )
+        self.assertFalse(
+            replace(
+                snapshot, unverified_bindings=frozenset({uid})
+            ).current_capture_observations(
+                vendor, controller, source.changeset, started.isoformat(), request
+            )
+        )
+
     def test_retained_command_binding_is_not_a_live_value(self):
         current = telemetry()
         previous = module(1)
@@ -14936,6 +15013,32 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(self.api.timing()["background_gap_seconds"], 1.8)
         self.assertEqual(self.api.timing()["cooldown_seconds"], 2)
 
+    def test_timing_probe_receipt_marks_only_an_applied_candidate_gap(self):
+        self.api._last_session_end = 99
+        self.api._last_read_released = True
+        self.api._failure_streak = 0
+        with self.api._session(
+            0x7112, acquire=False, reuse=True, probe_gap=0.5
+        ) as session:
+            self.assertEqual(session.timing_probe_gap, 0.5)
+
+        self.api._last_session_end = 99
+        self.api._last_read_released = False
+        with self.api._session(
+            0x7112, acquire=False, reuse=True, probe_gap=0.5
+        ) as session:
+            self.assertIsNone(session.timing_probe_gap)
+
+        wire_session = importlib.import_module(f"{PACKAGE}.vbus").VBusSession(Mock())
+        wire_session.phase_seconds["release"] = 0.1
+        wire_session.grant_intervals = [(99, 100)]
+        wire_session.release_confirmation = "controller_offer"
+        wire_session.timing_probe_gap = 0.5
+        self.api._record_session(wire_session, None, 1, 0, 0)
+        receipt = self.api.transport_health()["recent_sessions"][-1]
+        self.assertTrue(receipt["healthy_grant"])
+        self.assertEqual(receipt["timing_probe_gap"], 0.5)
+
     def test_measured_timing_and_user_load_cap_preserve_transport_safety(self):
         owner = parameters.RelayParameters(
             "gateway", "password", keep_connected=True, maximum_load=50
@@ -16429,6 +16532,102 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await namespace["_async_update_data"](owner)
         self.assertEqual(owner.api.mock_calls, [])
+
+    async def test_calibration_grant_uses_current_verified_catalog(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_async_performance_step"
+        )
+
+        class ReadSlot:
+            async def __aenter__(self):
+                return True
+
+            async def __aexit__(self, *_):
+                return False
+
+        namespace = {
+            "GrantCompletion": grant_protocol.GrantCompletion,
+            "GrantNotReady": grant_protocol.GrantNotReady,
+            "VBusError": parameters.VBusError,
+            "VBusTransientError": parameters.VBusTransientError,
+            "_parameter_grant_failed": Mock(return_value=False),
+            "asyncio": asyncio,
+            "datetime": datetime,
+            "device_inventory": Mock(return_value=()),
+            "find_profile": Mock(),
+            "monotonic": lambda: 1.0,
+            "parameter_read_slot": lambda *_args, **_kwargs: ReadSlot(),
+            "partial": partial,
+            "performance_parameters": Mock(),
+            "plan_identity": grant_protocol.plan_identity,
+            "transport_requires_control_recovery": Mock(return_value=False),
+            "UTC": UTC,
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        controller = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
+        snapshot = SimpleNamespace(controller=controller, changeset=0x1234)
+        names = {"Setting": 123}
+        catalog = object()
+        observations = {"Setting": parameters.ParameterObservation(123, 12, "read")}
+        health = {"sessions": 0, "phase_timings": {}, "recent_sessions": ()}
+        test = SimpleNamespace(
+            active=True,
+            due=Mock(return_value=True),
+            latest=None,
+            plan=Mock(return_value=names),
+            record=Mock(),
+            requested=False,
+            samples=(),
+            wait_reason=None,
+        )
+        api = SimpleNamespace(
+            parameter_load_wait=Mock(return_value=0),
+            parameter_timing=Mock(return_value=None),
+            parameter_transport_health=Mock(return_value=health),
+            read_configuration_batch=Mock(),
+        )
+        owner = SimpleNamespace(
+            runtime=SimpleNamespace(
+                closing=False, command_only=False, performance_test=test
+            ),
+            closing=False,
+            data=snapshot,
+            telemetry=SimpleNamespace(
+                data={"observed": 1},
+                last_update_success=True,
+                observed_inventory=(),
+                unobserved_module_keys=frozenset(),
+                fallback_keys=frozenset(),
+                stale_http_keys=frozenset(),
+            ),
+            _lock=asyncio.Lock(),
+            api=api,
+            _calibration_block_reason=Mock(return_value=None),
+            _ordinary_kind=Mock(return_value="calibration"),
+            _configuration_catalog=Mock(return_value=catalog),
+            _async_physical_grant=AsyncMock(return_value=observations),
+        )
+        namespace["find_profile"].return_value = (None, controller)
+        namespace["performance_parameters"].return_value = tuple(names.items())
+
+        await namespace["_async_performance_step"](
+            owner, snapshot, snapshot, commissioning=True
+        )
+
+        operation = owner._async_physical_grant.call_args.args[1]
+        self.assertIs(operation.func, api.read_configuration_batch)
+        self.assertIs(operation.keywords["catalog"], catalog)
+        self.assertTrue(callable(operation.keywords["completion"]))
 
     async def test_measurement_slot_preserves_current_control_priority(self):
         path = (
@@ -19963,6 +20162,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 capture_wakeup=SimpleNamespace(wait=wait),
                 capture_foreground=False,
             ),
+            last_update_success=False,
+            data=None,
             telemetry=telemetry,
             _control_recovery=True,
             _pending_relay_recovery={"manual"},
@@ -19994,7 +20195,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         coordinator._background_read_gap = Mock(return_value=0)
         coordinator.hass = object()
         coordinator.data = SimpleNamespace(
-            controller="owner", changeset=1, operational_deadline=Mock(return_value=30)
+            controller="owner",
+            changeset=1,
+            operational_deadline=Mock(return_value=30),
+            current_capture_observations=Mock(return_value={}),
         )
         coordinator._operational_refresh_interval = Mock(
             return_value=timedelta(seconds=30)
@@ -20018,7 +20222,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             namespace["_async_read_ordinary"], coordinator
         )
         capture = SimpleNamespace(
-            controller="owner", changeset=1, packed_days={}, catalog=None
+            controller="owner",
+            changeset=1,
+            packed_days={},
+            catalog=None,
+            started_at=datetime.now(UTC),
         )
         coordinator.runtime.capture = capture
         coordinator.runtime.capture_needs_confirmation = False
@@ -20039,7 +20247,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         namespace["reconcile_capture_selectors"].assert_called_once()
 
         previous = coordinator.data
-        updated = SimpleNamespace(controller="owner", changeset=1)
+        updated = SimpleNamespace(
+            controller="owner",
+            changeset=1,
+            current_capture_observations=Mock(return_value={}),
+        )
         coordinator._notify_progress = Mock()
         namespace["reconcile_capture_selectors"].return_value = updated
         self.assertEqual(
@@ -20058,7 +20270,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         earlier_snapshot = coordinator.data
 
         async def supersede(_kind, _operation, *_args, **_authority):
-            coordinator.data = SimpleNamespace(controller="owner", changeset=1)
+            coordinator.data = SimpleNamespace(
+                controller="owner",
+                changeset=1,
+                current_capture_observations=Mock(return_value={}),
+            )
             return {"value": 1}
 
         coordinator._async_physical_grant = supersede
@@ -20199,6 +20415,20 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         async with parameters.parameter_read_slot(lock, api):
             self.assertTrue(lock.locked())
         self.assertEqual(api.parameter_cooldown_remaining.call_count, 3)
+
+    async def test_optional_slot_rechecks_admission_once_after_each_wait(self):
+        lock = asyncio.Lock()
+        api = SimpleNamespace(parameter_cooldown_remaining=Mock(side_effect=(3, 0)))
+        admission = Mock(return_value=True)
+
+        with patch.object(parameters.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+            async with parameters.parameter_read_slot(
+                lock, api, 5, admission=admission
+            ) as admitted:
+                self.assertTrue(admitted)
+
+        self.assertEqual(admission.call_args_list, [call(3), call(0)])
+        sleep.assert_awaited_once_with(3)
 
     async def test_optional_read_slot_does_not_wait_past_operating_deadline(self):
         lock = asyncio.Lock()

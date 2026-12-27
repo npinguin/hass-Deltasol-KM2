@@ -2187,6 +2187,28 @@ class VBusPerformanceTests(unittest.TestCase):
         restored.reject_timing(working["report"])
         self.assertIsNone(restored.measured_transport_profile(self.snapshot, 1.5, 10))
 
+    def test_timing_sample_requires_the_candidate_gap_to_be_applied(self):
+        test = discovery.VBusPerformanceTest(keep_connected=False)
+        test.request()
+        self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        sample = test.samples[0]
+        sample["tcp_connections"] = 1
+        sample["timing"] = {
+            "candidate": 0,
+            "actual_gap": 0.05,
+            "probe_gap_applied": False,
+            "margin_confirmed": True,
+        }
+        self.assertIsNone(test._timing_sample(sample))
+        sample["timing"]["probe_gap_applied"] = True
+        self.assertEqual(test._timing_sample(sample), sample["timing"])
+        while test.active:
+            self.observe(test, test.plan(self.snapshot, self.inventory, self.now))
+        restored = discovery.restore_performance_report(test.latest)
+        self.assertEqual(restored["samples"][0]["timing"]["probe_gap_applied"], True)
+        test.latest["samples"][0]["timing"]["probe_gap_applied"] = "yes"
+        self.assertIsNone(discovery.restore_performance_report(test.latest))
+
     def test_warm_verification_and_bounded_grant_retry(self):
         test = discovery.VBusPerformanceTest()
         test.request()
@@ -2353,7 +2375,6 @@ class VBusPerformanceTests(unittest.TestCase):
                         side_effect=[
                             {},  # eligibility before admission
                             {},  # eligibility under the owner
-                            {},  # common read admission
                             {},  # pre-grant snapshot
                             {
                                 "sessions": 1,
@@ -2504,15 +2525,45 @@ class VBusPerformanceTests(unittest.TestCase):
             "default_idle_seconds": 10,
             "cooldown_seconds": 1.5,
         }
-        health = {"sessions": 0, "tcp_connections": 0, "occupied_grant_seconds": 0}
+        health = {
+            "sessions": 0,
+            "tcp_connections": 0,
+            "occupied_grant_seconds": 0,
+            "recent_sessions": (),
+        }
         clock = iter(range(1000))
         published = []
+        make_plan_identity = importlib.import_module(
+            f"{PACKAGE}.grant_protocol"
+        ).plan_identity
 
         async def read(_hass, _method, _live, _controller, names, _layout, *_args):
+            candidate = _args[-1] if _args else None
             health["sessions"] += 1
             health["tcp_connections"] += 1
             health["occupied_grant_seconds"] += 0.8
             health["last_inter_grant_seconds"] = 0.01
+            health["recent_sessions"] = (
+                *health["recent_sessions"][-31:],
+                {
+                    "attempt_id": health["sessions"],
+                    "request_kind": "calibration",
+                    "operation": "read",
+                    "physical_grants": 1,
+                    "healthy_grant": True,
+                    "plan_identity": (
+                        make_plan_identity(
+                            "calibration",
+                            snapshot.controller,
+                            snapshot.changeset,
+                            tuple(sorted(names.items())),
+                            candidate,
+                        ),
+                        "transport-context",
+                    ),
+                    "timing_probe_gap": (candidate if health["sessions"] > 1 else None),
+                },
+            )
             return {
                 name: vbus.ParameterObservation(index, 1, "read")
                 for name, index in names.items()
@@ -2690,7 +2741,22 @@ class VBusPerformanceTests(unittest.TestCase):
         asyncio.run(step(owner, snapshot, snapshot))
         self.assertFalse(test.active)
         owner._post_write = None
-        for _ in range(12):
+        for index in range(12):
+            if index:
+                health["sessions"] += 1
+                health["tcp_connections"] += 1
+                health["last_inter_grant_seconds"] = 0.01
+                health["recent_sessions"] = (
+                    *health["recent_sessions"][-31:],
+                    {
+                        "attempt_id": health["sessions"],
+                        "request_kind": "inventory",
+                        "operation": "read",
+                        "physical_grants": 1,
+                        "healthy_grant": True,
+                        "timing_probe_gap": None,
+                    },
+                )
             asyncio.run(step(owner, snapshot, snapshot))
         self.assertEqual(test.commissioning_status, "profile_verified")
         self.assertEqual(test.latest["maximum_verified_batch"], 16)
@@ -2699,13 +2765,13 @@ class VBusPerformanceTests(unittest.TestCase):
         self.assertEqual(published, [(test.latest["finished_at"], "profile_verified")])
         self.assertFalse(test.due(self.now))
         asyncio.run(step(owner, snapshot, snapshot))
-        self.assertEqual(health["sessions"], 12)
+        self.assertEqual(health["sessions"], 23)
         self.assertEqual(namespace["run_parameter_job"].await_count, 12)
         # User load cap remains a hard gate, not a bypass for read-only trials.
         test.request_recalibration()
         api.parameter_load_wait.return_value = 10
         asyncio.run(step(owner, snapshot, snapshot))
-        self.assertEqual(health["sessions"], 12)
+        self.assertEqual(health["sessions"], 23)
         self.assertEqual(test.wait_reason, "communication_load_limit")
         self.assertEqual(len(published), 1)
 
@@ -2715,20 +2781,20 @@ class VBusPerformanceTests(unittest.TestCase):
         api.parameter_load_wait.return_value = 0
         asyncio.run(step(owner, snapshot, snapshot))
         self.assertTrue(test.active)
-        self.assertEqual(health["sessions"], 13)
+        self.assertEqual(health["sessions"], 24)
         snapshot.known_relays = {"relay": SimpleNamespace(current_option="On")}
         asyncio.run(step(owner, snapshot, snapshot))
         self.assertFalse(test.active)
         self.assertEqual(test.latest["reason"], "manual_override")
-        self.assertEqual(health["sessions"], 13)
+        self.assertEqual(health["sessions"], 24)
         self.assertTrue(test.requested)
         asyncio.run(step(owner, snapshot, snapshot))
-        self.assertEqual(health["sessions"], 13)
+        self.assertEqual(health["sessions"], 24)
         self.assertEqual(len(published), 1)
         snapshot.known_relays["relay"].current_option = "Auto"
         for _ in range(12):
             asyncio.run(step(owner, snapshot, snapshot))
-        self.assertEqual(health["sessions"], 25)
+        self.assertEqual(health["sessions"], 36)
         self.assertEqual(test.latest["status"], "complete")
         self.assertEqual(test.commissioning_status, "profile_verified")
         self.assertEqual(len(published), 2)
@@ -11814,6 +11880,112 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             {name: index for batch in requests for name, index in batch.items()},
             {f"Test{n}": n + 1 for n in range(35)},
+        )
+
+    async def test_capture_reuses_exact_compound_children_without_claiming_parent_read(
+        self,
+    ):
+        selector = catalog.Definition(
+            "TemperatureHysteresisSelector", 60, "unspecified", None, {}
+        )
+        parent = catalog.Definition(
+            "Target",
+            100,
+            "abstract",
+            "TemperatureProxy",
+            {
+                "compound_parent_read_candidate": True,
+                "selector_ref": selector.name,
+                "struct_ref": "Target",
+                "type_chain": ["TemperatureProxy"],
+            },
+            "non_value_definition",
+        )
+        children = (
+            catalog.Definition(
+                "Target_C",
+                101,
+                "persistent",
+                "Number",
+                {
+                    "compound_ref": parent.name,
+                    "struct_ref": "Target",
+                    "type_chain": ["Number", "TemperatureCelsius"],
+                    "storeFactor": "0.1",
+                    "displayFactor": "1",
+                },
+            ),
+            catalog.Definition(
+                "Target_F",
+                102,
+                "persistent",
+                "Number",
+                {
+                    "compound_ref": parent.name,
+                    "struct_ref": "Target",
+                    "type_chain": ["Number", "TemperatureFahrenheit"],
+                    "storeFactor": "0.1",
+                    "displayFactor": "1",
+                },
+            ),
+        )
+        controller = SimpleNamespace(
+            address=0x7112, channel=0, serial="gateway", source="BX Plus"
+        )
+
+        def prepared_capture(selector_observed):
+            capture = discovery.ConfigurationCapture(
+                catalog.Catalog("compound", (selector, parent, *children)),
+                controller,
+            )
+            capture.apply(
+                capture.base_candidates,
+                {
+                    selector.name: vbus.ParameterObservation(
+                        selector.index,
+                        0 if selector_observed else None,
+                        "read" if selector_observed else "not_resolved",
+                    ),
+                    children[0].name: vbus.ParameterObservation(101, 600, "read"),
+                    children[1].name: vbus.ParameterObservation(102, 1400, "read"),
+                },
+            )
+            return capture
+
+        requests = []
+
+        def operation(data, owner, names, changeset):
+            requests.append(dict(names))
+            return {
+                name: vbus.ParameterObservation(index, 600, "read")
+                for name, index in names.items()
+            }
+
+        runtime = self.runtime(operation)
+        runtime.capture = prepared_capture(selector_observed=True)
+        await discovery.capture_batches(runtime)
+        self.assertEqual(requests, [])
+        self.assertEqual(runtime.capture.status, "complete")
+        self.assertEqual(
+            runtime.capture.results[parent.name],
+            vbus.ParameterObservation(None, None, "not_resolved"),
+        )
+        compound = runtime.capture.compound_parameters()[parent.name]
+        self.assertEqual(compound["value"], 60)
+        self.assertEqual(compound["evidence"], "parent_not_observed")
+
+        runtime = self.runtime(operation)
+        runtime.capture = prepared_capture(selector_observed=False)
+        await discovery.capture_batches(runtime)
+        self.assertEqual(requests, [{parent.name: parent.index}])
+        self.assertEqual(runtime.capture.status, "complete")
+        self.assertEqual(
+            runtime.capture.results[parent.name],
+            vbus.ParameterObservation(parent.index, 600, "read"),
+        )
+        self.assertEqual(
+            runtime.capture.compound_parameters()[parent.name]["evidence"],
+            "selector_unknown",
         )
 
     async def test_retries_same_batch_without_losing_checkpoint(self):

@@ -375,6 +375,7 @@ class VBusSession:
         self.release_confirmation = None
         self.release_offer = None
         self.release_failed = False
+        self.timing_probe_gap = None
         self.acquisition_stats = None
         self.acquisition_uncertain = False
         self.acquisition_dispatched_at = None

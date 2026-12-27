@@ -943,6 +943,7 @@ def restore_performance_report(row):
                     )
                     or not 0 <= number(timing["candidate"]) <= 5
                     or number(timing["actual_gap"]) < timing["candidate"]
+                    or type(timing.get("probe_gap_applied", True)) is not bool
                     or type(timing.get("margin_confirmed", False)) is not bool
                     or (
                         "renewal_basis" in timing
@@ -964,6 +965,11 @@ def restore_performance_report(row):
                 timing = {
                     "candidate": timing["candidate"],
                     "actual_gap": timing["actual_gap"],
+                    **(
+                        {"probe_gap_applied": timing["probe_gap_applied"]}
+                        if "probe_gap_applied" in timing
+                        else {}
+                    ),
                     **(
                         {
                             "http_context": timing["http_context"],
@@ -1059,7 +1065,6 @@ class VBusPerformanceTest:
     reconciled_rejection: str | None = None
     rejected_reports: set = field(default_factory=set)
     verified_reports: list = field(default_factory=list)
-    last_probe_session: int | None = None
     retry_probe_gap: float | None = None
     retry_probe_context: str | None = None
     confirming_probe_gap: float | None = None
@@ -1140,7 +1145,9 @@ class VBusPerformanceTest:
         if (
             verified_performance_sample(sample)
             and timing
+            and isinstance(timing, dict)
             and sample.get("occupied_seconds", 0) > 0
+            and timing.get("probe_gap_applied", True) is True
             and (
                 sample["reused_connections"] == 1
                 if self.keep_connected
@@ -1558,7 +1565,6 @@ class VBusPerformanceTest:
             self.identity = identity
             self.active_profile_context = context
             self.samples = []
-            self.last_probe_session = None
             self.requested = False
         self.wait_reason = None
         if self.workload_complete:
@@ -2331,6 +2337,30 @@ class ConfigurationCapture:
             }
         return result
 
+    def non_value_compound_parent_observations(self, definitions):
+        """Avoid a second read when exact captured children cover an abstract parent."""
+        parents = tuple(
+            definition
+            for definition in definitions
+            if (
+                definition.excluded == "non_value_definition"
+                and definition.metadata.get("compound_parent_read_candidate") is True
+                and self.catalog.by_name.get(definition.name) is definition
+                and definition.name not in self.results
+            )
+        )
+        if not parents:
+            return {}
+        compounds = self.compound_parameters()
+        return {
+            definition.name: ParameterObservation(None, None, "not_resolved")
+            for definition in parents
+            if (
+                (row := compounds.get(definition.name)) is not None
+                and row["evidence"] == "parent_not_observed"
+            )
+        }
+
     def weekly_program_evidence(self):
         """Inventory packed weekly programs without interpreting a scalar as a day.
 
@@ -2830,11 +2860,26 @@ async def capture_batches(runtime, checkpoint=None):
             if not batch:
                 capture.apply((), {})
                 return
+            observations = capture.non_value_compound_parent_observations(batch)
+            physical_batch = tuple(
+                definition
+                for definition in batch
+                if definition.name not in observations
+            )
             try:
-                observations = await relay.async_read_configuration_batch(
-                    capture,
-                    {definition.name: definition.index for definition in batch},
-                )
+                if physical_batch:
+                    result = await relay.async_read_configuration_batch(
+                        capture,
+                        {
+                            definition.name: definition.index
+                            for definition in physical_batch
+                        },
+                    )
+                    if result is None:
+                        # Stop requested before acquiring the next grant. No
+                        # result was observed and the checkpoint must not advance.
+                        break
+                    observations.update(result)
             except VBusTransientError as error:
                 capture.consecutive_failures += 1
                 capture.error = str(error)
@@ -2867,10 +2912,6 @@ async def capture_batches(runtime, checkpoint=None):
                     pass
                 capture.retry_in_seconds = None
                 continue
-            if observations is None:
-                # Stop requested before acquiring the next grant. No result
-                # was observed and the checkpoint offset must not advance.
-                break
             capture.apply(batch, observations)
             capture.consecutive_failures = 0
             capture.error = None

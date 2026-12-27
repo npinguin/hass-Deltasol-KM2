@@ -6750,6 +6750,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     "calibration",
                     partial(
                         self.api.read_configuration_batch,
+                        catalog=self._configuration_catalog(),
                         completion=confirm_calibration,
                     ),
                     live,
@@ -6788,23 +6789,40 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 (stale_after - stale_before) & fields_before
             ):
                 reason = reason or "http_coverage_degraded"
-            # Only adjacent grants from this workload establish measured gap
-            # evidence; unrelated grants cannot be counted as probe repeats.
             actual_gap = after.get("last_inter_grant_seconds")
+            probe_receipt = next(
+                (
+                    row
+                    for row in reversed(after.get("recent_sessions", ()))
+                    if row.get("attempt_id") == before.get("sessions", 0) + 1
+                ),
+                None,
+            )
+            receipt_identity = (
+                probe_receipt.get("plan_identity")
+                if probe_receipt is not None
+                else None
+            )
             probe = None
             if (
                 candidate is not None
                 and actual_gap is not None
-                and actual_gap >= candidate
-                and test.last_probe_session == before.get("sessions")
                 and after.get("sessions", 0) == before.get("sessions", 0) + 1
+                and probe_receipt is not None
+                and probe_receipt.get("request_kind") == "calibration"
+                and probe_receipt.get("physical_grants") == 1
+                and probe_receipt.get("healthy_grant") is True
+                and probe_receipt.get("timing_probe_gap") == candidate
+                and isinstance(receipt_identity, tuple)
+                and len(receipt_identity) == 2
+                and receipt_identity[0] == probe_identity(names)
             ):
                 probe = {
                     "candidate": candidate,
                     "actual_gap": actual_gap,
+                    "probe_gap_applied": True,
                     "margin_confirmed": test.margin_confirmed(candidate),
                 }
-            test.last_probe_session = after.get("sessions")
             test.record(
                 names,
                 observations,
@@ -7767,6 +7785,21 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     "Controller telemetry is unavailable", "telemetry"
                 )
 
+            reusable = {}
+            if self.last_update_success and self.data is not None:
+                reusable = self.data.current_capture_observations(
+                    capture.catalog,
+                    capture.controller,
+                    capture.changeset,
+                    capture.started_at,
+                    names,
+                    capture.packed_days,
+                )
+                if len(reusable) == len(names):
+                    capture.grant_wait_reason = None
+                    return reusable
+
+            reusable_names = frozenset(reusable)
             kind = "foreground" if self.runtime.capture_foreground else "capture"
 
             def admission_reason(wait=0, kind=kind):
@@ -7810,8 +7843,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
             grant_snapshot = None
 
-            def prepare():
-                nonlocal grant_snapshot
+            def prepare(reusable_names=reusable_names):
+                nonlocal grant_snapshot, reusable
                 self._check_open()
                 if (self.data.controller, self.data.changeset) != (
                     capture.controller,
@@ -7819,13 +7852,28 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 ):
                     raise VBusError("Configuration capture context changed")
                 grant_snapshot = self.data
-                physical, packed = capture_read_plan(capture, names)
-                expected = frozenset(names) | frozenset(
+                reusable = grant_snapshot.current_capture_observations(
+                    capture.catalog,
+                    capture.controller,
+                    capture.changeset,
+                    capture.started_at,
+                    {
+                        name: index
+                        for name, index in names.items()
+                        if name in reusable_names
+                    },
+                    capture.packed_days,
+                )
+                read_names = {
+                    name: index for name, index in names.items() if name not in reusable
+                }
+                physical, packed = capture_read_plan(capture, read_names)
+                expected = frozenset(read_names) | frozenset(
                     dependency
                     for dependencies in packed.values()
                     for dependency in dependencies
                 )
-                expected_indices = dict(names)
+                expected_indices = dict(read_names)
                 expected_indices.update(
                     (dependency, index)
                     for dependencies in packed.values()
@@ -7878,7 +7926,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     (
                         self.telemetry.data,
                         capture.controller,
-                        names,
+                        read_names,
                         capture.changeset,
                         packed,
                     ),
@@ -7915,6 +7963,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     shared_wait=remember_wait,
                 )
                 if result is not None:
+                    result = {**reusable, **result}
                     capture.grant_wait_reason = None
                     if (
                         self.data is grant_snapshot

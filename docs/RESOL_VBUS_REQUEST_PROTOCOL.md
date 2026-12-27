@@ -1,6 +1,6 @@
 # Deterministic VBus request protocol — ownership, fairness and resilience
 
-PR #59 / 1.3.36, 26 December 2026. Technical companion to [RESOL BX Plus research §5.3.2](RESOL_BX_PLUS_RESEARCH.md#532-deterministic-vbus-request-protocol). This specifies the admission, progress, failure, ownership and event-driven demand details of that existing protocol. It does not create a new runtime architecture, acceptance tracker, priority class, persistent scheduler, queue, transport, writer or observation store. Where scheduling wording is ambiguous, this refinement defines the shared fair boundary contract; the existing request classification, safety, observation provenance, exact recovery, grant budgets, acceptance requirements and functional deadlines remain. The coordinator implementation is integrated and source-validated on exact PR head `000cfd2181d24a20750204857a8780a147f3e8e0`; exact-head independent native Development Acceptance is held because the existing communication-prepare boundary remains unresolved. The physical-grant/ownership/capacity refinement below is normative for the previously underspecified boundaries; dated measurement sections remain historical evidence, not alternate policies. Current qualification and archive analysis are recorded in the companion research section.
+PR #59 / DeltaSol 1.3.36. Technical companion to [RESOL BX Plus research §5.3.2](RESOL_BX_PLUS_RESEARCH.md#532-deterministic-vbus-request-protocol). This specifies the admission, progress, failure, ownership and event-driven demand details of that existing protocol. It does not create a new runtime architecture, acceptance tracker, priority class, persistent scheduler, queue, transport, writer or observation store. Where scheduling wording is ambiguous, this refinement defines the shared fair boundary contract; the existing request classification, safety, observation provenance, exact recovery, grant budgets, acceptance requirements and functional deadlines remain. The physical-grant/ownership/capacity refinement below is normative for the previously underspecified boundaries; dated measurement sections remain historical evidence, not alternate policies. Current candidate and qualification status are recorded in PR #59.
 
 #### Fixed request classification
 
@@ -25,6 +25,25 @@ The coordinator is the sole admission authority, not the owner of all data. Keep
 | RelayParameters / VBusSession | Actual legal read slot, load, cooldown, acquisition, wire operations, correlated outcome and positive release/recovery | Workload fairness, semantic completion or eligibility inferred from a lock |
 | Existing capture, inventory and calibration owners | Their own exact remaining work/checkpoint, valid results, report and measured evidence | Lifetime bus ownership, separate admission predicates or priority escalation |
 | Existing native action/reconciliation owner | Authorized mutation once, exact verified result, uncertain-outcome recovery | Cached write authority or mutation replay |
+
+`RelayDiscovery` owns `hardware_pending` as derived, current-snapshot evidence.
+It is meaningful only when profile, controller and changeset match. For that
+context it remains pending while a module-registry pair or applicable native
+output role is due, or while applicable input roles are due after the input
+catalogue is verified; restored/cached or pre-refresh observations still need
+live revalidation. Completion therefore requires a matching owner context and
+no due module pairs or applicable input/output roles. Where the profile has an
+input layout, the input catalogue must also be verified; an unverified input
+catalogue cannot be treated as completed input coverage. This is distinct from
+selector rotation, structural renewal and the inventory cursor/checkpoint;
+`hardware_pending == false` alone neither proves those inventories complete nor
+counts as a successful capture.
+
+Calibration reads reuse exact indices from the current verified catalogue when
+available. Each admitted probe still reads its complete planned values under
+the live controller, schema and changeset checks and records its own physical
+timing and release evidence; parameters without a compatible catalogue mapping
+retain live name resolution. Catalogue metadata is never timing evidence.
 
 An exact request is identified by its intent, current controller and applicable layout/contract, exact scope/read plan, expected source and observation version, and action identity where applicable. These are existing semantic facts, not a new persistent request object or global store. Deduplicate identical still-current work; different applicable scope is not identical just because it has the same priority. The age starts when the obligation becomes due/requested, not on each reconsideration. An independently committed fresh exact measurement satisfies that P2 demand before entry, but must not overwrite newer valid evidence. Required P0 checks remain live.
 
@@ -51,6 +70,18 @@ Use one lifecycle: pending → eligible or deferred/blocked → admitted and hel
 4. **Legal capacity.** Reuse `RelayParameters.load_wait`, `cooldown_remaining`, the existing grant packer and `parameter_read_slot`. Refine the existing rolling-load admission to use the selected candidate's compatible estimated occupied cost, not the unrelated previous grant's cost; retain the existing drained-budget oversized-grant and narrow hard exceptions. Separate demand cadence from actual bus occupancy. Check current controller identity, applicability, health, acquisition, legal spacing/backoff, rolling configured load, grant-local guards and applicable required freshness immediately before I/O. Wait without holding the ordinary lock; count actual occupancy of every grant, including hard work. The P0/exact recovery exception is the existing contract, not a bypass of safety, acquisition or release. No arbitrary sleeps, invented percentage, load increase, raised batch budget, extra timer or deadline. Required ordinary observation freshness remains an independent acceptance gate; allow fair lower-class work even when another *ordinary* observation is overdue, without treating a serviced slice as a renewed full cohort. If hard demand or legal capacity exhausts the opportunity, report actual overdue/blocked scope, constraint and next meaningful eligible event; do not make a false fairness/time promise. After constraint removal resume owed work without resetting age or losing partial results.
 
 5. **Commit and resume.** One physical grant returns its own actual scope, entry/correlation/release and observed results through the existing execution path. A plan-only checkpoint returns no grant disposition. Internal continuation, resync, or subsequent verification must return to the same coordinator boundary before obtaining a new physical grant. Distinguish shared grant service evidence from the semantic result: a refusal or partial result cannot satisfy a positive observation, successful action, completed inventory or qualified timing profile. Publish independently confirmed P0/P1 current results promptly, update only verified exact timestamps, record actual quality and remaining names/cursor in the existing owner, then select again. Preserve applicable confirmed partial observations/checkpoints across interruption; a fault or stale result does not advance unattempted semantic scope. Reuse an existing compatible verified calibration profile until new independent positive evidence qualifies its replacement; no progress by a global session delta spanning unrelated foreground requests.
+
+   Automatic capture may consume a live configuration observation instead of rereading it only when the existing snapshot proves the exact controller, changeset, catalogue name/index, current binding and observation time strictly after capture start. Reuse only one unambiguous nonsensitive scalar observation; never reuse retained/restored evidence or packed records without complete word coverage. The capture owner still commits that candidate in order, and remaining names still require ordinary bounded grants. This is semantic event reduction, not a physical grant or fairness credit.
+
+   The append-only abstract compound-parent candidates preserve legacy checkpoint
+   coverage and their read-only comparison projection. When the same capture has
+   already committed the exact selector and uniquely selected typed child, that
+   child is the stored word and fully supports the existing derived compound
+   value. Record the abstract parent as `not_resolved` without another physical
+   lookup/grant; do not report the derived value as a direct parent observation.
+   If the selector, selected child, or typed compound evidence is not exact, retain
+   the existing bounded live parent lookup. This does not remove candidate
+   coverage or establish native SET recoverability.
 
 The selection contract can be independently expressed as follows (behavioral pseudocode, not a new implementation API):
 
@@ -317,7 +348,9 @@ results.
 
 The existing per-member fallback retains the native observation timestamp and maps a known age to monotonic elapsed time when the generation is formed; live eligibility and ordering do not move with later wall-clock corrections. A future-dated observation has unknown age and a provisional fallback anchored at its first consideration, not a fabricated measured age. Where all selected members have matching observation-anchored targets with known ages, the diagnostic reports the largest projected shortfall; otherwise that shortfall remains unknown. Remaining future members are not projected as though their next grouping were fixed. No runtime latest-start/latest-finish deadline contract is currently supplied by an existing owner. Do not convert native acceptance/watchdog limits or ordinary observation targets into such a contract. If an actual mandatory deadline is introduced by its owner, admission must use a conservative bound for its complete exact dependency closure; absent such a contract, report infeasibility/unknown rather than inventing a deadline or bypassing safety.
 
-The existing calibration owner can preview its current probe gap without clearing retry or confirmation evidence. Actual probe preparation retains the existing context-change cleanup and uses that same gap calculation. The preview alone does not qualify a calibration cost or project its effect on later work.
+The calibration owner previews and applies the same candidate gap without clearing retry or margin-confirmation evidence. A timing sample is valid only when the current physical receipt confirms that this exact candidate was applied after a positively released read-only grant on the same live transport, the current grant itself is healthy and complete, and its measured inter-grant gap satisfies the existing tolerance. The immediately preceding grant need not belong to calibration: its release time is the physical reference from which the current probe enforces the candidate. A write, failed/unconfirmed release, unresolved recovery, missing prior read release, or owner/profile change cannot provide this evidence. Retained reports created under the former stricter consecutive-calibration check remain compatible; a new unmarked or explicitly uncontrolled sample is not timing evidence.
+
+This makes timing measurement a result of each bounded calibration grant, not a reservation of consecutive bus grants. The central P1/P2/P3 cursor, hard-obligation admission, independent physical release and actual occupancy accounting remain unchanged. Fairly interleaved reads therefore do not invalidate a calibration probe whose own receipt proves its exact transport condition; they remain independently served functional work rather than wasted timing samples. Cold commissioning may lack a predecessor for its first probe, while subsequent eligible trials can contribute. If a bounded workload finishes without enough qualified timing evidence, the existing retained-profile, single-retry and delayed-recovery lifecycle applies; unqualified samples never replace a compatible profile, and capture/inventory/operational work retain their ordinary turns.
 
 The cursor's finite projection can target exact members of any ordinary kind using the same phase selection, rolling admission and mandatory-work handling. This is a non-I/O primitive, not evidence that every workload's remaining plans or outcomes are known; an unknown preceding plan stops the projection. The existing coordinator derives exact ordinary plan identities through one owner lookup for shared-wait revalidation and the live forecast. The live diagnostic above still targets only the first decidable operating slice.
 
@@ -604,13 +637,49 @@ HA. Ambiguous local or foreign claims cannot become a unique owner. These
 source and focused regression results do not replace native lifecycle and
 registry qualification on the final candidate.
 
-For an unpublished candidate the existing full Developer Acceptance route is
-the explicit Draft title transition from `dev: DeltaSol 1.3.36` to
-`release: DeltaSol 1.3.36 TEST` after code completion.
-The separate `qualify: DeltaSol 1.3.36` route requires an already published
-TEST and its tag. Draft qualification builds the candidate; the publication
-job requires a non-Draft PR and verified evidence. Neither route is a release
-authorization here.
+For this unpublished candidate the existing full Developer Acceptance route
+is the Draft title transition from `test: DeltaSol 1.3.36 UPGRADE-ARCHIVE` to
+`release: DeltaSol 1.3.36 TEST` after code completion. The separate
+`qualify: DeltaSol 1.3.36` route requires an already published TEST and its
+tag. The title selects qualification; exact evidence, final review/GO and the
+existing publication workflow remain separate release gates.
+
+### Local communication-prepare result — 27 December 2026
+
+After the exact compound-parent reduction, the packaged
+`smoke-communication-prepare` scenario passed on the current 1.3.36 worktree
+with the existing 60-second watchdog unchanged: 597/597 candidate records
+processed in 49.40 seconds. The interval comprised 2.19 seconds to finish
+auto-start and 47.2 seconds observed through capture completion. The native
+options flow and untimed manual HTTP recalibration negative case also passed;
+no peer writes, saves or bulk saves occurred.
+
+The aligned peer trace and coordinator ledger both report 94 terminal physical
+grants with no receipt gaps: 38 inventory, 38 capture, 12 calibration and 6
+operating grants. All 94 were healthy, with no transport failures or release
+recoveries. At 15.2 seconds, all 11 observed calibration samples were valid;
+the completed run had applied its profile by 20.4 seconds while the other
+owners continued.
+Measured grant occupancy was 36.240 seconds, operation time 30.243 seconds and
+sum of session phases 41.410 seconds. The observer sampled 6.51 seconds of
+`ordinary_grant_owed` wait at its last progress report; budget and cooldown
+wait were zero. These counters have different sampling boundaries and are not
+additive wall-clock partitions.
+
+The local capture watchdog records its total and grant/response phases, but
+does not separately time coordinator refresh, checkpointing, HA state
+publication or event-loop work. No unmeasured remainder is attributed to
+those phases. This controlled-peer run is not physical-site evidence or the
+independent CI artifact. Its temporary ZIP was built from the current tracked
+integration bytes and passed `verify_qualified_package.py` (local SHA-256
+`d110692b93bfd4d04432d8d12992a4da06d9e326aef71ad02cf05c3a40108eae`); CI
+must still build and qualify the official candidate package.
+
+The abstract parent remains a `not_resolved` candidate when exact selector and
+typed-child evidence derives the operational value; this pass does not claim a
+direct parent read or a fully restorable SET backup. Independent
+`smoke-archive-stored`, full Development Acceptance, complete SET
+recoverability and physical/site acceptance remain open.
 
 | Scenario family | Protocol result / invariant |
 | --- | --- |
