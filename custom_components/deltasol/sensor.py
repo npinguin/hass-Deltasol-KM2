@@ -47,6 +47,7 @@ from .configuration_entity import (
     native_read_only_owner,
     native_switch_registration_plan,
     obsolete_native_registrations,
+    semantic_publication_projection,
 )
 from .const import DOMAIN
 from .deltasolapi import DeltasolEndpoint
@@ -2068,7 +2069,8 @@ class NativeFunctionSensor(SensorEntity):
     def _publish_inventory(self, value, attributes, available):
         if (
             value == self._attr_native_value
-            and attributes == self._attr_extra_state_attributes
+            and semantic_publication_projection(attributes)
+            == semantic_publication_projection(self._attr_extra_state_attributes)
             and available == self._attr_available
         ):
             return

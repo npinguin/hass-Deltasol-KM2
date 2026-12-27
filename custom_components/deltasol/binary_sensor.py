@@ -6,7 +6,10 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 
-from .configuration_entity import native_switch_registration_plan
+from .configuration_entity import (
+    native_switch_registration_plan,
+    semantic_publication_projection,
+)
 from .const import DOMAIN
 from .parameters import find_profile
 
@@ -129,7 +132,8 @@ class NativeSwitchSensor(BinarySensorEntity):
         if (
             available == self._attr_available
             and value == self._attr_is_on
-            and attributes == self._attr_extra_state_attributes
+            and semantic_publication_projection(attributes)
+            == semantic_publication_projection(self._attr_extra_state_attributes)
         ):
             return
         self._attr_available = available

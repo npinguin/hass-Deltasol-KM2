@@ -7420,7 +7420,10 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     scope.recovery_relays - result.capabilities.keys()
                     or (
                         scope.names
-                        and result.unresolved_control_reads(previous, scope.names)
+                        and (
+                            result.unresolved_control_reads(previous, scope.names)
+                            or result.unresolved_selector_reads(previous, scope.names)
+                        )
                     )
                     or (
                         scope.owners
@@ -7430,6 +7433,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         dependency_baseline is not None
                         and (
                             result.unresolved_control_reads(
+                                dependency_baseline, requested_names
+                            )
+                            or result.unresolved_selector_reads(
                                 dependency_baseline, requested_names
                             )
                             or result.unresolved_weekly_owners(
@@ -7619,6 +7625,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self._pending_names.update(
                         result.unresolved_control_reads(baseline, requested_names)
                     )
+                    unresolved_selectors = result.unresolved_selector_reads(
+                        baseline, requested_names
+                    )
+                    self._pending_names.update(unresolved_selectors)
+                    for name in unresolved_selectors:
+                        dependents, _, affected_owners = (
+                            baseline.affected_configuration(name)
+                        )
+                        self._pending_names.update(dependents)
+                        self._pending_weekly_owners.update(affected_owners)
                     self._pending_weekly_owners.update(
                         result.unresolved_weekly_owners(baseline, requested_owners)
                     )

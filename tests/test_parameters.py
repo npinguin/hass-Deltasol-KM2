@@ -2013,6 +2013,70 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(restored.command_binding(uid), cap)
         self.session.write_verified.assert_not_called()
 
+    def test_scoped_selector_demand_requires_a_fresh_physical_observation(self):
+        catalog = importlib.import_module(f"{PACKAGE}.catalog")
+        profile = parameters.PROFILES[0]
+        self.session.read.return_value = profile.configuration_changeset
+        self.values["Solar_SystemId"] = (3416, 10101)
+        source = catalog.source_for(profile.address, profile.configuration_changeset)
+        definition = catalog.Definition(
+            "Solar_SystemId",
+            3416,
+            "preferences",
+            "Number",
+            {
+                "type_chain": ["Number"],
+                "rpt_storage": "preferences",
+                "struct_ref": "Solar",
+                "menu_refs": [{"menu": "Solar"}],
+            },
+        )
+        vendor = catalog.Catalog(source.digest, (definition,), source)
+        settings = profile.settings_for(profile.configuration_changeset, vendor)
+        selectors = parameters.selector_layout(profile, settings, vendor)
+        name = "Solar_SystemId"
+        prior_stamp = datetime.now(UTC) - timedelta(minutes=1)
+        prior_row = parameters.ParameterObservation(3416, 20201, "read")
+        plan = parameters.selector_read_plan(
+            selectors, vendor, {name: prior_row}, profile=profile
+        )
+        self.assertIn((name, 3416), plan.selectors)
+        previous = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=parameters.find_device(
+                parameters.device_inventory(telemetry()), profile.address
+            ),
+            changeset=profile.configuration_changeset,
+            selector_hints={name: prior_row},
+            selector_observation_times={name: prior_stamp},
+            selector_plan=plan,
+        )
+        scope = parameters.RefreshScope(names=frozenset({name}))
+
+        refreshed = self.api.discover(
+            telemetry(), catalog=vendor, previous=previous, scope=scope
+        )
+
+        self.assertEqual(refreshed.selector_hints[name].value, 10101)
+        self.assertGreater(refreshed.selector_observation_times[name], prior_stamp)
+        self.assertFalse(refreshed.unresolved_selector_reads(previous, scope.names))
+        self.assertTrue(
+            any(
+                name in call.args[1]
+                for call in self.session.read_parameter_observations.call_args_list
+            )
+        )
+
+        self.values.pop(name)
+        refused = self.api.discover(
+            telemetry(), catalog=vendor, previous=previous, scope=scope
+        )
+        self.assertEqual(
+            refused.unresolved_selector_reads(previous, scope.names), {name}
+        )
+
     def test_weekly_rotation_drops_only_positively_detached_history(self):
         owner = SimpleNamespace(name="Owner", index=90)
         other = SimpleNamespace(name="Other", index=91)
@@ -2079,19 +2143,44 @@ class ParameterTests(unittest.TestCase):
             "ForeignSetting", 103, "Foreign", "switch", True, owner_address=0x6651
         )
         settings = (*base.values(), operating, unrelated, foreign)
+        controller = SimpleNamespace(address=profile.address)
+        changeset = 0x2734DABC
+        observed_at = datetime.now(UTC)
         snapshot = parameters.RelayDiscovery(
             profile,
             {},
             {},
-            controller=SimpleNamespace(address=profile.address),
+            controller=controller,
+            changeset=changeset,
             retained_settings={
-                setting.name: (SimpleNamespace(setting=setting), None)
+                setting.name: (
+                    SimpleNamespace(
+                        setting=setting,
+                        controller=controller,
+                        changeset=changeset,
+                    ),
+                    observed_at
+                    if setting.name
+                    in ("TemperatureHysteresisSelector", "AutoSommerWinterzeit")
+                    else None,
+                )
                 for setting in settings
             },
         )
         self.assertEqual(
             snapshot.recovery_setting_names(),
-            {"TemperatureHysteresisSelector", operating.name},
+            {
+                "TemperatureHysteresisSelector",
+                operating.name,
+            },
+        )
+        self.assertEqual(
+            snapshot.startup_recovery_setting_names(),
+            {
+                "TemperatureHysteresisSelector",
+                "AutoSommerWinterzeit",
+                operating.name,
+            },
         )
         self.assertFalse(snapshot.configuration)
         self.assertFalse(snapshot.capabilities)
@@ -14088,14 +14177,16 @@ class ParameterTests(unittest.TestCase):
                 telemetry(), catalog=catalog, previous=historical, bootstrap=True
             ).reconcile(historical)
             self.assertEqual(ready.capabilities.keys(), prior.capabilities.keys())
-            self.assertEqual(set(ready.configuration), {names[operating.name]})
+            self.assertEqual(
+                set(ready.configuration), {names[seed.name], names[operating.name]}
+            )
             self.assertTrue(all(cap.raw == 1 for cap in ready.configuration.values()))
             self.assertEqual(
                 ready.last_observation(names[static.name]),
                 historical.last_observation(names[static.name]),
             )
             calls = self.session.read_parameter_observations.call_args_list
-            self.assertFalse(any(seed.name in call.args[1] for call in calls))
+            self.assertTrue(any(seed.name in call.args[1] for call in calls))
             self.assertFalse(any(static.name in call.args[1] for call in calls))
             self.assertFalse(any(unseen.name in call.args[1] for call in calls))
             demand = ready.restoration_read_names(
@@ -14104,7 +14195,7 @@ class ParameterTests(unittest.TestCase):
                 catalog=catalog,
                 priority="P3",
             )
-            self.assertEqual(demand, {static.name, seed.name})
+            self.assertEqual(demand, {static.name})
             self.assertFalse(
                 ready.restoration_read_names(
                     first_attempt=True,
@@ -17450,6 +17541,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             incomplete = False
             cached_hardware = frozenset()
             recovery_setting_names = Mock(return_value=set())
+            startup_recovery_setting_names = Mock(return_value=set())
             returning_relay_recovery = (
                 parameters.RelayDiscovery.returning_relay_recovery
             )
@@ -17473,6 +17565,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 ):
                     return set()
                 return set(names)
+
+            def unresolved_selector_reads(self, previous, names):
+                return set()
 
             def unresolved_weekly_owners(self, previous, owners):
                 if (
@@ -19563,6 +19658,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     capabilities={},
                     configuration={},
                     known_relays={},
+                    startup_recovery_setting_names=Mock(return_value=set()),
                     recovery_setting_names=Mock(
                         return_value=(
                             {"old"}
@@ -19573,6 +19669,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     returning_relay_recovery=Mock(return_value=set()),
                     restoration_read_names=Mock(return_value=set()),
                     unresolved_control_reads=Mock(return_value={"old"}),
+                    unresolved_selector_reads=Mock(return_value=set()),
                     unresolved_weekly_owners=Mock(return_value=set()),
                 )
                 snapshot.reconcile = Mock(return_value=snapshot)

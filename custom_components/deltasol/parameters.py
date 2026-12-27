@@ -3866,6 +3866,31 @@ class RelayDiscovery:
             for name in setting.expected
         } & {setting.name for setting in settings}
 
+    def startup_recovery_setting_names(self):
+        """Add positively retained independent base controls to startup recovery."""
+        names = self.recovery_setting_names()
+        if self.profile is None or self.controller is None:
+            return names
+        profile_names = {setting.name for setting in self.profile.settings}
+        independent = {
+            cap.setting.name
+            for cap, stamp in self.retained_settings.values()
+            if stamp is not None
+            and cap.controller == self.controller
+            and cap.changeset == self.changeset
+            and cap.setting.name in profile_names
+            and cap.setting.owner_address is None
+            and not cap.setting.dependencies
+            and cap.setting.installed_by is None
+            and cap.setting.owner_relay is None
+            and cap.setting.weekly_slot is None
+            and not cap.setting.relative_constraints
+            and not cap.setting.compound_mirrors
+            and cap.setting.optional_role is None
+            and not cap.setting.requested_conditions
+        }
+        return names | independent
+
     def recovery_inventory_names(self, resumed_names=()):
         """Schedule missing known settings after operational recovery, not a rescan."""
         return {
@@ -4046,6 +4071,35 @@ class RelayDiscovery:
         return frozenset(objects), frozenset(
             name for key in necessary_objects for name in by_object[key]
         )
+
+    def unresolved_selector_reads(self, previous, names):
+        """Retain selector debt until its exact current observation is renewed."""
+        if (
+            self.controller != previous.controller
+            or self.changeset != previous.changeset
+        ):
+            return set()
+        current = dict(self.selector_plan.selectors) if self.selector_plan else {}
+        prior = dict(previous.selector_plan.selectors) if previous.selector_plan else {}
+        requested = set(names) & (current.keys() | prior.keys())
+        return {
+            name
+            for name in requested
+            if name in current
+            and (
+                (row := self.selector_hints.get(name)) is None
+                or row.status != "read"
+                or row.index != current[name]
+                or type(row.value) is not int
+                or name in self.cached_selectors
+                or (stamp := self.selector_observation_times.get(name)) is None
+                or (
+                    (old_stamp := previous.selector_observation_times.get(name))
+                    is not None
+                    and stamp <= old_stamp
+                )
+            )
+        }
 
     def unresolved_control_reads(self, previous, names, *, include_deferred=False):
         """Retain urgent read debt only while the exact owner can receive a grant.
@@ -9805,7 +9859,7 @@ class RelayParameters:
                 capabilities.update(relays)
             return capabilities, status, module_flags
 
-        def read_selectors(session, changeset, contracts):
+        def read_selectors(session, changeset, contracts, *, requested_names=None):
             selector_hints = {}
             selector_times = {}
             fresh_selectors = {}
@@ -9818,7 +9872,7 @@ class RelayParameters:
             # exact, authorized selectors through normal polling so a native
             # installer change is discovered without a new 12,812-item scan.
             cached_selectors = frozenset()
-            if catalog is not None:
+            if catalog is not None or requested_names is not None:
                 exact_catalog = (
                     catalog
                     if isinstance(catalog, Catalog)
@@ -9919,18 +9973,25 @@ class RelayParameters:
                 selectors = plan.selectors
                 if selectors:
                     structural_selectors = plan.structural_selector_layout
-                    batch, cursor = selector_read_turn(
-                        structural_selectors,
-                        selectors,
-                        exact_catalog,
-                        selector_hints,
-                        cached_selectors,
-                        selector_times,
-                        profile,
-                        cursor,
-                        references=plan.references,
-                        renew_after=scope.selector_renew_after if scope else None,
-                    )
+                    if requested_names is None:
+                        batch, cursor = selector_read_turn(
+                            structural_selectors,
+                            selectors,
+                            exact_catalog,
+                            selector_hints,
+                            cached_selectors,
+                            selector_times,
+                            profile,
+                            cursor,
+                            references=plan.references,
+                            renew_after=scope.selector_renew_after if scope else None,
+                        )
+                    else:
+                        batch = {
+                            name: index
+                            for name, index in selectors
+                            if name in requested_names
+                        }
                     # Both planning paths have already positively checked
                     # Schema in this same grant. Retain the live changeset
                     # and exact selector index checks in the read primitive.
@@ -10337,6 +10398,7 @@ class RelayParameters:
             new_names = set()
             fresh = {}
             selectors_unchanged = False
+            selector_backlog = False
             resume = previous.inventory_pending if scope.rotate_inventory else None
             if scope.rotate_inventory and resume is None:
                 (
@@ -10350,6 +10412,24 @@ class RelayParameters:
                     selector_backlog,
                     selector_plan,
                 ) = read_selectors(session, changeset, contracts)
+            elif scoped_selector_names and session is not None:
+                (
+                    selector_hints,
+                    fresh,
+                    _,
+                    selector_cursor,
+                    selector_total,
+                    cached_selectors,
+                    selector_times,
+                    selector_backlog,
+                    selector_plan,
+                ) = read_selectors(
+                    session,
+                    changeset,
+                    profile.settings_for(changeset, catalog),
+                    requested_names=scoped_selector_names,
+                )
+            if fresh:
                 live_names = {
                     cap.setting.name for cap in previous.configuration.values()
                 }
@@ -10361,16 +10441,13 @@ class RelayParameters:
                         name
                     )
                     if prior is None:
-                        # First positive observations are discovery, not changes.
+                        # First observations are discovery, not changes.
                         new_names.update(dependents - live_names)
                         continue
                     invalidated.update(dependents)
                     invalidated.add(name)
                     names.update(dependents)
                     owner_names.update(affected_owners)
-                # First observations are discovery, not changes to prior
-                # evidence. They must not block already-live operating reads
-                # whose own exact conditions will be verified in this grant.
                 selectors_unchanged = all(
                     name not in hints or hints[name] == row
                     for name, row in fresh.items()
@@ -10787,11 +10864,11 @@ class RelayParameters:
             contracts = observed_contracts(contracts)
             selected_names = scheduled_setting_names(contracts, effective_hints)
             # A restored exact layout contains historical scheduling evidence,
-            # not live controls. Revalidate the established operating/context
-            # seed before returning native readiness; a broad catalogue scan
-            # must not delay the first released relay observation. The existing
-            # restoration planner reads the remaining known settings, while
-            # ordinary inventory discovery admits previously unknown properties.
+            # not live controls. Revalidate its operating/context and retained
+            # independent controller-level settings before native readiness;
+            # a broad catalogue scan must not delay the first released relay
+            # observation. The existing planner reads remaining known settings,
+            # while ordinary inventory admits previously unknown properties.
             warm_bootstrap = (
                 bootstrap
                 and previous is not None
@@ -10803,7 +10880,9 @@ class RelayParameters:
                 and (previous.retained_relays or previous.retained_settings)
             )
             read_names = (
-                previous.recovery_setting_names() if warm_bootstrap else selected_names
+                previous.startup_recovery_setting_names()
+                if warm_bootstrap
+                else selected_names
             )
             settings = tuple(
                 setting for setting in contracts if setting.name in read_names
@@ -10914,6 +10993,44 @@ class RelayParameters:
         scoped = scope is not None and previous is not None
         if scoped and previous.controller != controller:
             raise VBusError("Controller identity changed during discovery")
+        scoped_selector_names = set()
+        if scoped and scope.names:
+            exact_catalog = (
+                catalog
+                if isinstance(catalog, Catalog)
+                and previous.changeset == profile.configuration_changeset
+                and catalog.matches(profile.address, previous.changeset)
+                else None
+            )
+            contracts = profile.settings_for(previous.changeset, catalog)
+            base_selectors = selector_layout(profile, contracts, exact_catalog)
+            observed_settings = previous.native_observed_setting_names(exact_catalog)
+            hardware_groups = {
+                group.key
+                for group in profile.groups
+                if (device := physical_owners.get(group.address)) is not None
+                and device.channel == controller.channel
+            }
+            selector_plan = previous.selector_plan
+            if selector_plan is None or not selector_plan.reusable_for(
+                base_selectors,
+                exact_catalog,
+                profile,
+                previous.selector_hints,
+                observed_settings,
+                hardware_groups,
+            ):
+                selector_plan = selector_read_plan(
+                    base_selectors,
+                    exact_catalog,
+                    previous.selector_hints,
+                    profile=profile,
+                    observed_settings=observed_settings,
+                    hardware_groups=hardware_groups,
+                )
+            scoped_selector_names = (
+                set(scope.names) & dict(selector_plan.selectors).keys()
+            )
         recover_weekly_owners = scoped and any(
             cap.setting.weekly_slot is not None
             and not cap.owners
@@ -10962,6 +11079,7 @@ class RelayParameters:
             and not scope.objects
             and not scope.owners
             and not scope.recovery_relays
+            and not scoped_selector_names
             and (not recover_weekly_owners or weekly_references_current)
             and previous.profile == profile
             and previous.changeset is not None

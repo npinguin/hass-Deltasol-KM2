@@ -14,6 +14,7 @@ import sys
 import types
 import unittest
 from collections import namedtuple
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from math import isfinite
 from pathlib import Path
@@ -185,6 +186,34 @@ def load_sensor_properties():
         namespace,
     )
     return namespace["DeltasolSensor"], namespace["reconcile_telemetry"]
+
+
+def load_semantic_publication_projection():
+    """Load the production timestamp-insensitive semantic projection."""
+    path = SENSOR_SOURCE.with_name("configuration_entity.py")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    nodes = [
+        node
+        for node in tree.body
+        if (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name)
+                and target.id == "_OBSERVATION_TIME_ATTRIBUTES"
+                for target in node.targets
+            )
+        )
+        or (
+            isinstance(node, ast.FunctionDef)
+            and node.name == "semantic_publication_projection"
+        )
+    ]
+    namespace = {"Mapping": Mapping}
+    exec(  # noqa: S102
+        compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"),
+        namespace,
+    )
+    return namespace["semantic_publication_projection"]
 
 
 class CommunicationDiagnosticTests(unittest.TestCase):
@@ -4904,6 +4933,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             "BinarySensorEntity": object,
             "callback": lambda fn: fn,
             "DeviceInfo": lambda **kwargs: kwargs,
+            "semantic_publication_projection": load_semantic_publication_projection(),
         }
         exec(  # noqa: S102
             compile(ast.Module(body=[entity], type_ignores=[]), str(path), "exec"),
@@ -4928,13 +4958,17 @@ class ConfigurationPresentationTests(unittest.TestCase):
         sensor.update_observation({**evidence, "value": True})
         self.assertIs(sensor._attr_is_on, True)
         sensor.async_write_ha_state.assert_called_once()
-        sensor.update_observation({**evidence, "value": True})
+        sensor.update_observation(
+            {**evidence, "value": True, "observed_at": "2026-12-14T00:00:00+00:00"}
+        )
         sensor.async_write_ha_state.assert_called_once()
+        sensor.update_observation({**evidence, "value": True, "status": "stale"})
+        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
         sensor.update_observation(None)
         self.assertFalse(sensor._attr_available)
         self.assertIsNone(sensor._attr_is_on)
         self.assertEqual(sensor._attr_unique_id, "uid")
-        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
+        self.assertEqual(sensor.async_write_ha_state.call_count, 3)
 
     def test_native_read_only_owner_requires_unique_exclusive_physical_alias(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
@@ -5065,7 +5099,11 @@ class ConfigurationPresentationTests(unittest.TestCase):
         entity.body = [
             node for node in entity.body if not isinstance(node, ast.AsyncFunctionDef)
         ]
-        namespace = {"callback": lambda fn: fn, "DeviceInfo": dict}
+        namespace = {
+            "callback": lambda fn: fn,
+            "DeviceInfo": dict,
+            "semantic_publication_projection": load_semantic_publication_projection(),
+        }
         exec(  # noqa: S102
             compile(
                 ast.Module(body=[entity], type_ignores=[]), str(SENSOR_SOURCE), "exec"
@@ -5093,6 +5131,18 @@ class ConfigurationPresentationTests(unittest.TestCase):
         sensor._added = True
         sensor.update_function(function)
         sensor.async_write_ha_state.assert_not_called()
+        sensor.update_function(
+            function, {"setting": {"value": 1, "observed_at": "original"}}
+        )
+        self.assertEqual(sensor.async_write_ha_state.call_count, 1)
+        sensor.update_function(
+            function, {"setting": {"value": 1, "observed_at": "renewed"}}
+        )
+        self.assertEqual(sensor.async_write_ha_state.call_count, 1)
+        sensor.update_function(
+            function, {"setting": {"value": 2, "observed_at": "renewed"}}
+        )
+        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
         sensor.update_function({**function, "activity_mode": None})
         self.assertEqual(sensor._attr_native_value, "configured")
         sensor.update_function(
@@ -5105,7 +5155,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertEqual(
             sensor._attr_extra_state_attributes, {"native_function_slot": "Anlage_Wf1"}
         )
-        self.assertEqual(sensor.async_write_ha_state.call_count, 3)
+        self.assertEqual(sensor.async_write_ha_state.call_count, 5)
         historical = {"type": "Funktionsblock", "number": 2}
         sensor.update_function(
             {
@@ -5508,15 +5558,17 @@ class ConfigurationPresentationTests(unittest.TestCase):
     def test_control_publication_tracks_binding_value_and_evidence(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        method = next(
+        function = next(
             node
             for node in tree.body
             if isinstance(node, ast.FunctionDef)
             and node.name == "control_publication_changed"
         )
-        namespace = {}
+        namespace = {
+            "semantic_publication_projection": load_semantic_publication_projection()
+        }
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
             namespace,
         )
         changed = namespace["control_publication_changed"]
@@ -5535,13 +5587,18 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         self.assertTrue(changed(entity))
         self.assertFalse(changed(entity))
-        for attributes in (
-            {"observed_at": "renewed", "retry_count": 0},
-            {"observed_at": "renewed", "retry_count": 1},
-        ):
-            entity.extra_state_attributes = attributes
-            self.assertTrue(changed(entity))
-            self.assertFalse(changed(entity))
+        entity.extra_state_attributes = {
+            "observed_at": "renewed",
+            "retry_count": 0,
+        }
+        self.assertFalse(changed(entity))
+        self.assertFalse(changed(entity))
+        entity.extra_state_attributes = {
+            "observed_at": "renewed",
+            "retry_count": 1,
+        }
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
         coordinator.command_binding.return_value = SimpleNamespace(
             options=("Auto", "Min", "Max")
         )

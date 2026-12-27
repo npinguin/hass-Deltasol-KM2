@@ -1,6 +1,7 @@
 """Native entity projection of the existing parameter coordinator."""
 
 import re
+from collections.abc import Mapping
 
 from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
@@ -32,6 +33,31 @@ _CONFIGURATION_NAMES = {
     "Heizung_Heizkreis1_Betriebsart": "coupled_heating_mode",
     "Urlaubsfunktion_Tage": "holiday_remaining_days",
 }
+_OBSERVATION_TIME_ATTRIBUTES = frozenset(
+    {
+        "last_observed_at",
+        "observed_at",
+        "packet_at",
+        "http_packet_at",
+        "http_snapshot_at",
+        "selector_observed_at",
+    }
+)
+
+
+def semantic_publication_projection(value):
+    """Exclude changing observation clocks from native semantic state."""
+    if isinstance(value, Mapping):
+        return {
+            key: semantic_publication_projection(item)
+            for key, item in value.items()
+            if key not in _OBSERVATION_TIME_ATTRIBUTES
+        }
+    if isinstance(value, list):
+        return [semantic_publication_projection(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(semantic_publication_projection(item) for item in value)
+    return value
 
 
 def configuration_name(setting):
@@ -677,6 +703,7 @@ def control_publication_changed(entity, *, projection=None):
     """Compare only native presentation; live command checks remain independent."""
     if projection is None:
         projection = entity._control_projection()
+    projection = semantic_publication_projection(projection)
     if projection == getattr(entity, "_last_control_publication", None):
         return False
     entity._last_control_publication = projection
@@ -879,7 +906,6 @@ class ConfigurationEntity(CoordinatorEntity):
                 binding,
                 capability,
                 known,
-                stamp,
                 quality,
                 activity,
                 snapshot.retry_counts.get(name, 0) if name else 0,
