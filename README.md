@@ -66,11 +66,16 @@ confirmed configuration that is still bound to its exact physical owner and
 unchanged dependencies. It withdraws only affected settings and relay command
 bindings; a missing or changed module, selector or dependency remains historical
 until current evidence verifies it again. A complete inventory rotation also
-renews the exact selector inputs that determine topology and applicability, so
-solar controls that no longer apply lose command authority as soon as the
-changed topology is positively read. A refused or mismatched renewal records
-the attempt but does not establish current topology or restore dependent
-command authority; it remains eligible at the next bounded renewal.
+renews exact, nonsensitive catalogue inputs consumed by the selector plan, even
+when an input is absent from the original base selector layout. This keeps
+topology and applicability evidence inside the existing bounded selector
+cohort, so solar controls that no longer apply lose command authority as soon
+as the changed topology is positively read. A refused or mismatched renewal
+records the attempt but does not establish current topology or restore
+dependent command authority; it remains eligible at the next bounded renewal.
+After transport recovery, exhausting the targeted relay queue is not completion
+while previously known relay bindings remain unverified; the existing control
+recovery scope continues until their current observations are restored.
 
 ### Deterministic VBus request protocol — owner decision, 22 December 2026
 

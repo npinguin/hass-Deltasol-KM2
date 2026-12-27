@@ -46,16 +46,22 @@ changed by the recovered relay or module-registration evidence. Invalidate the
 affected configuration and command bindings immediately; keep its former
 values and timestamps as history, not authority. Do not retain live values when
 the controller/layout check fails. A returning module or setting regains live
-authority only after its own applicable evidence is positively verified.
+authority only after its own applicable evidence is positively verified. A
+successful targeted relay grant does not finish control recovery while other
+previously known relay bindings remain unverified; keep the existing recovery
+scope active and revalidate the remaining installed relay cohort before
+returning to ordinary inventory work.
 
 An inventory rotation is complete only after renewing the exact selector inputs
 that determine the current selector plan, when those inputs belong to its
-selector read layout. Such inputs participate in the existing bounded
-structural-selector turn and completion predicate, rather than being optional
-preferences. Completion records a current live attempt, not necessarily a
-positive value: refusal, mismatch or unresolved evidence stays unverified and
-cannot restore dependent command authority; it is eligible at the next bounded
-renewal. Inputs owned by the native hardware registry remain governed by
+selector read layout. Exact, nonsensitive catalogue inputs consumed by the
+plan are included there even when they are absent from its original base
+layout. Such inputs participate in the existing bounded structural-selector
+turn and completion predicate, rather than being optional preferences.
+Completion records a current live attempt, not necessarily a positive value:
+refusal, mismatch or unresolved evidence stays unverified and cannot restore
+dependent command authority; it is eligible at the next bounded renewal.
+Inputs owned by the native hardware registry remain governed by
 `hardware_pending`. This includes `Solar_SystemId` when it is an exact
 applicability input: a positively changed value invalidates its dependent solar
 controls before publication, and those controls return only after the current

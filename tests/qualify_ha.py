@@ -14114,7 +14114,27 @@ async def keep_connected_lifecycle(
             grants = after["sessions"] - before["sessions"]
             connections = after["tcp_connections"] - before["tcp_connections"]
             reused = after["reused_connections"] - before["reused_connections"]
-            assert 0 <= connections < grants and reused > 0
+            assert 0 <= connections < grants and reused > 0, {
+                "configured_keep_connected": entry.options.get("keep_connected"),
+                "transport_keep_connected": api._parameters.keep_connected,
+                "fresh_grants": api._parameters.fresh_grants,
+                "grants": grants,
+                "tcp_connections": connections,
+                "reused_connections": reused,
+                "recent_sessions": [
+                    {
+                        key: row.get(key)
+                        for key in (
+                            "attempt_id",
+                            "reused_connection",
+                            "release_confirmation",
+                            "success",
+                            "failure",
+                        )
+                    }
+                    for row in after.get("recent_sessions", ())[-max(grants, 1) :]
+                ],
+            }
             assert_parity(relay.data, live=True)
             print(
                 f"ISOLATED_HA keep-connected refresh grants={grants} "

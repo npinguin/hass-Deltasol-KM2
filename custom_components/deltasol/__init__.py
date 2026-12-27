@@ -7107,9 +7107,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 )
             # Preserve the remaining recovery queue across grants and actions.
             self._pending_relay_recovery.difference_update(recovery)
-            if self._control_recovery and not was_current and not recovery:
-                # No retained relay scope: require normal live revalidation.
-                self._control_recovery = False
             recovering_controls = False
             restoring_controls = False
             if refusal_kind is not None:

@@ -6022,6 +6022,8 @@ def selector_read_plan(
         and solar.name in catalog.exact_index_names
         else None
     )
+    if solar is not None and solar.index == 3416:
+        include_exact({solar.name: solar.index})
     controller_refs = {
         root: fields
         for root, fields in controller_reference_contracts(profile, catalog).items()
@@ -6275,6 +6277,7 @@ def pending_selector_batch(
         # A newly read installed type also deserves its companion reads when
         # there is no retained archive. Use the same bounded first-pass turn.
         identities = []
+        free_types = set()
         for fields in catalog.function_inventory_fields.values():
             selector = fields.get("type")
             kind = (
@@ -6282,7 +6285,10 @@ def pending_selector_batch(
                 if selector is not None
                 else None
             )
-            if kind in (None, "Frei"):
+            if selector is None or kind is None:
+                continue
+            if kind == "Frei":
+                free_types.add(selector.name)
                 continue
             identities.extend(
                 definition.name
@@ -6306,6 +6312,7 @@ def pending_selector_batch(
             (name, index)
             for name, index in preferred.items()
             if name in retained
+            and name not in free_types
             and selector_observed_value(hints, catalog.by_name.get(name)) is not None
         ]
         warm_count = min(len(recover), max(limit // 2, limit - len(missing)))

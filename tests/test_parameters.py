@@ -17263,6 +17263,22 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 kwargs.setdefault("hardware_refresh_after", None)
                 super().__init__(**kwargs)
 
+            def unresolved_control_reads(self, previous, names):
+                if (
+                    self.controller != previous.controller
+                    or self.changeset != previous.changeset
+                ):
+                    return set()
+                return set(names)
+
+            def unresolved_weekly_owners(self, previous, owners):
+                if (
+                    self.controller != previous.controller
+                    or self.changeset != previous.changeset
+                ):
+                    return set()
+                return set(owners)
+
         def fresh_snapshot():
             snapshot = RefreshSnapshot(
                 controller=identity,
@@ -18254,8 +18270,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     read = AsyncMock(return_value=result)
                     namespace["refresh_relay_modes"] = read
                     self.assertIs(await refresh(owner), result)
-                    # No stale scoped authorization while the channel is down.
-                    self.assertIsNone(read.call_args.kwargs["scope"])
+                    scope = read.call_args.kwargs["scope"]
+                    self.assertTrue(scope.relays)
+                    self.assertTrue(scope.control_recovery)
+                    self.assertEqual(scope.names, {"dependent"})
+                    self.assertEqual(scope.owners, {"weekly"})
                     same_layout = phase == "recovered_parameter_only"
                     self.assertEqual(
                         owner._pending_names, {"dependent"} if same_layout else set()
@@ -19331,6 +19350,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "no_entry_now",
             "no_entry_partial",
             "already_recovering",
+            "recovering_without_relay_queue",
         ):
             with self.subTest(scenario=scenario):
                 snapshot = SimpleNamespace(
@@ -19339,7 +19359,14 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     property_reasons={},
                     capabilities={},
                     configuration={},
-                    recovery_setting_names=Mock(return_value=set()),
+                    known_relays={},
+                    recovery_setting_names=Mock(
+                        return_value=(
+                            {"old"}
+                            if scenario == "recovering_without_relay_queue"
+                            else set()
+                        )
+                    ),
                     returning_relay_recovery=Mock(return_value=set()),
                     restoration_read_names=Mock(return_value=set()),
                     unresolved_control_reads=Mock(return_value={"old"}),
@@ -19395,7 +19422,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         ),
                     ),
                     data=snapshot,
-                    last_update_success=True,
+                    last_update_success=scenario != "recovering_without_relay_queue",
+                    last_exception=None,
                     initial_refresh=False,
                     _observations_restored=True,
                     _local_refusal_scope=(
@@ -19418,7 +19446,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     _pending_weekly_owners=set(),
                     _pending_relay_recovery=set(),
-                    _control_recovery=scenario == "already_recovering",
+                    _control_recovery=scenario
+                    in ("already_recovering", "recovering_without_relay_queue"),
                     _inventory_revision=0,
                     _capture_waiting=scenario == "capture",
                     _capture_turn=asyncio.Event(),
@@ -19485,6 +19514,9 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     reader.assert_awaited_once()
                     scope = reader.await_args.kwargs["scope"]
+                    if scenario == "recovering_without_relay_queue":
+                        self.assertTrue(scope.relays)
+                        self.assertTrue(scope.control_recovery)
                     self.assertEqual(
                         scope.names,
                         {"old", "new"}
@@ -19496,6 +19528,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             "old_layout",
                             "uncertain_entry",
                             "already_recovering",
+                            "recovering_without_relay_queue",
                         )
                         else {"operating"},
                     )
@@ -28209,6 +28242,33 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             ("Solar_SystemId", 3416),
             planned.selector_plan.structural_selector_layout,
         )
+        structural_only = catalog.Catalog(source.digest, (definitions[0],), source)
+        structural_plan = parameters.selector_read_plan(
+            (), structural_only, {}, profile=profile
+        )
+        self.assertIn(
+            "Solar_SystemId",
+            {name for name, _ in structural_plan.structural_inputs},
+        )
+        self.assertIn(
+            ("Solar_SystemId", 3416),
+            structural_plan.selectors,
+        )
+        self.assertIn(
+            ("Solar_SystemId", 3416),
+            structural_plan.structural_selector_layout,
+        )
+        batch, _ = parameters.selector_read_turn(
+            structural_plan.structural_selector_layout,
+            structural_plan.selectors,
+            None,
+            {},
+            frozenset(),
+            {},
+            profile,
+            0,
+        )
+        self.assertEqual(batch, {"Solar_SystemId": 3416})
         with patch.object(
             parameters.RelayDiscovery,
             "native_readable_preferences",
