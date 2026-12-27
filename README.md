@@ -68,7 +68,9 @@ bindings; a missing or changed module, selector or dependency remains historical
 until current evidence verifies it again. A complete inventory rotation also
 renews the exact selector inputs that determine topology and applicability, so
 solar controls that no longer apply lose command authority as soon as the
-changed topology is positively read.
+changed topology is positively read. A refused or mismatched renewal records
+the attempt but does not establish current topology or restore dependent
+command authority; it remains eligible at the next bounded renewal.
 
 ### Deterministic VBus request protocol — owner decision, 22 December 2026
 

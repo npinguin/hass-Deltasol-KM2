@@ -52,11 +52,14 @@ An inventory rotation is complete only after renewing the exact selector inputs
 that determine the current selector plan, when those inputs belong to its
 selector read layout. Such inputs participate in the existing bounded
 structural-selector turn and completion predicate, rather than being optional
-preferences. Inputs owned by the native hardware registry remain governed by
+preferences. Completion records a current live attempt, not necessarily a
+positive value: refusal, mismatch or unresolved evidence stays unverified and
+cannot restore dependent command authority; it is eligible at the next bounded
+renewal. Inputs owned by the native hardware registry remain governed by
 `hardware_pending`. This includes `Solar_SystemId` when it is an exact
-applicability input: a changed value invalidates its dependent solar controls
-before publication, and those controls return only after the current topology
-and their exact dependencies have been verified.
+applicability input: a positively changed value invalidates its dependent solar
+controls before publication, and those controls return only after the current
+topology and their exact dependencies have been verified.
 
 Calibration reads reuse exact indices from the current verified catalogue when
 available. Each admitted probe still reads its complete planned values under

@@ -11289,14 +11289,34 @@ class ParameterTests(unittest.TestCase):
                 refreshed.last_observation(setting_uid),
             )
 
-    def test_action_recovery_reads_only_target_and_retains_unverified_history(self):
-        setting = parameters_configuration.Setting("Test_A", 100, "A", "switch", True)
-        profile = replace(parameters.PROFILES[0], settings=(setting,))
+    def test_action_recovery_retains_only_unchanged_configuration_and_history(self):
+        independent = parameters_configuration.Setting(
+            "Test_A", 100, "A", "switch", True
+        )
+        dependent = parameters_configuration.Setting(
+            "Test_Dependent",
+            101,
+            "Dependent",
+            "switch",
+            True,
+            dependencies=(parameters_configuration.Dependency(NAME, 2019, (2,)),),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(independent, dependent))
         self.session.read.return_value = profile.configuration_changeset
-        self.values[setting.name] = (100, 0)
+        self.values.update(
+            {
+                NAME: (2019, 2),
+                independent.name: (independent.index, 0),
+                dependent.name: (dependent.index, 1),
+            }
+        )
         with patch.object(parameters, "PROFILES", (profile,)):
             initial = self.api.discover(telemetry())
-            (setting_uid,) = initial.configuration
+            setting_uids = {
+                cap.setting.name: uid for uid, cap in initial.configuration.items()
+            }
+            independent_uid = setting_uids[independent.name]
+            dependent_uid = setting_uids[dependent.name]
             self.values[NAME] = (2019, 0)
             self.session.read_parameter_observations.reset_mock()
             before = self.api.transport_health()["sessions"]
@@ -11310,10 +11330,19 @@ class ParameterTests(unittest.TestCase):
             self.assertEqual(self.api.transport_health()["sessions"], before + 1)
             self.assertEqual(set(recovered.capabilities), {UID})
             self.assertEqual(recovered.capabilities[UID].current_option, "Off")
-            self.assertFalse(recovered.configuration)
+            self.assertEqual(set(recovered.configuration), {independent_uid})
             self.assertEqual(
-                recovered.last_observation(setting_uid),
-                initial.last_observation(setting_uid),
+                recovered.command_binding(independent_uid),
+                initial.configuration[independent_uid],
+            )
+            self.assertIsNone(recovered.command_binding(dependent_uid))
+            self.assertEqual(
+                recovered.last_observation(independent_uid),
+                initial.last_observation(independent_uid),
+            )
+            self.assertEqual(
+                recovered.last_observation(dependent_uid),
+                initial.last_observation(dependent_uid),
             )
             read_names = {
                 name
@@ -11321,7 +11350,8 @@ class ParameterTests(unittest.TestCase):
                 for name in call.args[1]
             }
             self.assertIn(NAME, read_names)
-            self.assertNotIn(setting.name, read_names)
+            self.assertNotIn(independent.name, read_names)
+            self.assertNotIn(dependent.name, read_names)
             self.session.write_verified.assert_not_called()
 
     def test_recovery_batch_bounds_auto_relays_and_keeps_manual_priority(self):
@@ -11345,6 +11375,10 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(self.api.transport_health()["sessions"], before + 1)
         self.assertEqual(set(recovered.capabilities), first)
         self.assertEqual(set(recovered.retained_relays), requested - first)
+        self.assertTrue((requested - first) <= recovered.unverified_bindings)
+        self.assertTrue(
+            all(recovered.command_binding(uid) is None for uid in requested - first)
+        )
         second = recovered.recovery_relay_batch(requested - first, inventory)
         self.assertEqual(len(second), 1)
         resumed = self.api.discover(
@@ -11354,6 +11388,13 @@ class ParameterTests(unittest.TestCase):
         ).reconcile(recovered)
         self.assertEqual(set(resumed.capabilities), first | second)
         self.assertEqual(resumed.last_observation(UID), recovered.last_observation(UID))
+        self.assertIsNotNone(resumed.command_binding(UID))
+        self.assertTrue(
+            all(
+                resumed.command_binding(uid) is None
+                for uid in requested - first - second
+            )
+        )
         self.assertEqual(
             resumed.recovery_relay_batch(requested - first - second, inventory),
             requested - first - second,
@@ -11372,6 +11413,82 @@ class ParameterTests(unittest.TestCase):
             ),
             {UID},
         )
+        self.session.write_verified.assert_not_called()
+
+    def test_module_recovery_withdraws_only_changed_dependencies(self):
+        self.activate_modules()
+        independent = parameters_configuration.Setting(
+            "Test_Independent", 100, "Independent", "switch", True
+        )
+        module_setting = parameters_configuration.Setting(
+            "Test_Module",
+            101,
+            "Module setting",
+            "switch",
+            True,
+            owner_address=0x6651,
+        )
+        profile = replace(
+            parameters.PROFILES[0], settings=(independent, module_setting)
+        )
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {
+                independent.name: (independent.index, 0),
+                module_setting.name: (module_setting.index, 1),
+            }
+        )
+        data = {**telemetry(), **module(1)}
+        with patch.object(parameters, "PROFILES", (profile,)):
+            initial = self.api.discover(data)
+            ids = {cap.setting.name: uid for uid, cap in initial.configuration.items()}
+            independent_uid = ids[independent.name]
+            module_uid = ids[module_setting.name]
+            self.assertIsNotNone(initial.command_binding(module_uid))
+
+            self.values["Modul1_Vorhanden"] = (193, 0)
+            removed = self.api.discover(
+                telemetry(),
+                previous=initial,
+                scope=parameters.RefreshScope(
+                    recovery_relays=frozenset({M1_UID}),
+                    control_recovery=True,
+                ),
+            ).reconcile(initial)
+            self.assertEqual(set(removed.configuration), {independent_uid})
+            self.assertIsNone(removed.command_binding(module_uid))
+            self.assertIsNone(removed.command_binding(M1_UID))
+            self.assertIn(module_uid, removed.unverified_bindings)
+            self.assertEqual(
+                removed.last_observation(module_uid),
+                initial.last_observation(module_uid),
+            )
+
+            self.values["Modul1_Vorhanden"] = (193, 1)
+            reactivated = self.api.discover(
+                data,
+                previous=removed,
+                scope=parameters.RefreshScope(
+                    recovery_relays=frozenset({M1_UID}),
+                    control_recovery=True,
+                ),
+            ).reconcile(removed)
+            self.assertIn(M1_UID, reactivated.capabilities)
+            self.assertIsNotNone(reactivated.command_binding(M1_UID))
+            self.assertNotIn(module_uid, reactivated.configuration)
+            self.assertIsNone(reactivated.command_binding(module_uid))
+
+            verified = self.api.discover(
+                data,
+                previous=reactivated,
+                scope=parameters.RefreshScope(names=frozenset({module_setting.name})),
+            ).reconcile(reactivated)
+            self.assertIn(module_uid, verified.configuration)
+            self.assertIsNotNone(verified.command_binding(module_uid))
+            self.assertGreater(
+                verified.last_observation(module_uid)[1],
+                initial.last_observation(module_uid)[1],
+            )
         self.session.write_verified.assert_not_called()
 
     def test_later_relay_observation_reconciles_exact_pending_action(self):
@@ -17384,7 +17501,18 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 if phase == "settled_structural_rotation":
                     now = datetime.now(UTC)
                     boundary = now - timedelta(seconds=10)
-                    snapshot.selector_plan = SimpleNamespace(structural=(("type", 1),))
+                    snapshot.selector_plan = parameters.SelectorReadPlan(
+                        structural=(("type", 1),),
+                        selectors=(("type", 1),),
+                        references=(),
+                        inputs=(),
+                        catalog=None,
+                        profile=parameters.PROFILES[0],
+                        base=(("type", 1),),
+                        observed_settings=frozenset(),
+                        hardware_groups=None,
+                        include_preferences=False,
+                    )
                     snapshot.selector_hints = {"type": object()}
                     snapshot.selector_observation_times = {"type": boundary}
                     snapshot.hardware_refresh_after = boundary
@@ -27877,19 +28005,103 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         )
         self.assertEqual(list(batch.items())[:2], [structural[1], structural[3]])
         self.assertNotIn("structure2", batch)
+        base_plan = parameters.SelectorReadPlan(
+            structural=tuple(structural),
+            selectors=tuple(structural),
+            references=(),
+            inputs=(),
+            catalog=None,
+            profile=profile,
+            base=tuple(structural),
+            observed_settings=frozenset(),
+            hardware_groups=None,
+            include_preferences=False,
+        )
         snapshot = parameters.RelayDiscovery(
             profile,
             {},
             {},
             selector_hints=hints,
-            selector_observation_times=times,
-            selector_plan=SimpleNamespace(structural=structural),
+            selector_observation_times={
+                **dict.fromkeys(hints, now),
+                "structure1": cutoff - timedelta(seconds=1),
+                "structure3": cutoff - timedelta(seconds=1),
+                "structure4": cutoff - timedelta(seconds=1),
+            },
+            selector_plan=base_plan,
         )
         self.assertTrue(snapshot.structural_renewal_pending(cutoff))
-        times.update(dict.fromkeys(("structure1", "structure3"), now))
+        attempted = replace(
+            snapshot,
+            selector_observation_times=dict.fromkeys(hints, now),
+        )
+        self.assertFalse(attempted.structural_renewal_pending(cutoff))
+        hints = {
+            name: parameters.ParameterObservation(index, 1, "read")
+            for name, index in structural
+        }
+        snapshot = replace(attempted, selector_hints=hints)
         self.assertFalse(snapshot.structural_renewal_pending(cutoff))
         self.assertTrue(snapshot.structural_renewal_pending(now + timedelta(seconds=1)))
         self.assertFalse(snapshot.structural_renewal_pending(None))
+
+        solar = ("Solar_SystemId", 3416)
+        rotation_hints = {
+            **hints,
+            solar[0]: parameters.ParameterObservation(solar[1], 20201, "read"),
+        }
+        rotation_times = dict.fromkeys(rotation_hints, now)
+        rotation_times[solar[0]] = cutoff - timedelta(seconds=1)
+        rotation_plan = parameters.SelectorReadPlan(
+            structural=tuple(structural),
+            selectors=(*structural, solar),
+            references=(solar,),
+            inputs=((solar[0], rotation_hints[solar[0]]),),
+            catalog=None,
+            profile=profile,
+            base=tuple(structural),
+            observed_settings=frozenset(),
+            hardware_groups=None,
+            include_preferences=False,
+            structural_inputs=((solar[0], rotation_hints[solar[0]]),),
+        )
+        rotation = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            selector_hints=rotation_hints,
+            selector_observation_times=rotation_times,
+            selector_plan=rotation_plan,
+        )
+        self.assertEqual(rotation_plan.structural_selector_layout, (*structural, solar))
+        self.assertTrue(rotation.structural_renewal_pending(cutoff))
+        batch, _ = parameters.selector_read_turn(
+            rotation_plan.structural_selector_layout,
+            rotation_plan.selectors,
+            None,
+            rotation_hints,
+            frozenset(),
+            rotation_times,
+            profile,
+            0,
+            renew_after=cutoff,
+        )
+        self.assertEqual(batch, {solar[0]: solar[1]})
+        renewed = replace(
+            rotation,
+            selector_observation_times={**rotation_times, solar[0]: now},
+        )
+        self.assertFalse(renewed.structural_renewal_pending(cutoff))
+        refused = replace(
+            renewed,
+            selector_hints={
+                **rotation_hints,
+                solar[0]: parameters.ParameterObservation(
+                    solar[1], None, "read_refused"
+                ),
+            },
+        )
+        self.assertFalse(refused.structural_renewal_pending(cutoff))
 
     def test_native_global_solar_preferences_independent_of_active_equipment(self):
         catalog = importlib.import_module(f"{PACKAGE}.catalog")
@@ -27989,6 +28201,13 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             selector_plan=parameters.selector_read_plan(
                 (), vendor, state.selector_hints, profile=profile
             ),
+        )
+        self.assertIn(
+            "Solar_SystemId", planned.selector_plan.structural_observation_names
+        )
+        self.assertIn(
+            ("Solar_SystemId", 3416),
+            planned.selector_plan.structural_selector_layout,
         )
         with patch.object(
             parameters.RelayDiscovery,

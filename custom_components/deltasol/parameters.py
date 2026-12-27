@@ -1391,17 +1391,15 @@ class RelayDiscovery:
         }
 
     def structural_renewal_pending(self, since):
-        """An attempted selector is not necessarily a positively verified value."""
-        return bool(
-            since is not None
-            and self.selector_plan is not None
-            and any(
-                name not in self.selector_hints
-                or name in self.cached_selectors
-                or self.selector_observation_times.get(name) is None
-                or self.selector_observation_times[name] < since
-                for name, _ in self.selector_plan.structural
-            )
+        """Require an exact selector attempt after this inventory boundary."""
+        if since is None or self.selector_plan is None:
+            return False
+        return any(
+            name not in self.selector_hints
+            or name in self.cached_selectors
+            or (stamp := self.selector_observation_times.get(name)) is None
+            or stamp < since
+            for name, _ in self.selector_plan.structural_selector_layout
         )
 
     def inventory_rotation_pending(self, since=None):
@@ -5870,6 +5868,12 @@ class SelectorReadPlan:
     def structural_observation_names(self):
         return frozenset(name for name, _ in self.structural + self.structural_inputs)
 
+    @property
+    def structural_selector_layout(self):
+        """Exact selector-owned inputs that determine the current read plan."""
+        names = self.structural_observation_names
+        return tuple((name, index) for name, index in self.selectors if name in names)
+
     def matches(self, hints):
         return all(hints.get(name) == row for name, row in self.inputs)
 
@@ -9907,8 +9911,9 @@ class RelayParameters:
                     )
                 selectors = plan.selectors
                 if selectors:
+                    structural_selectors = plan.structural_selector_layout
                     batch, cursor = selector_read_turn(
-                        plan.structural,
+                        structural_selectors,
                         selectors,
                         exact_catalog,
                         selector_hints,
@@ -9925,7 +9930,7 @@ class RelayParameters:
                     batch, packed, stable = prepare_selector_read_batch(
                         batch,
                         exact_catalog,
-                        structural=plan.structural,
+                        structural=structural_selectors,
                         hints=selector_hints,
                         cached=cached_selectors,
                     )
@@ -9980,7 +9985,9 @@ class RelayParameters:
                     ).difference(fresh_selectors)
                     # Optional read-only preferences must not starve typed
                     # control discovery. Only structural evidence blocks it.
-                    structural_names = {name for name, _ in plan.structural}
+                    structural_names = {
+                        name for name, _ in plan.structural_selector_layout
+                    }
                     selector_backlog = bool(
                         structural_names - selector_hints.keys()
                         or structural_names & cached_selectors
@@ -10018,8 +10025,8 @@ class RelayParameters:
             if session is not None:
                 verify_scoped_layout(session)
             if scope.recovery_relays:
-                # Read only requested relays; a channel failure does not
-                # retain unrelated live authority.
+                # Read only requested relays; unverified relay options stay
+                # historical while independent configuration may remain live.
                 capabilities = {}
                 status = {}
                 module_flags = {}
@@ -10068,9 +10075,10 @@ class RelayParameters:
                 times = dict.fromkeys(capabilities, stamp)
                 flag_times = dict.fromkeys(module_flags, stamp)
                 configuration = {}
+                fresh_module_flags = dict(module_flags)
                 if not scope.control_recovery:
                     # An interrupted preflight need not invalidate unrelated
-                    # confirmed controls. A channel failure still starts empty.
+                    # confirmed relay capabilities.
                     for uid, cap in previous.capabilities.items():
                         group = cap.group.key
                         if (
@@ -10089,23 +10097,6 @@ class RelayParameters:
                             capabilities[uid] = cap
                             if status.get(group) == "no_supported_relays":
                                 status[group] = "supported"
-                    changed = {
-                        cap.name
-                        for uid, cap in previous.capabilities.items()
-                        if capabilities.get(uid) != cap
-                    }
-                    dependents, _, _ = previous.affected_configuration(*changed)
-                    configuration = {
-                        uid: cap
-                        for uid, cap in previous.configuration.items()
-                        if cap.setting.name not in dependents
-                        and find_device(inventory, cap.device.address) == cap.device
-                    }
-                    for uid in capabilities.keys() | configuration.keys():
-                        times.setdefault(
-                            uid,
-                            previous.observation_times.get(uid),
-                        )
                     module_flags = {
                         **{
                             group: flags
@@ -10115,6 +10106,73 @@ class RelayParameters:
                         **module_flags,
                     }
                     status = {**previous.group_status, **status}
+                else:
+                    status = {**previous.group_status, **status}
+
+                old_relays = (
+                    previous.known_relays
+                    if scope.control_recovery
+                    else previous.capabilities
+                )
+                changed = set()
+                if scope.control_recovery:
+                    for uid in scope.recovery_relays:
+                        old = old_relays.get(uid)
+                        current = capabilities.get(uid)
+                        if old != current:
+                            changed.add((current or old).name)
+                else:
+                    changed.update(
+                        cap.name
+                        for uid, cap in old_relays.items()
+                        if capabilities.get(uid) != cap
+                    )
+                for group, rows in fresh_module_flags.items():
+                    previous_rows = previous.module_flags.get(group, {})
+                    changed.update(
+                        name
+                        for name in rows.keys() | previous_rows.keys()
+                        if rows.get(name) != previous_rows.get(name)
+                    )
+                dependents, _, _ = previous.affected_configuration(*changed)
+                invalidated = changed | dependents
+                same_context = (
+                    session is not None
+                    and previous.profile == profile
+                    and previous.controller == controller
+                    and previous.changeset == changeset
+                )
+                if scope.control_recovery:
+                    if same_context:
+                        configuration = {
+                            uid: cap
+                            for uid, cap in previous.configuration.items()
+                            if cap.setting.name not in invalidated
+                            and find_device(inventory, cap.device.address) == cap.device
+                            and previous.current_read_binding(uid, cap)
+                        }
+                    else:
+                        invalidated.update(
+                            cap.setting.name for cap in previous.known_settings.values()
+                        )
+                else:
+                    configuration = {
+                        uid: cap
+                        for uid, cap in previous.configuration.items()
+                        if cap.setting.name not in invalidated
+                        and find_device(inventory, cap.device.address) == cap.device
+                    }
+                for uid in capabilities.keys() | configuration.keys():
+                    times.setdefault(uid, previous.observation_times.get(uid))
+
+                unverified = set(previous.unverified_bindings)
+                unverified.update(previous.known_relays.keys() - capabilities.keys())
+                unverified.update(
+                    uid
+                    for uid, cap in previous.known_settings.items()
+                    if cap.setting.name in invalidated
+                    or find_device(inventory, cap.device.address) != cap.device
+                )
                 # Keep native registry evidence separate from live relay authority.
                 module_flags = {**previous.module_flags, **module_flags}
                 flag_times = {**previous.module_flag_times, **flag_times}
@@ -10127,6 +10185,7 @@ class RelayParameters:
                         module_flags=module_flags,
                         module_flag_times=flag_times,
                         observation_times=times,
+                        unverified_bindings=frozenset(unverified),
                     ),
                     (),
                     {},
