@@ -39,6 +39,25 @@ selector rotation, structural renewal and the inventory cursor/checkpoint;
 `hardware_pending == false` alone neither proves those inventories complete nor
 counts as a successful capture.
 
+Scoped relay recovery is not a global configuration reset. After the same
+controller, changeset and schema are verified, retain only live configuration
+whose physical owner still matches and whose exact dependencies were not
+changed by the recovered relay or module-registration evidence. Invalidate the
+affected configuration and command bindings immediately; keep its former
+values and timestamps as history, not authority. Do not retain live values when
+the controller/layout check fails. A returning module or setting regains live
+authority only after its own applicable evidence is positively verified.
+
+An inventory rotation is complete only after renewing the exact selector inputs
+that determine the current selector plan, when those inputs belong to its
+selector read layout. Such inputs participate in the existing bounded
+structural-selector turn and completion predicate, rather than being optional
+preferences. Inputs owned by the native hardware registry remain governed by
+`hardware_pending`. This includes `Solar_SystemId` when it is an exact
+applicability input: a changed value invalidates its dependent solar controls
+before publication, and those controls return only after the current topology
+and their exact dependencies have been verified.
+
 Calibration reads reuse exact indices from the current verified catalogue when
 available. Each admitted probe still reads its complete planned values under
 the live controller, schema and changeset checks and records its own physical
