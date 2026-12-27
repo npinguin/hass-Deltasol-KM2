@@ -2953,9 +2953,7 @@ class ParameterTests(unittest.TestCase):
             restored_static=demand,
         )
         limit = parameters.ROUTINE_NAMES_PER_GRANT
-        recovered = set(
-            sorted(retained, key=lambda name: stamps[name])[:limit]
-        )
+        recovered = set(sorted(retained, key=lambda name: stamps[name])[:limit])
         routine = set(
             sorted(set(names) - retained, key=lambda name: stamps[name])[
                 : limit - len(recovered)
@@ -2991,7 +2989,9 @@ class ParameterTests(unittest.TestCase):
                 },
                 recovery.name: now - timedelta(seconds=1),
             },
-            retained_settings={recovery.name: (recovery_cap, now - timedelta(seconds=1))},
+            retained_settings={
+                recovery.name: (recovery_cap, now - timedelta(seconds=1))
+            },
         )
         due = snapshot.due_scope(
             now,

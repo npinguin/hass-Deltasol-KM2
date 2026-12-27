@@ -8129,6 +8129,7 @@ async def native_solar_assignment_dependencies(hass, registry, entry):
     try:
         Peer.extra_values[3452] = 0
         await refresh_external_inventory(relay, 3452, include_dependents=False)
+        await hass.async_block_till_done()
         selector_row = relay.data.selector_hints.get(selector)
         selector_at = relay.data.selector_observation_times.get(selector)
         assert (
@@ -8148,6 +8149,7 @@ async def native_solar_assignment_dependencies(hass, registry, entry):
     finally:
         Peer.extra_values[3452] = assignment
     await refresh_external_inventory(relay, 3452, include_dependents=False)
+    await hass.async_block_till_done()
     selector_row = relay.data.selector_hints.get(selector)
     selector_at = relay.data.selector_observation_times.get(selector)
     assert (
@@ -8163,9 +8165,7 @@ async def native_solar_assignment_dependencies(hass, registry, entry):
     retained = report["configuration_controls"][name]
     assert hass.states.get(entity).state == "unavailable"
     assert retained["command_identity_current"] is False, retained
-    assert (
-        retained["last_observed_value"] == previous.attributes["last_observed_value"]
-    )
+    assert retained["last_observed_value"] == previous.attributes["last_observed_value"]
     assert retained["last_observed_at"] == previous.attributes["last_observed_at"]
     relay._pending_names.add(name)
     await relay.async_refresh()

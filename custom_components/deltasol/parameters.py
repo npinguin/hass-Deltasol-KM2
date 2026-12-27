@@ -4189,9 +4189,7 @@ class RelayDiscovery:
                 tuple(
                     setting
                     for name in frontier
-                    for setting in self.profile.dependent_settings(
-                        self.changeset, name
-                    )
+                    for setting in self.profile.dependent_settings(self.changeset, name)
                 )
                 if self.profile
                 else ()
