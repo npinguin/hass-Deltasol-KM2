@@ -4171,36 +4171,56 @@ class RelayDiscovery:
         return unresolved
 
     def affected_configuration(self, *names, timer_owner=None, timer_owners=()):
-        """Find affected properties once for a set of changed native names."""
+        """Find the transitive affected properties for changed native names."""
         changed = set(names)
         if not changed and not timer_owner and not timer_owners:
             return set(), set(), set()
-        contracts = ()
         owners = set()
-        if self.profile:
-            contracts = tuple(
-                setting
-                for name in changed
-                for setting in self.profile.dependent_settings(self.changeset, name)
-            )
-            for name in changed:
-                owners.update(self.profile.affected_weekly_owners(self.changeset, name))
         if timer_owner:
             owners.add(timer_owner)
         owners.update(timer_owners)
-        dependents = {setting.name for setting in contracts} - changed
-        objects = {setting.object_key(self.controller.address) for setting in contracts}
-        for cap in self.known_settings.values():
-            if cap.setting.name in changed:
-                continue
-            if (
-                cap.setting.name in dependents
-                or changed.intersection(cap.setting.expected)
-                or changed.intersection(dict(cap.reference_context))
-                or owners.intersection(cap.owners)
-            ):
-                dependents.add(cap.setting.name)
-                objects.add(cap.setting.object_key(self.controller.address))
+        dependents = set()
+        objects = set()
+        frontier = changed
+        visited = changed.copy()
+        matched_owners = set()
+        while frontier or owners - matched_owners:
+            contracts = (
+                tuple(
+                    setting
+                    for name in frontier
+                    for setting in self.profile.dependent_settings(
+                        self.changeset, name
+                    )
+                )
+                if self.profile
+                else ()
+            )
+            next_names = set()
+            for setting in contracts:
+                if setting.name not in visited:
+                    next_names.add(setting.name)
+                    objects.add(setting.object_key(self.controller.address))
+            if self.profile:
+                for name in frontier:
+                    owners.update(
+                        self.profile.affected_weekly_owners(self.changeset, name)
+                    )
+            for cap in self.known_settings.values():
+                if cap.setting.name in visited:
+                    continue
+                if (
+                    cap.setting.name in next_names
+                    or frontier.intersection(cap.setting.expected)
+                    or frontier.intersection(dict(cap.reference_context))
+                    or (owners - matched_owners).intersection(cap.owners)
+                ):
+                    next_names.add(cap.setting.name)
+                    objects.add(cap.setting.object_key(self.controller.address))
+            matched_owners.update(owners)
+            frontier = next_names - visited
+            visited.update(frontier)
+            dependents.update(frontier)
         return dependents, objects, owners
 
     def property_quality(self, uid):
@@ -4934,7 +4954,6 @@ class RelayDiscovery:
                     age_key, candidates.get(setting.name, float("inf"))
                 )
         # Retained static reads need renewed authority irrespective of age.
-        # Share the same oldest-first bounded P3 cohort with ordinary renewal.
         restored = set(restored_static) - set(excluded_names)
         for uid, (capability, stamp) in (
             self.retained_settings.items() if restored else ()
@@ -4950,11 +4969,10 @@ class RelayDiscovery:
                 :OPERATING_NAMES_PER_REFRESH
             ]
         )
-        # Give P3 a bounded cohort rather than paying a separate grant
-        # acquisition/release for every ordinary static property. The existing
-        # property packer still bounds dependency words and isolates failures.
+        # Serve exact recovery debt within P3 before routine static rotation.
+        # Both remain in the same bounded cohort and use the same physical grant.
         static_names = frozenset(
-            sorted(static, key=lambda name: (static[name], name))[
+            sorted(static, key=lambda name: (name not in restored, static[name], name))[
                 :ROUTINE_NAMES_PER_GRANT
             ]
         )

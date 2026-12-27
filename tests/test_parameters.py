@@ -2953,11 +2953,55 @@ class ParameterTests(unittest.TestCase):
             restored_static=demand,
         )
         limit = parameters.ROUTINE_NAMES_PER_GRANT
-        self.assertEqual(due.names, set(names[-limit:]))
+        recovered = set(
+            sorted(retained, key=lambda name: stamps[name])[:limit]
+        )
+        routine = set(
+            sorted(set(names) - retained, key=lambda name: stamps[name])[
+                : limit - len(recovered)
+            ]
+        )
+        self.assertEqual(due.names, recovered | routine)
         self.assertEqual(due.static_names, due.names)
         self.assertEqual(snapshot.restoration_read_names(), retained)
-        self.assertTrue(due.names & retained)
-        self.assertTrue(due.names - retained)
+        self.assertEqual(due.names & retained, recovered)
+        self.assertEqual(due.names - retained, routine)
+
+    def test_retained_static_recovery_precedes_older_routine_rotation(self):
+        now = datetime.now(UTC)
+        interval = timedelta(seconds=5)
+        static_interval = timedelta(minutes=1)
+        routine_names = [f"Static{i:02}" for i in range(20)]
+        recovery = parameters.Setting("Recovered", 200, "Recovered", "switch", True)
+        recovery_cap = SimpleNamespace(setting=recovery)
+        snapshot = parameters.RelayDiscovery(
+            None,
+            {},
+            {},
+            configuration={
+                name: SimpleNamespace(
+                    setting=SimpleNamespace(name=name, save=True, kind="select")
+                )
+                for name in routine_names
+            },
+            observation_times={
+                **{
+                    name: now - static_interval - timedelta(seconds=i)
+                    for i, name in enumerate(routine_names)
+                },
+                recovery.name: now - timedelta(seconds=1),
+            },
+            retained_settings={recovery.name: (recovery_cap, now - timedelta(seconds=1))},
+        )
+        due = snapshot.due_scope(
+            now,
+            interval,
+            static_interval,
+            restored_static={recovery.name},
+        )
+        self.assertIn(recovery.name, due.static_names)
+        self.assertEqual(len(due.static_names), parameters.ROUTINE_NAMES_PER_GRANT)
+        self.assertEqual(due.names, due.static_names)
 
     def test_due_scope_does_not_renew_unread_properties(self):
         now = datetime.now(UTC)
@@ -14443,21 +14487,33 @@ class ParameterTests(unittest.TestCase):
             setting,
             dependencies=(parameters_configuration.Dependency("Changed_A", 101, (1,)),),
         )
+        child = replace(
+            setting,
+            name="Child",
+            index=104,
+            dependencies=(
+                parameters_configuration.Dependency(first.name, first.index, (1,)),
+            ),
+        )
         linked = replace(setting, name="Linked", index=102)
         unrelated = replace(setting, name="Unrelated", index=103)
-        profile = replace(profile, settings=(first, linked, unrelated))
+        profile = replace(profile, settings=(first, child, linked, unrelated))
         caps = [
             parameters.ConfigurationCapability(s, identity, identity, changeset, 0)
-            for s in (first, linked, unrelated)
+            for s in (first, child, linked, unrelated)
         ]
-        observed = replace(caps[1], reference_context=(("Changed_B", 1),))
+        observed = replace(caps[2], reference_context=(("Changed_B", 1),))
         snapshot = parameters.RelayDiscovery(
             profile,
             {},
             {},
             controller=identity,
             changeset=changeset,
-            configuration={caps[0].unique_id: caps[0], caps[2].unique_id: caps[2]},
+            configuration={
+                caps[0].unique_id: caps[0],
+                caps[1].unique_id: caps[1],
+                caps[3].unique_id: caps[3],
+            },
             retained_settings={observed.unique_id: (observed, None)},
         )
         self.assertEqual(snapshot.affected_configuration(), (set(), set(), set()))
@@ -14467,7 +14523,7 @@ class ParameterTests(unittest.TestCase):
         other_names, other_objects, other_owners = snapshot.affected_configuration(
             "Changed_B"
         )
-        self.assertEqual(first_names, {"Dependent"})
+        self.assertEqual(first_names, {"Dependent", "Child"})
         self.assertEqual(other_names, {"Linked"})
         self.assertEqual(
             snapshot.affected_configuration("Changed_A", "Changed_B"),
@@ -14478,7 +14534,7 @@ class ParameterTests(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            snapshot.affected_configuration("Changed_A", "Dependent")[0], set()
+            snapshot.affected_configuration("Changed_A", "Dependent")[0], {"Child"}
         )
         self.assertEqual(
             snapshot.last_observation(observed.unique_id), (observed, None)

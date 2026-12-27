@@ -8119,30 +8119,61 @@ async def native_solar_assignment_dependencies(hass, registry, entry):
     previous = hass.states.get(entity)
     assert previous.attributes["command_identity_current"] is True, previous
     relay = vbus_owner(entry.runtime_data)
+    selector = "Solar_Relais1_Nr"
     assignment = Peer.extra_values[3452]
     assert assignment > 0
+    before_selector_at = relay.data.selector_observation_times.get(selector)
     before = (Peer.writes, Peer.saves, Peer.bulk_saves)
     started = time.monotonic()
     sessions = Peer.sessions
     try:
         Peer.extra_values[3452] = 0
-        await refresh_external_inventory(relay, 3452)
+        await refresh_external_inventory(relay, 3452, include_dependents=False)
+        selector_row = relay.data.selector_hints.get(selector)
+        selector_at = relay.data.selector_observation_times.get(selector)
+        assert (
+            selector_row is not None
+            and selector_row.status == "read"
+            and selector_row.index == 3452
+            and selector_row.value == 0
+            and selector not in relay.data.cached_selectors
+            and selector_at is not None
+            and (before_selector_at is None or selector_at > before_selector_at)
+        ), (selector_row, before_selector_at, selector_at)
+        changed_selector_at = selector_at
         report = await async_get_config_entry_diagnostics(hass, entry)
         require_inactive_configuration(
             hass, entity, previous, report["configuration_controls"]
         )
-        demand = report["parameter_access"]["communication"]["deferred_read_demand"]
-        assert demand["properties"] == 0, demand
     finally:
         Peer.extra_values[3452] = assignment
-    await refresh_external_inventory(relay, 3452)
+    await refresh_external_inventory(relay, 3452, include_dependents=False)
+    selector_row = relay.data.selector_hints.get(selector)
+    selector_at = relay.data.selector_observation_times.get(selector)
+    assert (
+        selector_row is not None
+        and selector_row.status == "read"
+        and selector_row.index == 3452
+        and selector_row.value == assignment
+        and selector not in relay.data.cached_selectors
+        and selector_at is not None
+        and selector_at > changed_selector_at
+    ), (selector_row, changed_selector_at, selector_at)
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    retained = report["configuration_controls"][name]
+    assert hass.states.get(entity).state == "unavailable"
+    assert retained["command_identity_current"] is False, retained
+    assert (
+        retained["last_observed_value"] == previous.attributes["last_observed_value"]
+    )
+    assert retained["last_observed_at"] == previous.attributes["last_observed_at"]
+    relay._pending_names.add(name)
+    await relay.async_refresh()
+    await hass.async_block_till_done()
     assert registry.async_get_entity_id("number", "deltasol", uid) == entity
     current = hass.states.get(entity)
     assert float(current.state) == float(previous.state), current
     assert current.attributes["command_identity_current"] is True, current
-    report = await async_get_config_entry_diagnostics(hass, entry)
-    demand = report["parameter_access"]["communication"]["deferred_read_demand"]
-    assert demand["properties"] == 0, demand
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
     print(
         f"NATIVE_CONTRACT external solar assignment removal/restore PASS "
@@ -14470,12 +14501,15 @@ def inventory_refresh_pending(relay, *, include_controls=False):
     )
 
 
-async def refresh_external_inventory(relay, *changed_indices, continue_inventory=False):
+async def refresh_external_inventory(
+    relay, *changed_indices, continue_inventory=False, include_dependents=True
+):
     """Observe real fixture changes through the existing scoped read owner.
 
     Without indices, keep the full discovery scenario unless explicitly
     draining an existing post-action inventory. Indexed calls exercise native
     semantics with explicit read demand, not autonomous change detection.
+    Excluding dependents isolates selector evidence from subsequent read debt.
     """
     assert not (changed_indices and continue_inventory)
     before = Peer.sessions
@@ -14493,9 +14527,10 @@ async def refresh_external_inventory(relay, *changed_indices, continue_inventory
         assert {index for _, index in matches} == set(changed_indices), changed_indices
         changed = {name for name, _ in matches}
         dependents, _, owners = snapshot.affected_configuration(*changed)
-        names = changed | dependents
+        names = changed | dependents if include_dependents else changed
         relay._pending_names.update(names)
-        relay._pending_weekly_owners.update(owners)
+        if include_dependents:
+            relay._pending_weekly_owners.update(owners)
     elif not continue_inventory:
         relay.invalidate_inventory_refresh()
     # Full discovery is bounded independently of scoped recovery. Keep
