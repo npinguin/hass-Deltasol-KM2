@@ -20557,6 +20557,8 @@ async def developer_smoke(directory, phase):
                     flush=True,
                 )
                 await developer_actions()
+                if entry.runtime_data.capture_task:
+                    await entry.runtime_data.capture_task
                 boundary = developer_capture_boundary("smoke-recovery-stored")
             elif phase == "smoke-recovery-stored":
                 await developer_recovery()
