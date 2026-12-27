@@ -15395,12 +15395,12 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
             / "custom_components/deltasol/__init__.py"
         )
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        method = next(
+        methods = [
             node
             for node in ast.walk(tree)
-            if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "_async_set_configuration"
-        )
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in ("_async_set_configuration", "_command_recovery_pending")
+        ]
         # Exercise the real guard with a controlled stop at the native I/O boundary.
         namespace = {
             "HomeAssistantError": ValueError,
@@ -15408,18 +15408,22 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
             "encode_action": Mock(side_effect=RuntimeError("reached native I/O")),
         }
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
             namespace,
         )
         cap = SimpleNamespace(
             unique_id="week",
-            setting=SimpleNamespace(weekly_slot=1),
+            setting=SimpleNamespace(name="week", weekly_slot=1),
             value="08:00-10:00",
             weekly_review_token="owners",
         )
         coordinator = SimpleNamespace(
             _lock=asyncio.Lock(),
             closing=False,
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
             last_update_success=True,
             telemetry=SimpleNamespace(last_update_success=True),
             data=SimpleNamespace(
@@ -15428,6 +15432,9 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
                 command_binding=lambda uid: cap if uid == "week" else None,
             ),
             _async_post_write_recovery=AsyncMock(),
+        )
+        coordinator._command_recovery_pending = types.MethodType(
+            namespace["_command_recovery_pending"], coordinator
         )
         review = parameters_configuration.WeeklyReview("week", "08:00-10:00", "owners")
         async with coordinator._lock:
@@ -15457,6 +15464,129 @@ class WeeklyReviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_recovery_blocks_only_pending_command_bindings(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        selected = {
+            "command_binding",
+            "_command_recovery_pending",
+            "_async_set_configuration",
+            "_async_set_mode",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in selected
+        ]
+        namespace = {"HomeAssistantError": ValueError}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+
+        setting_cap = SimpleNamespace(
+            setting=SimpleNamespace(name="setting"),
+            owners=(),
+        )
+        relay_cap = SimpleNamespace()
+        sibling_cap = SimpleNamespace(
+            setting=SimpleNamespace(name="sibling_setting"),
+            owners=(),
+        )
+        weekly_cap = SimpleNamespace(
+            setting=SimpleNamespace(name="weekly_setting"),
+            owners=("Wsu1",),
+        )
+        capabilities = {
+            "setting": setting_cap,
+            "relay": relay_cap,
+            "sibling": sibling_cap,
+            "weekly": weekly_cap,
+        }
+        binding_owner = SimpleNamespace(
+            closing=False,
+            _control_recovery=True,
+            _pending_relay_recovery={"relay"},
+            _pending_names={"setting"},
+            _pending_weekly_owners={"Wsu1"},
+            last_update_success=True,
+            data=SimpleNamespace(command_binding=Mock(side_effect=capabilities.get)),
+            telemetry=SimpleNamespace(has_action_identity=Mock(return_value=True)),
+        )
+        binding_owner._command_recovery_pending = types.MethodType(
+            namespace["_command_recovery_pending"], binding_owner
+        )
+        self.assertIsNone(namespace["command_binding"](binding_owner, "setting"))
+        self.assertIsNone(namespace["command_binding"](binding_owner, "relay"))
+        self.assertIsNone(namespace["command_binding"](binding_owner, "weekly"))
+        self.assertIs(
+            namespace["command_binding"](binding_owner, "sibling"), sibling_cap
+        )
+        self.assertEqual(binding_owner.data.command_binding.call_count, 4)
+
+        for name in ("_async_set_configuration", "_async_set_mode"):
+            with self.subTest(method=name):
+                uid = "setting" if name == "_async_set_configuration" else "relay"
+                capability = capabilities[uid]
+                owner = SimpleNamespace(
+                    closing=False,
+                    _control_recovery=True,
+                    _protocol_test_stop=None,
+                    _lock=asyncio.Lock(),
+                    _pending_relay_recovery={uid} if uid == "relay" else set(),
+                    _pending_names={uid} if uid == "setting" else set(),
+                    _pending_weekly_owners=set(),
+                    last_update_success=True,
+                    data=SimpleNamespace(
+                        command_binding=Mock(return_value=capability),
+                        known_settings={uid: capability},
+                        known_relays={uid: capability},
+                    ),
+                    telemetry=Mock(),
+                )
+                owner._command_recovery_pending = types.MethodType(
+                    namespace["_command_recovery_pending"], owner
+                )
+                with self.assertRaisesRegex(ValueError, "capability is unavailable"):
+                    await namespace[name](owner, uid, True)
+                owner.data.command_binding.assert_called_once_with(uid)
+                owner.telemetry.assert_not_called()
+
+    def test_inventory_invalidation_starts_a_new_selector_boundary(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        method = next(
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "invalidate_inventory_refresh"
+        )
+        namespace = {"datetime": datetime, "UTC": UTC}
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        old_boundary = datetime.now(UTC) - timedelta(seconds=10)
+        owner = SimpleNamespace(
+            _inventory_revision=4,
+            _last_full_attempt=1.0,
+            _last_reconciled_at=old_boundary,
+            _hardware_refresh_after=old_boundary,
+            _measurement_retries={"Example": 1},
+        )
+        not_before = datetime.now(UTC)
+        namespace["invalidate_inventory_refresh"](owner)
+        self.assertEqual(owner._inventory_revision, 5)
+        self.assertIsNone(owner._last_full_attempt)
+        self.assertIsNone(owner._last_reconciled_at)
+        self.assertGreaterEqual(owner._hardware_refresh_after, not_before)
+        self.assertEqual(owner._measurement_retries, {})
+
     async def test_uncertain_write_blocks_dependents_until_each_is_verified(self):
         path = (
             Path(__file__).resolve().parents[1]
@@ -15694,6 +15824,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         names = {
             "async_set_configuration",
             "_async_set_configuration",
+            "_command_recovery_pending",
             "_async_mutation_job",
             "_async_action_failed",
             "_publish_verified_action",
@@ -15782,6 +15913,10 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _lock=asyncio.Lock(),
                     _queued_actions=0,
                     closing=False,
+                    _control_recovery=False,
+                    _pending_relay_recovery=set(),
+                    _pending_names=set(),
+                    _pending_weekly_owners=set(),
                     last_update_success=True,
                     data=snapshot,
                     runtime=SimpleNamespace(closing=False, configuration_changes={}),
@@ -15806,8 +15941,6 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _async_post_write_recovery=AsyncMock(),
                     _publish_action=Mock(),
                     _async_confirm_action_dependencies=AsyncMock(),
-                    _pending_names=set(),
-                    _pending_weekly_owners=set(),
                     _prioritize_control_recovery=Mock(),
                     _request_control_recovery=Mock(),
                     async_set_update_error=Mock(),
@@ -16022,6 +16155,10 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         owner = SimpleNamespace(
             _lock=asyncio.Lock(),
             closing=False,
+            _control_recovery=False,
+            _pending_relay_recovery=set(),
+            _pending_names=set(),
+            _pending_weekly_owners=set(),
             last_update_success=True,
             data=SimpleNamespace(
                 capabilities={uid: verified},
@@ -16035,8 +16172,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             ),
             api=SimpleNamespace(set_relay_mode=Mock()),
             hass=SimpleNamespace(async_create_task=Mock()),
-            _pending_names=set(),
-            _pending_weekly_owners=set(),
+            _command_recovery_pending=Mock(return_value=False),
             _publish_verified_action=Mock(),
             _async_confirm_action_dependencies=AsyncMock(),
         )
@@ -16088,6 +16224,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
         )
         names = {
             "_async_set_mode",
+            "_command_recovery_pending",
             "_publish_verified_action",
             "_invalidate_uncertain_control",
         }
@@ -16146,6 +16283,7 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                 owner = SimpleNamespace(
                     _lock=asyncio.Lock(),
                     closing=False,
+                    _control_recovery=False,
                     last_update_success=True,
                     data=snapshot,
                     runtime=SimpleNamespace(closing=False),
@@ -16460,6 +16598,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             "cached_owner",
             "missing_owner",
             "retry_suspended",
+            "entity_timeout",
+            "entity_cancelled",
             None,
         ):
             with self.subTest(fault=fault):
@@ -16492,7 +16632,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                             sibling.unique_id: stamp,
                         },
                         cached_selectors=(
-                            frozenset({"weekly"}) if fault else frozenset()
+                            frozenset({"weekly"})
+                            if fault == "cached_owner"
+                            else frozenset()
                         ),
                         selector_observation_times={"weekly": datetime.now(UTC)},
                     )
@@ -16524,8 +16666,39 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _publish_action=Mock(),
                     _async_wait_action_entities=AsyncMock(),
                 )
+                published_debt = []
+
+                def record_publication(
+                    _snapshot, coordinator=coordinator, debt=published_debt
+                ):
+                    debt.append(
+                        (
+                            set(coordinator._pending_names),
+                            set(coordinator._pending_weekly_owners),
+                        )
+                    )
+
+                async def wait_for_projection(
+                    _snapshot, _uids, coordinator=coordinator, fault=fault
+                ):
+                    self.assertEqual(coordinator._pending_names, {"Unrelated"})
+                    self.assertFalse(coordinator._pending_weekly_owners)
+                    if fault == "entity_timeout":
+                        raise TimeoutError()
+                    if fault == "entity_cancelled":
+                        raise asyncio.CancelledError()
+
+                coordinator._publish_action.side_effect = record_publication
+                coordinator._async_wait_action_entities.side_effect = (
+                    wait_for_projection
+                )
                 confirm = namespace["_async_confirm_action_dependencies"]
-                if fault:
+                if fault in (
+                    "unresolved",
+                    "cached_owner",
+                    "missing_owner",
+                    "retry_suspended",
+                ):
                     with self.assertRaisesRegex(ValueError, "Mutation verified"):
                         await confirm(coordinator, {"Target"}, {"weekly"})
                     if fault in ("missing_owner", "retry_suspended"):
@@ -16538,6 +16711,21 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertEqual(coordinator._pending_weekly_owners, {"weekly"})
                     coordinator._async_wait_action_entities.assert_not_awaited()
+                elif fault in ("entity_timeout", "entity_cancelled"):
+                    if fault == "entity_timeout":
+                        with self.assertRaisesRegex(
+                            ValueError, "dependent native entities not ready"
+                        ):
+                            await confirm(coordinator, {"Target"}, {"weekly"})
+                    else:
+                        with self.assertRaises(asyncio.CancelledError):
+                            await confirm(coordinator, {"Target"}, {"weekly"})
+                    self.assertEqual(
+                        coordinator._pending_names, {"Target", "Unrelated"}
+                    )
+                    self.assertEqual(coordinator._pending_weekly_owners, {"weekly"})
+                    coordinator._request_control_recovery.assert_not_called()
+                    coordinator._async_wait_action_entities.assert_awaited_once()
                 else:
                     await confirm(coordinator, {"Target"}, {"weekly"})
                     coordinator._request_control_recovery.assert_not_called()
@@ -16547,10 +16735,25 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     coordinator._pending_names,
                     {"Target", "Unrelated"}
                     if fault == "unresolved"
+                    or fault in ("entity_timeout", "entity_cancelled")
                     else set()
                     if fault in ("missing_owner", "retry_suspended")
                     else {"Unrelated"},
                 )
+                self.assertEqual(
+                    coordinator._publish_action.call_count,
+                    2 if fault in ("entity_timeout", "entity_cancelled") else 1,
+                )
+                if fault in ("entity_timeout", "entity_cancelled"):
+                    self.assertEqual(
+                        published_debt,
+                        [
+                            ({"Unrelated"}, set()),
+                            ({"Target", "Unrelated"}, {"weekly"}),
+                        ],
+                    )
+                elif fault is None:
+                    self.assertEqual(published_debt, [({"Unrelated"}, set())])
                 published = coordinator._publish_action.call_args.args[0]
                 self.assertEqual(
                     published.last_observation(sibling.unique_id),

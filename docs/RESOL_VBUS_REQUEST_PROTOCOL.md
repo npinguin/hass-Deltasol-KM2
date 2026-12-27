@@ -50,7 +50,37 @@ authority only after its own applicable evidence is positively verified. A
 successful targeted relay grant does not finish control recovery while other
 previously known relay bindings remain unverified; keep the existing recovery
 scope active and revalidate the remaining installed relay cohort before
-returning to ordinary inventory work.
+returning to ordinary inventory work. Bindings whose exact relay, setting, or
+weekly owner remains pending recovery fail closed through the direct action
+path, even if a later healthy grant makes coordinator status successful;
+unrelated positively verified bindings remain usable. A command admitted
+against a current exact relay may queue behind a held grant; if that grant
+creates recovery debt before command admission, join the existing coordinator
+recovery and revalidate the same controller, layout and relay binding before
+dispatch. A request made while its authority is already absent, or whose
+target changes during recovery, remains rejected. This pre-dispatch recovery
+never retries a mutation whose dispatch may already have occurred.
+
+After an exact dependent read succeeds, clear only that resolved read debt
+before publishing the refreshed native projection, so command-authority
+listeners can expose the verified entities. If entity publication is cancelled
+or fails, restore the debt before notifying listeners; the affected commands
+remain fail-closed until recovery completes.
+
+#### Native measurement publication and Recorder
+
+Measurement entities publish the semantic value, current source identity and
+data quality. Their `observed_at` and `packet_at` attributes describe the last
+published semantic state; timestamp-only refreshes do not write those entities.
+Do not copy each poll's derived packet age or duplicate "Last Updated" fields
+onto every measurement entity. Preserve exact latest per-field receipt and
+packet timestamps in the existing live native source inventory on the HTTP
+communication diagnostic entity; gateway packet time is not proof of
+controller capture time. A timestamp-only advance therefore does not produce
+state changes for every unchanged measurement, while real value, quality,
+availability, source or binding changes continue through the normal native
+state and Recorder path. The current high-volume source inventory stays visible
+for diagnosis but is not duplicated into Recorder history.
 
 An inventory rotation is complete only after renewing the exact selector inputs
 that determine the current selector plan, when those inputs belong to its
@@ -58,6 +88,9 @@ selector read layout. Exact, nonsensitive catalogue inputs consumed by the
 plan are included there even when they are absent from its original base
 layout. Such inputs participate in the existing bounded structural-selector
 turn and completion predicate, rather than being optional preferences.
+Explicit invalidation establishes a new selector-renewal boundary even when an
+existing inventory checkpoint is resumed; an older boundary cannot satisfy
+the new selector evidence requirement.
 Completion records a current live attempt, not necessarily a positive value:
 refusal, mismatch or unresolved evidence stays unverified and cannot restore
 dependent command authority; it is eligible at the next bounded renewal.

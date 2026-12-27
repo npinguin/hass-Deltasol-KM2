@@ -3925,7 +3925,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         if self.closing or not self.last_update_success or self.data is None:
             return None
         cap = self.data.command_binding(unique_id)
-        return cap if cap and self.telemetry.has_action_identity(cap) else None
+        return (
+            cap
+            if cap
+            and not self._command_recovery_pending(unique_id, cap)
+            and self.telemetry.has_action_identity(cap)
+            else None
+        )
+
+    def _command_recovery_pending(self, unique_id, capability):
+        """Withdraw only the exact binding whose recovery evidence is pending."""
+        if unique_id in self._pending_relay_recovery:
+            return True
+        setting = getattr(capability, "setting", None)
+        return bool(
+            setting
+            and (
+                setting.name in self._pending_names
+                or set(getattr(capability, "owners", ())) & self._pending_weekly_owners
+            )
+        )
 
     def _check_open(self):
         if self.closing:
@@ -3936,7 +3955,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._inventory_revision += 1
         self._last_full_attempt = None
         self._last_reconciled_at = None
-        self._hardware_refresh_after = None
+        self._hardware_refresh_after = datetime.now(UTC)
         self._measurement_retries.clear()
 
     def _sync_transport_timing(self, snapshot):
@@ -5481,7 +5500,6 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 f"{outcome}; dependent reconciliation incomplete"
             ) from error
         snapshot = result.reconcile(previous)
-        self._publish_action(snapshot)
         known_names = {cap.setting.name for cap in previous.known_settings.values()}
         failed = {
             name
@@ -5523,21 +5541,30 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self._request_control_recovery(
                     scoped=not health.get("consecutive_transport_failures", 0)
                 )
+            self._publish_action(snapshot)
             raise HomeAssistantError(f"{outcome}; dependent reconciliation incomplete")
+        # Exact reads have settled this debt. Clear it before publication so
+        # command-authority listeners do not keep the recovered entities
+        # unavailable while native platforms register their new projection.
+        self._pending_names.difference_update(names)
+        self._pending_weekly_owners.difference_update(owners)
+        self._publish_action(snapshot)
         try:
             await self._async_wait_action_entities(
                 snapshot, snapshot.configuration.keys() - previous.configuration.keys()
             )
+        except asyncio.CancelledError:
+            self._pending_names.update(names)
+            self._pending_weekly_owners.update(owners)
+            self._publish_action(snapshot)
+            raise
         except (TimeoutError, VBusError) as error:
             self._pending_names.update(names)
             self._pending_weekly_owners.update(owners)
+            self._publish_action(snapshot)
             raise HomeAssistantError(
                 f"{outcome}; dependent native entities not ready"
             ) from error
-        # The exact read has completed under the same owner. Do not repeat
-        # dependency demand left by a preceding manual relay action.
-        self._pending_names.difference_update(names)
-        self._pending_weekly_owners.difference_update(owners)
 
     async def _async_wait_action_entities(self, snapshot, uids):
         """Wait for native platform registration, not a second refresh or write."""
@@ -8076,7 +8103,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if self.closing or not self.last_update_success or not self.data:
                 raise HomeAssistantError("Configuration capability is unavailable")
             capability = self.data.command_binding(unique_id)
-            if capability is None or unique_id not in self.data.known_settings:
+            if (
+                capability is None
+                or unique_id not in self.data.known_settings
+                or self._command_recovery_pending(unique_id, capability)
+            ):
                 raise HomeAssistantError("Configuration capability is unavailable")
             if review is not None:
                 try:
@@ -8292,6 +8323,30 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         started = monotonic()
         timing = {}
         capability = self.data.known_relays.get(unique_id) if self.data else None
+        admitted_capability = self.command_binding(unique_id)
+
+        def same_action_target(current):
+            return bool(
+                current is not None
+                and admitted_capability is not None
+                and (
+                    current.unique_id,
+                    current.controller,
+                    current.changeset,
+                    current.group,
+                    current.index,
+                    current.registration_source,
+                )
+                == (
+                    admitted_capability.unique_id,
+                    admitted_capability.controller,
+                    admitted_capability.changeset,
+                    admitted_capability.group,
+                    admitted_capability.index,
+                    admitted_capability.registration_source,
+                )
+            )
+
         completed = False
         cancelled = False
         failure_reason = None
@@ -8300,7 +8355,26 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             self._queued_actions += 1
             try:
                 self.api.wake_parameter_offer()
-                await self._async_set_mode(unique_id, option, timing=timing)
+                try:
+                    await self._async_set_mode(unique_id, option, timing=timing)
+                except HomeAssistantError as error:
+                    current = (
+                        self.data.command_binding(unique_id) if self.data else None
+                    )
+                    if (
+                        str(error) != "Relay capability is unavailable"
+                        or not same_action_target(current)
+                        or not self._command_recovery_pending(unique_id, current)
+                    ):
+                        raise
+                    # The request was admitted before an in-flight grant made
+                    # its exact relay recovery pending. Join that existing
+                    # coordinator recovery, then revalidate the same target
+                    # before dispatch; never replay a possibly sent mutation.
+                    await self.async_refresh()
+                    if not same_action_target(self.command_binding(unique_id)):
+                        raise
+                    await self._async_set_mode(unique_id, option, timing=timing)
             finally:
                 self._queued_actions -= 1
             completed = True
@@ -8896,7 +8970,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             if timing is not None:
                 timing["admitted"] = monotonic()
             prior = capability = self.data.command_binding(unique_id)
-            if capability is None or unique_id not in self.data.known_relays:
+            if (
+                capability is None
+                or unique_id not in self.data.known_relays
+                or self._command_recovery_pending(unique_id, capability)
+            ):
                 raise HomeAssistantError("Relay capability is unavailable")
             # Recheck the target's own identity, never wait on a previous
             # mutation's unrelated HTTP renewal or bypass live authority.

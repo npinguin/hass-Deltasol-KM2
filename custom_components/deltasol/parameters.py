@@ -11153,6 +11153,46 @@ class RelayParameters:
             dependents, _, _ = dependency_previous.affected_configuration(*changed)
             affected = dependents | changed
             invalidated.update(affected)
+            invalidated_bindings.update(
+                uid
+                for uid, capability in known_before.items()
+                if capability.setting.name in affected
+            )
+            eligible_contracts = observed_contracts(
+                dependency_previous.profile.settings_for(
+                    dependency_previous.changeset, catalog
+                )
+            )
+            affected_contracts = tuple(
+                setting for setting in eligible_contracts if setting.name in affected
+            )
+            expected = {}
+            ambiguous = set()
+            for setting in affected_contracts:
+                for name, index in setting.expected.items():
+                    if name in expected and expected[name] != index:
+                        ambiguous.add(name)
+                    else:
+                        expected[name] = index
+            for name in ambiguous:
+                expected.pop(name, None)
+            current_values = {
+                name: row.value
+                for name, index in expected.items()
+                if name not in snapshot.cached_selectors
+                and (row := snapshot.selector_hints.get(name)) is not None
+                and row.status == "read"
+                and row.index == index
+                and type(row.value) is int
+            }
+            reasons.update(
+                dict.fromkeys(
+                    inactive_contracts(
+                        affected_contracts, current_values, catalog=catalog
+                    ),
+                    "inactive",
+                )
+            )
             cohort_attempted.difference_update(affected)
             for name in affected:
                 retry_counts.pop(name, None)

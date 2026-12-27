@@ -2084,7 +2084,9 @@ class CommunicationDiagnosticSensor(SensorEntity):
 
     # The per-packet topology/receipt evidence is a live diagnostic snapshot.
     # Keep counters and connection state in history without archiving this trace.
-    _unrecorded_attributes = frozenset({"passive_observation"})
+    _unrecorded_attributes = frozenset(
+        {"native_source_inventory", "passive_observation"}
+    )
 
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -2452,6 +2454,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         if technical_command or (not endpoint.unit and not heating_reason):
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
             self._attr_entity_registry_enabled_default = False
+        self._last_published_projection: tuple[Any, ...] | None = (
+            self._measurement_projection()
+        )
 
     @property
     def _live_key(self):
@@ -2651,6 +2656,29 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             return SensorStateClass.TOTAL_INCREASING
         return None
 
+    def _measurement_projection(self) -> tuple[Any, ...]:
+        """Ignore timestamp-only refreshes; the native diagnostic keeps them."""
+        attributes = dict(self.extra_state_attributes or {})
+        attributes.pop("observed_at", None)
+        attributes.pop("packet_at", None)
+        return (
+            self.native_value,
+            self.available,
+            self.native_unit_of_measurement,
+            self.device_class,
+            self.state_class,
+            attributes,
+        )
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Publish only a semantic value, quality or source change."""
+        projection = self._measurement_projection()
+        if projection == self._last_published_projection:
+            return
+        self.async_write_ha_state()
+        self._last_published_projection = projection
+
     @property
     def device_info(self) -> DeviceInfo:
         """Return device specific attributes."""
@@ -2675,9 +2703,6 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
         """Return the state attributes of this device."""
         stamp = self._last_updated
         available = self._live_available and not self._display_historical
-        # The HTTP adapter already owns the native packet/field identity.
-        # Receipt of a gateway snapshot does not prove the controller's
-        # capture time. Keep this evidence distinct from measurement age.
         key = self._observation_key
         endpoint = self._display_endpoint
         mapping = getattr(endpoint, "parameter_mapping", None)
@@ -2686,8 +2711,6 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
             and not mapping
             and key in getattr(self.coordinator, "stale_http_keys", ())
         )
-        packet = getattr(endpoint, "packet_at", None)
-        snapshot = getattr(endpoint, "snapshot_at", None)
         attr = {
             "source": (
                 "vbus_passive"
@@ -2703,11 +2726,9 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 self.data_key
             ),
             "observed_at": stamp.isoformat() if stamp else None,
-            "captured_at": None,
-            "packet_at": packet.isoformat() if packet else None,
-            "packet_age_seconds": (
-                (snapshot - packet).total_seconds()
-                if packet is not None and snapshot is not None and snapshot >= packet
+            "packet_at": (
+                endpoint.packet_at.isoformat()
+                if getattr(endpoint, "packet_at", None)
                 else None
             ),
             "freshness": (
@@ -2724,8 +2745,7 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 else "unknown"
             ),
         }
-        if stamp is not None:
-            attr["Last Updated"] = stamp
+        # Gateway snapshot time is receipt evidence, not controller capture.
         if not available:
             presence = getattr(self.coordinator, "module_route_presence", {}).get(
                 self.data_key
@@ -2793,7 +2813,6 @@ class DeltasolSensor(CoordinatorEntity, SensorEntity):
                 attr["Measurement status"] = "unit_mismatch"
             if stamp is not None:
                 attr["last_observed_value"] = self._last_observed_value
-                attr["last_observed_at"] = stamp.isoformat()
         if self.coordinator.last_update_success and self.coordinator.data:
             endpoint = self._live_endpoint
             if endpoint and endpoint.unit != self._unit:

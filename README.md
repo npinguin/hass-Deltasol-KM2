@@ -39,9 +39,10 @@ permissions; it is not required for automations or ordinary control.
   separate. A verified retained binding can admit a new live VBus contract
   check; it never substitutes a historical value for a fresh read or bypasses
   registration, schema, constraints or permissions. Unknown values retain their
-  original timestamps. A gateway outage or conflicting identity still blocks
-  command admission. Never replay an uncertain write. Offline restart requires
-  a previously saved gateway identity at the same configured endpoint.
+  original source evidence in native diagnostics. A gateway outage or
+  conflicting identity still blocks command admission. Never replay an
+  uncertain write. Offline restart requires a previously saved gateway
+  identity at the same configured endpoint.
 - **Engineering:** enable it only for diagnosis. It is administrator-only.
   Manual relay modes are not normal heating controls and must not be tested on
   a hot solid-fuel installation.
@@ -61,6 +62,17 @@ The existing Home Assistant coordinators own live and retained observations.
 The optional dashboard and diagnostics consume those same observations and native
 entities; neither starts its own polling or owns writes.
 
+Measurement sensors publish semantic value, source identity and quality.
+Their `observed_at` and `packet_at` attributes describe the last published
+semantic state and do not trigger a write on timestamp-only refreshes. The
+current native source inventory retains the latest distinct timestamps in the
+HTTP communication diagnostics; a gateway packet time is not asserted to be
+controller capture time. Timestamp-only packet advances therefore do not
+create duplicate state changes across every measurement entity. Actual value,
+quality, availability and binding changes still publish and retain normal
+Recorder history. The high-volume current source inventory remains visible in
+native diagnostics but is not copied into Recorder history.
+
 Scoped relay recovery on the same verified controller and changeset retains
 confirmed configuration that is still bound to its exact physical owner and
 unchanged dependencies. It withdraws only affected settings and relay command
@@ -75,7 +87,18 @@ records the attempt but does not establish current topology or restore
 dependent command authority; it remains eligible at the next bounded renewal.
 After transport recovery, exhausting the targeted relay queue is not completion
 while previously known relay bindings remain unverified; the existing control
-recovery scope continues until their current observations are restored.
+recovery scope continues until their current observations are restored. A
+binding whose exact relay, setting, or weekly owner remains pending recovery
+stays fail-closed after a healthy grant; unrelated positively verified
+bindings remain usable. A command that was current when it entered the
+coordinator may wait behind an already-held grant; if that grant creates
+recovery debt, it joins the existing recovery and revalidates the unchanged
+target before dispatch. It does not replay a possibly dispatched mutation.
+Exact dependent-read debt is cleared before the verified native projection is
+published; a cancelled or failed projection restores the debt and updates
+listeners. Explicit inventory invalidation establishes a new
+selector-renewal boundary, including when an existing inventory checkpoint
+must be resumed.
 
 ### Deterministic VBus request protocol — owner decision, 22 December 2026
 

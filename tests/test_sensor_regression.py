@@ -72,6 +72,8 @@ def load_sensor_properties():
         "_last_updated",
         "_last_observed_value",
         "native_unit_of_measurement",
+        "_measurement_projection",
+        "_handle_coordinator_update",
         "extra_state_attributes",
     }
     entity.bases = []
@@ -88,6 +90,8 @@ def load_sensor_properties():
         "callback": lambda function: function,
         "date": date,
         "dt_util": SimpleNamespace(now=lambda: UPDATE_TIME),
+        "datetime": datetime,
+        "UTC": UTC,
         "_LOGGER": logging.getLogger(__name__),
         "SensorDeviceClass": SensorDeviceClass,
         "SensorStateClass": SensorStateClass,
@@ -227,7 +231,10 @@ class CommunicationDiagnosticTests(unittest.TestCase):
         self.assertEqual(sensor._attr_extra_state_attributes, {"successful_polls": 2})
         self.assertEqual(sensor._summary.call_count, 4)
         self.assertEqual(sensor.async_write_ha_state.call_count, 2)
-        self.assertEqual(cls._unrecorded_attributes, frozenset({"passive_observation"}))
+        self.assertEqual(
+            cls._unrecorded_attributes,
+            frozenset({"native_source_inventory", "passive_observation"}),
+        )
         passive = {"topology": [{"receipt_age_seconds": 0.1}]}
         sensor._summary = Mock(
             return_value={
@@ -1801,7 +1808,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "invalidate_inventory_refresh"
         ]
-        ns = {}
+        ns = {"datetime": datetime, "UTC": UTC}
         exec(  # noqa: S102
             compile(
                 ast.Module(body=methods, type_ignores=[]), str(SENSOR_SOURCE), "exec"
@@ -5902,6 +5909,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             data=data,
             capability_identities={},
         )
+        sensor._last_published_projection = None
         endpoint_type = namedtuple(
             "Endpoint", "value unit product_details bus_src bus_dest"
         )
@@ -6089,7 +6097,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor._last_observed_value, 39.6)
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["source_mapping"], alternate)
-        self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
+        self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
         self.assertEqual(attrs["freshness"], "stale_last_known")
         self.assertAlmostEqual(other._last_observed_value, 103.28)
         self.assertEqual(other._last_updated, sensor._last_updated)
@@ -7062,7 +7070,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 0)
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["last_observed_value"], 0)
-        self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
+        self.assertNotIn("last_observed_at", attrs)
         self.assertEqual(attrs["Measurement status"], "field_missing")
         sensor.coordinator.last_update_success = False
         sensor._handle_coordinator_update()
@@ -7089,8 +7097,11 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["source"], "http")
         self.assertEqual(attrs["source_mapping"], sensor.data_key)
+        self.assertTrue(
+            {"captured_at", "packet_age_seconds", "Last Updated"}.isdisjoint(attrs)
+        )
         self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
-        self.assertIsNone(attrs["captured_at"])
+        self.assertIsNone(attrs["packet_at"])
         self.assertNotIn("observation_age_seconds", attrs)
         self.assertEqual(attrs["freshness"], "unknown")
         self.assertEqual(sensor.native_value, 0)
@@ -7099,13 +7110,66 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["freshness"], "stale_last_known")
         self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
-        self.assertIsNone(attrs["captured_at"])
         self.assertEqual(sensor.native_value, 0)
         sensor.coordinator.telemetry_observations.clear()
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["freshness"], "unknown")
         self.assertIsNone(attrs["observed_at"])
         self.assertNotIn("observation_age_seconds", attrs)
+
+    def test_measurement_projection_ignores_poll_timestamps_but_keeps_quality(self):
+        sensor = self.make_sensor(
+            {"vbus-field-1": SimpleNamespace(value=42, unit="W")}, unit="W"
+        )
+        endpoint = SimpleNamespace(
+            value=42,
+            unit="W",
+            product_details={"serial": "gateway"},
+            bus_src="controller",
+            bus_dest="gateway",
+            packet_at=INITIAL_TIME,
+            snapshot_at=INITIAL_TIME,
+        )
+        coordinator = sensor.coordinator
+        coordinator.data = {sensor.data_key: endpoint}
+        coordinator.telemetry_observations = {sensor.data_key: (endpoint, INITIAL_TIME)}
+        coordinator.http_packet_times = {sensor.data_key: (INITIAL_TIME, INITIAL_TIME)}
+        initial = sensor._measurement_projection()
+        sensor.async_write_ha_state = Mock()
+        del sensor._handle_coordinator_update
+        sensor._last_published_projection = initial
+        sensor._handle_coordinator_update()
+        sensor.async_write_ha_state.assert_not_called()
+
+        updated = SimpleNamespace(
+            **{
+                **vars(endpoint),
+                "packet_at": UPDATE_TIME,
+                "snapshot_at": UPDATE_TIME,
+            }
+        )
+        coordinator.data = {sensor.data_key: updated}
+        coordinator.telemetry_observations = {sensor.data_key: (updated, UPDATE_TIME)}
+        coordinator.http_packet_times = {sensor.data_key: (UPDATE_TIME, UPDATE_TIME)}
+        sensor._handle_coordinator_update()
+        sensor.async_write_ha_state.assert_not_called()
+        self.assertEqual(sensor._measurement_projection(), initial)
+        self.assertEqual(
+            coordinator.http_packet_times[sensor.data_key],
+            (UPDATE_TIME, UPDATE_TIME),
+        )
+
+        changed = SimpleNamespace(**{**vars(updated), "value": 43})
+        coordinator.data = {sensor.data_key: changed}
+        coordinator.telemetry_observations = {sensor.data_key: (changed, UPDATE_TIME)}
+        sensor._handle_coordinator_update()
+        sensor.async_write_ha_state.assert_called_once()
+        self.assertNotEqual(sensor.native_value, initial[0])
+
+        coordinator.stale_http_keys = {sensor.data_key}
+        self.assertEqual(sensor.extra_state_attributes["freshness"], "cached")
+        sensor._handle_coordinator_update()
+        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
 
     def test_failed_poll_retains_last_valid_value(self):
         sensor = self.make_sensor(

@@ -3633,6 +3633,7 @@ class GrantProtocolTests(unittest.TestCase):
             _queued_actions=0,
             api=types.SimpleNamespace(wake_parameter_offer=Mock()),
             data=None,
+            command_binding=Mock(return_value=None),
             _async_set_configuration=AsyncMock(),
             _async_set_mode=AsyncMock(),
             recent_relay_actions=(),
@@ -3645,6 +3646,7 @@ class GrantProtocolTests(unittest.TestCase):
         asyncio.run(namespace["async_set_configuration"](coordinator, "property", 1))
         asyncio.run(namespace["async_set_mode"](coordinator, "relay", "Auto"))
         self.assertEqual(coordinator.api.wake_parameter_offer.call_count, 2)
+        coordinator.command_binding.assert_called_once_with("relay")
         self.assertEqual(coordinator._queued_actions, 0)
         coordinator.api.wake_parameter_offer.side_effect = RuntimeError("wake failure")
         with self.assertRaisesRegex(RuntimeError, "wake failure"):

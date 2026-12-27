@@ -7527,15 +7527,31 @@ async def qualify(directory, phase):
 
         async def set_mode(entity_id, option):
             assert entity_id, option
-            await observed(
-                f"native select {entity_id}",
-                hass.services.async_call(
-                    "select",
-                    "select_option",
-                    {"entity_id": entity_id, "option": option},
-                    blocking=True,
-                ),
-            )
+            try:
+                await observed(
+                    f"native select {entity_id}",
+                    hass.services.async_call(
+                        "select",
+                        "select_option",
+                        {"entity_id": entity_id, "option": option},
+                        blocking=True,
+                    ),
+                )
+            except HomeAssistantError:
+                if entity_id == select:
+                    target = relay.data.command_binding(SELECT_UID)
+                    print(
+                        "ISOLATED_HA failed native select recovery "
+                        f"option={option} "
+                        f"pending_relays={sorted(relay._pending_relay_recovery)} "
+                        f"pending_names={sorted(relay._pending_names)} "
+                        f"pending_weekly={sorted(relay._pending_weekly_owners)} "
+                        f"last_observation={relay.data.last_observation(SELECT_UID)} "
+                        f"binding={target} "
+                        f"command_pending={relay._command_recovery_pending(SELECT_UID, target) if target else None}",
+                        flush=True,
+                    )
+                raise
             assert hass.states.get(entity_id).state == option
 
         # Both actions use the independent peer's 0x0400 persistence path.
@@ -7673,6 +7689,17 @@ async def qualify(directory, phase):
         assert float(hass.states.get(sensor).state) == 42
         assert Peer.writes == 7 and Peer.saves == 2
 
+        relay = vbus_owner(runtime)
+        select_capability = relay.data.command_binding(SELECT_UID)
+        print(
+            "ISOLATED_HA pre-soak command recovery "
+            f"pending_relays={sorted(relay._pending_relay_recovery)} "
+            f"pending_names={sorted(relay._pending_names)} "
+            f"pending_weekly={sorted(relay._pending_weekly_owners)} "
+            f"select_observation={relay.data.last_observation(SELECT_UID)} "
+            f"select_pending={relay._command_recovery_pending(SELECT_UID, select_capability) if select_capability else None}",
+            flush=True,
+        )
         phase_checkpoint("offline restart and identity recovery PASS")
         # Exercise real 16-item batches across 200+ independent TCP sessions.
         # Accelerate only pacing here; earlier and later lifecycle tests use
@@ -7937,12 +7964,26 @@ async def native_solar_topology_dependencies(
         previous[uid] = (name, entity, state)
     topology = Peer.extra_values[3416]
     assert topology == 20201, topology
+    topology_before = relay.data.selector_hints.get("Solar_SystemId")
+    topology_before_at = relay.data.selector_observation_times.get("Solar_SystemId")
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
     indices = () if full_rotation else (3416,)
     try:
         Peer.extra_values[3416] = 10101
         await refresh_external_inventory(relay, *indices)
         await hass.async_block_till_done()
+        topology_row = relay.data.selector_hints.get("Solar_SystemId")
+        topology_at = relay.data.selector_observation_times.get("Solar_SystemId")
+        assert (
+            topology_row is not None
+            and topology_row.status == "read"
+            and topology_row.index == 3416
+            and topology_row.value == 10101
+            and "Solar_SystemId" not in relay.data.cached_selectors
+            and topology_at is not None
+            and (topology_before_at is None or topology_at > topology_before_at)
+        ), (topology_before, topology_before_at, topology_row, topology_at)
+        changed_topology_at = topology_at
         controls = await native_configuration_evidence(hass, entry)
         for _, entity, state in previous.values():
             require_inactive_configuration(hass, entity, state, controls)
@@ -7963,6 +8004,17 @@ async def native_solar_topology_dependencies(
         Peer.extra_values[3416] = topology
     await refresh_external_inventory(relay, *indices)
     await hass.async_block_till_done()
+    topology_row = relay.data.selector_hints.get("Solar_SystemId")
+    topology_at = relay.data.selector_observation_times.get("Solar_SystemId")
+    assert (
+        topology_row is not None
+        and topology_row.status == "read"
+        and topology_row.index == 3416
+        and topology_row.value == topology
+        and "Solar_SystemId" not in relay.data.cached_selectors
+        and topology_at is not None
+        and topology_at > changed_topology_at
+    ), (topology_row, changed_topology_at, topology_at)
     for uid, (name, entity, prior) in previous.items():
         assert registry.async_get_entity_id("number", "deltasol", uid) == entity
         state = hass.states.get(entity)
@@ -13874,6 +13926,15 @@ async def keep_connected_lifecycle(
     relay = vbus_owner(entry.runtime_data)
     controls = dict(relay.data.configuration)
     assert controls and not entry.options.get("keep_connected", False)
+    comparison_probe_name = (
+        next(
+            cap.setting.name
+            for cap in controls.values()
+            if cap.setting.name == "Heizung_Heizkreis1_Raumthermostat1_Aktiviert"
+        )
+        if comparison_only
+        else None
+    )
     entity_ids = {
         uid: registry.async_get_entity_id(cap.setting.kind, "deltasol", uid)
         for uid, cap in controls.items()
@@ -13919,11 +13980,13 @@ async def keep_connected_lifecycle(
                 assert state is not None, uid
                 assert state.state not in ("unknown", "unavailable"), uid
 
-    async def refresh_with_budget(owner, stage):
+    async def refresh_with_budget(owner, stage, *, request_name=None):
         before = owner.api.parameter_transport_health()
         started = time.monotonic()
         try:
             async with asyncio.timeout(90):
+                if request_name is not None:
+                    owner._pending_names.add(request_name)
                 await owner.async_refresh()
                 await await_native_control_recovery(owner, controls.keys())
                 assert owner.last_update_success
@@ -14109,7 +14172,13 @@ async def keep_connected_lifecycle(
             before = api.parameter_transport_health()
             sessions_before = Peer.sessions
             started = time.monotonic()
-            await refresh_with_budget(relay, "retained connection initial inventory")
+            await refresh_with_budget(
+                relay,
+                "retained connection comparison probe"
+                if comparison_only
+                else "retained connection initial inventory",
+                request_name=comparison_probe_name,
+            )
             after = api.parameter_transport_health()
             grants = after["sessions"] - before["sessions"]
             connections = after["tcp_connections"] - before["tcp_connections"]
@@ -14158,7 +14227,11 @@ async def keep_connected_lifecycle(
                 await await_closed(connection)
                 assert not entry.options["keep_connected"]
                 before = relay.api.parameter_transport_health()
-                await refresh_with_budget(relay, "comparison reconnect inventory")
+                await refresh_with_budget(
+                    relay,
+                    "comparison reconnect probe",
+                    request_name=comparison_probe_name,
+                )
                 after = relay.api.parameter_transport_health()
                 assert_parity(relay.data, live=True)
                 reconnect = {
@@ -18694,6 +18767,7 @@ async def native_archive_recorder(
     diagnostic_keys = {}
     live = {}
     for suffix, key in (
+        ("http_communication", "native_source_inventory"),
         ("vbus_communication", "passive_observation"),
         ("configuration_discovery_status", "hardware_discovery"),
     ):
@@ -18717,6 +18791,164 @@ async def native_archive_recorder(
     )
     report["live_diagnostic_keys"] = live
     return report
+
+
+async def native_telemetry_publication_measurement(
+    hass, entry, registry, directory, entity_id
+):
+    """Measure state/Recorder churn for identical values with advancing packets."""
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.core import EVENT_STATE_CHANGED
+    from homeassistant.helpers import entity_registry as er
+
+    coordinator = entry.runtime_data.coordinator
+    peer_state = (
+        Peer.temperature,
+        Peer.all_packet_timestamps,
+        Peer.packet_timestamp,
+        Peer.snapshot_timestamp,
+    )
+    entity_ids = {
+        row.entity_id
+        for row in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+    communication_id = registry.async_get_entity_id(
+        "sensor", "deltasol", f"{entry.entry_id}_http_communication"
+    )
+    events = []
+    remove_listener = hass.bus.async_listen(
+        EVENT_STATE_CHANGED, lambda event: events.append(event.data["entity_id"])
+    )
+    initial_state = hass.states.get(entity_id)
+    assert initial_state is not None
+    initial_attributes = dict(initial_state.attributes)
+    semantic_entities = {
+        candidate
+        for candidate in entity_ids
+        if (state := hass.states.get(candidate)) is not None
+        and (
+            "property_identity" in state.attributes
+            or state.attributes.get("native_function_slot") is not None
+        )
+    }
+    assert entity_id in semantic_entities
+    initial_semantic_states = {
+        candidate: (
+            hass.states.get(candidate).state,
+            dict(hass.states.get(candidate).attributes),
+        )
+        for candidate in semantic_entities
+    }
+    started = time.time()
+    packet_stamps = []
+    packet_observations_valid = True
+    semantic_state_stable = True
+    changed_semantic_entities = set()
+    try:
+        Peer.temperature = (42.0, "°C")
+        Peer.all_packet_timestamps = True
+        Peer.packet_timestamp = int(time.time())
+        Peer.snapshot_timestamp = Peer.packet_timestamp
+        for _ in range(3):
+            Peer.packet_timestamp += 1
+            Peer.snapshot_timestamp = Peer.packet_timestamp
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+            endpoint = coordinator.data.get(SENSOR_UID)
+            packet_observations_valid = packet_observations_valid and bool(
+                coordinator.last_update_success
+                and endpoint is not None
+                and endpoint.value == 42
+                and endpoint.packet_at is not None
+                and int(endpoint.packet_at.timestamp()) == Peer.packet_timestamp
+            )
+            if endpoint is not None and endpoint.packet_at is not None:
+                packet_stamps.append(endpoint.packet_at)
+            current_state = hass.states.get(entity_id)
+            semantic_state_stable = semantic_state_stable and bool(
+                current_state is not None
+                and current_state.state == initial_state.state
+                and dict(current_state.attributes) == initial_attributes
+            )
+            for candidate in semantic_entities:
+                state = hass.states.get(candidate)
+                if (
+                    state is None
+                    or (state.state, dict(state.attributes))
+                    != initial_semantic_states[candidate]
+                ):
+                    changed_semantic_entities.add(candidate)
+                    semantic_state_stable = False
+    finally:
+        remove_listener()
+        (
+            Peer.temperature,
+            Peer.all_packet_timestamps,
+            Peer.packet_timestamp,
+            Peer.snapshot_timestamp,
+        ) = peer_state
+    finished = time.time()
+    await get_instance(hass).async_block_till_done()
+    recorder = await hass.async_add_executor_job(
+        recorder_archive_observations,
+        directory / "home-assistant_v2.db",
+        entity_ids,
+        started,
+        finished,
+        {communication_id: "native_source_inventory"} if communication_id else None,
+    )
+    recorded = recorder.get("entities", {})
+    semantic_recorder_rows = {
+        candidate: recorded.get(candidate, {}).get("state_rows", 0)
+        for candidate in semantic_entities
+    }
+    semantic_events = [item for item in events if item in semantic_entities]
+    publication = {
+        "stable_entity": entity_id,
+        "semantic_entity_count": len(semantic_entities),
+        "measurement_state_events": len(semantic_events),
+        "changed_semantic_entities": sorted(changed_semantic_entities),
+        "integration_state_events": sum(item in entity_ids for item in events),
+        "http_diagnostic_state_events": (
+            events.count(communication_id) if communication_id else 0
+        ),
+        "measurement_recorder_rows": sum(semantic_recorder_rows.values()),
+        "semantic_recorder_rows_by_entity": {
+            candidate: count
+            for candidate, count in semantic_recorder_rows.items()
+            if count
+        },
+        "integration_recorder_rows": recorder.get("state_rows"),
+        "integration_recorder_linked_attribute_bytes": recorder.get(
+            "linked_attribute_bytes"
+        ),
+        "native_inventory_recorder": recorder.get("diagnostic_keys", {}).get(
+            "native_source_inventory"
+        ),
+        "packet_observations_valid": packet_observations_valid,
+        "semantic_state_stable": semantic_state_stable,
+        "recorder_status": recorder.get("status"),
+        "packet_timestamps": [stamp.isoformat() for stamp in packet_stamps],
+        "interval_seconds": round(finished - started, 3),
+        "identical_value": hass.states.get(entity_id).state,
+        "simulation": "controlled loopback HTTP packet timestamps",
+    }
+    print(
+        "NATIVE_TELEMETRY_PUBLICATION " + json.dumps(publication, sort_keys=True),
+        flush=True,
+    )
+    inventory = publication["native_inventory_recorder"]
+    assert (
+        packet_observations_valid
+        and semantic_state_stable
+        and len(packet_stamps) == 3
+        and all(left < right for left, right in pairwise(packet_stamps))
+        and publication["measurement_state_events"] == 0
+        and publication["measurement_recorder_rows"] == 0
+        and recorder["status"] == "measured"
+        and inventory is not None
+        and inventory["rows_with_excluded_key"] == 0
+    ), publication
 
 
 async def paired_performance(
@@ -18851,6 +19083,15 @@ async def paired_performance(
                     key,
                     rows,
                 )
+            inventory = archives[1]
+            assert (
+                inventory["status"] == "measured"
+                and inventory["live_diagnostic_keys"].get("native_source_inventory")
+                and "native_source_inventory" in inventory["diagnostic_keys"]
+            ), inventory
+            inventory_rows = inventory["diagnostic_keys"]["native_source_inventory"]
+            assert inventory_rows["state_rows"] > 0
+            assert inventory_rows["rows_with_excluded_key"] == 0
         ids = (
             set(json.loads(cohort.read_text(encoding="utf-8")))
             if cohort.exists()
@@ -20109,6 +20350,9 @@ async def developer_smoke(directory, phase):
             Peer.packet_timestamp = int(time.time())
             Peer.snapshot_timestamp = Peer.packet_timestamp
             await native_automatic_vbus_profile(hass, entry, registry)
+            await native_telemetry_publication_measurement(
+                hass, entry, registry, directory, sensor
+            )
             return
 
         if performance:
