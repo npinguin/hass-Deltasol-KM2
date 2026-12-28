@@ -5139,6 +5139,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         hard_reason=None,
         controller=None,
         changeset=None,
+        entry_check=None,
     ):
         """One permit and terminal receipt under the existing async owner."""
         self._check_open()
@@ -5167,6 +5168,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
             else ("P1", "P1"),
         )
+
+        def check_ordinary_entry():
+            self._ordinary_entry_guard()
+            if entry_check is not None:
+                entry_check()
+
         authority = {
             "attempt_id": uuid4().hex,
             "coordinator": self,
@@ -5189,9 +5196,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             "continuation": continuation,
             "plan_identity": plan_identity,
             "entry_guard": (
-                self._ordinary_entry_guard
-                if kind is not None
-                else self._hard_entry_guard
+                check_ordinary_entry if kind is not None else self._hard_entry_guard
             ),
         }
         permit = self.api.parameter_permit(**authority)
@@ -5242,7 +5247,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 self.hass.async_create_task(self.async_refresh())
 
     async def _async_read_ordinary(
-        self, kind, prepare, admission, *, gap, wakeup=None, shared_wait=None
+        self,
+        kind,
+        prepare,
+        admission,
+        *,
+        gap,
+        wakeup=None,
+        shared_wait=None,
+        entry_check=None,
     ):
         """Run an exact read and at most one separately admitted resync.
 
@@ -5298,6 +5311,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         plan_identity=identity,
                         scope=identity,
                         continuation=continuation,
+                        entry_check=entry_check,
                     )
                 except GrantNotReady:
                     pass
@@ -5901,6 +5915,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
 
         prepared_missing = {}
 
+        def check_measurement_entry():
+            # The worker may still be waiting for an offer after prepare().
+            # Compare only the selected evidence, never run HA planners here.
+            if telemetry.last_update_success == http_failed or (
+                http_failed and telemetry.http_revision != revision
+            ):
+                raise GrantNotReady("Measurement source changed before entry")
+            observations = telemetry.telemetry_observations
+            if any(
+                observations.get(key) != prior_observations[key]
+                for key in prepared_missing
+            ):
+                raise GrantNotReady("Measurement renewed before physical entry")
+
         def prepare():
             nonlocal prepared_missing
             if (
@@ -5910,7 +5938,16 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             ):
                 return None
             live = telemetry.data or {}
-            current = missing if http_failed else still_missing(missing, live)
+            current = (
+                {
+                    key: plan
+                    for key, plan in missing.items()
+                    if telemetry.telemetry_observations.get(key)
+                    == prior_observations[key]
+                }
+                if http_failed
+                else still_missing(missing, live)
+            )
             if not current:
                 return None
             prepared_missing = current
@@ -5996,6 +6033,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 admit_measurement,
                 gap=None if http_failed else self._background_read_gap,
                 shared_wait=None if http_failed else remember_wait,
+                entry_check=check_measurement_entry,
             )
             if observed is None:
                 return {}
@@ -7772,9 +7810,17 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 identity_missing = identity is not None and (
                     not self.telemetry.last_update_success or observed is None
                 )
+                # A newer semantic snapshot can supersede an observation,
+                # never a failed physical release on the same live channel.
+                if same_identity and isinstance(caught, RefreshSuperseded):
+                    error = grant_metrics.get("release_error", caught)
                 if (
                     same_identity
                     and not identity_missing
+                    and not (
+                        isinstance(error, VBusTransientError)
+                        and error.phase == "release"
+                    )
                     and (
                         self.data is not expected_snapshot
                         or (was_current and not self.last_update_success)
@@ -7862,7 +7908,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     and scope
                     and scope.recovery_relays
                     and isinstance(error, VBusTransientError)
-                    and error.phase != "telemetry"
+                    and error.phase not in ("telemetry", "release")
                 ):
                     snapshot = self.data
                     for uid in scope.recovery_relays:

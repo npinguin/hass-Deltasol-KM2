@@ -706,6 +706,7 @@ class Peer:
     redundant_release_commands = 0
     silent_offers = 0
     failed_release_sessions = 0
+    acquisition_faults_after_release = 0
     sessions = 0
     active_connections: ClassVar[set[tuple[str, int]]] = set()
     keep_connected = False
@@ -1567,6 +1568,12 @@ class VBusHandler(socketserver.StreamRequestHandler):
                     return
                 if Peer.failed_release_sessions:
                     Peer.failed_release_sessions -= 1
+                    if Peer.acquisition_faults_after_release:
+                        # Script the next offers at the physical fault, regardless
+                        # of whether the integration publishes its failure.
+                        Peer.drop_next_offer = True
+                        Peer.silent_offers = Peer.acquisition_faults_after_release - 1
+                        Peer.acquisition_faults_after_release = 0
                     return
                 if Peer.release_silence:
                     Peer.release_silence -= 1
@@ -18622,6 +18629,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 if scope is not None and not scope.relays:
                     return batches(*args, **kwargs)
                 armed = True
+                Peer.acquisition_faults_after_release = failure_count - 1
                 Peer.failed_release_sessions = 1
             scopes.append(scope)
             return batches(*args, **kwargs)
@@ -18642,22 +18650,15 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             baseline = api.parameter_transport_health()
             before = baseline["failed_sessions"]
             failure_publications = []
-            acquisition_faults_armed = False
             publish = relay.async_update_listeners
 
             def observe_failure_publication():
-                nonlocal acquisition_faults_armed
                 publish()
                 health = api.parameter_transport_health()
                 if (
                     health["failed_sessions"] > before
                     and len(failure_publications) < 20
                 ):
-                    if not relay.last_update_success and not acquisition_faults_armed:
-                        Peer.drop_next_offer = True
-                        if failure_count == 3:
-                            Peer.silent_offers = 1
-                        acquisition_faults_armed = True
                     failure_publications.append(
                         {
                             "failed_sessions": health["failed_sessions"],
@@ -18735,7 +18736,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     relay.update_interval.total_seconds()
                     <= max(1, health["cooldown_seconds"]) + 1
                 )
-                assert acquisition_faults_armed
+                assert Peer.acquisition_faults_after_release == 0
                 deadline = (
                     asyncio.get_running_loop().time()
                     + 90
@@ -18920,6 +18921,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             Peer.drop_next_offer = False
             Peer.silent_offers = 0
             Peer.failed_release_sessions = 0
+            Peer.acquisition_faults_after_release = 0
             Peer.all_packet_timestamps = False
             Peer.packet_timestamp = original_packet
             Peer.snapshot_timestamp = original_snapshot

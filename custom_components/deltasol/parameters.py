@@ -8683,6 +8683,10 @@ async def refresh_relay_modes(
                     grant_metrics["deferred"] = True
                 result = deferred
             except VBusTransientError as error:
+                # Preserve the physical fault if a concurrent publication
+                # supersedes the generator before it can rethrow this error.
+                if grant_metrics is not None and error.phase == "release":
+                    grant_metrics["release_error"] = error
                 # The existing generator owns partial-scope reconciliation.
                 # An interrupted refresh retains its confirmed checkpoint
                 # before propagating the original fault.

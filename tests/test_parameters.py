@@ -18263,6 +18263,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "new_owner",
             "fault",
             "load_wait",
+            "renewed_while_waiting_for_offer",
         ):
             with self.subTest(condition=condition):
                 identity = object()
@@ -18353,8 +18354,25 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 )
 
                 async def physical(
-                    _kind, operation, *args, read=read, owner=owner, **_authority
+                    _kind,
+                    operation,
+                    *args,
+                    read=read,
+                    owner=owner,
+                    condition=condition,
+                    **authority,
                 ):
+                    if condition == "renewed_while_waiting_for_offer":
+                        # Independent HTTP receipt after planning, before the
+                        # controller offers the physical bus.
+                        owner.telemetry.telemetry_observations["T"] = (
+                            SimpleNamespace(unit="°C"),
+                            object(),
+                        )
+                        owner._measurement_plans.return_value = {}
+                        owner.api.parameter_cooldown_remaining.side_effect = None
+                        owner.api.parameter_cooldown_remaining.return_value = 0
+                        authority["entry_check"]()
                     return await read(owner.hass, operation, *args)
 
                 owner._async_physical_grant = physical
@@ -18746,6 +18764,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "planning",
             "after_fallback",
             "real_fault",
+            "release_during_publication",
+            "healthy_supersession",
             "http_outage_idle",
             "http_outage_relay",
             "http_outage_dependencies",
@@ -20639,6 +20659,39 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(first.names, {"operating"})
                     self.assertFalse(first.rotate_inventory)
                     self.assertEqual(owner._last_full_attempt, 100)
+                    continue
+                if phase in ("release_during_publication", "healthy_supersession"):
+                    fault = parameters.VBusTransientError(
+                        "VBus release not confirmed", "release"
+                    )
+                    healthy = phase == "healthy_supersession"
+
+                    async def publish_during_read(
+                        *args,
+                        owner=owner,
+                        newer=newer,
+                        healthy=healthy,
+                        fault=fault,
+                        health=health,
+                        **kwargs,
+                    ):
+                        owner.data = newer
+                        if healthy:
+                            health.return_value = {"consecutive_transport_failures": 0}
+                            kwargs["guard"]()
+                        raise fault
+
+                    namespace["refresh_relay_modes"] = publish_during_read
+                    if healthy:
+                        self.assertIs(await refresh(owner), newer)
+                        owner._prioritize_control_recovery.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(
+                            RuntimeError, "release not confirmed"
+                        ):
+                            await refresh(owner)
+                        owner._prioritize_control_recovery.assert_called_once()
+                    self.assertIs(owner.data, newer)
                     continue
                 if phase == "real_fault":
                     namespace["refresh_relay_modes"] = AsyncMock(
@@ -22630,6 +22683,32 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await parameters.refresh_relay_modes(source, interrupt_on_failure=True)
         operation.assert_called_once()
         source.api.parameter_cooldown_remaining.assert_called_once_with()
+
+    async def test_release_fault_survives_superseded_generator_checkpoint(self):
+        failure = parameters.VBusTransientError("release failed", "release")
+        source = self.coordinator(Mock())
+        metrics = {"faulted": False}
+        source.api.parameter_transport_health = dict
+        changed = False
+
+        def guard():
+            if changed:
+                raise parameters.VBusError("snapshot changed")
+
+        def operation():
+            nonlocal changed
+            changed = True
+            raise failure
+
+        def batches(*args, **kwargs):
+            yield operation
+
+        source.api.relay_discovery_batches = batches
+        with self.assertRaisesRegex(parameters.VBusError, "snapshot changed"):
+            await parameters.refresh_relay_modes(
+                source, guard=guard, interrupt_on_failure=True, grant_metrics=metrics
+            )
+        self.assertIs(metrics["release_error"], failure)
 
     async def test_initial_refresh_attempts_only_once(self):
         operation = Mock(
