@@ -271,7 +271,9 @@ if [[ "$phase" == performance ]]; then
   config="$P/custom_components/deltasol"
   case "$scenario" in
     cold)
-      budget=360
+      # The inner TEST inventory limit is 600s; retain 60s for HA setup and
+      # post-inventory evidence without changing that functional boundary.
+      budget=660
       test ! -e "$config"
       mkdir -p "$config"
       unzip -q "$package" -d "$config"
