@@ -10786,6 +10786,11 @@ class RelayParameters:
                     or (
                         setting.object_key(profile.address) in objects
                         and not previous.discovery_suspended(setting.name)
+                        and (
+                            not scope.rotate_inventory
+                            or scope.hardware_refresh_after is None
+                            or setting.name not in inventory_attempted
+                        )
                     )
                 )
                 and setting.name in candidates
@@ -10828,6 +10833,11 @@ class RelayParameters:
                 and (
                     cap.setting.object_key(profile.address) not in objects
                     or previous.discovery_suspended(cap.setting.name)
+                    or (
+                        scope.rotate_inventory
+                        and scope.hardware_refresh_after is not None
+                        and cap.setting.name in inventory_attempted
+                    )
                 )
                 and cap.setting.name not in selected_names
                 and cap.setting.name not in invalidated
@@ -11165,7 +11175,10 @@ class RelayParameters:
             and (
                 cap.setting.name in scope.names
                 or cap.setting.name in (resumed_names or ())
-                or ("weekly", cap.setting.weekly_slot) in scope.objects
+                or (
+                    not scope.rotate_inventory
+                    and ("weekly", cap.setting.weekly_slot) in scope.objects
+                )
             )
             for cap in previous.known_settings.values()
         )

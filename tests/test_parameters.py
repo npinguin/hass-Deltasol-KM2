@@ -13567,12 +13567,98 @@ class ParameterTests(unittest.TestCase):
                     prepared.hardware_pending,
                 ),
             )
+            completed = replace(
+                fresh_rotation, failed_objects=(failed_object, unrelated)
+            )
+            before = self.api.transport_health()["sessions"]
+            settled = self.api.discover(
+                telemetry(),
+                previous=completed,
+                scope=replace(
+                    scope,
+                    objects=frozenset({failed_object}),
+                    hardware_refresh_after=boundary,
+                    selector_renew_after=boundary,
+                ),
+            )
+            self.assertEqual(self.api.transport_health()["sessions"], before)
+            self.assertIsNone(settled.inventory_pending)
+            self.assertEqual(settled.configuration, completed.configuration)
+            self.assertEqual(settled.observation_times, completed.observation_times)
             disabled = self.api.discover(
                 telemetry(),
                 previous=paused,
                 scope=replace(scope, monitoring_disabled=frozenset({setting.name})),
             )
             self.assertFalse(disabled.configuration)
+            self.session.write_verified.assert_not_called()
+
+    def test_inventory_preparation_does_not_borrow_unselected_weekly_recovery(self):
+        config = parameters_configuration
+        independent = config.Setting("Independent", 100, "Independent", "switch", True)
+        _, days = config.WeeklyProgram.layout(1)
+        name, index = next(iter(days.items()))
+        day = config.Setting(name, index, "Day", "text", True, weekly_slot=1)
+        profile = replace(parameters.PROFILES[0], settings=(independent, day))
+        self.values[independent.name] = (independent.index, 1)
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile,
+                "settings_for",
+                return_value=profile.settings,
+            ),
+        ):
+            previous = self.api.discover(telemetry())
+            self.assertTrue(previous.configuration)
+            retained = config.ConfigurationCapability(
+                day,
+                previous.controller,
+                previous.controller,
+                previous.changeset,
+                (-1, -1, -1),
+            )
+            previous = replace(
+                previous,
+                retained_settings={
+                    **previous.retained_settings,
+                    retained.unique_id: (retained, datetime.now(UTC)),
+                },
+                failed_objects=(("weekly", 1),),
+            )
+            self.session.read_parameter_observations.reset_mock()
+            recovered = self.api.discover(
+                telemetry(),
+                previous=previous,
+                scope=parameters.RefreshScope(
+                    objects=frozenset({("weekly", 1)}),
+                    rotate_inventory=True,
+                    routine=True,
+                ),
+            )
+            owner_names = {owner.name for owner in profile.weekly_owners}
+            self.assertFalse(
+                any(
+                    owner_names & call.args[1].keys()
+                    for call in self.session.read_parameter_observations.call_args_list
+                )
+            )
+            independent_uid = (
+                f"{previous.controller.serial}_7112_Independent_configuration"
+            )
+            self.assertIn(
+                independent_uid,
+                recovered.configuration,
+                (
+                    recovered.property_reasons,
+                    recovered.inventory_cursor,
+                    recovered.inventory_pending,
+                ),
+            )
+            self.assertEqual(
+                recovered.configuration[independent_uid].raw,
+                1,
+            )
             self.session.write_verified.assert_not_called()
 
     def test_orphaned_incomplete_boundary_retains_rotation_demand(self):

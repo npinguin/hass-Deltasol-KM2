@@ -141,6 +141,9 @@ failed-object retry demand. Retry ownership remains in the existing failed
 objects; it cannot impose another preparation-only grant on unrelated pending
 members. Weekly reference recovery follows the actual selected weekly members
 and retains its existing live prerequisite checks.
+The finite inventory attempt ledger also constrains added failed-object
+members: already attempted members neither consume another grant in that cycle
+nor lose compatible live observations merely because their object remains failed.
 The ordinary preview and its projected targets reuse structural demand
 preparation, due measurement plans and calibration eligibility only within the
 same synchronous evaluation. Target-dependent due
