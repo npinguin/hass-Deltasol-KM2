@@ -10167,6 +10167,67 @@ class ParameterTests(unittest.TestCase):
         )
         self.session.write_verified.assert_not_called()
 
+    def test_interrupted_member_grant_publishes_partial_then_raises_original_fault(
+        self,
+    ):
+        settings = tuple(
+            parameters.Setting(name, index, name, "switch", True)
+            for name, index in (
+                ("A_Completed", 100),
+                ("B_Failed", 101),
+                ("C_Unattempted", 102),
+            )
+        )
+        profile = replace(parameters.PROFILES[0], settings=settings)
+        self.values.update({row.name: (row.index, 0) for row in settings})
+        failure = parameters.VBusTransientError("Release not confirmed", "release")
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile, "settings_for", return_value=settings
+            ),
+            patch.object(parameters, "SETTINGS_PER_GRANT", 1),
+        ):
+            previous = self.api.discover(telemetry())
+            self.values.update({row.name: (row.index, 1) for row in settings})
+            self.ctx.__exit__.reset_mock()
+            self.ctx.__exit__.side_effect = (False, failure)
+            batches = self.api.discovery_batches(
+                telemetry(),
+                previous=previous,
+                scope=parameters.RefreshScope(
+                    names=frozenset(row.name for row in settings), routine=True
+                ),
+                progressive=True,
+                interrupt_on_failure=True,
+            )
+            snapshots = []
+            result = None
+            with self.assertRaises(parameters.VBusTransientError) as caught:
+                while True:
+                    operation = (
+                        batches.throw(result)
+                        if isinstance(result, parameters.VBusTransientError)
+                        else batches.send(result)
+                    )
+                    if isinstance(operation, parameters.RelayDiscovery):
+                        snapshots.append(operation)
+                        result = None
+                    else:
+                        try:
+                            result = operation()
+                        except parameters.VBusTransientError as error:
+                            result = error
+            self.assertIs(caught.exception, failure)
+            committed = {
+                cap.setting.name: cap.raw
+                for cap in snapshots[-1].configuration.values()
+            }
+            self.assertEqual(committed, {"A_Completed": 1, "C_Unattempted": 0})
+            self.assertTrue(snapshots[-1].incomplete)
+            self.assertEqual(self.ctx.__exit__.call_count, 2)
+            self.session.write_verified.assert_not_called()
+
     def test_object_grants_follow_existing_native_ownership(self):
         setting = parameters_configuration.Setting
         dependency = parameters_configuration.Dependency
@@ -13438,6 +13499,71 @@ class ParameterTests(unittest.TestCase):
                     setting.name in call.args[1]
                     for call in self.session.read_parameter_observations.call_args_list
                 )
+            )
+            failed_object = ("device", profile.address)
+            retry = replace(paused, failed_objects=(failed_object,))
+            before = self.api.transport_health()["sessions"]
+            recovered_retry = self.api.discover(
+                telemetry(),
+                previous=retry,
+                scope=replace(scope, objects=frozenset({failed_object})),
+            )
+            self.assertIsNone(recovered_retry.inventory_pending)
+            self.assertEqual(next(iter(recovered_retry.configuration.values())).raw, 1)
+            self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            boundary = datetime.now(UTC) - timedelta(seconds=1)
+            prepared = replace(
+                recovered_retry,
+                hardware_refresh_after=boundary,
+                inventory_attempted=frozenset(),
+            )
+            before = self.api.transport_health()["sessions"]
+            fresh_rotation = self.api.discover(
+                telemetry(),
+                previous=prepared,
+                scope=replace(
+                    scope,
+                    hardware_refresh_after=boundary,
+                    selector_renew_after=boundary,
+                ),
+            )
+            self.assertIsNone(fresh_rotation.inventory_pending)
+            self.assertEqual(next(iter(fresh_rotation.configuration.values())).raw, 1)
+            for _ in range(
+                len(profile.module_registry) + len(profile.native_output_registry())
+            ):
+                if not fresh_rotation.hardware_pending:
+                    break
+                fresh_rotation = self.api.discover(
+                    telemetry(),
+                    previous=fresh_rotation,
+                    scope=replace(
+                        scope,
+                        hardware_refresh_after=boundary,
+                        selector_renew_after=boundary,
+                    ),
+                )
+            prepared = replace(fresh_rotation, inventory_attempted=frozenset())
+            self.assertFalse(prepared.hardware_pending)
+            before = self.api.transport_health()["sessions"]
+            fresh_rotation = self.api.discover(
+                telemetry(),
+                previous=prepared,
+                scope=replace(
+                    scope,
+                    hardware_refresh_after=boundary,
+                    selector_renew_after=boundary,
+                ),
+            )
+            self.assertEqual(
+                self.api.transport_health()["sessions"],
+                before + 1,
+                (
+                    prepared.selector_coverage,
+                    prepared.cached_selectors,
+                    prepared.structural_renewal_pending(boundary),
+                    prepared.hardware_pending,
+                ),
             )
             disabled = self.api.discover(
                 telemetry(),
@@ -18154,6 +18280,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "replacement",
             "recovered_inventory",
             "recovered_startup",
+            "startup_member_obligations",
+            "startup_warm_route",
             "recovered_relay",
             "recovered_exact_relay",
             "recovered_relay_batch",
@@ -18294,6 +18422,41 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 health = owner.api.parameter_transport_health
                 health.return_value = {"consecutive_transport_failures": 1}
                 owner._async_refresh_missing_measurements = AsyncMock(return_value={})
+                if phase in ("startup_member_obligations", "startup_warm_route"):
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    owner.initial_refresh = True
+                    owner.last_update_success = False
+                    required = {"BasePreference", "OperatingContext"}
+                    snapshot.startup_recovery_setting_names = Mock(
+                        return_value=required
+                    )
+
+                    def restore_manual(owner=owner):
+                        owner._pending_relay_recovery.add("manual")
+                        owner._control_recovery = True
+
+                    owner._prioritize_restored_overrides = Mock(
+                        side_effect=(
+                            restore_manual
+                            if phase == "startup_member_obligations"
+                            else None
+                        )
+                    )
+                    self.assertIs(await refresh(owner), snapshot)
+                    selected = namespace["refresh_relay_modes"].call_args.kwargs[
+                        "scope"
+                    ]
+                    if phase == "startup_member_obligations":
+                        self.assertEqual(selected.recovery_relays, {"manual"})
+                        self.assertEqual(owner._pending_names, required)
+                    else:
+                        self.assertIsNone(selected)
+                        self.assertFalse(owner._pending_names)
+                        self.assertTrue(
+                            namespace["refresh_relay_modes"].call_args.kwargs["initial"]
+                        )
+                    namespace["refresh_relay_modes"].assert_awaited_once()
+                    continue
                 if phase == "settled_structural_rotation":
                     now = datetime.now(UTC)
                     boundary = now - timedelta(seconds=10)
@@ -18562,7 +18725,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                             plans = owner._due_measurement_plans.call_count
                             self.assertTrue(kwargs["admission"]())
                             self.assertEqual(
-                                owner._due_measurement_plans.call_count, plans + 2
+                                owner._due_measurement_plans.call_count, plans + 1
                             )
                         return baseline
 
@@ -28723,7 +28886,30 @@ class NativeFunctionInventoryTests(unittest.TestCase):
         self.assertEqual(list(first.items()), full[:16])
         self.assertEqual(cursor, 0)
 
-    def test_pending_preferences_reuse_only_fresh_exact_structural_observations(self):
+    def test_attempted_structural_refusals_do_not_displace_pending_members(self):
+        now = datetime.now(UTC)
+        structural = [(f"structure{n}", n + 1) for n in range(24)]
+        preferences = [(f"preference{n}", n + 100) for n in range(20)]
+        hints = {
+            name: parameters.ParameterObservation(index, None, "read_refused")
+            for name, index in structural
+        }
+        batch, cursor = parameters.selector_read_turn(
+            structural,
+            [*structural, *preferences],
+            None,
+            hints,
+            frozenset(),
+            dict.fromkeys(hints, now),
+            parameters.PROFILES[0],
+            0,
+            renew_after=now - timedelta(seconds=1),
+        )
+        self.assertEqual(list(batch.items()), preferences[:16])
+        self.assertEqual(cursor, 0)
+        self.assertTrue(all(row.status == "read_refused" for row in hints.values()))
+
+    def test_pending_preferences_reuse_current_structural_attempts(self):
         profile = parameters.PROFILES[0]
         now = datetime.now(UTC)
         cutoff = now - timedelta(seconds=60)
@@ -28749,7 +28935,9 @@ class NativeFunctionInventoryTests(unittest.TestCase):
             0,
             renew_after=cutoff,
         )
-        self.assertEqual(list(batch.items()), [*structural[1:5], *preferences[:12]])
+        self.assertEqual(
+            list(batch.items()), [structural[1], structural[4], *preferences[:14]]
+        )
         self.assertEqual(cursor, 5)
         # Once those exact observations have actually renewed, the next
         # first-pass turn has the full preference capacity.

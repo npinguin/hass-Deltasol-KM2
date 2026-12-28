@@ -133,8 +133,15 @@ Preparation, actual member execution and positive semantic completion remain
 distinct. Partial results preserve unexecuted compatible members and their
 original observation age across interleaving and replanning; refused or changed
 prerequisites never become positive completion or new write authority.
+An interrupting transport fault after partial progress publishes the compatible
+checkpoint and then propagates the original fault; partial results must not
+turn the failed update into a successful coordinator completion. Compatible
+resumed property work does not acquire another preparation-only grant merely
+because failed non-weekly object demand is also present. Weekly reference
+recovery retains its existing live prerequisite checks.
 The ordinary preview and its projected targets reuse structural demand
-preparation only within the same synchronous evaluation. Target-dependent due
+preparation, due measurement plans and calibration eligibility only within the
+same synchronous evaluation. Target-dependent due
 scopes are recomputed; no preparation survives a new evaluation or grant boundary.
 
 #### Deterministic selection and rate limiting

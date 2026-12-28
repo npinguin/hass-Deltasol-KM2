@@ -6221,10 +6221,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 monitoring_disabled=disabled,
                 routine=True,
             )
-        _, missing, _ = self._due_measurement_plans(
-            snapshot.controller, self.telemetry.data or {}, catalog, http_failed=False
-        )
-        promoted = self._promoted_measurements(missing)
+        if "measurement" not in preparation:
+            _, missing, _ = self._due_measurement_plans(
+                snapshot.controller,
+                self.telemetry.data or {},
+                catalog,
+                http_failed=False,
+            )
+            preparation["measurement"] = (
+                missing,
+                self._promoted_measurements(missing),
+            )
+        missing, promoted = preparation["measurement"]
         if promoted:
             requests["promoted_measurement"] = None
         if missing.keys() - promoted:
@@ -6233,11 +6241,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             requests["foreground" if self.runtime.capture_foreground else "capture"] = (
                 None
             )
-        if (
-            self.runtime.performance_test.due(now)
-            and not self._calibration_block_reason(snapshot)
-            and self.runtime.performance_test.peek_plan(snapshot, live, now)
-        ):
+        if "calibration" not in preparation:
+            preparation["calibration"] = bool(
+                self.runtime.performance_test.due(now)
+                and not self._calibration_block_reason(snapshot)
+                and self.runtime.performance_test.peek_plan(snapshot, live, now)
+            )
+        if preparation["calibration"]:
             requests["calibration"] = None
         if self._grant_cycle.shared_wait is not None:
             kind, _ = self._grant_cycle.shared_wait
@@ -7114,6 +7124,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     # Include the recovered journal demand in this turn, so
                     # the initial layout check cannot consume or lose it.
                     names.update(self._pending_names)
+                    if self._pending_relay_recovery:
+                        names.update(previous.startup_recovery_setting_names())
                     owners.update(self._pending_weekly_owners)
                     requested_names.update(names)
                     requested_owners.update(owners)

@@ -6569,29 +6569,16 @@ def selector_read_turn(
             )
             if renew_after is not None:
                 # Do not repeat positively verified structure in this cycle.
-                # During first-pass preferences retain the existing retry
-                # preference for unknown/mismatched structure. Otherwise an
-                # attempted refusal is evidence of an attempt, not a value,
-                # and must not displace an as-yet-unrenewed selector.
+                # A current refusal completes this bounded attempt, not the
+                # obligation's positive evidence. Do not spend another turn
+                # on it before pending independent selectors can run.
                 batch = {}
                 start = cursor
                 for offset in range(len(structural)):
                     position = (start + offset) % len(structural)
                     name, index = structural[position]
-                    row = hints[name]
                     stamp = times.get(name)
-                    if (
-                        stamp is not None
-                        and stamp >= renew_after
-                        and (
-                            not pending
-                            or (
-                                row.status == "read"
-                                and row.index == index
-                                and type(row.value) is int
-                            )
-                        )
-                    ):
+                    if stamp is not None and stamp >= renew_after:
                         continue
                     batch[name] = index
                     cursor = (position + 1) % len(structural)
@@ -8686,8 +8673,8 @@ async def refresh_relay_modes(
                 result = deferred
             except VBusTransientError as error:
                 # The existing generator owns partial-scope reconciliation.
-                # An interrupted first grant raises; a later failure can
-                # return only the positively completed observations.
+                # An interrupted refresh retains its confirmed checkpoint
+                # before propagating the original fault.
                 result = error
             # No exclusive async or transport owner is held here. A queued
             # action or capture batch can take its normal scheduling turn.
@@ -10559,7 +10546,7 @@ class RelayParameters:
             selectors_unchanged = False
             selector_backlog = False
             resume = previous.inventory_pending if scope.rotate_inventory else None
-            if scope.rotate_inventory and resume is None:
+            if scope.rotate_inventory and resume is None and session is not None:
                 (
                     selector_hints,
                     fresh,
@@ -10677,6 +10664,7 @@ class RelayParameters:
                 (scope.rotate_inventory or scope.hardware_only)
                 and resume is None
                 and not scope.control_recovery
+                and session is not None
             ):
                 hardware = read_hardware_registry(
                     session,
@@ -11197,17 +11185,40 @@ class RelayParameters:
                 for owner in profile.weekly_owners
             )
         )
+        inventory_prepared = (
+            scoped
+            and scope.rotate_inventory
+            and scope.hardware_refresh_after is not None
+            and scope.hardware_refresh_after == previous.hardware_refresh_after
+            and not previous.selector_coverage["pending"]
+            and not previous.cached_selectors
+            and not previous.structural_renewal_pending(scope.selector_renew_after)
+            and not previous.hardware_pending
+        )
         local_context = (
             scoped
             and (
                 scope.names
                 or (scope.routine and scope.monitoring_disabled)
                 or (scope.rotate_inventory and previous.inventory_pending)
+                or inventory_prepared
             )
             and not scope.relays
             and not scope.hardware_only
-            and (not scope.rotate_inventory or previous.inventory_pending is not None)
-            and not scope.objects
+            and (
+                not scope.rotate_inventory
+                or previous.inventory_pending is not None
+                or inventory_prepared
+            )
+            and (
+                not scope.objects
+                or inventory_prepared
+                or (
+                    scope.rotate_inventory
+                    and previous.inventory_pending is not None
+                    and all(key[0] != "weekly" for key in scope.objects)
+                )
+            )
             and not scope.owners
             and not scope.recovery_relays
             and (not recover_weekly_owners or weekly_references_current)
@@ -11442,6 +11453,7 @@ class RelayParameters:
         attempted_by_object = {}
         cohort_attempted = set(snapshot.inventory_attempted)
         transport_failed = set()
+        interrupted = None
 
         def invalidate(changed):
             if not changed:
@@ -11798,6 +11810,8 @@ class RelayParameters:
                 # historical. Commissioned refreshes stop after the first
                 # channel fault instead of continuing optional grants.
                 if interrupt_on_failure or error.phase != "response":
+                    if interrupt_on_failure:
+                        interrupted = error
                     # Give unattempted objects a turn before retrying the
                     # same interruption. Preserve their native order.
                     unread = {
@@ -12019,6 +12033,10 @@ class RelayParameters:
                         failed.setdefault(setting.object_key(profile.address), None)
             if progressive and index + 1 < len(grants):
                 yield checkpoint()
+        if interrupted is not None:
+            if progressive:
+                yield checkpoint()
+            raise interrupted
         # Selection may not produce a weekly grant when its owner references
         # were refused or unresolved. Keep that admitted property in the same
         # bounded failed-object rotation, rather than losing its P1 demand.

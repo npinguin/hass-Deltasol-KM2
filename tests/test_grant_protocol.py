@@ -2944,9 +2944,11 @@ class GrantProtocolTests(unittest.TestCase):
                 _operational_refresh_lead=Mock(return_value=timedelta(seconds=3)),
                 _due_measurement_plans=Mock(return_value=(None, {}, None)),
                 _promoted_measurements=Mock(return_value=set()),
+                _calibration_block_reason=Mock(return_value=None),
             )
             coordinator.runtime.performance_test = types.SimpleNamespace(
-                due=Mock(return_value=False)
+                due=Mock(return_value=True),
+                peek_plan=Mock(return_value={"Schema": 86}),
             )
             preparation = {}
             requests = namespace["_ordinary_requests_for_interval"](
@@ -2971,6 +2973,9 @@ class GrantProtocolTests(unittest.TestCase):
             snapshot.failed_recovery_scope.assert_called_once()
             self.assertEqual(snapshot.due_scope.call_count, 2)
             self.assertEqual(coordinator._anchor_operating_targets.call_count, 2)
+            coordinator._due_measurement_plans.assert_called_once()
+            coordinator._promoted_measurements.assert_called_once()
+            coordinator.runtime.performance_test.peek_plan.assert_called_once()
             return requests["inventory"]
 
         saved_boundary = now - timedelta(seconds=30)
