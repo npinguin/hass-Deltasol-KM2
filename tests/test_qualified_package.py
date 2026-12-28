@@ -1,5 +1,6 @@
 """Regression for exact source-to-HACS artifact verification."""
 
+import asyncio
 import hashlib
 import json
 import os
@@ -802,6 +803,7 @@ class PairedPerformanceTests(unittest.IsolatedAsyncioTestCase):
                     data=SimpleNamespace(capabilities={}, configuration=controls),
                     last_update_success=True,
                     _configuration_catalog=Mock(),
+                    _lock=asyncio.Lock(),
                 )
                 runtime = SimpleNamespace(
                     auto_start_task=None,

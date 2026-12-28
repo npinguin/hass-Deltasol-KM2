@@ -11947,7 +11947,8 @@ async def native_hqm_fallback(hass, entry, registry):
             # Finish the active-meter grant and its HA publication before
             # recording the baseline for the inactive-selector check.
             await relay.async_refresh()
-            await hass.async_block_till_done()
+            async with relay._lock:
+                assert not Peer.owner.locked()
             # CONFIG_SELECTORS live in extra_values, which the wire peer
             # reads before settings. Observe a real guarded inactive Type
             # before checking that every missing fallback was withdrawn.
@@ -14338,10 +14339,11 @@ async def keep_connected_lifecycle(
                     return connection.read(ADDRESS, 0)
 
             retained = await retained_connection()
-            assert not Peer.owner.locked()
-            assert await asyncio.to_thread(independent_read) == CHANGESET
-            assert await retained_connection() == retained
-            assert not Peer.owner.locked()
+            async with relay._lock:
+                assert not Peer.owner.locked()
+                assert await asyncio.to_thread(independent_read) == CHANGESET
+                assert await retained_connection() == retained
+                assert not Peer.owner.locked()
 
             # A healthy legacy retained connection stays open until a fault,
             # opt-out or unload (1.3.6 contract). Isolate the idle window from
@@ -19726,7 +19728,8 @@ async def paired_performance(
     handle = loop.call_at(expected, sample_loop)
     try:
         await refresh_external_inventory(relay)
-        await hass.async_block_till_done()
+        async with relay._lock:
+            assert not Peer.owner.locked()
     finally:
         handle.cancel()
         Peer.cadence_trace = None
