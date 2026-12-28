@@ -6650,6 +6650,11 @@ async def qualify(directory, phase):
         # HA setup completion does not await the supported background startup.
         # Controls are required here, so observe its actual completion first.
         await await_parameter_start(entry)
+        if phase != "baseline":
+            await await_native_control_recovery(
+                vbus_owner(entry.runtime_data), {SELECT_UID, EM_UID}
+            )
+        await hass.async_block_till_done()
         select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
         assert select
         identity["select"] = select
@@ -6665,7 +6670,15 @@ async def qualify(directory, phase):
         identity["hqm_sensor"] = hqm_sensor
         em = registry.async_get_entity_id("select", "deltasol", EM_UID)
         em_state = hass.states.get(em) if em else None
-        assert em_state and em_state.state == "Auto", (phase, em, em_state)
+        assert em_state and em_state.state == "Auto", (
+            phase,
+            em,
+            em_state,
+            vbus_owner(entry.runtime_data).command_binding(EM_UID),
+            vbus_owner(entry.runtime_data).data.capabilities.get(EM_UID),
+            sorted(vbus_owner(entry.runtime_data)._pending_relay_recovery),
+            vbus_owner(entry.runtime_data).data.command_binding(EM_UID),
+        )
         identity["em_select"] = em
         identity["display"] = registry.async_get_entity_id(
             "select",
@@ -8206,7 +8219,7 @@ async def native_arrangement_activity_dependencies(hass, entry, registry):
     async def external(index, raw):
         Peer.extra_values[index] = raw
         await refresh_external_inventory(vbus_owner(entry.runtime_data), index)
-        await hass.async_block_till_done()
+        # Exact scoped completion does not require unrelated HA work to go idle.
 
     identities = {}
 
@@ -15560,6 +15573,7 @@ async def await_native_control_recovery(
                 or relay.data is None
                 or not expected
                 <= (relay.data.capabilities.keys() | relay.data.configuration.keys())
+                or any(relay.command_binding(uid) is None for uid in expected)
                 or (
                     observed_after is not None
                     and any(
@@ -15576,7 +15590,12 @@ async def await_native_control_recovery(
                 if now - last_progress >= 15:
                     snapshot = relay.data
                     live = (
-                        snapshot.capabilities.keys() | snapshot.configuration.keys()
+                        {
+                            uid
+                            for uid in snapshot.capabilities.keys()
+                            | snapshot.configuration.keys()
+                            if relay.command_binding(uid) is not None
+                        }
                         if snapshot is not None
                         else set()
                     )
@@ -15676,7 +15695,11 @@ async def await_native_control_recovery(
     except TimeoutError as error:
         snapshot = relay.data
         live = (
-            snapshot.capabilities.keys() | snapshot.configuration.keys()
+            {
+                uid
+                for uid in snapshot.capabilities.keys() | snapshot.configuration.keys()
+                if relay.command_binding(uid) is not None
+            }
             if snapshot is not None
             else set()
         )
@@ -19743,7 +19766,11 @@ FULL_ARCHIVE_CONTINUATIONS = (
     "smoke-fallback-stored",
 )
 DEVELOPER_CONTINUATIONS = (*SMALL_ARCHIVE_CONTINUATIONS, *FULL_ARCHIVE_CONTINUATIONS)
-LOCAL_LIFECYCLE_PHASES = ("smoke-lifecycle-recovery", "smoke-lifecycle-startup")
+LOCAL_LIFECYCLE_PHASES = (
+    "smoke-lifecycle-recovery",
+    "smoke-lifecycle-startup",
+    "smoke-lifecycle-arrangement",
+)
 
 
 async def developer_smoke(directory, phase):
@@ -20793,6 +20820,64 @@ async def developer_smoke(directory, phase):
                 return
             if lifecycle == "startup":
                 await native_startup_configuration_recovery(hass, entry, registry)
+                return
+            if lifecycle == "arrangement":
+                await native_automatic_vbus_profile(hass, entry, registry)
+                await native_telemetry_publication_measurement(
+                    hass, entry, registry, directory, sensor
+                )
+                Peer.paced_wire = None
+                Peer.all_packet_timestamps = False
+                Peer.packet_timestamp = None
+                Peer.snapshot_timestamp = None
+                Peer.module_packet_timestamp = None
+                await runtime.coordinator.async_refresh()
+                owner_type = type(relay)
+                wait_entities = owner_type._async_wait_action_entities
+
+                async def observe_entity_completion(owner, snapshot, uids):
+                    try:
+                        await wait_entities(owner, snapshot, uids)
+                    except TimeoutError:
+                        failures = {}
+                        for uid in sorted(uids):
+                            capability = snapshot.configuration[uid]
+                            entity_id = registry.async_get_entity_id(
+                                capability.setting.kind, "deltasol", uid
+                            )
+                            state = hass.states.get(entity_id) if entity_id else None
+                            failures[uid] = {
+                                "name": capability.setting.name,
+                                "binding": owner.command_binding(uid) is not None,
+                                "pending": capability.setting.name
+                                in owner._pending_names,
+                                "state": state.state if state else None,
+                            }
+                        print(
+                            "NATIVE_ACTION_ENTITY_COMPLETION_TIMEOUT "
+                            + json.dumps(failures, sort_keys=True),
+                            flush=True,
+                        )
+                        raise
+
+                with (
+                    patch.object(
+                        owner_type,
+                        "_async_wait_action_entities",
+                        new=observe_entity_completion,
+                    ),
+                    patch(
+                        "custom_components.deltasol.parameters.SESSION_GAP_SECONDS",
+                        0.05,
+                    ),
+                    patch(
+                        "custom_components.deltasol.DISCOVERY_BATCH_GAP_SECONDS", 0.02
+                    ),
+                ):
+                    async with asyncio.timeout(150):
+                        await native_arrangement_activity_dependencies(
+                            hass, entry, registry
+                        )
                 return
             await native_automatic_vbus_profile(hass, entry, registry)
             await native_telemetry_publication_measurement(

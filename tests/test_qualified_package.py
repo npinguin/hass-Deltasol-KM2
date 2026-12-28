@@ -23,6 +23,7 @@ from qualify_ha import (
     UPGRADE_CONTINUATIONS,
     InventoryRefreshTimeout,
     Peer,
+    await_native_control_recovery,
     await_relay_response_fault,
     inventory_refresh_pending,
     paired_performance,
@@ -491,6 +492,33 @@ class PipelineOrchestrationTests(unittest.TestCase):
 
 
 class RelayFaultJourneyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_recovery_requires_exact_live_binding_not_historical_capability(self):
+        capability = object()
+        relay = SimpleNamespace(
+            last_update_success=True,
+            _pending_relay_recovery=set(),
+            _pending_names={"unrelated"},
+            _pending_weekly_owners=set(),
+            data=SimpleNamespace(
+                capabilities={"expected": capability}, configuration={}
+            ),
+            command_binding=Mock(return_value=None),
+        )
+
+        async def recover(_delay):
+            relay.command_binding.return_value = capability
+
+        with patch(
+            "qualify_ha.asyncio.sleep", new=AsyncMock(side_effect=recover)
+        ) as wait:
+            await await_native_control_recovery(relay, {"expected"})
+        wait.assert_awaited_once()
+        self.assertEqual(relay._pending_names, {"unrelated"})
+
+        with patch("qualify_ha.asyncio.sleep", new=AsyncMock()) as wait:
+            await await_native_control_recovery(relay, {"expected"})
+        wait.assert_not_awaited()
+
     async def test_unrelated_refresh_does_not_count_as_fault_consumption(self):
         health = {"read_resync_successes": 4}
         relay = SimpleNamespace(

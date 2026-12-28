@@ -73,6 +73,13 @@ before publishing the refreshed native projection, so command-authority
 listeners can expose the verified entities. If entity publication is cancelled
 or fails, restore the debt before notifying listeners; the affected commands
 remain fail-closed until recovery completes.
+The native-entity completion boundary includes only newly projected settings
+named by that exact request or belonging to its requested weekly owners.
+Unrelated collateral observations remain published but cannot hold the action
+open. Keep the existing registration deadline, cancellation and fail-closed
+recovery for every owned member. Qualification must observe positive exact
+command bindings, not historical capability keys, and scoped read completion
+must not be replaced by global Home Assistant task quiescence.
 
 #### Native measurement publication and Recorder
 

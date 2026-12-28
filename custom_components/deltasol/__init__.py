@@ -5595,7 +5595,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         self._publish_action(snapshot)
         try:
             await self._async_wait_action_entities(
-                snapshot, snapshot.configuration.keys() - previous.configuration.keys()
+                snapshot,
+                {
+                    uid
+                    for uid in snapshot.configuration.keys()
+                    - previous.configuration.keys()
+                    if snapshot.configuration[uid].setting.name in names
+                    or owners.intersection(snapshot.configuration[uid].owners)
+                },
             )
         except asyncio.CancelledError:
             self._pending_names.update(names)

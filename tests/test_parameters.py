@@ -879,7 +879,14 @@ class QualificationFixtureTests(unittest.TestCase):
     def test_shared_recovery_wait_supports_predecessor_and_candidate(self):
         wait = self.fixture["await_native_control_recovery"]
         for version in ("predecessor", "candidate"):
-            for blocked in ("update", "pending", "capability", "setting", "control"):
+            for blocked in (
+                "update",
+                "pending",
+                "capability",
+                "setting",
+                "control",
+                "binding",
+            ):
                 if version == "predecessor" and blocked == "control":
                     continue
                 with self.subTest(version=version, blocked=blocked):
@@ -895,6 +902,9 @@ class QualificationFixtureTests(unittest.TestCase):
                             ),
                             configuration=settings,
                         ),
+                        command_binding=Mock(
+                            return_value=None if blocked == "binding" else 1
+                        ),
                     )
                     if version == "candidate":
                         relay._control_recovery = blocked == "control"
@@ -904,6 +914,7 @@ class QualificationFixtureTests(unittest.TestCase):
                         owner._pending_relay_recovery.clear()
                         owner.data.capabilities["relay"] = 1
                         owner.data.configuration["setting"] = 1
+                        owner.command_binding.return_value = 1
                         if hasattr(owner, "_control_recovery"):
                             owner._control_recovery = False
 
@@ -17536,6 +17547,8 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
             "retry_suspended",
             "entity_timeout",
             "entity_cancelled",
+            "unrelated_projection",
+            "owner_projection",
             None,
         ):
             with self.subTest(fault=fault):
@@ -17574,6 +17587,23 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                         ),
                         selector_observation_times={"weekly": datetime.now(UTC)},
                     )
+                if fault in ("unrelated_projection", "owner_projection"):
+                    foreign = replace(
+                        target,
+                        setting=replace(setting, name="Foreign", index=102),
+                        owners=("weekly",) if fault == "owner_projection" else (),
+                    )
+                    result = replace(
+                        result,
+                        configuration={
+                            **result.configuration,
+                            foreign.unique_id: foreign,
+                        },
+                        observation_times={
+                            **result.observation_times,
+                            foreign.unique_id: datetime.now(UTC),
+                        },
+                    )
                 refresh.reset_mock()
                 refresh.return_value = result
                 coordinator = SimpleNamespace(
@@ -17603,6 +17633,9 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     _async_wait_action_entities=AsyncMock(),
                 )
                 published_debt = []
+                expected_projection = (
+                    {uid, foreign.unique_id} if fault == "owner_projection" else {uid}
+                )
 
                 def record_publication(
                     _snapshot, coordinator=coordinator, debt=published_debt
@@ -17615,8 +17648,13 @@ class ActionCompletionTests(unittest.IsolatedAsyncioTestCase):
                     )
 
                 async def wait_for_projection(
-                    _snapshot, _uids, coordinator=coordinator, fault=fault
+                    _snapshot,
+                    _uids,
+                    coordinator=coordinator,
+                    fault=fault,
+                    expected_projection=expected_projection,
                 ):
+                    self.assertEqual(_uids, expected_projection)
                     self.assertEqual(coordinator._pending_names, {"Unrelated"})
                     self.assertFalse(coordinator._pending_weekly_owners)
                     if fault == "entity_timeout":
