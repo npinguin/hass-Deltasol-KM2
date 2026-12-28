@@ -136,7 +136,7 @@ class GrantProtocolTests(unittest.TestCase):
             self.assertEqual(cursor, (self.cycle.phase, self.cycle.positions))
         self.assertEqual(set(services), kinds)
         self.assertEqual(
-            services[:4], ["operating", "foreground", "measurement", "static"]
+            services[:4], ["operating", "measurement", "static", "promoted_measurement"]
         )
 
     def test_shared_wait_revalidates_exact_candidate_without_changing_phase(self):
@@ -949,8 +949,7 @@ class GrantProtocolTests(unittest.TestCase):
 
     def test_fair_cursor_is_work_conserving_and_has_no_starvation_cycle(self):
         phases = (
-            ("operating", "promoted_measurement"),
-            ("foreground",),
+            ("operating", "promoted_measurement", "foreground"),
             ("measurement", "promoted_static"),
             ("static", "inventory", "capture", "calibration"),
         )
@@ -1024,7 +1023,7 @@ class GrantProtocolTests(unittest.TestCase):
             phase = next(index for index, group in enumerate(phases) if target in group)
             self.assertLessEqual(
                 maximum_bound(graph, target),
-                len(phases[phase]) * len(phases),
+                (9, 6, 12)[phase],
             )
 
     def test_event_removes_only_eligible_demand_without_spending_turn(self):
@@ -1533,7 +1532,7 @@ class GrantProtocolTests(unittest.TestCase):
         )
 
     def test_capacity_projection_uses_same_cursor_for_nonoperating_target(self):
-        self.cycle.phase = 3
+        self.cycle.phase = 2
         cursor = self.cycle.phase, self.cycle.positions
         requests = {"operating": [(1, 2)], "capture": [(3, 4)]}
         self.assertEqual(
@@ -2275,7 +2274,7 @@ class GrantProtocolTests(unittest.TestCase):
         api.parameter_qualified_cost.assert_any_call(promoted_identity)
         api.parameter_qualified_cost.assert_any_call(physical)
         coordinator._grant_cycle.phase = 1
-        coordinator._grant_cycle.positions = (0, 0, 0, 0)
+        coordinator._grant_cycle.positions = (0, 0, 0)
         api.parameter_qualified_cost.side_effect = lambda key: (
             (2, 3) if key == "operating-plan" else None
         )
@@ -2702,7 +2701,7 @@ class GrantProtocolTests(unittest.TestCase):
             ("first-plan", (first,)),
             ("second-plan", (second,)),
         )
-        coordinator._grant_cycle.phase = 3
+        coordinator._grant_cycle.phase = 2
         result = project(coordinator, snapshot, {**requests, "capture": None}, now)
         self.assertEqual(result["status"], "unknown")
         self.assertEqual(result["reason"], "preceding_work_or_invalid_evidence")
@@ -3627,9 +3626,115 @@ class GrantProtocolTests(unittest.TestCase):
         hard_guard = api.parameter_permit.call_args.kwargs["entry_guard"]
         self.assertIsNotNone(hard_guard)
         hard_guard()
+        scope = parameters.RefreshScope(
+            names=frozenset({"Required"}), owners=frozenset({"Timer"})
+        )
+        for reason, priority in (
+            ("control_recovery", "P1"),
+            ("dependency", "P1"),
+            ("action_dependency", "P0"),
+            ("uncertain_write", "P0"),
+        ):
+            asyncio.run(
+                grant(
+                    None,
+                    object(),
+                    scope=scope,
+                    hard_reason=reason,
+                    plan_identity="exact-plan",
+                )
+            )
+            authority = api.parameter_permit.call_args.kwargs
+            self.assertEqual(authority["base_priority"], priority)
+            self.assertEqual(authority["effective_priority"], priority)
+            self.assertIs(authority["scope"], scope)
+            self.assertEqual(authority["plan_identity"], "exact-plan")
         coordinator.closing = True
         with self.assertRaises(protocol.GrantNotReady):
             hard_guard()
+
+    def test_required_recovery_projection_uses_dispatch_scope_and_intent(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "custom_components/deltasol/__init__.py"
+        )
+        methods = [
+            node
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("_required_read_scope", "_mandatory_projection_costs")
+        ]
+        namespace = {"RefreshScope": parameters.RefreshScope}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"),
+            namespace,
+        )
+        snapshot = types.SimpleNamespace(
+            controller="controller",
+            changeset=123,
+            returning_relay_recovery=Mock(return_value=set()),
+            recovery_setting_names=Mock(return_value={"operating"}),
+            recovery_relay_batch=Mock(side_effect=lambda relays, _: relays),
+        )
+        owner = types.SimpleNamespace(
+            _queued_actions=0,
+            _observations_restored=True,
+            _pending_relay_recovery={"manual"},
+            _pending_names={"base"},
+            _pending_weekly_owners=set(),
+            _control_recovery=True,
+            _post_write_transport_cap=None,
+            last_update_success=True,
+            telemetry=types.SimpleNamespace(observed_inventory=(), data={}),
+            api=types.SimpleNamespace(
+                parameter_transport_health=Mock(return_value={}),
+                planned_relay_discovery_grants=Mock(return_value=(("exact", ()),)),
+                parameter_qualified_cost=Mock(return_value=(1, 2)),
+            ),
+            _configuration_hints=Mock(return_value={}),
+        )
+        owner._required_read_scope = types.MethodType(
+            namespace["_required_read_scope"], owner
+        )
+        project = types.MethodType(namespace["_mandatory_projection_costs"], owner)
+        for uncertain, relays in (
+            (False, {"manual"}),
+            (False, set()),
+            (True, {"manual"}),
+        ):
+            with self.subTest(uncertain=uncertain, relays=relays):
+                owner._pending_relay_recovery = relays
+                owner.api.parameter_transport_health.return_value = {
+                    "post_write_recovery": uncertain
+                }
+                owner._post_write_transport_cap = (
+                    types.SimpleNamespace(
+                        controller="controller",
+                        changeset=123,
+                        setting=types.SimpleNamespace(name="target"),
+                    )
+                    if uncertain
+                    else None
+                )
+                project(snapshot, None)
+                projected = owner.api.planned_relay_discovery_grants.call_args.kwargs[
+                    "scope"
+                ]
+                dispatched = owner._required_read_scope(
+                    snapshot, relays=relays, names={"base", "operating"}
+                )
+                self.assertEqual(projected, dispatched)
+                self.assertEqual(
+                    projected.intent,
+                    "uncertain_write" if uncertain else "control_recovery",
+                )
+                if uncertain:
+                    self.assertEqual(projected.names, {"target"})
+                    self.assertFalse(projected.relays)
+                    self.assertFalse(projected.recovery_relays)
+                elif not relays:
+                    self.assertTrue(projected.relays)
+                    self.assertEqual(projected.names, {"base", "operating"})
 
     def test_native_actions_wake_the_existing_offer_wait(self):
         source = (
@@ -3766,14 +3871,11 @@ class GrantProtocolTests(unittest.TestCase):
                     self.assertEqual(set(served), eligible)
                     self.assertEqual(
                         served[:4],
-                        ["operating", "foreground", "measurement", "static"],
+                        ["operating", "measurement", "static", "promoted_measurement"],
                     )
                     for kinds, bound in zip(
                         protocol.ORDINARY_KINDS,
-                        tuple(
-                            len(group) * len(protocol.ORDINARY_KINDS)
-                            for group in protocol.ORDINARY_KINDS
-                        ),
+                        (9, 6, 12),
                         strict=True,
                     ):
                         for kind in kinds:

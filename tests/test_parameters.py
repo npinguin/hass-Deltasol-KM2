@@ -11144,17 +11144,32 @@ class ParameterTests(unittest.TestCase):
                     [identity for identity, _ in predicted],
                 )
 
-                def header_identity(live):
+                def header_identity(live, snapshot=initial):
                     batches = self.api.discovery_batches(
-                        live, previous=initial, scope=replace(scope, relays=True)
+                        live, previous=snapshot, scope=replace(scope, relays=True)
                     )
                     try:
-                        return next(batches).grant_identity
+                        operation = next(batches)
+                        completion = operation.args[1].semantic_completion(
+                            (snapshot, (), {}, None)
+                        )
+                        self.assertEqual(
+                            completion.plan_identity, operation.grant_identity
+                        )
+                        self.assertFalse(completion.receipt()["complete"])
+                        return operation.grant_identity
                     finally:
                         batches.close()
 
                 self.assertNotEqual(
                     header_identity(telemetry()), header_identity(expanded_inventory)
+                )
+                self.assertNotEqual(
+                    header_identity(telemetry()),
+                    header_identity(
+                        telemetry(),
+                        replace(initial, selector_cursor=initial.selector_cursor + 1),
+                    ),
                 )
                 self.assertEqual(
                     self.api.planned_discovery_grants(
@@ -18208,6 +18223,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             / "custom_components/deltasol/__init__.py"
         )
         names = {
+            "_required_read_scope",
             "_async_update_data",
             "withdraw_parameter_fallbacks",
             "_parameter_grant_failed",
@@ -18333,6 +18349,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         refresh = namespace["_async_update_data"]
 
         class RelayOwner(SimpleNamespace):
+            _required_read_scope = namespace["_required_read_scope"]
             has_priority_control_work = namespace["has_priority_control_work"]
             _calibration_block_reason = namespace["_calibration_block_reason"]
             _ordinary_requests = namespace["_ordinary_requests"]
@@ -20008,7 +20025,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         if p2_first:
                             snapshot.due_scope.return_value = parameters.RefreshScope()
                         if preempted:
-                            owner._grant_cycle.positions = (0, 0, 0, 3)
+                            owner._grant_cycle.positions = (0, 0, 3)
                         owner._due_measurement_plans.return_value = (
                             {},
                             {"T": ("temperature_scalar", (("T", 225),))},
@@ -20333,7 +20350,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and node.name
-            in ("_async_update_data", "has_priority_control_work", "_ordinary_kind")
+            in (
+                "_async_update_data",
+                "has_priority_control_work",
+                "_ordinary_kind",
+                "_required_read_scope",
+            )
         ]
         identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
         namespace = {
@@ -20365,6 +20387,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
 
         class Owner(SimpleNamespace):
+            _required_read_scope = namespace["_required_read_scope"]
             has_priority_control_work = namespace["has_priority_control_work"]
             _ordinary_kind = namespace["_ordinary_kind"]
 

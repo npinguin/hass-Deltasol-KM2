@@ -19039,6 +19039,18 @@ async def native_telemetry_publication_measurement(
         except TimeoutError:
             snapshot = relay.data
             requests = relay._ordinary_requests(snapshot)
+            inventory_scope = requests.get("inventory")
+            inventory_plans = (
+                relay.api.planned_relay_discovery_grants(
+                    relay.telemetry.data or {},
+                    configuration_hints=relay._configuration_hints(),
+                    catalog=relay._configuration_catalog(),
+                    previous=snapshot,
+                    scope=inventory_scope,
+                )
+                if inventory_scope is not None
+                else ()
+            )
             print(
                 "NATIVE_TELEMETRY_PREPARATION_TIMEOUT "
                 + json.dumps(
@@ -19071,6 +19083,20 @@ async def native_telemetry_publication_measurement(
                             )
                         },
                         "hardware_pending": snapshot.hardware_pending,
+                        "hardware_refresh_after": snapshot.hardware_refresh_after,
+                        "coordinator_hardware_refresh_after": (
+                            relay._hardware_refresh_after
+                        ),
+                        "structural_renewal_pending": (
+                            snapshot.structural_renewal_pending(
+                                relay._hardware_refresh_after
+                            )
+                        ),
+                        "inventory_attempted": sorted(snapshot.inventory_attempted),
+                        "inventory_planned_members": [
+                            sorted(setting.name for setting in batch)
+                            for _, batch in (inventory_plans or ())
+                        ],
                         "rotation_pending": snapshot.inventory_rotation_pending(
                             relay._hardware_refresh_after
                         ),
@@ -19088,6 +19114,10 @@ async def native_telemetry_publication_measurement(
                                     "names": sorted(scope.names),
                                     "rotate_inventory": scope.rotate_inventory,
                                     "relays": scope.relays,
+                                    "hardware_refresh_after": (
+                                        scope.hardware_refresh_after
+                                    ),
+                                    "selector_renew_after": scope.selector_renew_after,
                                 }
                                 if scope is not None
                                 else None

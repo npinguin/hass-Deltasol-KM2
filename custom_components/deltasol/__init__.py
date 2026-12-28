@@ -4490,6 +4490,45 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             ]
         return None
 
+    def _required_read_scope(self, snapshot, *, names=(), owners=(), relays=()):
+        """Bind exact semantic recovery intent for both preview and dispatch."""
+        capability = self._post_write_transport_cap
+        health = self.api.parameter_transport_health() or {}
+        if (
+            capability is not None
+            and health.get("post_write_recovery")
+            and (capability.controller, capability.changeset)
+            == (snapshot.controller, snapshot.changeset)
+        ):
+            if hasattr(capability, "setting"):
+                return RefreshScope(
+                    names=frozenset({capability.setting.name}),
+                    intent="uncertain_write",
+                )
+            return RefreshScope(
+                recovery_relays=frozenset({capability.unique_id}),
+                control_recovery=not self.last_update_success,
+                intent="uncertain_write",
+            )
+        if relays:
+            batch = (
+                snapshot.recovery_relay_batch(relays, self.telemetry.observed_inventory)
+                if len(relays) > 1
+                else relays
+            )
+            return RefreshScope(
+                recovery_relays=frozenset(batch),
+                control_recovery=not self.last_update_success,
+                intent="control_recovery",
+            )
+        return RefreshScope(
+            names=frozenset(names),
+            owners=frozenset(owners),
+            relays=self._control_recovery,
+            control_recovery=self._control_recovery,
+            intent="control_recovery",
+        )
+
     def _mandatory_projection_costs(self, snapshot, catalog):
         """Project only currently exact hard work; unknown continuations stop."""
         if self._queued_actions or not self._observations_restored:
@@ -4505,10 +4544,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
             if not batch:
                 return None
-            scope = RefreshScope(
-                recovery_relays=frozenset(batch),
-                control_recovery=not self.last_update_success,
-            )
+            scope = self._required_read_scope(snapshot, relays=batch)
             more_hard = (
                 len(relays) > len(batch)
                 or bool(self._pending_names or self._pending_weekly_owners)
@@ -4520,16 +4556,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             owners = set(self._pending_weekly_owners)
             if not names and not owners:
                 return None
-            scope = RefreshScope(
-                names=frozenset(names),
-                owners=frozenset(owners),
-                control_recovery=True,
-            )
+            scope = self._required_read_scope(snapshot, names=names, owners=owners)
             more_hard = False
         elif self._pending_names or self._pending_weekly_owners:
-            scope = RefreshScope(
-                names=frozenset(self._pending_names),
-                owners=frozenset(self._pending_weekly_owners),
+            scope = self._required_read_scope(
+                snapshot,
+                names=self._pending_names,
+                owners=self._pending_weekly_owners,
             )
             more_hard = self.has_priority_control_work(attempted=scope)
         else:
@@ -4541,7 +4574,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             )
             if not names:
                 return None
-            scope = RefreshScope(names=frozenset(names))
+            scope = self._required_read_scope(snapshot, names=names)
             more_hard = self.has_priority_control_work(attempted=scope)
 
         plans = self.api.planned_relay_discovery_grants(
@@ -5124,7 +5157,13 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         }.get(
             kind,
             ("P0", "P0")
-            if hard_reason in ("action", "protocol_test", "dependency")
+            if hard_reason
+            in (
+                "action",
+                "protocol_test",
+                "action_dependency",
+                "uncertain_write",
+            )
             else ("P1", "P1"),
         )
         authority = {
@@ -5455,11 +5494,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 configuration_hints=self._configuration_hints(),
                 catalog=self._configuration_catalog(),
                 previous=previous,
-                scope=RefreshScope(names=frozenset(names), owners=frozenset(owners)),
+                scope=RefreshScope(
+                    names=frozenset(names),
+                    owners=frozenset(owners),
+                    intent="action_dependency",
+                ),
                 dispatch=partial(
                     self._async_physical_grant,
                     None,
-                    hard_reason="dependency",
+                    hard_reason="action_dependency",
                     controller=identity,
                     changeset=previous.changeset,
                 ),
@@ -7176,9 +7219,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # An uncertain action is recovered before any broad scan. Do not
                 # restore unrelated stale capabilities from the old snapshot.
                 recovering_controls = True
-                scope = RefreshScope(
-                    recovery_relays=frozenset(recovery),
-                    control_recovery=not was_current,
+                scope = self._required_read_scope(
+                    previous, names=names, owners=owners, relays=recovery
                 )
                 self._pending_names.update(names)
                 self._pending_weekly_owners.update(owners)
@@ -7192,12 +7234,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 names.update(previous.recovery_setting_names())
                 self._pending_names.update(requested_names)
                 self._pending_weekly_owners.update(requested_owners)
-                scope = RefreshScope(
-                    names=frozenset(names),
-                    owners=frozenset(owners),
-                    relays=True,
-                    control_recovery=True,
-                )
+                scope = self._required_read_scope(previous, names=names, owners=owners)
             elif same_owner and was_current:
                 # Use bounded inventory turns for a verified VBus owner even
                 # after inventory invalidation, so optional work can progress.
@@ -7212,8 +7249,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 # An explicit action demand is not replaced by an overdue scan.
                 # Keep failed-object recovery separate from the action's properties.
                 if names or owners:
-                    scope = RefreshScope(
-                        owners=frozenset(owners), names=frozenset(names)
+                    scope = self._required_read_scope(
+                        previous, names=names, owners=owners
                     )
                     # Keep admitted P0 visible to optional capture at every grant.
                     self._pending_names.update(names)
@@ -7232,6 +7269,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     scope = RefreshScope(
                         names=frozenset(restored_names - disabled),
                         monitoring_disabled=disabled,
+                        intent="control_recovery",
                     )
                 else:
                     requests = self._ordinary_requests(previous)
@@ -7354,12 +7392,12 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     dispatch=partial(
                         self._async_physical_grant,
                         ordinary_kind,
+                        scope=active_scope,
                         hard_reason=(
                             None
                             if ordinary_kind
-                            else "dependency"
-                            if active_scope
-                            and (active_scope.names or active_scope.owners)
+                            else active_scope.intent
+                            if active_scope is not None and active_scope.intent
                             else "control_recovery"
                         ),
                         controller=identity,

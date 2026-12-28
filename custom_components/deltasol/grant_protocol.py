@@ -12,8 +12,7 @@ from hashlib import sha256
 from math import isfinite
 
 ORDINARY_KINDS = (
-    ("operating", "promoted_measurement"),
-    ("foreground",),
+    ("operating", "promoted_measurement", "foreground"),
     ("measurement", "promoted_static"),
     ("static", "inventory", "capture", "calibration"),
 )

@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from functools import cached_property, partial
 from threading import RLock
 from time import monotonic, sleep
+from typing import Literal
 
 from .bx_plus import (
     BX_PLUS_READ_SOLAR_SELECTIONS,
@@ -1186,6 +1187,9 @@ class RefreshScope:
     hardware_refresh_after: datetime | None = None
     selector_renew_after: datetime | None = None
     relay_members: frozenset[str] = frozenset()
+    intent: (
+        Literal["control_recovery", "action_dependency", "uncertain_write"] | None
+    ) = None
 
 
 def hardware_roles_due(names, observations, cached, kind, refresh_after=None):
@@ -11296,6 +11300,35 @@ class RelayParameters:
             )
         )
         if not local_plan:
+            header_selectors = {}
+            plan = previous.selector_plan if scoped else None
+            if plan is not None and not scope.recovery_relays:
+                if scope.rotate_inventory and previous.inventory_pending is None:
+                    header_selectors, _ = selector_read_turn(
+                        plan.structural_selector_layout,
+                        plan.selectors,
+                        catalog,
+                        previous.selector_hints,
+                        previous.cached_selectors,
+                        previous.selector_observation_times,
+                        profile,
+                        previous.selector_cursor,
+                        references=plan.references,
+                        renew_after=scope.selector_renew_after,
+                    )
+                elif scoped_selector_names:
+                    header_selectors = {
+                        name: index
+                        for name, index in plan.selectors
+                        if name in scoped_selector_names
+                    }
+            header_selectors, header_packed, _ = prepare_selector_read_batch(
+                header_selectors,
+                catalog,
+                structural=plan.structural_selector_layout if plan else (),
+                hints=previous.selector_hints if scoped else {},
+                cached=previous.cached_selectors if scoped else (),
+            )
             operation.grant_identity = physical_plan_identity(
                 "discovery-header",
                 controller,
@@ -11309,13 +11342,68 @@ class RelayParameters:
                     scope.rotate_inventory,
                     tuple(sorted(scope.recovery_relays)),
                     tuple(sorted(scope.monitoring_disabled)),
+                    scope.intent,
                 )
                 if scope
                 else None,
                 profile.address,
                 owner_context,
+                (
+                    previous.selector_cursor,
+                    previous.inventory_cursor,
+                    previous.inventory_pending,
+                    previous.hardware_refresh_after,
+                    previous.input_cursor,
+                    previous.output_cursor,
+                    tuple(sorted(header_selectors.items())),
+                    header_packed,
+                )
+                if scoped
+                else None,
                 id(catalog),
             )
+            header_identity = operation.grant_identity
+            header_members = {
+                name: physical_plan_identity(
+                    "selector_member_completion",
+                    controller,
+                    previous.changeset if scoped else None,
+                    name,
+                    index,
+                )
+                for name, index in header_selectors.items()
+            }
+            header_unprojected = (
+                not scoped
+                or plan is None
+                or scope.rotate_inventory
+                or scope.relays
+                or scope.hardware_only
+                or scope.recovery_relays
+            )
+
+            def header_completion(result):
+                current = result[0]
+                expected = set(header_members.values())
+                verified = {
+                    header_members[name]
+                    for name, index in header_selectors.items()
+                    if (row := current.selector_hints.get(name)) is not None
+                    and row.status == "read"
+                    and row.index == index
+                    and name not in current.cached_selectors
+                    and current.selector_observation_times.get(name)
+                    != previous.selector_observation_times.get(name)
+                }
+                if header_unprojected or not expected:
+                    expected.add(
+                        physical_plan_identity("unprojected_header", header_identity)
+                    )
+                return GrantCompletion(
+                    header_identity, frozenset(expected), frozenset(verified)
+                )
+
+            (read_scoped if scoped else read).semantic_completion = header_completion
         try:
             snapshot, settings, hints, completed = yield operation
         except ReadDeferred:
@@ -11725,6 +11813,7 @@ class RelayParameters:
                 controller,
                 changeset,
                 tuple(batch),
+                scope.intent if scoped else None,
                 weekly_read,
                 weekly_references_current if weekly_read else False,
                 owner_context,

@@ -13,6 +13,13 @@ PR #59 / DeltaSol 1.3.36. Technical companion to [RESOL BX Plus research §5.3.2
 
 Class belongs to the request intent rather than property type. A read may receive the existing one-shot temporary promotion below; mandatory action prerequisites retain their actual class. Restoring applicable known operating controls and their exact dependencies has precedence, not all historical static properties. Keep existing capture packing: at most 16 ordinary eligible candidates or the existing at-most-four packed-weekly boundary, no crossing a packed group from the preceding scalar batch, subject to all actual guard/word/identity/transport limits. No change to archive size or calibration measurement contract.
 
+The semantic owner explicitly binds recovery or action-dependency intent into
+its exact `RefreshScope`. Names and weekly owners do not imply P0. Required
+startup/control restoration is P1; only the actual authorized action's necessary
+dependency verification or matching uncertain-write recovery is P0. Mandatory
+projection and execution share the same required-scope builder, including relay
+selection. The one-use physical permit carries that same scope and intent.
+
 #### Ownership and request lifecycle
 
 The coordinator is the sole admission authority, not the owner of all data. Keep the existing component boundaries:
@@ -133,6 +140,12 @@ Preparation, actual member execution and positive semantic completion remain
 distinct. Partial results preserve unexecuted compatible members and their
 original observation age across interleaving and replanning; refused or changed
 prerequisites never become positive completion or new write authority.
+The physical header identity includes the current selector slice and packed
+shape, selector/inventory cursors, pending cohort, hardware generation and
+hardware cursors, rather than broad names alone. Its receipt records exact
+positively verified selector members. An unknown header or subsequent
+discovery continuation remains explicitly unprojected and cannot qualify a
+complete-plan cost; a healthy physical release still earns fair service once.
 An interrupting transport fault after partial progress publishes the compatible
 checkpoint and then propagates the original fault; partial results must not
 turn the failed update into a successful coordinator completion. Compatible
@@ -157,12 +170,11 @@ scopes are recomputed; no preparation survives a new evaluation or grant boundar
 #### Deterministic selection and rate limiting
 
 1. **Hard obligations.** At each safe grant boundary first consider eligible P0 and then genuinely necessary exact P1 control/owner/dependency restoration or a required operational action/freshness obligation that cannot safely wait for another bounded grant. A periodic observation becoming overdue alone does not make all routine demand hard. Use the existing exact recovery and mandatory freshness contracts to establish necessity; no blanket promotion by property type, manual task, HTTP outage or cached identity. An unresolved mutation blocks conflicting actions until its independent P0 reconciliation, not unrelated safely admissible work. Hard work does not erase an earned ordinary turn. Preserve the existing exceptional admission for narrowly necessary work, never for a bulk request. If continuing ordinary work would violate a known applicable hard constraint, defer it and expose that constraint.
-2. **Ordinary service cycle.** At a legal opportunity not needed by hard work, the ordinary turn is P1 → P2 → P3 → P1. A specifically requested `MANUAL_BACKUP` is P1 and may use one additional bounded foreground grant after the ordinary P1 opportunity and before the next P2 grant, provided an earlier ordinary freshness deadline is met or a healthy bounded P1 grant has earned that fair opportunity, and hard admission permits it. After that foreground grant, P2 remains next; do not repeat the manual opportunity until the next ordinary turn, interrupt an admitted P2 operation, or bypass hard work. This is one interstitial step in the existing coordinator cursor, not another scheduler or a lifetime reservation. The next phase is retained across unrelated arrivals, reevaluation, interrupting hard grants and legitimate transport waits. Within each phase use the following cyclic kind order, starting at its next owed kind; skip kinds with no currently eligible scope.
+2. **Ordinary service cycle.** At a legal opportunity not needed by hard work, the ordinary turn is P1 → P2 → P3 → P1. A specifically requested `MANUAL_BACKUP` shares the bounded P1 foreground kind; it has no additional interstitial phase or unconditional extra grant. Normal skipping of phases with no eligible work remains work-conserving. The next phase is retained across unrelated arrivals, reevaluation, interrupting hard grants and legitimate transport waits. Within each phase use the following cyclic kind order, starting at its next owed kind; skip kinds with no currently eligible scope.
 
    | Ordinary phase | Cyclic service kinds (one bounded grant) |
    | --- | --- |
-   | P1 ordinary | operating refresh; one-shot promoted exact measurement |
-   | P1 foreground interstitial | authorized foreground read/manual backup (at most one bounded grant before the next P2 turn) |
+   | P1 | operating refresh; one-shot promoted exact measurement; authorized foreground read/manual backup |
    | P2 | missing measurement/runtime status; one-shot promoted exact static read |
    | P3 | static renewal/retained properties; structural and failed-object inventory; automatic capture; calibration (new or active) |
 
