@@ -1904,6 +1904,61 @@ class ParameterTests(unittest.TestCase):
                         self.assertIsNotNone(current.command_binding(uid))
                         self.assertNotIn("Choice", current.property_reasons)
 
+    def test_blocked_dependency_preserves_verified_member_without_completion_credit(
+        self,
+    ):
+        c = parameters_configuration
+        setting = c.Setting(
+            "Choice",
+            100,
+            "Choice",
+            "switch",
+            True,
+            dependencies=(c.Dependency("Gate", 90, (1,)),),
+        )
+        guard = c.Setting("Gate", 90, "Gate", "switch", True)
+        profile = replace(parameters.PROFILES[0], settings=(guard, setting))
+        self.values.update({"Gate": (90, 1), "Choice": (100, 0)})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile,
+                "settings_for",
+                return_value=profile.settings,
+            ),
+        ):
+            previous = self.api.discover(telemetry())
+            uid = next(
+                uid
+                for uid, cap in previous.configuration.items()
+                if cap.setting == setting
+            )
+            scope = parameters.RefreshScope(
+                names=frozenset({"Gate"}),
+                objects=frozenset({setting.object_key(profile.address)}),
+                intent="action_dependency",
+            )
+            del self.values["Gate"]
+            current = self.api.discover(telemetry(), previous=previous, scope=scope)
+            self.assertEqual(current.configuration[uid], previous.configuration[uid])
+            self.assertEqual(
+                current.observation_times[uid], previous.observation_times[uid]
+            )
+            self.assertEqual(
+                current.property_reasons["Choice"], "requirements_not_confirmed"
+            )
+            self.assertGreater(current.retry_counts["Choice"], 0)
+            self.assertTrue(current.incomplete)
+            for gate in (0, 1):
+                with self.subTest(gate=gate):
+                    self.values["Gate"] = (90, gate)
+                    if gate == 1:
+                        del self.values["Choice"]
+                    rejected = self.api.discover(
+                        telemetry(), previous=previous, scope=scope
+                    )
+                    self.assertNotIn(uid, rejected.configuration)
+
     def test_dependency_selector_renewal_preserves_verified_source_member(self):
         c = parameters_configuration
         parent = c.Setting(

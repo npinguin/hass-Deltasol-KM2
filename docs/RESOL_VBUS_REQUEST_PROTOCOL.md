@@ -86,6 +86,12 @@ create new retry debt for it. A positive later variant clears earlier quality.
 Selector renewal must likewise preserve an existing positive action binding
 whose exact dependency context already matches the renewed guard; incompatible
 or unverified bindings still withdraw and retain their original read debt.
+If an exact dependent reconciliation encounters an unconfirmed prerequisite,
+retain a collateral member's earlier positive binding only when its complete
+verified guard context remains current. Preserve its original physical
+timestamp, unresolved read debt and incomplete scope; this is not new service
+or completion credit. An explicitly requested member's failed read, a changed
+guard, an unverified guard context or lost ownership still withdraws.
 
 #### Native measurement publication and Recorder
 

@@ -11727,7 +11727,11 @@ class RelayParameters:
                     & attempted_by_object.get(key, set())
                 )
                 or any(
-                    name not in live and not settled(name)
+                    (
+                        name not in live
+                        or reasons.get(name) == "requirements_not_confirmed"
+                    )
+                    and not settled(name)
                     for name in known_by_object[key]
                 )
             )
@@ -12127,6 +12131,46 @@ class RelayParameters:
                             ):
                                 reasons.pop(name, None)
                 configuration.update(observed)
+                blocked_names = {
+                    setting.name
+                    for setting in batch
+                    if quality.get(setting.name, "requirements_not_confirmed")
+                    == "requirements_not_confirmed"
+                    and any(
+                        name != setting.name
+                        and (
+                            (row := fresh_dependencies.get(name)) is None
+                            or row.status != "read"
+                        )
+                        for name in setting.expected
+                    )
+                }
+                if same_layout and blocked_names:
+                    binding_snapshot = replace(
+                        snapshot,
+                        observation_times={**previous.observation_times, **times},
+                        dependency_observations=dependency_observations,
+                        dependency_observation_times=dependency_observation_times,
+                        unverified_bindings=(
+                            snapshot.unverified_bindings | invalidated_bindings
+                        ),
+                    )
+                    for uid, cap in previous.configuration.items():
+                        context = dict(cap.dependency_context)
+                        if (
+                            cap.setting.name in blocked_names
+                            and scoped
+                            and cap.setting.name not in scope.names
+                            and all(
+                                type(context.get(name)) is int
+                                for name in cap.setting.expected
+                                if name != cap.setting.name
+                            )
+                            and uid not in observed
+                            and binding_snapshot.current_read_binding(uid, cap)
+                        ):
+                            configuration.setdefault(uid, cap)
+                            times.setdefault(uid, previous.observation_times.get(uid))
                 positive_alternatives = (
                     {
                         cap.setting.name
