@@ -13517,6 +13517,8 @@ async def native_temperature_fallback(hass, entry, registry):
             entering.clear()
             slot_results.clear()
             queued = None
+            await hass.async_block_till_done()
+            before = await settled_temperature_reads()
             with (
                 patch.object(
                     relay, "_async_refresh_missing_measurements", observe_fallback
@@ -13525,7 +13527,6 @@ async def native_temperature_fallback(hass, entry, registry):
                 patch.object(deltasol, "parameter_read_slot", hold_admitted_slot),
             ):
                 try:
-                    before = Peer.temperature_reads
                     Peer.temperature_missing = True
                     Peer.snapshot_timestamp += 30
                     await telemetry.async_refresh()
