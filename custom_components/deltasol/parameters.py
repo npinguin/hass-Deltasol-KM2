@@ -1284,6 +1284,12 @@ class RelayDiscovery:
     selector_plan: "SelectorReadPlan | None" = field(
         default=None, repr=False, compare=False
     )
+    # Exact live observations of settings used as dependencies by other
+    # configuration bindings. These are evidence, not independent authority.
+    dependency_observations: dict[str, ParameterObservation] = field(
+        default_factory=dict
+    )
+    dependency_observation_times: dict[str, datetime] = field(default_factory=dict)
 
     def module_observations(self):
         """Retain exact positive flag reads, never previous failed attempts."""
@@ -1530,7 +1536,34 @@ class RelayDiscovery:
             and cap.controller == self.controller
             and cap.changeset == self.changeset
             and not self._binding_disproved(cap)
+            and not self._dependency_binding_disproved(uid, cap)
         )
+
+    def _dependency_binding_disproved(self, uid, cap):
+        """A newer dependency observation can withdraw, but never create, a binding."""
+        if not isinstance(cap, ConfigurationCapability):
+            return False
+        observed_at = self.observation_times.get(uid)
+        if observed_at is None:
+            return False
+        for name, observed_value in cap.dependency_context:
+            row = self.dependency_observations.get(name)
+            dependency_at = self.dependency_observation_times.get(name)
+            expected_index = cap.setting.expected.get(name)
+            if (
+                row is None
+                or expected_index is None
+                or dependency_at is None
+                or dependency_at <= observed_at
+            ):
+                continue
+            if (
+                row.status == "read"
+                and row.index == expected_index
+                and row.value != observed_value
+            ):
+                return True
+        return False
 
     def current_capture_observations(
         self, catalog, controller, changeset, started_at, names, packed_names=()
@@ -3794,7 +3827,12 @@ class RelayDiscovery:
             return None
         if uid in self.unverified_bindings:
             return None
-        return None if self._binding_disproved(cap) else cap
+        return (
+            None
+            if self._binding_disproved(cap)
+            or self._dependency_binding_disproved(uid, cap)
+            else cap
+        )
 
     def _binding_disproved(self, cap):
         """Explicit admission withdrawal is distinct from a missing value."""
@@ -7577,6 +7615,7 @@ def _read_settings(
     schema_verified=False,
     catalog=None,
     selector_renewals=None,
+    dependency_observations=None,
 ):
     """Re-read exact layout and conditional dependencies, never probe writes."""
     # Reuse only same-grant relay registration evidence. Both polling and
@@ -7734,6 +7773,16 @@ def _read_settings(
         schema=None if schema_verified else profile.schema_index,
     )
     values = _observed_values(observed, expected)
+    if dependency_observations is not None:
+        dependency_names = {
+            name
+            for setting in contracts
+            for name in setting.expected
+            if name != setting.name
+        }
+        dependency_observations.update(
+            (name, row) for name, row in observed.items() if name in dependency_names
+        )
     changed_types = {
         competing[name]
         for name in pruned
@@ -7877,6 +7926,16 @@ def _read_settings(
                         )
                         for item in reference.context(values)
                     }
+                )
+            ),
+            dependency_context=tuple(
+                sorted(
+                    (
+                        name,
+                        value if type(value := values.get(name)) is int else None,
+                    )
+                    for name in setting.expected
+                    if name != setting.name
                 )
             ),
         )
@@ -10823,6 +10882,7 @@ class RelayParameters:
                     # contract before releasing this same serialized grant.
                     quality = {}
                     renewals = {}
+                    dependency_observations = {}
                     observed = _read_settings(
                         session,
                         profile,
@@ -10834,8 +10894,16 @@ class RelayParameters:
                         schema_verified=True,
                         catalog=catalog,
                         selector_renewals=renewals,
+                        dependency_observations=dependency_observations,
                     )
-                    completed = batch, observed, quality, datetime.now(UTC), renewals
+                    completed = (
+                        batch,
+                        observed,
+                        quality,
+                        datetime.now(UTC),
+                        renewals,
+                        dependency_observations,
+                    )
             return snapshot, settings, hints, completed
 
         def read(session):
@@ -11140,7 +11208,10 @@ class RelayParameters:
             return previous
         changeset = snapshot.changeset
         configuration = dict(snapshot.configuration)
+        retained_settings = dict(snapshot.retained_settings)
         reasons = dict(snapshot.property_reasons)
+        dependency_observations = dict(snapshot.dependency_observations)
+        dependency_observation_times = dict(snapshot.dependency_observation_times)
         times = (
             dict(snapshot.observation_times)
             if scoped
@@ -11207,8 +11278,9 @@ class RelayParameters:
                     allocation_observations=allocation,
                     full_reference_scan=weekly_references_current,
                 )
-                return observed, quality, allocation
+                return observed, quality, allocation, {}
             renewals = {}
+            dependencies = {}
             observed = _read_settings(
                 session,
                 profile,
@@ -11220,8 +11292,9 @@ class RelayParameters:
                 schema_verified=entry_anchor,
                 catalog=catalog,
                 selector_renewals=renewals,
+                dependency_observations=dependencies,
             )
-            return observed, quality, renewals
+            return observed, quality, renewals, dependencies
 
         grants, prior_failures = planned_setting_grants(
             profile,
@@ -11275,6 +11348,7 @@ class RelayParameters:
             if prior_live is not None
             else {}
         )
+        dependency_contracts = profile.settings_for(changeset, catalog)
         invalidated = set()
         invalidated_bindings = set()
         attempted_by_object = {}
@@ -11331,6 +11405,99 @@ class RelayParameters:
             for name in affected:
                 retry_counts.pop(name, None)
             return dependents
+
+        def reconcile_dependency_observations(fresh, observed, stamp):
+            nonlocal snapshot
+            if not fresh:
+                return
+            dependency_observations.update(fresh)
+            dependency_observation_times.update(dict.fromkeys(fresh, stamp))
+            stale = {}
+            candidates = {}
+            candidate_times = {}
+            if dependency_previous is not None:
+                candidates = {
+                    **dependency_previous.configuration,
+                    **configuration,
+                }
+                candidate_times = {
+                    **dependency_previous.observation_times,
+                    **times,
+                }
+                for uid, cap in candidates.items():
+                    if uid in observed:
+                        continue
+                    cap_stamp = candidate_times.get(uid)
+                    context = dict(cap.dependency_context)
+                    for name, row in fresh.items():
+                        expected_index = cap.setting.expected.get(name)
+                        if (
+                            name == cap.setting.name
+                            or expected_index is None
+                            or (cap_stamp is not None and stamp <= cap_stamp)
+                        ):
+                            continue
+                        if row.status != "read" or row.index != expected_index:
+                            continue
+                        if name not in context or row.value != context[name]:
+                            stale[uid] = cap
+                            break
+            fresh_values = {
+                name: row.value
+                for name, row in fresh.items()
+                if row.status == "read"
+                and type(row.value) is int
+                and any(
+                    setting.name != name and setting.expected.get(name) == row.index
+                    for setting in dependency_contracts
+                )
+            }
+            inactive = inactive_contracts(
+                dependency_contracts,
+                fresh_values,
+                catalog=catalog
+                if isinstance(catalog, Catalog)
+                and catalog.matches(profile.address, changeset)
+                else None,
+            )
+            stale_names = {cap.setting.name for cap in stale.values()}.intersection(
+                inactive
+            )
+            for name in stale_names:
+                stale.update(
+                    (uid, cap)
+                    for uid, cap in configuration.items()
+                    if cap.setting.name == name
+                )
+            for uid, cap in stale.items():
+                live = configuration.pop(uid, None)
+                if live is None:
+                    continue
+                observed_at = times.pop(
+                    uid,
+                    candidate_times.get(uid),
+                )
+                retained_settings[uid] = (live, observed_at)
+                invalidated_bindings.add(uid)
+                invalidated.add(cap.setting.name)
+                reasons[cap.setting.name] = (
+                    "inactive"
+                    if cap.setting.name in inactive
+                    else "requirements_not_confirmed"
+                )
+                retry_counts.pop(cap.setting.name, None)
+            snapshot = replace(
+                snapshot,
+                configuration=dict(configuration),
+                retained_settings=dict(retained_settings),
+                observation_times=dict(times),
+                dependency_observations=dict(dependency_observations),
+                dependency_observation_times=dict(dependency_observation_times),
+                property_reasons=dict(reasons),
+                unverified_bindings=(
+                    snapshot.unverified_bindings | invalidated_bindings
+                ).difference(configuration),
+            )
 
         def settled(name):
             return (
@@ -11403,10 +11570,13 @@ class RelayParameters:
             return replace(
                 snapshot,
                 configuration={**waiting, **configuration},
+                retained_settings=dict(retained_settings),
                 observation_times={
                     **{uid: prior_live.last_observation(uid)[1] for uid in waiting},
                     **times,
                 },
+                dependency_observations=dict(dependency_observations),
+                dependency_observation_times=dict(dependency_observation_times),
                 incomplete=bool(failures) if deferred else True,
                 failed_objects=failures,
                 retry_counts=dict(retry_counts),
@@ -11465,8 +11635,8 @@ class RelayParameters:
                 for setting in batch
             }
             completed = set()
-            if isinstance(result, tuple) and len(result) == 3:
-                observed, quality, _ = result
+            if isinstance(result, tuple) and len(result) >= 3:
+                observed, quality, _ = result[:3]
                 for setting in batch:
                     member = physical_plan_identity(
                         "setting_member_completion",
@@ -11492,7 +11662,14 @@ class RelayParameters:
             allocation = {}
             try:
                 if completed is not None:
-                    _, observed, quality, stamp, allocation = completed
+                    (
+                        _,
+                        observed,
+                        quality,
+                        stamp,
+                        allocation,
+                        fresh_dependencies,
+                    ) = completed
                     completed = None
                 else:
                     identity = settings_plan(batch, weekly_read)
@@ -11516,7 +11693,12 @@ class RelayParameters:
                             )
                             for pending, weekly in grants[index:]
                         )
-                    observed, quality, allocation = yield operation
+                    (
+                        observed,
+                        quality,
+                        allocation,
+                        fresh_dependencies,
+                    ) = yield operation
                     stamp = datetime.now(UTC)
             except ReadDeferred:
                 pending_names.update(setting.name for setting in batch)
@@ -11553,6 +11735,7 @@ class RelayParameters:
                     )
                 )
             else:
+                reconcile_dependency_observations(fresh_dependencies, observed, stamp)
                 plan = snapshot.selector_plan
                 if (
                     allocation
@@ -11707,6 +11890,18 @@ class RelayParameters:
                 configuration.update(observed)
                 reasons.update(quality)
                 times.update(dict.fromkeys(observed, stamp))
+                snapshot = replace(
+                    snapshot,
+                    configuration=dict(configuration),
+                    retained_settings=dict(retained_settings),
+                    observation_times=dict(times),
+                    dependency_observations=dict(dependency_observations),
+                    dependency_observation_times=dict(dependency_observation_times),
+                    property_reasons=dict(reasons),
+                    unverified_bindings=(
+                        snapshot.unverified_bindings | invalidated_bindings
+                    ).difference(configuration),
+                )
                 # An attempted known property without verified readback
                 # remains P1. Only a proven invalid contract ends that demand.
                 observed_names = {cap.setting.name for cap in observed.values()}
@@ -11752,7 +11947,10 @@ class RelayParameters:
         return replace(
             snapshot,
             configuration=configuration,
+            retained_settings=retained_settings,
             observation_times=times,
+            dependency_observations=dependency_observations,
+            dependency_observation_times=dependency_observation_times,
             incomplete=bool(remaining),
             failed_objects=remaining,
             inventory_attempted=frozenset(cohort_attempted),

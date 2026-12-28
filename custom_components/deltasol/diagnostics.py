@@ -1427,6 +1427,15 @@ def discovery_refresh_evidence(snapshot, *, current, now):
             "resolved_index": row.index,
             "last_attempted_at": stamp.isoformat() if stamp is not None else None,
         }
+    dependencies = {}
+    for name, row in sorted(snapshot.dependency_observations.items()):
+        stamp = snapshot.dependency_observation_times.get(name)
+        dependencies[name] = {
+            "status": row.status if current else "historical",
+            "resolved_index": row.index,
+            "last_attempted_at": stamp.isoformat() if stamp is not None else None,
+            "observed_value": row.value if current and row.status == "read" else None,
+        }
     if not current:
         refresh_state = "not_current"
     elif snapshot.failed_objects or recovery_names or recovery_relays:
@@ -1475,6 +1484,7 @@ def discovery_refresh_evidence(snapshot, *, current, now):
         "selector_pending": coverage["pending"],
         "selector_cached": coverage["cached"],
         "nonpositive_selectors": nonpositive,
+        "dependency_observations": dependencies,
         "historical_selector_cohort": historical_selector_cohort(
             snapshot, current=current, now=now
         ),

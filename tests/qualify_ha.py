@@ -18805,6 +18805,12 @@ async def native_telemetry_publication_measurement(
 ):
     """Measure state/Recorder churn for identical values with advancing packets."""
     await await_parameter_start(entry)
+    relay = getattr(entry.runtime_data, "vbus_coordinator", None)
+    if relay is not None:
+        async with asyncio.timeout(240):
+            while inventory_refresh_pending(relay, include_controls=True):
+                await asyncio.sleep(0.1)
+        await hass.async_block_till_done()
     from homeassistant.components.recorder import get_instance
     from homeassistant.core import EVENT_STATE_CHANGED
     from homeassistant.helpers import entity_registry as er
@@ -18911,11 +18917,34 @@ async def native_telemetry_publication_measurement(
         for candidate in semantic_entities
     }
     semantic_events = [item for item in events if item in semantic_entities]
+
+    def compact(value):
+        rendered = repr(value)
+        return rendered if len(rendered) <= 240 else rendered[:237] + "..."
+
+    semantic_state_transitions = {}
+    for candidate in sorted(changed_semantic_entities):
+        state = hass.states.get(candidate)
+        before_state, before_attributes = initial_semantic_states[candidate]
+        after_attributes = dict(state.attributes) if state is not None else {}
+        semantic_state_transitions[candidate] = {
+            "before_state": before_state,
+            "after_state": state.state if state is not None else None,
+            "changed_attributes": {
+                name: {
+                    "before": compact(before_attributes.get(name)),
+                    "after": compact(after_attributes.get(name)),
+                }
+                for name in before_attributes.keys() | after_attributes.keys()
+                if before_attributes.get(name) != after_attributes.get(name)
+            },
+        }
     publication = {
         "stable_entity": entity_id,
         "semantic_entity_count": len(semantic_entities),
         "measurement_state_events": len(semantic_events),
         "changed_semantic_entities": sorted(changed_semantic_entities),
+        "semantic_state_transitions": semantic_state_transitions,
         "integration_state_events": sum(item in entity_ids for item in events),
         "http_diagnostic_state_events": (
             events.count(communication_id) if communication_id else 0

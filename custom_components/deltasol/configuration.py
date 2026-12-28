@@ -1632,6 +1632,7 @@ class ConfigurationCapability:
     active_owners: tuple[str, ...] = ()
     program_reference: int | None = None
     reference_context: tuple[tuple[str, int | None], ...] = ()
+    dependency_context: tuple[tuple[str, int | None], ...] = ()
     assignment_observations: tuple[tuple[str, str, int], ...] = ()
 
     @property
@@ -1661,6 +1662,7 @@ def change_observation(capability):
         capability.active_owners,
         capability.program_reference,
         capability.reference_context,
+        capability.dependency_context,
         capability.assignment_observations,
     )
     raw = capability.raw

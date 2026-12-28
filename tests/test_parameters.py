@@ -6455,7 +6455,7 @@ class ParameterTests(unittest.TestCase):
         read_day = second_turn.send(planned)
         self.assertIsNotNone(getattr(read_day, "grant_identity", None))
         self.session.read_parameter_observations.reset_mock()
-        observed, _, _ = read_day()
+        observed, _, _, _ = read_day()
         self.assertIn(cap.unique_id, observed)
         reference_reads = [
             set(call.args[1])
@@ -6522,11 +6522,11 @@ class ParameterTests(unittest.TestCase):
         )
         changed_plan = next(changed_turn)
         changed_read = changed_turn.send(changed_plan())
-        observed, quality, _ = changed_read()
+        observed, quality, _, _ = changed_read()
         self.assertNotIn(cap.unique_id, observed)
         self.assertEqual(quality[day], "inactive")
         try:
-            changed_turn.send((observed, quality, {}))
+            changed_turn.send((observed, quality, {}, {}))
         except StopIteration:
             pass
         else:
@@ -6545,7 +6545,7 @@ class ParameterTests(unittest.TestCase):
         )
         changed_plan = next(changed_turn)
         changed_read = changed_turn.send(changed_plan())
-        observed, _, _ = changed_read()
+        observed, _, _, _ = changed_read()
         self.assertEqual(observed[cap.unique_id].owners, (other.name,))
         changed_turn.close()
 
@@ -6563,7 +6563,7 @@ class ParameterTests(unittest.TestCase):
         )
         uncertain_plan = next(uncertain_turn)
         uncertain_read = uncertain_turn.send(uncertain_plan())
-        observed, quality, _ = uncertain_read()
+        observed, quality, _, _ = uncertain_read()
         self.assertNotIn(cap.unique_id, observed)
         self.assertEqual(quality[day], "parameter_unavailable")
         uncertain_turn.close()
@@ -14539,6 +14539,67 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(
             snapshot.last_observation(observed.unique_id), (observed, None)
         )
+
+    def test_fresh_range_dependency_evidence_withdraws_only_stale_bindings(self):
+        profile = parameters.PROFILES[0]
+        setting = next(
+            setting
+            for setting in profile.settings
+            if setting.name == "Solar_Wf1_Roehrenkollektor_tBeginn"
+        )
+        identity = parameters.DeviceIdentity(
+            0, profile.address, "controller", "gateway"
+        )
+        observed_at = datetime.now(UTC) - timedelta(seconds=1)
+        dependency_at = datetime.now(UTC)
+        cap = parameters.ConfigurationCapability(
+            setting,
+            identity,
+            identity,
+            profile.configuration_changeset,
+            1,
+            dependency_context=(("Solar_Relais1_Nr", 1),),
+        )
+        uid = cap.unique_id
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=identity,
+            changeset=profile.configuration_changeset,
+            configuration={uid: cap},
+            observation_times={uid: observed_at},
+            dependency_observations={
+                "Solar_Relais1_Nr": parameters.ParameterObservation(3452, 0, "read")
+            },
+            dependency_observation_times={"Solar_Relais1_Nr": dependency_at},
+        )
+        self.assertFalse(snapshot.current_read_binding(uid, cap))
+        self.assertIsNone(snapshot.command_binding(uid))
+
+        unchanged = replace(
+            snapshot,
+            dependency_observations={
+                "Solar_Relais1_Nr": parameters.ParameterObservation(3452, 1, "read")
+            },
+        )
+        self.assertTrue(unchanged.current_read_binding(uid, cap))
+        historical = replace(
+            snapshot,
+            dependency_observation_times={
+                "Solar_Relais1_Nr": observed_at - timedelta(seconds=1)
+            },
+        )
+        self.assertTrue(historical.current_read_binding(uid, cap))
+        refused = replace(
+            snapshot,
+            dependency_observations={
+                "Solar_Relais1_Nr": parameters.ParameterObservation(
+                    3452, None, "read_refused"
+                )
+            },
+        )
+        self.assertTrue(refused.current_read_binding(uid, cap))
 
     def test_write_invalidation_retains_evidence_without_refreshing_other_times(self):
         first = self.api.discover(telemetry())
