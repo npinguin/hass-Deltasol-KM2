@@ -14601,6 +14601,69 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertTrue(refused.current_read_binding(uid, cap))
 
+    def test_exact_unchanged_dependency_evidence_settles_read_debt(self):
+        profile = parameters.PROFILES[0]
+        setting = next(
+            setting
+            for setting in profile.settings
+            if setting.name == "Solar_Wf1_Roehrenkollektor_tBeginn"
+        )
+        identity = parameters.DeviceIdentity(
+            0, profile.address, "controller", "gateway"
+        )
+        name = setting.name
+        dependency = "Solar_Relais1_Nr"
+        observed_at = datetime.now(UTC) - timedelta(seconds=2)
+        cap = parameters.ConfigurationCapability(
+            setting,
+            identity,
+            identity,
+            profile.configuration_changeset,
+            1,
+            dependency_context=((dependency, 1),),
+        )
+        uid = cap.unique_id
+        previous = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=identity,
+            changeset=profile.configuration_changeset,
+            configuration={uid: cap},
+            observation_times={uid: observed_at},
+            retained_settings={uid: (cap, observed_at)},
+            dependency_observations={
+                dependency: parameters.ParameterObservation(3452, 1, "read")
+            },
+            dependency_observation_times={dependency: observed_at},
+        )
+        self.assertEqual(previous.unresolved_control_reads(previous, {name}), {name})
+
+        confirmed = replace(
+            previous,
+            dependency_observation_times={
+                dependency: datetime.now(UTC) - timedelta(seconds=1)
+            },
+        )
+        self.assertEqual(confirmed.unresolved_control_reads(previous, {name}), set())
+
+        changed = replace(
+            confirmed,
+            dependency_observations={
+                dependency: parameters.ParameterObservation(3452, 0, "read")
+            },
+        )
+        self.assertEqual(changed.unresolved_control_reads(previous, {name}), {name})
+        self.assertFalse(changed.current_read_binding(uid, cap))
+
+        refused = replace(
+            confirmed,
+            dependency_observations={
+                dependency: parameters.ParameterObservation(3452, None, "read_refused")
+            },
+        )
+        self.assertEqual(refused.unresolved_control_reads(previous, {name}), {name})
+
     def test_write_invalidation_retains_evidence_without_refreshing_other_times(self):
         first = self.api.discover(telemetry())
         dependent = parameters.ConfigurationCapability(

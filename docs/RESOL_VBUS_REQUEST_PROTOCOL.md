@@ -99,6 +99,11 @@ Inputs owned by the native hardware registry remain governed by
 applicability input: a positively changed value invalidates its dependent solar
 controls before publication, and those controls return only after the current
 topology and their exact dependencies have been verified.
+When a dependency is freshly read at its exact index and still matches a live
+control's saved dependency context, retain that control's existing observation
+and settle its redundant re-read obligation. Missing, refused, or differing
+dependency evidence cannot settle the obligation; a disproved or otherwise
+unverified binding requires an independent current control read before return.
 
 Calibration reads reuse exact indices from the current verified catalogue when
 available. Each admitted probe still reads its complete planned values under

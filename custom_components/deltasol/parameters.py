@@ -4142,7 +4142,8 @@ class RelayDiscovery:
     def unresolved_control_reads(self, previous, names, *, include_deferred=False):
         """Retain urgent read debt only while the exact owner can receive a grant.
 
-        Action completion also reports debt deferred by owner loss or retry limits.
+        A fresh exact dependency match retains its existing live binding. Action
+        completion also reports debt deferred by owner loss or retry limits.
         """
 
         if (
@@ -4157,6 +4158,37 @@ class RelayDiscovery:
             and (stamp := self.last_observation(uid)[1]) is not None
             and ((prior := previous.last_observation(uid)[1]) is None or stamp > prior)
         }
+        dependency_confirmed = set()
+        for uid, cap in self.configuration.items():
+            observation_at = self.last_observation(uid)[1]
+            if not self.current_read_binding(uid, cap) or observation_at is None:
+                continue
+            context = dict(getattr(cap, "dependency_context", ()))
+            for dependency, expected_index in getattr(
+                getattr(cap, "setting", None), "expected", {}
+            ).items():
+                if dependency == cap.setting.name or dependency not in context:
+                    continue
+                row = self.dependency_observations.get(dependency)
+                dependency_at = self.dependency_observation_times.get(dependency)
+                prior_dependency_at = previous.dependency_observation_times.get(
+                    dependency
+                )
+                if (
+                    row is not None
+                    and row.status == "read"
+                    and row.index == expected_index
+                    and type(row.value) is int
+                    and row.value == context[dependency]
+                    and dependency_at is not None
+                    and dependency_at > observation_at
+                    and (
+                        prior_dependency_at is None
+                        or dependency_at > prior_dependency_at
+                    )
+                ):
+                    dependency_confirmed.add(cap.setting.name)
+                    break
         known = {cap.setting.name for cap in previous.known_settings.values()}
         # An explicit refusal of a never-observed optional property settles
         # this attempt, not its applicability. Leave it unavailable and in
@@ -4164,7 +4196,7 @@ class RelayDiscovery:
         # refusal recovery (with the existing bounded suspension).
         return {
             name
-            for name in set(names) - observed
+            for name in set(names) - observed - dependency_confirmed
             if self.property_reasons.get(name) not in ("inactive", "layout_mismatch")
             and (
                 include_deferred
