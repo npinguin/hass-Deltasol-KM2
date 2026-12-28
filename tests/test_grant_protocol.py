@@ -2899,7 +2899,9 @@ class GrantProtocolTests(unittest.TestCase):
         )
         now = datetime(2026, 1, 1, tzinfo=UTC)
 
-        def inventory_request(saved_boundary, *, pending):
+        failed_object = ("device", 0x7112)
+
+        def inventory_request(saved_boundary, *, pending, completed=False):
             snapshot = types.SimpleNamespace(
                 controller=object(),
                 property_reasons={},
@@ -2920,7 +2922,7 @@ class GrantProtocolTests(unittest.TestCase):
                         relays=False,
                     )
                 ),
-                failed_recovery_scope=Mock(return_value=(set(), set())),
+                failed_recovery_scope=Mock(return_value=({failed_object}, set())),
                 inventory_rotation_pending=Mock(return_value=pending),
             )
             coordinator = types.SimpleNamespace(
@@ -2934,7 +2936,7 @@ class GrantProtocolTests(unittest.TestCase):
                 hass=object(),
                 static_refresh_interval=timedelta(minutes=5),
                 structural_refresh_interval=timedelta(minutes=15),
-                _last_full_attempt=None,
+                _last_full_attempt=100 if completed else None,
                 _hardware_refresh_after=None,
                 _capture_waiting=False,
                 _grant_cycle=types.SimpleNamespace(shared_wait=None),
@@ -2982,10 +2984,14 @@ class GrantProtocolTests(unittest.TestCase):
         ongoing = inventory_request(saved_boundary, pending=True)
         self.assertEqual(ongoing.hardware_refresh_after, saved_boundary)
         self.assertEqual(ongoing.selector_renew_after, saved_boundary)
+        self.assertFalse(ongoing.objects)
 
         next_cycle = inventory_request(saved_boundary, pending=False)
         self.assertEqual(next_cycle.hardware_refresh_after, now)
         self.assertEqual(next_cycle.selector_renew_after, now)
+        retry = inventory_request(None, pending=False, completed=True)
+        self.assertFalse(retry.rotate_inventory)
+        self.assertEqual(retry.objects, {failed_object})
 
     def test_capacity_projection_counts_hard_grants_without_resetting_cursor(self):
         self.receipt("operating")

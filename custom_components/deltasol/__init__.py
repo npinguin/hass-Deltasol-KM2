@@ -6201,7 +6201,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         objects = objects - promoted_objects
         if rotate or hardware_only or objects:
             requests["inventory"] = RefreshScope(
-                objects=objects,
+                objects=frozenset() if rotate or hardware_only else objects,
                 relays=(
                     rotate
                     and snapshot.inventory_cursor is None

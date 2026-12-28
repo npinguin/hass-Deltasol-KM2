@@ -144,6 +144,11 @@ and retains its existing live prerequisite checks.
 The finite inventory attempt ledger also constrains added failed-object
 members: already attempted members neither consume another grant in that cycle
 nor lose compatible live observations merely because their object remains failed.
+Broad rotation and failed-object retry are separate exact intents in the
+existing inventory kind. A rotation covers its own finite members; remaining
+failed-object demand is admitted by that same kind after the rotation finishes,
+not merged into every preparation turn. Necessary operating retry names retain
+their existing P1 path.
 The ordinary preview and its projected targets reuse structural demand
 preparation, due measurement plans and calibration eligibility only within the
 same synchronous evaluation. Target-dependent due
