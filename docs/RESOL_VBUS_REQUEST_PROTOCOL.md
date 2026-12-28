@@ -80,6 +80,12 @@ open. Keep the existing registration deadline, cancellation and fail-closed
 recovery for every owned member. Qualification must observe positive exact
 command bindings, not historical capability keys, and scoped read completion
 must not be replaced by global Home Assistant task quiescence.
+Alternative contracts can occupy separate physical grants. An inapplicable
+variant must not overwrite an already verified compatible logical member or
+create new retry debt for it. A positive later variant clears earlier quality.
+Selector renewal must likewise preserve an existing positive action binding
+whose exact dependency context already matches the renewed guard; incompatible
+or unverified bindings still withdraw and retain their original read debt.
 
 #### Native measurement publication and Recorder
 

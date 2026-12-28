@@ -12021,6 +12021,27 @@ class RelayParameters:
                                     name = cap.setting.name
                                     if name not in affected or uid in observed:
                                         continue
+                                    guards = changed & cap.setting.expected.keys()
+                                    context = dict(cap.dependency_context)
+                                    # A verified action can precede renewal of
+                                    # the same exact selector in this read scope.
+                                    if (
+                                        guards
+                                        and snapshot.current_read_binding(uid, cap)
+                                        and all(
+                                            (row := fresh[guard]).status == "read"
+                                            and type(row.value) is int
+                                            and row.index == cap.setting.expected[guard]
+                                            and row.value
+                                            == (
+                                                cap.raw
+                                                if guard == name
+                                                else context.get(guard)
+                                            )
+                                            for guard in guards
+                                        )
+                                    ):
+                                        continue
                                     configuration.pop(uid, None)
                                     times.pop(uid, None)
                                     invalidated_bindings.add(uid)
@@ -12106,7 +12127,24 @@ class RelayParameters:
                             ):
                                 reasons.pop(name, None)
                 configuration.update(observed)
-                reasons.update(quality)
+                positive_alternatives = (
+                    {
+                        cap.setting.name
+                        for uid, cap in configuration.items()
+                        if quality.get(cap.setting.name) == "inactive"
+                        and cap.setting not in batch
+                        and snapshot.current_read_binding(uid, cap)
+                    }
+                    if quality
+                    else set()
+                )
+                reasons.update(
+                    (name, reason)
+                    for name, reason in quality.items()
+                    if name not in positive_alternatives
+                )
+                for cap in observed.values():
+                    reasons.pop(cap.setting.name, None)
                 times.update(dict.fromkeys(observed, stamp))
                 snapshot = replace(
                     snapshot,
@@ -12122,7 +12160,9 @@ class RelayParameters:
                 )
                 # An attempted known property without verified readback
                 # remains P1. Only a proven invalid contract ends that demand.
-                observed_names = {cap.setting.name for cap in observed.values()}
+                settled_names = {
+                    cap.setting.name for cap in observed.values()
+                } | positive_alternatives
                 batch_names = {setting.name for setting in batch}
                 for setting in batch:
                     key = setting.object_key(profile.address)
@@ -12130,7 +12170,7 @@ class RelayParameters:
                 if snapshot.hardware_refresh_after is not None:
                     cohort_attempted.update(batch_names)
                 for name in batch_names & known_names:
-                    if name in observed_names or reasons.get(name) in (
+                    if name in settled_names or reasons.get(name) in (
                         "inactive",
                         "monitoring_disabled",
                         "layout_mismatch",
@@ -12139,10 +12179,7 @@ class RelayParameters:
                     else:
                         retry_counts[name] = retry_counts.get(name, 0) + 1
                 for setting in batch:
-                    if (
-                        setting.name not in known_names
-                        or setting.name in observed_names
-                    ):
+                    if setting.name not in known_names or setting.name in settled_names:
                         continue
                     reasons.setdefault(setting.name, "requirements_not_confirmed")
                     if not settled(setting.name):

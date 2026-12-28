@@ -19770,6 +19770,7 @@ LOCAL_LIFECYCLE_PHASES = (
     "smoke-lifecycle-recovery",
     "smoke-lifecycle-startup",
     "smoke-lifecycle-arrangement",
+    "smoke-lifecycle-arrangement-scoped",
 )
 
 
@@ -20821,11 +20822,18 @@ async def developer_smoke(directory, phase):
             if lifecycle == "startup":
                 await native_startup_configuration_recovery(hass, entry, registry)
                 return
-            if lifecycle == "arrangement":
-                await native_automatic_vbus_profile(hass, entry, registry)
-                await native_telemetry_publication_measurement(
-                    hass, entry, registry, directory, sensor
-                )
+            if lifecycle in ("arrangement", "arrangement-scoped"):
+                if lifecycle == "arrangement":
+                    await native_automatic_vbus_profile(hass, entry, registry)
+                    await native_telemetry_publication_measurement(
+                        hass, entry, registry, directory, sensor
+                    )
+                else:
+                    print(
+                        "NATIVE_SCOPED_ARRANGEMENT inventory/Recorder not measured; "
+                        "separate full qualification remains mandatory",
+                        flush=True,
+                    )
                 Peer.paced_wire = None
                 Peer.all_packet_timestamps = False
                 Peer.packet_timestamp = None
@@ -20849,6 +20857,28 @@ async def developer_smoke(directory, phase):
                             failures[uid] = {
                                 "name": capability.setting.name,
                                 "binding": owner.command_binding(uid) is not None,
+                                "read_binding": snapshot.current_read_binding(
+                                    uid, capability
+                                ),
+                                "reason": snapshot.property_reasons.get(
+                                    capability.setting.name
+                                ),
+                                "unverified": uid in snapshot.unverified_bindings,
+                                "dependency_context": capability.dependency_context,
+                                "newer_dependencies": {
+                                    name: {
+                                        "index": row.index,
+                                        "value": row.value,
+                                        "status": row.status,
+                                    }
+                                    for name, _ in capability.dependency_context
+                                    if (
+                                        row := snapshot.dependency_observations.get(
+                                            name
+                                        )
+                                    )
+                                    is not None
+                                },
                                 "pending": capability.setting.name
                                 in owner._pending_names,
                                 "state": state.state if state else None,
@@ -20875,9 +20905,50 @@ async def developer_smoke(directory, phase):
                     ),
                 ):
                     async with asyncio.timeout(150):
-                        await native_arrangement_activity_dependencies(
-                            hass, entry, registry
-                        )
+                        if lifecycle == "arrangement-scoped":
+                            mode = registry.async_get_entity_id(
+                                "select",
+                                "deltasol",
+                                "isolated-gateway_7112_Anlage_Wf2_Aktiviert_Modus_configuration",
+                            )
+                            assert mode and hass.states.get(mode).state == "Activated"
+                            for option, raw in (
+                                ("Deactivated", 0),
+                                ("External switch", 2),
+                            ):
+                                if raw == 2:
+                                    Peer.extra_values[6819] = 4
+                                await hass.services.async_call(
+                                    "select",
+                                    "select_option",
+                                    {"entity_id": mode, "option": option},
+                                    blocking=True,
+                                )
+                                mode_uid = registry.async_get(mode).unique_id
+                                mode_cap = relay.data.known_settings[mode_uid]
+                                assert hass.states.get(mode).state == option, (
+                                    option,
+                                    hass.states.get(mode),
+                                    Peer.settings[6817],
+                                    relay.command_binding(mode_uid),
+                                    relay.data.current_read_binding(mode_uid, mode_cap),
+                                    mode_cap.dependency_context,
+                                    {
+                                        name: relay.data.dependency_observations.get(
+                                            name
+                                        )
+                                        for name, _ in mode_cap.dependency_context
+                                    },
+                                    relay.data.property_reasons.get(
+                                        "Anlage_Wf2_Aktiviert_Modus"
+                                    ),
+                                    sorted(relay._pending_names),
+                                )
+                                assert Peer.settings[6817] == raw
+                        else:
+                            await native_arrangement_activity_dependencies(
+                                hass, entry, registry
+                            )
                 return
             await native_automatic_vbus_profile(hass, entry, registry)
             await native_telemetry_publication_measurement(

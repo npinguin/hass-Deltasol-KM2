@@ -1851,6 +1851,144 @@ class ParameterTests(unittest.TestCase):
             finally:
                 batches.close()
 
+    def test_inactive_split_alternative_preserves_current_positive_member(self):
+        c = parameters_configuration
+        first = c.Setting(
+            "Choice",
+            100,
+            "Choice",
+            "switch",
+            True,
+            dependencies=(c.Dependency("Gate", 90, (1,)),),
+        )
+        second = replace(first, dependencies=(c.Dependency("Gate", 90, (2,)),))
+        profile = replace(parameters.PROFILES[0], settings=(first, second))
+        self.values.update({"Gate": (90, 1), "Choice": (100, 0)})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile,
+                "settings_for",
+                return_value=profile.settings,
+            ),
+        ):
+            previous = self.api.discover(telemetry())
+            scope = parameters.RefreshScope(
+                names=frozenset({"Choice"}), intent="action_dependency"
+            )
+            for gate, order, expected in (
+                (1, (first, second), first),
+                (1, (second, first), first),
+                (2, (first, second), second),
+                (3, (first, second), None),
+            ):
+                with self.subTest(gate=gate, order=order):
+                    self.values["Gate"] = (90, gate)
+                    with patch.object(
+                        parameters,
+                        "planned_setting_grants",
+                        return_value=(
+                            [((setting,), False) for setting in order],
+                            (),
+                        ),
+                    ):
+                        current = self.api.discover(
+                            telemetry(), previous=previous, scope=scope
+                        )
+                    if expected is None:
+                        self.assertFalse(current.configuration)
+                        self.assertEqual(current.property_reasons["Choice"], "inactive")
+                    else:
+                        uid = next(iter(current.configuration))
+                        self.assertEqual(current.configuration[uid].setting, expected)
+                        self.assertIsNotNone(current.command_binding(uid))
+                        self.assertNotIn("Choice", current.property_reasons)
+
+    def test_dependency_selector_renewal_preserves_verified_source_member(self):
+        c = parameters_configuration
+        parent = c.Setting(
+            "Gate",
+            90,
+            "Gate",
+            "switch",
+            True,
+            dependencies=(c.Dependency("Guard", 91, (1, 2)),),
+        )
+        child = c.Setting(
+            "Choice",
+            100,
+            "Choice",
+            "switch",
+            True,
+            dependencies=(
+                c.Dependency("Gate", 90, (1,)),
+                c.Dependency("Guard", 91, (2,)),
+            ),
+        )
+        profile = replace(parameters.PROFILES[0], settings=(parent, child))
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update({"Gate": (90, 1), "Guard": (91, 2), "Choice": (100, 0)})
+        catalogue = importlib.import_module(f"{PACKAGE}.catalog")
+        source = catalogue.source_for(profile.address, profile.configuration_changeset)
+        vendor = catalogue.Catalog(
+            source.digest,
+            tuple(
+                catalogue.Definition(
+                    name,
+                    index,
+                    "preferences",
+                    "Number",
+                    {
+                        "type_chain": ["Number"],
+                        "rpt_storage": "preferences",
+                        "struct_ref": "Root",
+                        "menu_refs": [{"menu": "Root"}],
+                    },
+                )
+                for name, index in (("Gate", 90), ("Guard", 91), ("Choice", 100))
+            ),
+            source,
+        )
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile,
+                "settings_for",
+                return_value=profile.settings,
+            ),
+            patch.object(parameters, "selector_layout", return_value=(("Guard", 91),)),
+        ):
+            previous = self.api.discover(telemetry(), catalog=vendor)
+            parent_uid = next(
+                uid
+                for uid, cap in previous.configuration.items()
+                if cap.setting == parent
+            )
+            previous = replace(
+                previous,
+                selector_hints={
+                    "Guard": parameters.ParameterObservation(91, 1, "read")
+                },
+                selector_plan=None,
+            )
+            for guard, verified in ((2, True), (1, False), (3, False)):
+                with self.subTest(guard=guard):
+                    self.values["Guard"] = (91, guard)
+                    current = self.api.discover(
+                        telemetry(),
+                        catalog=vendor,
+                        previous=previous,
+                        scope=parameters.RefreshScope(
+                            names=frozenset({"Choice"}), intent="action_dependency"
+                        ),
+                    ).reconcile(previous)
+                    if verified:
+                        self.assertIsNotNone(current.command_binding(parent_uid))
+                        self.assertEqual(current.configuration[parent_uid].raw, 1)
+                    else:
+                        self.assertIsNone(current.command_binding(parent_uid))
+                        self.assertEqual(current.last_observation(parent_uid)[0].raw, 1)
+
     def test_inactivity_requires_positive_dependency_evidence_for_every_variant(self):
         c = parameters_configuration
         output = c.RangeDependency("Output", 90, 1, 100)
