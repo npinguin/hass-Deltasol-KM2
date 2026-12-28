@@ -14840,6 +14840,49 @@ async def refresh_external_inventory(
     except TimeoutError as error:
         snapshot = relay.data
         ledger = record_service()
+        pending_control_details = []
+        if changed_indices:
+            for name in sorted(set(names) & relay._pending_names):
+                known = [
+                    (uid, cap)
+                    for uid, cap in snapshot.known_settings.items()
+                    if cap.setting.name == name
+                ]
+                live = [
+                    (uid, cap)
+                    for uid, cap in snapshot.configuration.items()
+                    if cap.setting.name == name
+                ]
+                pending_control_details.append(
+                    {
+                        "name": name,
+                        "property_reason": snapshot.property_reasons.get(name),
+                        "retry_count": snapshot.retry_counts.get(name, 0),
+                        "suspended": snapshot.discovery_suspended(name),
+                        "known": [
+                            {
+                                "index": cap.setting.index,
+                                "dependency_context": cap.dependency_context,
+                                "observation_at": repr(
+                                    snapshot.last_observation(uid)[1]
+                                ),
+                            }
+                            for uid, cap in known
+                        ],
+                        "live": [
+                            {
+                                "index": cap.setting.index,
+                                "current_binding": snapshot.current_read_binding(
+                                    uid, cap
+                                ),
+                                "observation_at": repr(
+                                    snapshot.last_observation(uid)[1]
+                                ),
+                            }
+                            for uid, cap in live
+                        ],
+                    }
+                )
         pending_inventory = (
             snapshot.inventory_pending[0]
             if snapshot.inventory_pending is not None
@@ -14992,6 +15035,10 @@ async def refresh_external_inventory(
                 "selectors": snapshot.selector_coverage,
                 "failed_objects": snapshot.failed_objects,
                 "pending_names": sorted(relay._pending_names),
+                "pending_scoped_names": sorted(set(names) & relay._pending_names)
+                if changed_indices
+                else [],
+                "pending_control_details": pending_control_details,
                 "pending_weekly_owners": sorted(relay._pending_weekly_owners),
                 "last_full_attempt": relay._last_full_attempt,
                 "cooldown_seconds": relay.api.parameter_cooldown_remaining(),
