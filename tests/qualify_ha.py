@@ -7949,7 +7949,9 @@ async def native_configuration_evidence(hass, entry):
     return diagnostic["configuration_controls"]
 
 
-def require_inactive_configuration(hass, entity, previous, controls):
+def require_inactive_configuration(
+    hass, entity, previous, controls, *, observation_before=None
+):
     """HA omits extra attributes for unavailable entities; diagnostics retains them."""
     state = hass.states.get(entity)
     assert state and state.state == "unavailable", (entity, previous, state)
@@ -7958,7 +7960,12 @@ def require_inactive_configuration(hass, entity, previous, controls):
     assert row["command_identity_current"] is False, row
     assert row["value"] is None, row
     for key in ("last_observed_value", "last_observed_at"):
-        assert row[key] == previous.attributes[key], (key, previous, row)
+        expected = (
+            observation_before.isoformat()
+            if key == "last_observed_at" and observation_before is not None
+            else previous.attributes[key]
+        )
+        assert row[key] == expected, (key, previous, row)
 
 
 async def native_solar_topology_dependencies(
@@ -8687,23 +8694,43 @@ async def native_weekly_allocation_withdrawal(hass, registry, entry, slot, days)
     assert Peer.extra_values[allocation] == 1
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
     words = {index: tuple(value) for index, value in Peer.weekly_words.items()}
+    history = {}
+    publish = relay._publish_action
+
+    def observe_withdrawal(snapshot):
+        # Unchanged native publication can retain an older timestamp.
+        # Capture the exact physical history at the withdrawal boundary.
+        for uid, _, previous in cohort.values():
+            name = previous.attributes["parameter"]
+            if uid in history or snapshot.property_reasons.get(name) != "inactive":
+                continue
+            cap, stamp = relay.data.last_observation(uid)
+            assert cap and stamp and tuple(cap.raw) == words[cap.setting.index]
+            assert snapshot.last_observation(uid) == (cap, stamp)
+            history[uid] = stamp
+        publish(snapshot)
+
     try:
         Peer.extra_values[allocation] = 0
-        try:
-            await hass.services.async_call(
-                "text",
-                "set_value",
-                {"entity_id": monday, "value": "09:00-10:00"},
-                blocking=True,
-            )
-        except HomeAssistantError as error:
-            rejection = str(error)
-        else:
-            raise AssertionError("Expired weekly allocation accepted")
+        with patch.object(relay, "_publish_action", new=observe_withdrawal):
+            try:
+                await hass.services.async_call(
+                    "text",
+                    "set_value",
+                    {"entity_id": monday, "value": "09:00-10:00"},
+                    blocking=True,
+                )
+            except HomeAssistantError as error:
+                rejection = str(error)
+            else:
+                raise AssertionError("Expired weekly allocation accepted")
         assert rejection, "Missing rejection evidence"
+        assert history.keys() == {uid for uid, _, _ in cohort.values()}, history
         controls = await native_configuration_evidence(hass, entry)
-        for _, target, previous in cohort.values():
-            require_inactive_configuration(hass, target, previous, controls)
+        for uid, target, previous in cohort.values():
+            require_inactive_configuration(
+                hass, target, previous, controls, observation_before=history[uid]
+            )
         assert not live_days()
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
     finally:
@@ -19780,7 +19807,9 @@ LOCAL_LIFECYCLE_PHASES = (
     "smoke-lifecycle-recovery",
     "smoke-lifecycle-startup",
     "smoke-lifecycle-arrangement",
+    "smoke-lifecycle-arrangement-recovery",
     "smoke-lifecycle-arrangement-scoped",
+    "smoke-lifecycle-weekly",
 )
 
 
@@ -20832,13 +20861,34 @@ async def developer_smoke(directory, phase):
             if lifecycle == "startup":
                 await native_startup_configuration_recovery(hass, entry, registry)
                 return
-            if lifecycle in ("arrangement", "arrangement-scoped"):
+            if lifecycle == "weekly":
+                Peer.paced_wire = None
+                Peer.all_packet_timestamps = False
+                Peer.packet_timestamp = None
+                Peer.snapshot_timestamp = None
+                Peer.module_packet_timestamp = None
+                await runtime.coordinator.async_refresh()
+                await await_native_control_recovery(
+                    relay,
+                    {
+                        "isolated-gateway_7112_Wsu1_Schaltuhr_Woche_TagMo_Daten_configuration"
+                    },
+                )
+                await native_weekly_allocation_withdrawal(
+                    hass, registry, entry, 1, ("Mo",)
+                )
+                return
+            if lifecycle in (
+                "arrangement",
+                "arrangement-scoped",
+                "arrangement-recovery",
+            ):
                 if lifecycle == "arrangement":
                     await native_automatic_vbus_profile(hass, entry, registry)
                     await native_telemetry_publication_measurement(
                         hass, entry, registry, directory, sensor
                     )
-                else:
+                elif lifecycle == "arrangement-scoped":
                     print(
                         "NATIVE_SCOPED_ARRANGEMENT inventory/Recorder not measured; "
                         "separate full qualification remains mandatory",
@@ -20850,6 +20900,21 @@ async def developer_smoke(directory, phase):
                 Peer.snapshot_timestamp = None
                 Peer.module_packet_timestamp = None
                 await runtime.coordinator.async_refresh()
+                if lifecycle == "arrangement-recovery":
+                    button = registry.async_get_entity_id(
+                        "button",
+                        "deltasol",
+                        f"{entry.entry_id}_configuration_discovery",
+                    )
+                    assert button
+                    await refresh_external_inventory(
+                        relay, 7739, 6817, 6914, 7570, 7711, include_dependents=False
+                    )
+                    print(
+                        "NATIVE_SCOPED_ARRANGEMENT_RECOVERY exact setup only; "
+                        "full inventory/Recorder qualification remains separate",
+                        flush=True,
+                    )
                 owner_type = type(relay)
                 wait_entities = owner_type._async_wait_action_entities
 
@@ -20956,9 +21021,26 @@ async def developer_smoke(directory, phase):
                                 )
                                 assert Peer.settings[6817] == raw
                         else:
-                            await native_arrangement_activity_dependencies(
+                            identities = await native_arrangement_activity_dependencies(
                                 hass, entry, registry
                             )
+                if lifecycle == "arrangement-recovery":
+                    cohort = operational_ids(relay.data)
+                    await native_activation_only_module_recovery(hass, entry, registry)
+                    await await_native_control_recovery(relay, cohort)
+                    for uid, (entity_id, device_id, state) in identities.items():
+                        actual = hass.states.get(entity_id)
+                        assert actual and actual.state == state, (uid, state, actual)
+                        assert registry.async_get(entity_id).device_id == device_id
+                    with qualification_capture_filter():
+                        await native_active_capture_shutdown(
+                            hass,
+                            entry,
+                            button,
+                            directory,
+                            len(qualification_fixture_names()),
+                        )
+                    stopped = True
                 return
             await native_automatic_vbus_profile(hass, entry, registry)
             await native_telemetry_publication_measurement(
@@ -21213,7 +21295,6 @@ async def developer_smoke(directory, phase):
                 # expectation. Require the exact native readbacks to survive
                 # the intervening EM recovery before shutting HA down.
                 await await_native_control_recovery(relay, prepared["cohort"])
-                await hass.async_block_till_done()
                 for uid, (entity_id, device_id, state) in identities.items():
                     actual = hass.states.get(entity_id)
                     assert actual and actual.state == state, (uid, state, actual)
