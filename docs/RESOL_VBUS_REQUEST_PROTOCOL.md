@@ -136,9 +136,11 @@ prerequisites never become positive completion or new write authority.
 An interrupting transport fault after partial progress publishes the compatible
 checkpoint and then propagates the original fault; partial results must not
 turn the failed update into a successful coordinator completion. Compatible
-resumed property work does not acquire another preparation-only grant merely
-because failed non-weekly object demand is also present. Weekly reference
-recovery retains its existing live prerequisite checks.
+resumed property work finishes its selected members before incorporating new
+failed-object retry demand. Retry ownership remains in the existing failed
+objects; it cannot impose another preparation-only grant on unrelated pending
+members. Weekly reference recovery follows the actual selected weekly members
+and retains its existing live prerequisite checks.
 The ordinary preview and its projected targets reuse structural demand
 preparation, due measurement plans and calibration eligibility only within the
 same synchronous evaluation. Target-dependent due

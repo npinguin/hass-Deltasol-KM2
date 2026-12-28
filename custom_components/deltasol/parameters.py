@@ -11149,12 +11149,22 @@ class RelayParameters:
         scoped = scope is not None and previous is not None
         if scoped and previous.controller != controller:
             raise VBusError("Controller identity changed during discovery")
+        resumed_names = (
+            previous.inventory_pending[0]
+            if scoped
+            and scope.rotate_inventory
+            and previous.inventory_pending is not None
+            else None
+        )
+        if resumed_names is not None and scope.objects:
+            scope = replace(scope, objects=frozenset())
         scoped_selector_names = set()
         recover_weekly_owners = scoped and any(
             cap.setting.weekly_slot is not None
             and not cap.owners
             and (
                 cap.setting.name in scope.names
+                or cap.setting.name in (resumed_names or ())
                 or ("weekly", cap.setting.weekly_slot) in scope.objects
             )
             for cap in previous.known_settings.values()
@@ -11210,15 +11220,7 @@ class RelayParameters:
                 or previous.inventory_pending is not None
                 or inventory_prepared
             )
-            and (
-                not scope.objects
-                or inventory_prepared
-                or (
-                    scope.rotate_inventory
-                    and previous.inventory_pending is not None
-                    and all(key[0] != "weekly" for key in scope.objects)
-                )
-            )
+            and (not scope.objects or inventory_prepared)
             and not scope.owners
             and not scope.recovery_relays
             and (not recover_weekly_owners or weekly_references_current)

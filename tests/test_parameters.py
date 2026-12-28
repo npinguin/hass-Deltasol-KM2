@@ -13501,16 +13501,18 @@ class ParameterTests(unittest.TestCase):
                 )
             )
             failed_object = ("device", profile.address)
-            retry = replace(paused, failed_objects=(failed_object,))
+            unrelated = ("weekly", 1)
+            retry = replace(paused, failed_objects=(failed_object, unrelated))
             before = self.api.transport_health()["sessions"]
             recovered_retry = self.api.discover(
                 telemetry(),
                 previous=retry,
-                scope=replace(scope, objects=frozenset({failed_object})),
+                scope=replace(scope, objects=frozenset({failed_object, unrelated})),
             )
             self.assertIsNone(recovered_retry.inventory_pending)
             self.assertEqual(next(iter(recovered_retry.configuration.values())).raw, 1)
             self.assertEqual(self.api.transport_health()["sessions"], before + 1)
+            self.assertIn(unrelated, recovered_retry.failed_objects)
             boundary = datetime.now(UTC) - timedelta(seconds=1)
             prepared = replace(
                 recovered_retry,
