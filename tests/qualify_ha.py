@@ -6647,6 +6647,9 @@ async def qualify(directory, phase):
                 assert initial.capture.offset == 3
         assert entry.options["vbus_password"] == "local-test"
         assert entry.state == ConfigEntryState.LOADED
+        # HA setup completion does not await the supported background startup.
+        # Controls are required here, so observe its actual completion first.
+        await await_parameter_start(entry)
         select = registry.async_get_entity_id("select", "deltasol", SELECT_UID)
         assert select
         identity["select"] = select
@@ -19841,6 +19844,8 @@ async def developer_smoke(directory, phase):
         # reads can publish the new ordinary preference value.
         assert Peer.settings[18260] == 0
         Peer.settings[18260] = 1
+        assert Peer.settings[13701] == 1260
+        Peer.settings[13701] = 1275
         assert Peer.cadence_trace is None
         Peer.cadence_trace = restoration_trace
 
@@ -20544,10 +20549,16 @@ async def developer_smoke(directory, phase):
             for name, kind, expected in (
                 ("Heizung_Heizkreis1_Betriebsart", "select", "Auto"),
                 ("Display_Invertiert", "switch", "off"),
+                ("Heizung_Heizkreis1_tSommerTagAus", "number", 1260),
             ):
                 uid = f"isolated-gateway_7112_{name}_configuration"
                 entity_id = registry.async_get_entity_id(kind, "deltasol", uid)
-                assert entity_id and hass.states.get(entity_id).state == expected
+                state = hass.states.get(entity_id) if entity_id else None
+                assert state and (
+                    float(state.state) == expected
+                    if kind == "number"
+                    else state.state == expected
+                )
                 priority_identity[uid] = [
                     entity_id,
                     registry.async_get(entity_id).device_id,
@@ -20605,12 +20616,18 @@ async def developer_smoke(directory, phase):
             for name, kind, expected in (
                 ("Heizung_Heizkreis1_Betriebsart", "select", "Auto"),
                 ("Display_Invertiert", "switch", "on"),
+                ("Heizung_Heizkreis1_tSommerTagAus", "number", 1275),
             ):
                 uid = f"isolated-gateway_7112_{name}_configuration"
                 entity_id, device_id = prior["priority_identity"][uid]
                 assert registry.async_get_entity_id(kind, "deltasol", uid) == entity_id
                 assert registry.async_get(entity_id).device_id == device_id
-                assert hass.states.get(entity_id).state == expected
+                state = hass.states.get(entity_id)
+                assert state and (
+                    float(state.state) == expected
+                    if kind == "number"
+                    else state.state == expected
+                )
 
             def first_released_read(index):
                 return next(
@@ -20624,7 +20641,10 @@ async def developer_smoke(directory, phase):
                 )
 
             operating_grant = first_released_read(14014)
-            ordinary_grant = first_released_read(18260)
+            # Display_Invertiert is now a required independent startup setting,
+            # not an ordinary P3 oracle. Keep its exact restoration assertion;
+            # prove strict P1-before-P3 against the dependent static time field.
+            ordinary_grant = first_released_read(13701)
             assert operating_grant < ordinary_grant, (
                 operating_grant,
                 ordinary_grant,
