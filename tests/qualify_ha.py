@@ -14984,6 +14984,51 @@ async def refresh_external_inventory(
             if snapshot is not None
             else None
         )
+        pending_categories = Counter(
+            "inactive"
+            if detail["property_reason"] == "inactive"
+            else "known_live"
+            if any(row["current_binding"] for row in detail["live"])
+            else "known_unbound"
+            if detail["known"]
+            else "unobserved"
+            for detail in pending_control_details
+        )
+        dependency_service = ledger["by_priority"].get("P0/P0", {})
+        print(
+            "NATIVE_SCOPED_RECOVERY_TIMEOUT "
+            + json.dumps(
+                {
+                    "changed_indices": changed_indices,
+                    "elapsed_seconds": round(time.monotonic() - started, 1),
+                    "pending_count": len(pending_control_details),
+                    "pending_categories": dict(sorted(pending_categories.items())),
+                    "pending_sample": [
+                        {
+                            "name": detail["name"],
+                            "reason": detail["property_reason"],
+                            "known": bool(detail["known"]),
+                            "live": bool(detail["live"]),
+                            "current_binding": any(
+                                row["current_binding"] for row in detail["live"]
+                            ),
+                            "retry_count": detail["retry_count"],
+                            "suspended": detail["suspended"],
+                        }
+                        for detail in pending_control_details[:40]
+                    ],
+                    "selectors": snapshot.selector_coverage,
+                    "dependency_grants": dependency_service.get(
+                        "hard_grants_by_reason", {}
+                    ).get("dependency", 0),
+                    "semantic_receipt_missing": dependency_service.get(
+                        "semantic_receipt_missing", 0
+                    ),
+                },
+                sort_keys=True,
+            ),
+            flush=True,
+        )
         rotation = getattr(snapshot, "inventory_rotation_pending", None)
         raise InventoryRefreshTimeout(
             "Inventory refresh timed out",
