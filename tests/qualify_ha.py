@@ -16203,16 +16203,13 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
     api = relay.api
     read_batch = api.read_configuration_batch
     grant_cycle = relay._grant_cycle
-    capture_kind = "foreground" if runtime.capture_foreground else "capture"
-    phase = next(
-        index for index, kinds in enumerate(ORDINARY_KINDS) if capture_kind in kinds
-    )
-    fairness_limit = (9, 6, 12)[phase]
     ordinary_kinds = frozenset().union(*ORDINARY_KINDS)
-    assert fairness_limit == len(ORDINARY_KINDS[phase]) * 3
     armed = False
     request_probe = {"requests": None}
     admission = {
+        "capture_kind": None,
+        "phase": None,
+        "fairness_limit": None,
         "eligible_since": None,
         "eligible_active_since": None,
         "eligible_seconds": 0.0,
@@ -16222,6 +16219,21 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
         "grants_by_kind": Counter(),
         "intergrant_idle_seconds": [],
     }
+
+    def current_capture_kind():
+        return "foreground" if runtime.capture_foreground else "capture"
+
+    def remember_capture_kind(kind):
+        if admission["capture_kind"] is None:
+            phase = next(
+                index for index, kinds in enumerate(ORDINARY_KINDS) if kind in kinds
+            )
+            fairness_limit = (9, 6, 12)[phase]
+            assert fairness_limit == len(ORDINARY_KINDS[phase]) * 3
+            admission["capture_kind"] = kind
+            admission["phase"] = phase
+            admission["fairness_limit"] = fairness_limit
+        return admission["capture_kind"] == kind
 
     original_requests = relay._ordinary_requests
     original_kind = relay._ordinary_kind
@@ -16265,11 +16277,14 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
         selected = original_kind(snapshot, attempted=attempted, requests=requests)
         current_requests = request_probe["requests"]
         request_probe["requests"] = None
+        capture_kind = current_capture_kind()
+        identity = relay._capture_wait_identity(snapshot, capture_kind)
         eligible = (
             selected is not None
             and current_requests is not None
             and capture_kind in current_requests
-            and relay._capture_wait_identity(snapshot, capture_kind) is not None
+            and identity is not None
+            and remember_capture_kind(capture_kind)
         )
         if eligible:
             begin_eligibility("ordinary_selection")
@@ -16280,7 +16295,7 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
     async def observe_read_ordinary(
         kind, prepare, admit, *, gap, wakeup=None, shared_wait=None
     ):
-        if kind != capture_kind:
+        if kind not in {"capture", "foreground"} or kind != current_capture_kind():
             return await original_read_ordinary(
                 kind,
                 prepare,
@@ -16292,10 +16307,8 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
 
         def observe_admission(wait, continuation=None):
             admitted = admit(wait, continuation)
-            if (
-                admitted
-                and relay._capture_wait_identity(relay.data, capture_kind) is not None
-            ):
+            identity = relay._capture_wait_identity(relay.data, kind)
+            if admitted and identity is not None and remember_capture_kind(kind):
                 begin_eligibility("capture_admission")
             return admitted
 
@@ -16349,6 +16362,16 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
         spacing = [
             gap for gap in admission["intergrant_idle_seconds"] if gap is not None
         ]
+        capture_kind = admission["capture_kind"] or current_capture_kind()
+        phase = admission["phase"]
+        fairness_limit = admission["fairness_limit"]
+        if phase is None:
+            phase = next(
+                index
+                for index, kinds in enumerate(ORDINARY_KINDS)
+                if capture_kind in kinds
+            )
+            fairness_limit = (9, 6, 12)[phase]
         return {
             "capture_kind": capture_kind,
             "phase": f"P{phase + 1}",
@@ -16383,7 +16406,11 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
                     if runtime.capture_task.done():
                         runtime.capture_task.result()
                         return False
-                    if admission["healthy_ordinary_grants"] > fairness_limit:
+                    fairness_limit = admission["fairness_limit"]
+                    if (
+                        fairness_limit is not None
+                        and admission["healthy_ordinary_grants"] > fairness_limit
+                    ):
                         return False
                     if eligible_seconds() >= 30:
                         return False
@@ -16444,7 +16471,9 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
             }
             assert evidence["eligibility_started"], evidence
             assert evidence["eligible_seconds"] <= 30, evidence
-            assert evidence["healthy_ordinary_grants"] <= fairness_limit, evidence
+            assert evidence["healthy_ordinary_grants"] <= evidence["fairness_limit"], (
+                evidence
+            )
             assert all(
                 gap is not None and gap >= 1.5 - 0.001
                 for gap in admission["intergrant_idle_seconds"]
@@ -16460,7 +16489,7 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
             f"eligible={evidence['eligible_seconds']:.2f}s "
             f"target_overrun={evidence['eligible_seconds'] > 10} "
             f"healthy_grants={evidence['healthy_ordinary_grants']}/"
-            f"{fairness_limit} total={total_wait_seconds:.2f}s "
+            f"{evidence['fairness_limit']} total={total_wait_seconds:.2f}s "
             f"min_grant_gap={evidence['minimum_intergrant_idle_seconds']}s "
             f"offset={runtime.capture.offset}",
             flush=True,
