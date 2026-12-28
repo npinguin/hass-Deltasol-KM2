@@ -13110,6 +13110,77 @@ class ParameterTests(unittest.TestCase):
                         )
             self.session.write_verified.assert_not_called()
 
+    def test_property_dependency_read_satisfies_existing_selector_renewal(self):
+        c = parameters_configuration
+        catalog_module = importlib.import_module(f"{PACKAGE}.catalog")
+        guard = c.Dependency("Native_Guard", 41000, (1,))
+        setting = c.Setting("Test_A", 41001, "A", "switch", True, dependencies=(guard,))
+        profile = replace(parameters.PROFILES[0], settings=(setting,), weekly_owners=())
+        source = catalog_module.source_for(
+            profile.address, profile.configuration_changeset
+        )
+        catalog = catalog_module.Catalog(
+            source.digest,
+            (
+                catalog_module.Definition(
+                    guard.name,
+                    guard.index,
+                    "persistent",
+                    "Boolean",
+                    {"type_chain": ["Boolean"], "rpt_storage": "persistent"},
+                ),
+            ),
+            source,
+        )
+        self.session.read.return_value = profile.configuration_changeset
+        self.values.update(
+            {guard.name: (guard.index, 1), setting.name: (setting.index, 1)}
+        )
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile,
+                "settings_for",
+                return_value=profile.settings,
+            ),
+        ):
+            initial = self.api.discover(telemetry(), catalog=catalog)
+            stamp = datetime.now(UTC) - timedelta(minutes=10)
+            hints = {
+                guard.name: parameters.ParameterObservation(guard.index, 1, "read")
+            }
+            previous = replace(
+                initial,
+                selector_hints=hints,
+                selector_plan=parameters.selector_read_plan(
+                    ((guard.name, guard.index),), catalog, hints, profile=profile
+                ),
+                selector_total=1,
+                selector_observation_times={guard.name: stamp},
+                cached_selectors=frozenset(),
+            )
+            result = self.api.discover(
+                telemetry(),
+                catalog=catalog,
+                previous=previous,
+                scope=parameters.RefreshScope(
+                    names=frozenset({setting.name}), routine=True
+                ),
+            ).reconcile(previous)
+            self.assertGreater(result.selector_observation_times[guard.name], stamp)
+            self.assertEqual(result.selector_hints[guard.name].value, 1)
+            self.values.pop(guard.name)
+            refused = self.api.discover(
+                telemetry(),
+                catalog=catalog,
+                previous=previous,
+                scope=parameters.RefreshScope(
+                    names=frozenset({setting.name}), routine=True
+                ),
+            ).reconcile(previous)
+            self.assertEqual(refused.selector_observation_times[guard.name], stamp)
+            self.session.write_verified.assert_not_called()
+
     def test_admitted_activity_read_renews_existing_native_selector(self):
         c = parameters_configuration
         catalogue = importlib.import_module(f"{PACKAGE}.catalog")

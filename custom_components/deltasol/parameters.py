@@ -7944,9 +7944,16 @@ def _read_settings(
             ):
                 values.pop(name, None)
     if selector_renewals is not None:
-        selectors = {
-            setting.installed_by.name for setting in settings if setting.installed_by
-        } | {"TemperatureHysteresisSelector", "FlowSelector", "PressureSelector"}
+        selectors = (
+            {setting.installed_by.name for setting in settings if setting.installed_by}
+            | {
+                name
+                for setting in settings
+                for name in setting.expected
+                if name != setting.name
+            }
+            | {"TemperatureHysteresisSelector", "FlowSelector", "PressureSelector"}
+        )
         selector_renewals.update(
             (name, row)
             for name, row in observed.items()
