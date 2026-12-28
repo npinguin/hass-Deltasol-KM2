@@ -16216,6 +16216,7 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
         "eligible_since": None,
         "eligible_active_since": None,
         "eligible_seconds": 0.0,
+        "eligibility_source": None,
         "start_attempt_id": None,
         "healthy_ordinary_grants": 0,
         "grants_by_kind": Counter(),
@@ -16224,6 +16225,7 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
 
     original_requests = relay._ordinary_requests
     original_kind = relay._ordinary_kind
+    original_read_ordinary = relay._async_read_ordinary
     original_observe = grant_cycle.observe
 
     def hold_batch(*args, **kwargs):
@@ -16246,6 +16248,18 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
             admission["eligible_seconds"] += now - active_since
             admission["eligible_active_since"] = None
 
+    def begin_eligibility(source):
+        now = time.monotonic()
+        if admission["eligible_active_since"] is None:
+            admission["eligible_active_since"] = now
+            if admission["eligible_since"] is None:
+                admission["eligible_since"] = now
+                admission["eligibility_source"] = source
+                health = api.parameter_transport_health() or {}
+                admission["start_attempt_id"] = health.get("sessions", 0) + int(
+                    health.get("active_session_started_at") is not None
+                )
+
     def observe_kind(snapshot, *, attempted=None, requests=None):
         request_probe["requests"] = requests
         selected = original_kind(snapshot, attempted=attempted, requests=requests)
@@ -16257,19 +16271,42 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
             and capture_kind in current_requests
             and relay._capture_wait_identity(snapshot, capture_kind) is not None
         )
-        now = time.monotonic()
         if eligible:
-            if admission["eligible_active_since"] is None:
-                admission["eligible_active_since"] = now
-                if admission["eligible_since"] is None:
-                    admission["eligible_since"] = now
-                    health = api.parameter_transport_health() or {}
-                    admission["start_attempt_id"] = health.get("sessions", 0) + int(
-                        health.get("active_session_started_at") is not None
-                    )
+            begin_eligibility("ordinary_selection")
         else:
-            close_eligibility(now)
+            close_eligibility(time.monotonic())
         return selected
+
+    async def observe_read_ordinary(
+        kind, prepare, admit, *, gap, wakeup=None, shared_wait=None
+    ):
+        if kind != capture_kind:
+            return await original_read_ordinary(
+                kind,
+                prepare,
+                admit,
+                gap=gap,
+                wakeup=wakeup,
+                shared_wait=shared_wait,
+            )
+
+        def observe_admission(wait, continuation=None):
+            admitted = admit(wait, continuation)
+            if (
+                admitted
+                and relay._capture_wait_identity(relay.data, capture_kind) is not None
+            ):
+                begin_eligibility("capture_admission")
+            return admitted
+
+        return await original_read_ordinary(
+            kind,
+            prepare,
+            observe_admission,
+            gap=gap,
+            wakeup=wakeup,
+            shared_wait=shared_wait,
+        )
 
     def observe_grant(
         kind, before, after, scope_identity=None, *, permit=None, members=()
@@ -16317,6 +16354,7 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
             "phase": f"P{phase + 1}",
             "fairness_limit": fairness_limit,
             "eligibility_started": admission["eligible_since"] is not None,
+            "eligibility_source": admission["eligibility_source"],
             "eligible_seconds": round(eligible_seconds(), 3),
             "healthy_ordinary_grants": admission["healthy_ordinary_grants"],
             "grants_by_kind": dict(admission["grants_by_kind"]),
@@ -16333,6 +16371,7 @@ async def start_held_capture(hass, entry, button, *, after_offset=0):
             patch.object(api, "read_configuration_batch", new=hold_batch),
             patch.object(relay, "_ordinary_requests", new=observe_requests),
             patch.object(relay, "_ordinary_kind", new=observe_kind),
+            patch.object(relay, "_async_read_ordinary", new=observe_read_ordinary),
             patch.object(grant_cycle, "observe", new=observe_grant),
         ):
             await hass.services.async_call(
