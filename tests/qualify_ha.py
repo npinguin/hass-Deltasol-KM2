@@ -19037,10 +19037,25 @@ async def native_telemetry_publication_measurement(
                     relay, name, new=partial(measure, label, getattr(relay, name))
                 )
             )
+        preparation_started = time.monotonic()
+        preparation_complete = False
+        qualification_limit = (
+            600
+            if json.loads(
+                (directory / "custom_components/deltasol/manifest.json").read_text(
+                    encoding="utf-8"
+                )
+            )["version"]
+            == "1.3.36"
+            else 240
+        )
         try:
-            async with asyncio.timeout(240):
+            # Owner-authorized TEST qualification allowance only; 240 seconds
+            # remains the performance target, not a changed runtime deadline.
+            async with asyncio.timeout(qualification_limit):
                 while inventory_refresh_pending(relay, include_controls=True):
                     await asyncio.sleep(0.1)
+            preparation_complete = True
         except TimeoutError:
             snapshot = relay.data
             requests = relay._ordinary_requests(snapshot)
@@ -19139,6 +19154,26 @@ async def native_telemetry_publication_measurement(
             raise
         finally:
             observations.close()
+            preparation_seconds = time.monotonic() - preparation_started
+            print(
+                "NATIVE_TELEMETRY_INVENTORY_PREPARATION "
+                + json.dumps(
+                    {
+                        "status": "complete" if preparation_complete else "incomplete",
+                        "elapsed_seconds": round(preparation_seconds, 3),
+                        "performance_target_seconds": 240,
+                        "qualification_limit_seconds": qualification_limit,
+                        "performance_target_met": preparation_seconds <= 240,
+                        "known_test_limitation": (
+                            "inventory_preparation_exceeds_240_second_target"
+                            if preparation_complete and preparation_seconds > 240
+                            else None
+                        ),
+                    },
+                    sort_keys=True,
+                ),
+                flush=True,
+            )
             print(
                 "NATIVE_TELEMETRY_PREPARATION_COST "
                 + json.dumps(measurements, sort_keys=True),

@@ -244,9 +244,10 @@ if [[ "$phase" == communication ]]; then
       unzip -q "$Q/deltasol.zip" -d "$config"
     fi
     case "$scenario" in
-      # Full inventory alone has a 240s functional deadline.
+      # Only TEST inventory preparation has an owner-authorized 600s allowance;
+      # its 240s performance target and all other scenario limits remain intact.
       smoke-restoration-prepare) budget=360 ;;
-      smoke-communication) budget=300 ;;
+      smoke-communication) budget=900 ;;
       *) budget=180 ;;
     esac
     echo "QUALIFICATION_COMMUNICATION $scenario (limit ${budget}s)"

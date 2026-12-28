@@ -616,6 +616,11 @@ progress. The context requires the same current controller, profile and
 changeset, is consumed by that one dispatch, and does not suppress renewed or
 changed controls, failed sources, module recovery or the final inventory
 publication. Native publication-cost and completion evidence remain required.
+For the owner-authorized 1.3.36 TEST candidate only, the native inventory
+preparation before telemetry/Recorder measurement may take at most 600 seconds.
+Its performance target remains 240 seconds. Report actual elapsed time and any
+target overrun as a known TEST limitation; keep full inventory and actual
+Recorder assertions, runtime deadlines, fairness, ownership and safety intact.
 The exclusive-owner filter now uses the current single-entry API where
 available, retaining the multi-entry check for older HA and restored composite
 devices. Local tests include actual HA 2025.5 and 2026.12 registry objects,

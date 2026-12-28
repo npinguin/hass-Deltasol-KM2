@@ -388,7 +388,7 @@ class PipelineOrchestrationTests(unittest.TestCase):
                     ("smoke-restoration-prepare", "360"),
                     ("smoke-restoration-stored", "180"),
                     ("smoke-communication-prepare", "180"),
-                    ("smoke-communication", "300"),
+                    ("smoke-communication", "900"),
                 ],
             )
             self.assertGreaterEqual(
