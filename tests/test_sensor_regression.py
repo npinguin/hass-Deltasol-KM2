@@ -1589,6 +1589,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             and node.name
             in (
                 "async_add_listener",
+                "async_update_listeners",
                 "_progress_control_source_current",
                 "_unchanged_progress_control",
                 "_notify_progress",
@@ -1624,6 +1625,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         relay.listeners = []
         relay.closing = False
         relay._progress_control_context = None
+        relay._native_function_device_registration = None
         controller = object()
         module_device = SimpleNamespace(address=0x6651)
         profile = object()
@@ -1694,11 +1696,13 @@ class TelemetryContinuityTests(unittest.TestCase):
         unscoped = Mock()
         relay.async_add_listener(unscoped)
 
-        def publish(previous, current, *, scoped=True):
+        def publish(previous, current, *, scoped=True, final=False):
             relay.data = current
             if scoped:
                 relay._notify_progress(previous)
             else:
+                if final:
+                    relay._progress_control_context = (previous, current)
                 relay.async_update_listeners()
             self.assertIsNone(relay._progress_control_context)
             self.assertFalse(relay.defer_inventory_projection)
@@ -1707,7 +1711,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         publish(first, first)
         self.assertEqual(sum(c.call_count for c in controls.values()), 100)
         second = snapshot(changed=("1",), retry=("2",), reasons=("3",))
-        publish(first, second)
+        publish(first, second, scoped=False, final=True)
         self.assertEqual(sum(c.call_count for c in controls.values()), 103)
         for uid in ("1", "2", "3"):
             self.assertEqual(controls[uid].call_count, 2)

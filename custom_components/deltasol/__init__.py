@@ -4903,6 +4903,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             super().async_update_listeners()
         finally:
             self._native_function_device_registration = previous
+            self._progress_control_context = None
 
     def _progress_control_source_current(self, uid, kind):
         """A missing source or recovery must not establish a skip baseline."""
@@ -7731,6 +7732,18 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     self.api.parameter_transport_health() or {}
                 ).get("consecutive_transport_failures", 0):
                     self._command_only_bootstrapped = True
+                if (
+                    routine
+                    and was_current
+                    and grant_metrics["sessions"] == 1
+                    and not grant_metrics["faulted"]
+                    and result.controller == previous.controller
+                    and result.profile is previous.profile
+                    and result.changeset == previous.changeset
+                ):
+                    # Reuse the exact-control filter for HA's final one-grant
+                    # publication; listener dispatch consumes this context.
+                    self._progress_control_context = (previous, result)
                 return result
         except asyncio.CancelledError:
             async with self._lock:

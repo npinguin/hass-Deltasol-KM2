@@ -18383,6 +18383,7 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         identity = parameters.DeviceIdentity(0, 0x7112, "controller", "gateway")
 
         class RefreshSnapshot(SimpleNamespace):
+            profile = object()
             selector_plan = None
             incomplete = False
             cached_hardware = frozenset()
@@ -20700,6 +20701,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         kwargs["grant_metrics"]["faulted"] = True
                         kwargs["grant_metrics"]["sessions"] = 1
                     if scenario == "routine_progress":
+                        kwargs["grant_metrics"]["sessions"] = 1
+                        snapshot.profile = object()
                         kwargs["progress"](snapshot)
                     return snapshot
 
@@ -20753,6 +20756,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(reader.await_args.kwargs["scope"].routine)
                     owner._notify_progress.assert_not_called()
                     self.assertIs(owner.data, snapshot)
+                    self.assertEqual(
+                        getattr(owner, "_progress_control_context", None),
+                        (snapshot, snapshot),
+                    )
                 else:
                     self.assertIn("old", owner._pending_names)
                     self.assertIsNotNone(owner._local_refusal_scope)
