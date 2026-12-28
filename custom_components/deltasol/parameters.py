@@ -4139,6 +4139,50 @@ class RelayDiscovery:
             )
         }
 
+    def pending_selector_reads(self, previous, names):
+        """Return unresolved selectors still eligible for this scoped attempt."""
+        pending = set()
+        for name in self.unresolved_selector_reads(previous, names):
+            row = self.selector_hints.get(name)
+            stamp = self.selector_observation_times.get(name)
+            prior_stamp = previous.selector_observation_times.get(name)
+            if (
+                row is None
+                or name in self.cached_selectors
+                or stamp is None
+                or (prior_stamp is not None and stamp <= prior_stamp)
+            ):
+                pending.add(name)
+        return pending
+
+    def selector_dependency_scope(self, previous, *names):
+        """Return controls and owners gated by the named selectors."""
+        dependents = set()
+        owners = set()
+        for name in names:
+            controls, _, linked_owners = previous.affected_configuration(name)
+            dependents.update(controls)
+            owners.update(linked_owners)
+        return dependents, owners
+
+    def pending_scoped_demands(self, previous, names, owners=()):
+        """Keep dependent work gated until its selector evidence is current."""
+        names = set(names)
+        owners = set(owners)
+        unresolved_selectors = self.unresolved_selector_reads(previous, names)
+        blocked_controls, blocked_owners = self.selector_dependency_scope(
+            previous, *unresolved_selectors
+        )
+        controls = names - unresolved_selectors - blocked_controls
+        pending_names = self.unresolved_control_reads(previous, controls)
+        pending_names.update(
+            self.pending_selector_reads(previous, unresolved_selectors)
+        )
+        pending_owners = self.unresolved_weekly_owners(
+            previous, owners - blocked_owners
+        )
+        return pending_names, pending_owners
+
     def unresolved_control_reads(self, previous, names, *, include_deferred=False):
         """Retain urgent read debt only while the exact owner can receive a grant.
 

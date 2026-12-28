@@ -14717,6 +14717,77 @@ class ParameterTests(unittest.TestCase):
         pending, _ = settled.unresolved_dependency_demands(snapshot, "Solar_Relais1_Nr")
         self.assertFalse(pending)
 
+    def test_scoped_recovery_waits_for_selector_before_dependent_reads(self):
+        profile = parameters.PROFILES[0]
+        setting = next(
+            setting for setting in profile.settings if setting.name == "Solar_Sp1_dTein"
+        )
+        identity = parameters.DeviceIdentity(
+            0, profile.address, "controller", "gateway"
+        )
+        dependency = "Solar_Relais1_Nr"
+        uid = parameters.ConfigurationCapability(
+            setting,
+            identity,
+            identity,
+            profile.configuration_changeset,
+            1,
+        ).unique_id
+        prior_time = datetime.now(UTC) - timedelta(seconds=2)
+        selector_plan = SimpleNamespace(selectors=((dependency, 3452),))
+        previous = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=identity,
+            changeset=profile.configuration_changeset,
+            configuration={
+                uid: parameters.ConfigurationCapability(
+                    setting,
+                    identity,
+                    identity,
+                    profile.configuration_changeset,
+                    1,
+                )
+            },
+            observation_times={uid: prior_time},
+            selector_hints={
+                dependency: parameters.ParameterObservation(3452, 1, "read")
+            },
+            selector_observation_times={dependency: prior_time},
+            selector_plan=selector_plan,
+        )
+        self.assertEqual(
+            previous.pending_selector_reads(previous, {dependency}), {dependency}
+        )
+        unresolved = replace(
+            previous,
+            selector_hints={
+                dependency: parameters.ParameterObservation(None, None, "not_resolved")
+            },
+            selector_observation_times={dependency: prior_time + timedelta(seconds=1)},
+            unverified_bindings=frozenset({uid}),
+        )
+
+        self.assertIn(
+            setting.name,
+            unresolved.unresolved_dependency_demands(previous, dependency)[0],
+        )
+        self.assertEqual(
+            unresolved.pending_scoped_demands(previous, {dependency, setting.name}),
+            (set(), set()),
+        )
+        self.assertIsNone(unresolved.command_binding(uid))
+
+        verified = replace(
+            previous,
+            selector_observation_times={dependency: prior_time + timedelta(seconds=1)},
+        )
+        self.assertEqual(
+            verified.pending_scoped_demands(previous, {dependency, setting.name}),
+            ({setting.name}, set()),
+        )
+
     def test_write_invalidation_retains_evidence_without_refreshing_other_times(self):
         first = self.api.discover(telemetry())
         dependent = parameters.ConfigurationCapability(
@@ -17784,6 +17855,11 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             inventory_rotation_pending = (
                 parameters.RelayDiscovery.inventory_rotation_pending
             )
+            pending_selector_reads = parameters.RelayDiscovery.pending_selector_reads
+            selector_dependency_scope = (
+                parameters.RelayDiscovery.selector_dependency_scope
+            )
+            pending_scoped_demands = parameters.RelayDiscovery.pending_scoped_demands
 
             def __init__(self, **kwargs):
                 kwargs.setdefault("retained_relays", {})
@@ -19904,6 +19980,12 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     unresolved_control_reads=Mock(return_value={"old"}),
                     unresolved_selector_reads=Mock(return_value=set()),
                     unresolved_weekly_owners=Mock(return_value=set()),
+                )
+                snapshot.pending_scoped_demands = Mock(
+                    side_effect=lambda previous, names, owners=(), current=snapshot: (
+                        current.unresolved_control_reads(previous, names),
+                        current.unresolved_weekly_owners(previous, owners),
+                    )
                 )
                 snapshot.reconcile = Mock(return_value=snapshot)
                 refused = parameters.RefreshScope(names=frozenset({"old"}))

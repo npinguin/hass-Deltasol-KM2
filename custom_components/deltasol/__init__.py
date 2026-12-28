@@ -7622,22 +7622,11 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     baseline = dependency_baseline or previous
                     self._pending_names.difference_update(requested_names)
                     self._pending_weekly_owners.difference_update(requested_owners)
-                    self._pending_names.update(
-                        result.unresolved_control_reads(baseline, requested_names)
+                    pending_names, pending_owners = result.pending_scoped_demands(
+                        baseline, requested_names, requested_owners
                     )
-                    unresolved_selectors = result.unresolved_selector_reads(
-                        baseline, requested_names
-                    )
-                    self._pending_names.update(unresolved_selectors)
-                    for name in unresolved_selectors:
-                        dependents, affected_owners = (
-                            result.unresolved_dependency_demands(baseline, name)
-                        )
-                        self._pending_names.update(dependents)
-                        self._pending_weekly_owners.update(affected_owners)
-                    self._pending_weekly_owners.update(
-                        result.unresolved_weekly_owners(baseline, requested_owners)
-                    )
+                    self._pending_names.update(pending_names)
+                    self._pending_weekly_owners.update(pending_owners)
                 if not (scope and scope.recovery_relays):
                     # A partial refresh may publish completed observations
                     # while a later grant fails. Recover controls before scans.

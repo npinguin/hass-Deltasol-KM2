@@ -104,11 +104,14 @@ control's saved dependency context, retain that control's existing observation
 and settle its redundant re-read obligation. Missing, refused, or differing
 dependency evidence cannot settle the obligation; a disproved or otherwise
 unverified binding requires an independent current control read before return.
-While a selector remains unresolved, retain scoped recovery demand only for
-previously observed dependent controls and weekly owners that still carry
-exact read debt—not every theoretical profile candidate. Newly applicable,
-never-observed controls remain subject to the existing inventory discovery
-after their selector evidence is current.
+While a selector remains unresolved, retain its dependent recovery debt only
+for previously observed controls and weekly owners, not every theoretical
+profile candidate. Keep that debt fail-closed but do not grant the dependent
+reads until the selector is current: a refused, mismatched, or unresolved
+selector attempt completes that bounded attempt without becoming positive
+evidence, and the same selector/dependents become eligible again at the next
+bounded renewal. Newly applicable, never-observed controls remain subject to
+the existing inventory discovery after their selector evidence is current.
 
 Calibration reads reuse exact indices from the current verified catalogue when
 available. Each admitted probe still reads its complete planned values under
