@@ -18395,17 +18395,14 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                         await asyncio.sleep(0.1)
                 # The first failure returns control to the scheduler; no
                 # exhausted three-attempt background plan.
-                assert armed and health["failed_sessions"] == before + 1, (
-                    armed,
-                    before,
-                    recovery_evidence(),
-                )
+                # Autonomous recovery may advance before async_refresh returns.
+                # The captured publication is the exact initial failure event.
                 failed_publication = next(
                     publication
                     for publication in failure_publications
                     if not publication["last_update_success"]
                 )
-                assert failed_publication["failed_sessions"] == before + 1, (
+                assert armed and failed_publication["failed_sessions"] == before + 1, (
                     scopes,
                     health,
                     failure_publications,
@@ -18413,6 +18410,19 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert failed_publication["manual"] == "unavailable", failed_publication
                 assert failed_publication["sibling"] == "unavailable", (
                     failed_publication
+                )
+                print(
+                    "NATIVE_CONTRACT initial failure and fail-closed "
+                    + json.dumps(
+                        {
+                            "uid": uid,
+                            "baseline_failed_sessions": before,
+                            "initial_publication": failed_publication,
+                            "failed_sessions_after_refresh": health["failed_sessions"],
+                        },
+                        sort_keys=True,
+                    ),
+                    flush=True,
                 )
                 assert (
                     relay.update_interval.total_seconds()
