@@ -11953,11 +11953,25 @@ async def native_hqm_fallback(hass, entry, registry):
             # reads before settings. Observe a real guarded inactive Type
             # before checking that every missing fallback was withdrawn.
             # Keep healthy HTTP separate from the missing-field cohort.
-            affected = [
-                power,
-                *(entities[field] for field in fields if field not in Peer.hqm_fields),
-            ]
+            affected = {
+                power: HQM_SENSOR_UID,
+                **{
+                    entities[field]: f"00_0010_7131_0100__{field}"
+                    for field in fields
+                    if field not in Peer.hqm_fields
+                },
+            }
             trace = []
+
+            def observation_projection_current():
+                return all(
+                    (observation := telemetry.telemetry_observations.get(key))
+                    is not None
+                    and (state := hass.states.get(entity)) is not None
+                    and state.attributes.get("observed_at")
+                    == (observation[1].isoformat() if observation[1] else None)
+                    for entity, key in affected.items()
+                )
 
             def inactive_observed():
                 return any(
@@ -11973,9 +11987,14 @@ async def native_hqm_fallback(hass, entry, registry):
                     for entity in affected
                 )
 
+            await await_hqm_evidence(
+                "active meter observation publication",
+                observation_projection_current,
+            )
             async with relay._lock:
                 selected_type = Peer.extra_values[17260]
                 assert selected_type in (1, 2)
+                assert observation_projection_current()
                 retained = {entity: hass.states.get(entity) for entity in affected}
                 for entity, state in retained.items():
                     assert state.attributes["source"] == "vbus", (entity, state)
@@ -12283,7 +12302,7 @@ async def native_passive_bootstrap(hass, entry, registry, directory):
         started = time.monotonic()
         assert await hass.config_entries.async_setup(entry.entry_id)
         state = await await_source("vbus_passive", 47.1, 10)
-        assert state.attributes["captured_at"] is None
+        assert state.attributes.get("captured_at") is None
         assert state.attributes["freshness"] == "recent_wire_receipt"
         first_stamp = state.attributes["observed_at"]
         polls = Peer.stream_http_polls
