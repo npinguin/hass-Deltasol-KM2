@@ -2853,6 +2853,9 @@ class GrantProtocolTests(unittest.TestCase):
         self.assertEqual(second_call.kwargs["interval"], timedelta(seconds=15))
         self.assertEqual(second_call.kwargs["lead"], timedelta(seconds=3))
         self.assertEqual(second_call.kwargs["member_projection"], {"member": (20, 30)})
+        self.assertIs(
+            first_call.kwargs["preparation"], second_call.kwargs["preparation"]
+        )
         self.assertIs(project.call_args.args[0], "snapshot")
         self.assertEqual(project.call_args.args[1], preview)
         self.assertEqual(
@@ -2945,13 +2948,29 @@ class GrantProtocolTests(unittest.TestCase):
             coordinator.runtime.performance_test = types.SimpleNamespace(
                 due=Mock(return_value=False)
             )
+            preparation = {}
             requests = namespace["_ordinary_requests_for_interval"](
                 coordinator,
                 snapshot,
                 now=now,
                 interval=timedelta(seconds=15),
                 lead=timedelta(seconds=3),
+                preparation=preparation,
             )
+            repeated = namespace["_ordinary_requests_for_interval"](
+                coordinator,
+                snapshot,
+                now=now,
+                interval=timedelta(seconds=15),
+                lead=timedelta(seconds=3),
+                preparation=preparation,
+                member_projection={"member": (20, 30)},
+            )
+            self.assertEqual(repeated, requests)
+            snapshot.restoration_read_names.assert_called_once()
+            snapshot.failed_recovery_scope.assert_called_once()
+            self.assertEqual(snapshot.due_scope.call_count, 2)
+            self.assertEqual(coordinator._anchor_operating_targets.call_count, 2)
             return requests["inventory"]
 
         saved_boundary = now - timedelta(seconds=30)

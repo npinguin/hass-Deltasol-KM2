@@ -6027,12 +6027,14 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         now = now or datetime.now(UTC)
         interval = self._operational_refresh_interval()
         lead = self._operational_refresh_lead()
+        preparation = {}
         preview = self._ordinary_requests_for_interval(
             snapshot,
             now=now,
             interval=interval,
             lead=lead,
             persist_targets=False,
+            preparation=preparation,
         )
         project = getattr(self, "_project_next_operating_grant", None)
         projection = project(snapshot, preview, now) if callable(project) else None
@@ -6048,6 +6050,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             interval=interval,
             lead=lead,
             member_projection=member_projection,
+            preparation=preparation,
         )
 
     def _ordinary_requests_for_interval(
@@ -6059,6 +6062,7 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         lead,
         persist_targets=True,
         member_projection=None,
+        preparation=None,
     ):
         """Derive runnable exact work from the existing observation owners.
 
@@ -6074,14 +6078,20 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             return {}
         now = now or datetime.now(UTC)
         clock = monotonic()
-        disabled = disabled_static_setting_names(
-            snapshot,
-            er.async_entries_for_config_entry(
-                er.async_get(self.hass), self.telemetry.entry_id
-            ),
-            dr.async_get(self.hass),
-            self.telemetry.entry_id,
-        )
+        # Preview and projected targets share one synchronous live context.
+        # Never retain this preparation beyond the current request evaluation.
+        if preparation is None:
+            preparation = {}
+        if "disabled" not in preparation:
+            preparation["disabled"] = disabled_static_setting_names(
+                snapshot,
+                er.async_entries_for_config_entry(
+                    er.async_get(self.hass), self.telemetry.entry_id
+                ),
+                dr.async_get(self.hass),
+                self.telemetry.entry_id,
+            )
+        disabled = preparation["disabled"]
         resumed = {
             name
             for name, reason in snapshot.property_reasons.items()
@@ -6089,13 +6099,15 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
         }
         live = self.telemetry.observed_inventory
         catalog = self._configuration_catalog()
-        restored_static = snapshot.restoration_read_names(
-            first_attempt=True,
-            inventory=live,
-            catalog=catalog,
-            resumed_names=resumed,
-            priority="P3",
-        )
+        if "restored_static" not in preparation:
+            preparation["restored_static"] = snapshot.restoration_read_names(
+                first_attempt=True,
+                inventory=live,
+                catalog=catalog,
+                resumed_names=resumed,
+                priority="P3",
+            )
+        restored_static = preparation["restored_static"]
         targets = self._anchor_operating_targets(
             snapshot,
             now=now,
@@ -6115,20 +6127,28 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             planned=targets,
             clock=clock,
         )
-        objects, retry_names = snapshot.failed_recovery_scope(
-            disabled, inventory=live, catalog=catalog, resumed_names=resumed
-        )
-        promoted_names, promoted_objects = (
-            snapshot.first_refused_read_retry(
-                disabled,
-                inventory=live,
-                catalog=catalog,
-                resumed_names=resumed,
-                operating_names=retry_names,
+        if "recovery" not in preparation:
+            objects, retry_names = snapshot.failed_recovery_scope(
+                disabled, inventory=live, catalog=catalog, resumed_names=resumed
             )
-            if snapshot.retry_counts
-            else (frozenset(), frozenset())
-        )
+            promoted_names, promoted_objects = (
+                snapshot.first_refused_read_retry(
+                    disabled,
+                    inventory=live,
+                    catalog=catalog,
+                    resumed_names=resumed,
+                    operating_names=retry_names,
+                )
+                if snapshot.retry_counts
+                else (frozenset(), frozenset())
+            )
+            preparation["recovery"] = (
+                objects,
+                retry_names,
+                promoted_names,
+                promoted_objects,
+            )
+        objects, retry_names, promoted_names, promoted_objects = preparation["recovery"]
         requests = {}
         operating = (due.names - due.static_names) | retry_names
         if operating or due.relays:

@@ -10848,6 +10848,166 @@ class ParameterTests(unittest.TestCase):
                 self.assertEqual(grants, [((static,), False), ((everyday,), False)])
             self.session.write_verified.assert_not_called()
 
+    def test_mixed_selector_scope_serves_retained_module_members_at_grant_boundaries(
+        self,
+    ):
+        self._mixed_selector_scope_member_progress(1)
+
+    def test_mixed_selector_scope_serves_retained_members_in_batches(self):
+        self._mixed_selector_scope_member_progress(2)
+
+    def test_mixed_selector_scope_preserves_members_after_interleaving(self):
+        self._mixed_selector_scope_member_progress(1, interleave=True)
+
+    def test_mixed_selector_scope_reconstructs_members_after_restart(self):
+        self._mixed_selector_scope_member_progress(1, restart=True)
+
+    def _mixed_selector_scope_member_progress(
+        self, batch_size, *, interleave=False, restart=False
+    ):
+        from time import process_time
+
+        minimum, maximum = bx_plus.BX_PLUS_PUMP_SETTINGS[10:12]
+        guard = parameters_configuration.Dependency("Native_Type", 90, (1,))
+        selector = parameters_configuration.Setting(
+            guard.name, guard.index, "Type", "switch", True
+        )
+        dependent = parameters_configuration.Setting(
+            "Dependent", 100, "Dependent", "switch", True, installed_by=guard
+        )
+        profile = replace(
+            parameters.PROFILES[0], settings=(selector, dependent, minimum, maximum)
+        )
+        self.session.read.return_value = profile.configuration_changeset
+        self.activate_modules()
+        self.values.update(
+            {
+                selector.name: (selector.index, 1),
+                dependent.name: (dependent.index, 1),
+                minimum.name: (minimum.index, 30),
+                maximum.name: (maximum.index, 80),
+            }
+        )
+        data = {**telemetry(), **module(1)}
+        scope = parameters.RefreshScope(
+            names=frozenset(row.name for row in profile.settings), routine=True
+        )
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile,
+                "settings_for",
+                return_value=profile.settings,
+            ),
+            patch.object(parameters, "SETTINGS_PER_GRANT", batch_size),
+        ):
+            initial = self.api.discover(data)
+            caps = {
+                uid: cap
+                for uid, cap in initial.configuration.items()
+                if cap.setting in (minimum, maximum)
+            }
+            self.assertEqual(len(caps), 2)
+            snapshot = replace(
+                initial,
+                configuration={
+                    uid: cap
+                    for uid, cap in initial.configuration.items()
+                    if uid not in caps
+                },
+                retained_settings={
+                    uid: (cap, initial.observation_times[uid])
+                    for uid, cap in caps.items()
+                },
+            )
+            receipts = []
+            completed_names = set()
+            physical_plans = []
+            planning_seconds = 0
+            started = process_time()
+            for _ in range(8):
+                owner = (
+                    parameters.RelayParameters("gateway", "secret")
+                    if restart
+                    else self.api
+                )
+                planning_started = process_time()
+                planned = owner.planned_discovery_grants(
+                    data, previous=snapshot, scope=scope
+                )
+                planning_seconds += process_time() - planning_started
+                batches = owner.discovery_batches(
+                    data, previous=snapshot, scope=scope, progressive=True
+                )
+                physical = 0
+                result = None
+                try:
+                    while True:
+                        try:
+                            operation = (
+                                batches.throw(result)
+                                if isinstance(result, parameters.ReadDeferred)
+                                else batches.send(result)
+                            )
+                        except StopIteration as finished:
+                            snapshot = finished.value.reconcile(snapshot)
+                            break
+                        if isinstance(operation, parameters.RelayDiscovery):
+                            result = None
+                        elif getattr(operation, "grant_identity", None) is not None:
+                            if physical:
+                                result = parameters.ReadDeferred()
+                            else:
+                                result = operation()
+                                physical += 1
+                                self.assertEqual(
+                                    operation.grant_identity, planned[0][0]
+                                )
+                                physical_plans.append(operation.grant_identity)
+                                completion = getattr(
+                                    operation.args[1], "semantic_completion", None
+                                )
+                                if completion is not None:
+                                    receipt = completion(result)
+                                    receipts.append(receipt)
+                                    if receipt.complete:
+                                        completed_names.update(
+                                            row.name
+                                            for row in operation.args[1].keywords[
+                                                "batch"
+                                            ]
+                                        )
+                        else:
+                            result = operation()
+                finally:
+                    batches.close()
+                if caps.keys() <= snapshot.configuration.keys():
+                    break
+                if interleave:
+                    snapshot = owner.discover(
+                        data,
+                        previous=snapshot,
+                        scope=replace(scope, names=frozenset({selector.name})),
+                    ).reconcile(snapshot)
+            self.assertLessEqual(caps.keys(), snapshot.configuration.keys())
+            self.assertTrue(receipts)
+            self.assertTrue(all(receipt.complete for receipt in receipts))
+            self.assertLessEqual({minimum.name, maximum.name}, completed_names)
+            self.assertLessEqual(len(physical_plans), len(profile.settings))
+            print(
+                "MEMBER_PROGRESS",
+                {
+                    "batch_size": batch_size,
+                    "interleave": interleave,
+                    "restart": restart,
+                    "grants": len(physical_plans),
+                    "completed_members": sorted(completed_names),
+                    "planning_cpu_seconds": planning_seconds,
+                    "cpu_seconds": process_time() - started,
+                },
+            )
+            self.session.write_verified.assert_not_called()
+
     def test_named_routine_plan_uses_only_live_property_grants(self):
         setting = parameters_configuration.Setting
         first = setting("HC1_Betriebsart", 100, "A", "switch", True)

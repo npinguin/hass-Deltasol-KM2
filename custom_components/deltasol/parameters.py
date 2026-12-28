@@ -11247,7 +11247,11 @@ class RelayParameters:
             and not scope.objects
             and not scope.owners
             and not scope.recovery_relays
-            and not scoped_selector_names
+            and (
+                not scoped_selector_names
+                or scope.routine
+                or (scope.rotate_inventory and previous.inventory_pending is not None)
+            )
             and (not recover_weekly_owners or weekly_references_current)
             and previous.profile == profile
             and previous.changeset is not None

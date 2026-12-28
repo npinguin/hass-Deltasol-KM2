@@ -123,6 +123,20 @@ An exact request is identified by its intent, current controller and applicable 
 
 Use one lifecycle: pending → eligible or deferred/blocked → admitted and held → actually attempted and released → exact result committed, partially committed, refused, or superseded. Admission is not acquisition; acquisition is not observation; a finished session is not a finished task. Every admission is rechecked under the current existing slot immediately before entry; release/cleanup is unconditional on success, exception or cancellation. A pre-entry cancellation/deferral preserves age, checkpoint, attempt and service position. A held grant is not preempted by a new request or task cancellation; use the existing safe unwind/release or transport fault recovery, then stop further work and keep only confirmed applicable results. If the owner/layout or exact contract changes while waiting or held, invalidate only the affected scope, reject late incompatible publication, complete the safe release/recovery and re-plan from current authority. Never carry old-context promotion, service evidence, timing qualification or write authority into a different owner. A restart restores existing semantic checkpoints and retained identities (not live authority or a held slot); reconstruct runnable scope, verify identity/recovery, and begin the ordinary sequence. A real failure cannot be hidden by restarting that sequence on every poll.
 
+Named ordinary scopes and resumed inventory members are planned locally from
+the current compatible owner context, including names that also appear in the
+selector layout. Each selected bounded property grant still verifies its own
+live layout, physical owner and exact prerequisites. A repeated selector/header
+grant must not replace an unexecuted dependent member. Physical service advances
+the existing fair cursor; it does not settle other members of that scope.
+Preparation, actual member execution and positive semantic completion remain
+distinct. Partial results preserve unexecuted compatible members and their
+original observation age across interleaving and replanning; refused or changed
+prerequisites never become positive completion or new write authority.
+The ordinary preview and its projected targets reuse structural demand
+preparation only within the same synchronous evaluation. Target-dependent due
+scopes are recomputed; no preparation survives a new evaluation or grant boundary.
+
 #### Deterministic selection and rate limiting
 
 1. **Hard obligations.** At each safe grant boundary first consider eligible P0 and then genuinely necessary exact P1 control/owner/dependency restoration or a required operational action/freshness obligation that cannot safely wait for another bounded grant. A periodic observation becoming overdue alone does not make all routine demand hard. Use the existing exact recovery and mandatory freshness contracts to establish necessity; no blanket promotion by property type, manual task, HTTP outage or cached identity. An unresolved mutation blocks conflicting actions until its independent P0 reconciliation, not unrelated safely admissible work. Hard work does not erase an earned ordinary turn. Preserve the existing exceptional admission for narrowly necessary work, never for a bulk request. If continuing ordinary work would violate a known applicable hard constraint, defer it and expose that constraint.
