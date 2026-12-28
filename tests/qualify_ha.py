@@ -13123,9 +13123,22 @@ async def native_temperature_fallback(hass, entry, registry):
 
         await await_native_measurement_outcome(relay, entity_id, observed, evidence)
 
+    async def settled_temperature_reads():
+        # A previously admitted grant can finish after HTTP renewal.
+        # Count new reads only after draining that exact physical owner.
+        async with relay._lock:
+            return Peer.temperature_reads
+
+    def packet_age():
+        packet, snapshot = telemetry.http_packet_times[SENSOR_UID]
+        return (snapshot - packet).total_seconds()
+
+    def source_receipt():
+        return telemetry.telemetry_observations[SENSOR_UID][1]
+
     assert_same_native_entity()
     Peer.extra_lookups[semantic_hash("Sensor_Regler_S1_Wert_C")] = 225
-    before = Peer.temperature_reads
+    before = await settled_temperature_reads()
     mutations = (Peer.writes, Peer.saves, Peer.bulk_saves)
     original_temperature = Peer.temperature
     await relay.async_refresh()
@@ -13226,7 +13239,7 @@ async def native_temperature_fallback(hass, entry, registry):
         assert float(hass.states.get(sensor).state) == 42
         assert hass.states.get(sensor).attributes["source"] == "http"
         assert_same_native_entity()
-        before = Peer.temperature_reads
+        before = await settled_temperature_reads()
         await relay.async_refresh()
         assert Peer.temperature_reads == before
         assert (Peer.writes, Peer.saves, Peer.bulk_saves) == mutations
@@ -13251,7 +13264,7 @@ async def native_temperature_fallback(hass, entry, registry):
         assert hass.states.get(sensor).attributes["source"] == "vbus"
         Peer.temperature = (3.0, "bar")
         await telemetry.async_refresh()
-        before = Peer.temperature_reads
+        before = await settled_temperature_reads()
         await relay.async_refresh()
         assert Peer.temperature_reads == before
         assert float(hass.states.get(sensor).state) == 43.7
@@ -13275,24 +13288,25 @@ async def native_temperature_fallback(hass, entry, registry):
         assert float(hass.states.get(sensor).state) == 42
         attributes = hass.states.get(sensor).attributes
         assert attributes["freshness"] == "cached"
-        assert attributes["packet_age_seconds"] == 30
-        first_receipt = attributes["observed_at"]
+        assert "packet_age_seconds" not in attributes
+        assert packet_age() == 30
+        first_receipt = source_receipt()
         Peer.packet_timestamp += 1
         await telemetry.async_refresh()
         attributes = hass.states.get(sensor).attributes
-        assert attributes["packet_age_seconds"] == 29
+        assert packet_age() == 29
         assert attributes["freshness"] == "cached"
-        receipt = attributes["observed_at"]
+        receipt = source_receipt()
         assert receipt > first_receipt
         await telemetry.async_refresh()
-        assert hass.states.get(sensor).attributes["observed_at"] == receipt
+        assert source_receipt() == receipt
         assert SENSOR_UID not in telemetry.action_telemetry
         assert not telemetry.http_recovery_reason
         assert (
             telemetry.update_interval.total_seconds()
             >= telemetry.http_timing.minimum_interval
         )
-        before = Peer.temperature_reads
+        before = await settled_temperature_reads()
         await relay.async_refresh()
         assert Peer.temperature_reads == before
         assert float(hass.states.get(sensor).state) == 42
@@ -19826,6 +19840,7 @@ LOCAL_LIFECYCLE_PHASES = (
     "smoke-lifecycle-arrangement-recovery",
     "smoke-lifecycle-arrangement-scoped",
     "smoke-lifecycle-weekly",
+    "smoke-lifecycle-fallback",
 )
 
 
@@ -20876,6 +20891,17 @@ async def developer_smoke(directory, phase):
                 return
             if lifecycle == "startup":
                 await native_startup_configuration_recovery(hass, entry, registry)
+                return
+            if lifecycle == "fallback":
+                Peer.paced_wire = None
+                Peer.all_packet_timestamps = False
+                Peer.packet_timestamp = None
+                Peer.snapshot_timestamp = None
+                Peer.module_packet_timestamp = None
+                with patch(
+                    "custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 0.05
+                ):
+                    await native_temperature_fallback(hass, entry, registry)
                 return
             if lifecycle == "weekly":
                 Peer.paced_wire = None
