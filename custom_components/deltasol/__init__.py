@@ -7888,6 +7888,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
             raise VBusError("Discovery paused in Active VBus command-only test")
         self._capture_waiting += 1
         try:
+            if self._capture_waiting == 1:
+                self.hass.async_create_task(self.async_refresh())
             return await self._async_capture_grant(capture, names)
         finally:
             self._capture_waiting -= 1

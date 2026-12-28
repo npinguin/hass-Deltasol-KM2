@@ -245,6 +245,11 @@ lock. This removes the polling-floor delay between actual grants in a still-live
 cohort without changing the one-grant-per-update boundary. The next selection
 still passes through the same demand, fairness, admission, spacing, budget, and
 release checks; no refresh is queued after the final ordinary obligation.
+The first waiting capture likewise wakes this existing coordinator once when
+its demand becomes live. Otherwise an owed ordinary grant can leave capture
+waiting for the periodic polling floor before any receipt can continue the
+cohort. Concurrent capture callers share that activation; it grants neither
+priority nor ownership and adds no timer or separate scheduling loop.
 
 **Conditional fairness bound.** Under continued feasible ordinary service opportunities, a continuously eligible kind is served within at most three times the number of kinds in its phase: P1 ≤ 9, P2 ≤ 6, P3 ≤ 12 actual ordinary grants (including its own grant). These are bounds in released ordinary opportunities, not seconds, full-task completion, guaranteed physical capacity or extra allowances. Hard preemptions and genuine legal waits are not counted. Within a kind, a finite older actionable backlog drains by oldest-first bounded attempts; newly arriving ordinary work cannot overtake the still-owed older work. An unresolved scope with a genuine refusal advances the scheduler but follows bounded read recovery; a non-runnable scope does not stall its siblings. If the exact request cannot feasibly be admitted, or ongoing hard work/transport recovery prevents these opportunities, the bound is not applicable: expose the constraint and retain demand. An otherwise runnable owed grant with temporary shared load/cooldown wait may not be starved by repeatedly admitting cheaper ordinary work. No unrelated deadline or required safety/freshness criterion is relaxed; the owner's scoped ordinary operating target change is documented below.
 

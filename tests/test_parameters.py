@@ -21630,18 +21630,25 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         gates = [asyncio.Event(), asyncio.Event()]
         entered = [asyncio.Event(), asyncio.Event()]
+        ordinary_served = asyncio.Event()
         calls = 0
+
+        async def refresh():
+            ordinary_served.set()
 
         async def grant(_capture, _names):
             nonlocal calls
             index = calls
             calls += 1
+            await ordinary_served.wait()
             entered[index].set()
             await gates[index].wait()
             return index
 
         owner = SimpleNamespace(
             runtime=SimpleNamespace(command_only=False),
+            hass=SimpleNamespace(async_create_task=asyncio.create_task),
+            async_refresh=AsyncMock(side_effect=refresh),
             _capture_waiting=0,
             _capture_turn=asyncio.Event(),
             _async_capture_grant=grant,
@@ -21649,9 +21656,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
         capture = SimpleNamespace(grant_wait_reason=None)
         read = namespace["async_read_configuration_batch"]
         first = asyncio.create_task(read(owner, capture, {"value": 1}))
-        await entered[0].wait()
+        await asyncio.wait_for(entered[0].wait(), timeout=1)
         second = asyncio.create_task(read(owner, capture, {"value": 1}))
         await entered[1].wait()
+        owner.async_refresh.assert_awaited_once()
         owner._capture_turn.set()
         first.cancel()
         with self.assertRaises(asyncio.CancelledError):
