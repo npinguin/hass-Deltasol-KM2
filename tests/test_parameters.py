@@ -14664,6 +14664,59 @@ class ParameterTests(unittest.TestCase):
         )
         self.assertEqual(refused.unresolved_control_reads(previous, {name}), {name})
 
+    def test_unresolved_selector_keeps_only_unresolved_control_dependents_pending(self):
+        profile = parameters.PROFILES[0]
+        setting = next(
+            setting for setting in profile.settings if setting.name == "Solar_Sp1_dTein"
+        )
+        identity = parameters.DeviceIdentity(
+            0, profile.address, "controller", "gateway"
+        )
+        capability = parameters.ConfigurationCapability(
+            setting,
+            identity,
+            identity,
+            profile.configuration_changeset,
+            1,
+        )
+        snapshot = parameters.RelayDiscovery(
+            profile,
+            {},
+            {},
+            controller=identity,
+            changeset=profile.configuration_changeset,
+            configuration={capability.unique_id: capability},
+            observation_times={capability.unique_id: datetime.now(UTC)},
+        )
+        theoretical, _, owners = snapshot.affected_configuration("Solar_Relais1_Nr")
+
+        pending, affected_owners = snapshot.unresolved_dependency_demands(
+            snapshot, "Solar_Relais1_Nr"
+        )
+
+        self.assertIn(setting.name, theoretical)
+        self.assertGreater(len(theoretical), len(pending))
+        self.assertEqual(pending, {setting.name})
+        self.assertLessEqual(affected_owners, owners)
+
+        verified = replace(
+            snapshot,
+            observation_times={
+                capability.unique_id: datetime.now(UTC) + timedelta(seconds=1)
+            },
+        )
+        pending, _ = verified.unresolved_dependency_demands(
+            snapshot, "Solar_Relais1_Nr"
+        )
+        self.assertFalse(pending)
+
+        settled = replace(
+            snapshot,
+            property_reasons={setting.name: "inactive"},
+        )
+        pending, _ = settled.unresolved_dependency_demands(snapshot, "Solar_Relais1_Nr")
+        self.assertFalse(pending)
+
     def test_write_invalidation_retains_evidence_without_refreshing_other_times(self):
         first = self.api.discover(telemetry())
         dependent = parameters.ConfigurationCapability(

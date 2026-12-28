@@ -4291,6 +4291,14 @@ class RelayDiscovery:
             dependents.update(frontier)
         return dependents, objects, owners
 
+    def unresolved_dependency_demands(self, previous, *names):
+        """Return only dependent controls and owners with exact read debt."""
+        dependents, _, owners = previous.affected_configuration(*names)
+        return (
+            self.unresolved_control_reads(previous, dependents),
+            self.unresolved_weekly_owners(previous, owners),
+        )
+
     def property_quality(self, uid):
         """Describe retained evidence without granting live authority."""
         live = self.configuration.get(uid) or self.capabilities.get(uid)

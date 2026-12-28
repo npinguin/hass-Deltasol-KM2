@@ -7630,8 +7630,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                     )
                     self._pending_names.update(unresolved_selectors)
                     for name in unresolved_selectors:
-                        dependents, _, affected_owners = (
-                            baseline.affected_configuration(name)
+                        dependents, affected_owners = (
+                            result.unresolved_dependency_demands(baseline, name)
                         )
                         self._pending_names.update(dependents)
                         self._pending_weekly_owners.update(affected_owners)
