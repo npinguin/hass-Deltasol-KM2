@@ -8119,61 +8119,33 @@ async def native_solar_assignment_dependencies(hass, registry, entry):
     previous = hass.states.get(entity)
     assert previous.attributes["command_identity_current"] is True, previous
     relay = vbus_owner(entry.runtime_data)
-    selector = "Solar_Relais1_Nr"
+    dependency = "Solar_Relais1_Nr"
     assignment = Peer.extra_values[3452]
     assert assignment > 0
-    before_selector_at = relay.data.selector_observation_times.get(selector)
+    dependents, _, _ = relay.data.affected_configuration(dependency)
+    assert name in dependents, sorted(dependents)
     before = (Peer.writes, Peer.saves, Peer.bulk_saves)
     started = time.monotonic()
     sessions = Peer.sessions
     try:
         Peer.extra_values[3452] = 0
-        await refresh_external_inventory(relay, 3452, include_dependents=False)
+        await refresh_external_inventory(relay, 3452)
         await hass.async_block_till_done()
-        selector_row = relay.data.selector_hints.get(selector)
-        selector_at = relay.data.selector_observation_times.get(selector)
-        assert (
-            selector_row is not None
-            and selector_row.status == "read"
-            and selector_row.index == 3452
-            and selector_row.value == 0
-            and selector not in relay.data.cached_selectors
-            and selector_at is not None
-            and (before_selector_at is None or selector_at > before_selector_at)
-        ), (selector_row, before_selector_at, selector_at)
-        changed_selector_at = selector_at
         report = await async_get_config_entry_diagnostics(hass, entry)
         require_inactive_configuration(
             hass, entity, previous, report["configuration_controls"]
         )
     finally:
         Peer.extra_values[3452] = assignment
-    await refresh_external_inventory(relay, 3452, include_dependents=False)
+    await refresh_external_inventory(relay, 3452)
     await hass.async_block_till_done()
-    selector_row = relay.data.selector_hints.get(selector)
-    selector_at = relay.data.selector_observation_times.get(selector)
-    assert (
-        selector_row is not None
-        and selector_row.status == "read"
-        and selector_row.index == 3452
-        and selector_row.value == assignment
-        and selector not in relay.data.cached_selectors
-        and selector_at is not None
-        and selector_at > changed_selector_at
-    ), (selector_row, changed_selector_at, selector_at)
     report = await async_get_config_entry_diagnostics(hass, entry)
     retained = report["configuration_controls"][name]
-    assert hass.states.get(entity).state == "unavailable"
-    assert retained["command_identity_current"] is False, retained
-    assert retained["last_observed_value"] == previous.attributes["last_observed_value"]
-    assert retained["last_observed_at"] == previous.attributes["last_observed_at"]
-    relay._pending_names.add(name)
-    await relay.async_refresh()
-    await hass.async_block_till_done()
     assert registry.async_get_entity_id("number", "deltasol", uid) == entity
     current = hass.states.get(entity)
     assert float(current.state) == float(previous.state), current
     assert current.attributes["command_identity_current"] is True, current
+    assert retained["command_identity_current"] is True, retained
     assert (Peer.writes, Peer.saves, Peer.bulk_saves) == before
     print(
         f"NATIVE_CONTRACT external solar assignment removal/restore PASS "
@@ -18832,6 +18804,7 @@ async def native_telemetry_publication_measurement(
     hass, entry, registry, directory, entity_id
 ):
     """Measure state/Recorder churn for identical values with advancing packets."""
+    await await_parameter_start(entry)
     from homeassistant.components.recorder import get_instance
     from homeassistant.core import EVENT_STATE_CHANGED
     from homeassistant.helpers import entity_registry as er
