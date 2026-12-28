@@ -11162,7 +11162,63 @@ class RelayParameters:
         if scoped and previous.controller != controller:
             raise VBusError("Controller identity changed during discovery")
         scoped_selector_names = set()
-        if scoped and scope.names:
+        recover_weekly_owners = scoped and any(
+            cap.setting.weekly_slot is not None
+            and not cap.owners
+            and (
+                cap.setting.name in scope.names
+                or ("weekly", cap.setting.weekly_slot) in scope.objects
+            )
+            for cap in previous.known_settings.values()
+        )
+        reference_time = datetime.now(UTC)
+        weekly_references_current = bool(
+            recover_weekly_owners
+            and previous.profile == profile
+            and previous.changeset == profile.configuration_changeset
+            and profile.weekly_owners
+            and len(
+                {
+                    previous.selector_observation_times.get(owner.name)
+                    for owner in profile.weekly_owners
+                }
+            )
+            == 1
+            and all(
+                owner.name not in previous.cached_selectors
+                and weekly_reference(previous.selector_hints, owner.name, owner.index)
+                is not None
+                and isinstance(
+                    stamp := previous.selector_observation_times.get(owner.name),
+                    datetime,
+                )
+                and stamp.tzinfo is not None
+                and stamp <= reference_time
+                for owner in profile.weekly_owners
+            )
+        )
+        local_context = (
+            scoped
+            and (
+                scope.names
+                or (scope.routine and scope.monitoring_disabled)
+                or (scope.rotate_inventory and previous.inventory_pending)
+            )
+            and not scope.relays
+            and not scope.hardware_only
+            and (not scope.rotate_inventory or previous.inventory_pending is not None)
+            and not scope.objects
+            and not scope.owners
+            and not scope.recovery_relays
+            and (not recover_weekly_owners or weekly_references_current)
+            and previous.profile == profile
+            and previous.changeset is not None
+        )
+        local_plan = local_context and (
+            scope.routine
+            or (scope.rotate_inventory and previous.inventory_pending is not None)
+        )
+        if scoped and scope.names and not local_plan:
             exact_catalog = (
                 catalog
                 if isinstance(catalog, Catalog)
@@ -11199,63 +11255,7 @@ class RelayParameters:
             scoped_selector_names = (
                 set(scope.names) & dict(selector_plan.selectors).keys()
             )
-        recover_weekly_owners = scoped and any(
-            cap.setting.weekly_slot is not None
-            and not cap.owners
-            and (
-                cap.setting.name in scope.names
-                or ("weekly", cap.setting.weekly_slot) in scope.objects
-            )
-            for cap in previous.known_settings.values()
-        )
-        reference_time = datetime.now(UTC)
-        weekly_references_current = bool(
-            recover_weekly_owners
-            and previous.profile == profile
-            and previous.changeset == profile.configuration_changeset
-            and profile.weekly_owners
-            and len(
-                {
-                    previous.selector_observation_times.get(owner.name)
-                    for owner in profile.weekly_owners
-                }
-            )
-            == 1
-            and all(
-                owner.name not in previous.cached_selectors
-                and weekly_reference(previous.selector_hints, owner.name, owner.index)
-                is not None
-                and isinstance(
-                    stamp := previous.selector_observation_times.get(owner.name),
-                    datetime,
-                )
-                and stamp.tzinfo is not None
-                and stamp <= reference_time
-                for owner in profile.weekly_owners
-            )
-        )
-        local_plan = (
-            scoped
-            and (
-                scope.names
-                or (scope.routine and scope.monitoring_disabled)
-                or (scope.rotate_inventory and previous.inventory_pending)
-            )
-            and not scope.relays
-            and not scope.hardware_only
-            and (not scope.rotate_inventory or previous.inventory_pending is not None)
-            and not scope.objects
-            and not scope.owners
-            and not scope.recovery_relays
-            and (
-                not scoped_selector_names
-                or scope.routine
-                or (scope.rotate_inventory and previous.inventory_pending is not None)
-            )
-            and (not recover_weekly_owners or weekly_references_current)
-            and previous.profile == profile
-            and previous.changeset is not None
-        )
+        local_plan = local_context and (local_plan or not scoped_selector_names)
         # Reuse the executor and coordinator guard even for a pure plan.
         # Unrelated failed objects are retained by planned_setting_grants,
         # not a reason to perform a separate layout-only planning grant.

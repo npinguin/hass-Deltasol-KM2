@@ -12,6 +12,7 @@ run_ha_container() {
   local container="$1" budget="$2" config="$3" scenario="$4"
   local started=$SECONDS code=0 elapsed
   timeout --kill-after=15s "$budget" docker run --name "$container" \
+    --user "$(id -u):$(id -g)" \
     --network host --entrypoint python3 \
     -e PYTHONDONTWRITEBYTECODE=1 \
     -v "$config:/qualification" \

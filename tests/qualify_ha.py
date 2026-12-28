@@ -18899,9 +18899,118 @@ async def native_telemetry_publication_measurement(
     await await_parameter_start(entry)
     relay = getattr(entry.runtime_data, "vbus_coordinator", None)
     if relay is not None:
-        async with asyncio.timeout(240):
-            while inventory_refresh_pending(relay, include_controls=True):
-                await asyncio.sleep(0.1)
+        measurements = {}
+        profiled = set()
+
+        def measure(label, function, *args, **kwargs):
+            wall = time.monotonic()
+            cpu = time.thread_time()
+            profiler = None
+            if label not in profiled and (
+                label == "planning" or len(relay.data.configuration) >= 100
+            ):
+                profiler = cProfile.Profile()
+                profiler.enable()
+                profiled.add(label)
+            try:
+                return function(*args, **kwargs)
+            finally:
+                if profiler is not None:
+                    profiler.disable()
+                    output = io.StringIO()
+                    pstats.Stats(profiler, stream=output).sort_stats(
+                        "cumulative"
+                    ).print_stats(25)
+                    print(
+                        "NATIVE_TELEMETRY_PLANNING_PROFILE "
+                        + json.dumps({"label": label, "profile": output.getvalue()}),
+                        flush=True,
+                    )
+                elapsed = time.monotonic() - wall
+                row = measurements.setdefault(
+                    label,
+                    {
+                        "calls": 0,
+                        "wall_seconds": 0,
+                        "thread_cpu_seconds": 0,
+                        "maximum_wall_seconds": 0,
+                    },
+                )
+                row["calls"] += 1
+                row["wall_seconds"] += elapsed
+                row["thread_cpu_seconds"] += time.thread_time() - cpu
+                row["maximum_wall_seconds"] = max(row["maximum_wall_seconds"], elapsed)
+
+        observations = ExitStack()
+        for label, name in (
+            ("planning", "_ordinary_requests"),
+            ("publication", "async_update_listeners"),
+        ):
+            observations.enter_context(
+                patch.object(
+                    relay, name, new=partial(measure, label, getattr(relay, name))
+                )
+            )
+        try:
+            async with asyncio.timeout(240):
+                while inventory_refresh_pending(relay, include_controls=True):
+                    await asyncio.sleep(0.1)
+        except TimeoutError:
+            snapshot = relay.data
+            requests = relay._ordinary_requests(snapshot)
+            print(
+                "NATIVE_TELEMETRY_PREPARATION_TIMEOUT "
+                + json.dumps(
+                    {
+                        "last_update_success": relay.last_update_success,
+                        "last_full_attempt": relay._last_full_attempt,
+                        "inventory_cursor": snapshot.inventory_cursor,
+                        "inventory_pending": (
+                            sorted(snapshot.inventory_pending[0])
+                            if snapshot.inventory_pending is not None
+                            else None
+                        ),
+                        "selectors": snapshot.selector_coverage,
+                        "cached_selectors": sorted(snapshot.cached_selectors),
+                        "hardware_pending": snapshot.hardware_pending,
+                        "rotation_pending": snapshot.inventory_rotation_pending(
+                            relay._hardware_refresh_after
+                        ),
+                        "control_recovery": relay._control_recovery,
+                        "pending_relays": sorted(relay._pending_relay_recovery),
+                        "pending_names": sorted(relay._pending_names),
+                        "pending_weekly_owners": sorted(relay._pending_weekly_owners),
+                        "property_reasons": {
+                            name: snapshot.property_reasons.get(name)
+                            for name in sorted(relay._pending_names)
+                        },
+                        "ordinary_requests": {
+                            kind: (
+                                {
+                                    "names": sorted(scope.names),
+                                    "rotate_inventory": scope.rotate_inventory,
+                                    "relays": scope.relays,
+                                }
+                                if scope is not None
+                                else None
+                            )
+                            for kind, scope in requests.items()
+                        },
+                        "transport": relay.api.parameter_transport_health(),
+                    },
+                    sort_keys=True,
+                    default=str,
+                ),
+                flush=True,
+            )
+            raise
+        finally:
+            observations.close()
+            print(
+                "NATIVE_TELEMETRY_PREPARATION_COST "
+                + json.dumps(measurements, sort_keys=True),
+                flush=True,
+            )
         await hass.async_block_till_done()
     from homeassistant.components.recorder import get_instance
     from homeassistant.core import EVENT_STATE_CHANGED

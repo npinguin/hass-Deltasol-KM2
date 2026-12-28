@@ -11057,6 +11057,19 @@ class ParameterTests(unittest.TestCase):
                     [members for _, members in predicted],
                     [(first,), (second,)],
                 )
+                with patch.object(
+                    parameters,
+                    "selector_layout",
+                    side_effect=AssertionError(
+                        "Ordinary member plan rebuilt selectors"
+                    ),
+                ):
+                    self.assertEqual(
+                        self.api.planned_discovery_grants(
+                            telemetry(), previous=initial, scope=scope
+                        ),
+                        predicted,
+                    )
                 expanded_inventory = {**telemetry(), **module(1)}
                 expanded = self.api.planned_discovery_grants(
                     expanded_inventory, previous=initial, scope=scope
