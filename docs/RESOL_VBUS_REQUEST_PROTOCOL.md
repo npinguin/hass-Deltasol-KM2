@@ -140,6 +140,12 @@ Preparation, actual member execution and positive semantic completion remain
 distinct. Partial results preserve unexecuted compatible members and their
 original observation age across interleaving and replanning; refused or changed
 prerequisites never become positive completion or new write authority.
+A parameter with alternative guarded contracts is one obligation for its exact
+native owner and name, not simultaneous obligations to execute mutually exclusive
+variants. Its completion identity includes every bounded alternative contract;
+one positively verified matching binding settles it. Missing readback, another
+owner/layout or an incompatible contract cannot settle that obligation. Distinct
+members and unresolved headers still require their own positive completion.
 The physical header identity includes the current selector slice and packed
 shape, selector/inventory cursors, pending cohort, hardware generation and
 hardware cursors, rather than broad names alone. Its receipt records exact

@@ -1787,6 +1787,59 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(excluded, set())
         self.assertEqual(rotation, ({name}, None))
 
+    def test_member_completion_settles_one_verified_alternative_contract(self):
+        c = parameters_configuration
+        first = c.Setting(
+            "Choice",
+            100,
+            "Choice",
+            "select",
+            True,
+            options=(("Off", 0), ("On", 1)),
+            dependencies=(c.Dependency("Gate", 90, (1,)),),
+        )
+        second = replace(first, dependencies=(c.Dependency("Gate", 90, (2,)),))
+        profile = replace(parameters.PROFILES[0], settings=(first, second))
+        self.values.update({"Gate": (90, 1), "Choice": (100, 0)})
+        with (
+            patch.object(parameters, "PROFILES", (profile,)),
+            patch.object(
+                parameters.ControllerProfile,
+                "settings_for",
+                return_value=profile.settings,
+            ),
+        ):
+            previous = self.api.discover(telemetry())
+            self.assertEqual(
+                [cap.setting for cap in previous.configuration.values()], [first]
+            )
+            scope = parameters.RefreshScope(names=frozenset({"Choice"}), routine=True)
+            batches = self.api.discovery_batches(
+                telemetry(), previous=previous, scope=scope
+            )
+            try:
+                operation = next(batches)
+                while getattr(operation, "grant_identity", None) is None:
+                    operation = batches.send(operation())
+                result = operation()
+                completion = operation.args[1].semantic_completion(result)
+                self.assertTrue(completion.complete)
+                self.assertEqual(len(completion.expected_members), 1)
+                callback = operation.args[1].semantic_completion
+                observed, quality, stamp = result[:3]
+                self.assertFalse(callback(({}, quality, stamp)).complete)
+                uid, cap = next(iter(observed.items()))
+                for incompatible in (
+                    replace(cap, changeset=cap.changeset + 1),
+                    replace(cap, setting=replace(first, index=101)),
+                    replace(cap, controller=replace(cap.controller, serial="other")),
+                ):
+                    self.assertFalse(
+                        callback(({uid: incompatible}, quality, stamp)).complete
+                    )
+            finally:
+                batches.close()
+
     def test_inactivity_requires_positive_dependency_evidence_for_every_variant(self):
         c = parameters_configuration
         output = c.RangeDependency("Output", 90, 1, 100)

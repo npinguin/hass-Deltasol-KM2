@@ -11825,24 +11825,14 @@ class RelayParameters:
             )
 
         def setting_completion(batch, identity, result):
-            expected = {
-                physical_plan_identity(
-                    "setting_member_completion",
-                    controller,
-                    changeset,
-                    setting.object_key(profile.address),
-                    setting.name,
-                    setting.index,
-                    tuple(sorted(setting.expected.items())),
-                    setting.observation_contract,
-                )
-                for setting in batch
-            }
-            completed = set()
-            if isinstance(result, tuple) and len(result) >= 3:
-                observed, quality, _ = result[:3]
-                for setting in batch:
-                    member = physical_plan_identity(
+            variants = {}
+            for setting in batch:
+                key = (setting.object_key(profile.address), setting.name)
+                variants.setdefault(key, []).append(setting)
+            expected = {}
+            for key, contracts in variants.items():
+                members = {
+                    physical_plan_identity(
                         "setting_member_completion",
                         controller,
                         changeset,
@@ -11852,14 +11842,33 @@ class RelayParameters:
                         tuple(sorted(setting.expected.items())),
                         setting.observation_contract,
                     )
-                    if quality.get(setting.name) == "inactive" or any(
-                        capability.setting == setting
+                    for setting in contracts
+                }
+                expected[key] = (
+                    next(iter(members))
+                    if len(members) == 1
+                    else physical_plan_identity(
+                        "setting_alternative_completion",
+                        controller,
+                        changeset,
+                        key,
+                        tuple(sorted(members)),
+                    )
+                )
+            completed = set()
+            if isinstance(result, tuple) and len(result) >= 3:
+                observed, quality, _ = result[:3]
+                for key, contracts in variants.items():
+                    if quality.get(key[1]) == "inactive" or any(
+                        capability.setting in contracts
                         and capability.controller == controller
                         and capability.changeset == changeset
                         for capability in observed.values()
                     ):
-                        completed.add(member)
-            return GrantCompletion(identity, frozenset(expected), frozenset(completed))
+                        completed.add(expected[key])
+            return GrantCompletion(
+                identity, frozenset(expected.values()), frozenset(completed)
+            )
 
         for index, (batch, weekly_read) in enumerate(grants):
             pending_names.difference_update(setting.name for setting in batch)
