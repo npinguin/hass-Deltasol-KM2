@@ -18309,15 +18309,22 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             baseline = api.parameter_transport_health()
             before = baseline["failed_sessions"]
             failure_publications = []
+            acquisition_faults_armed = False
             publish = relay.async_update_listeners
 
             def observe_failure_publication():
+                nonlocal acquisition_faults_armed
                 publish()
                 health = api.parameter_transport_health()
                 if (
                     health["failed_sessions"] > before
                     and len(failure_publications) < 20
                 ):
+                    if not relay.last_update_success and not acquisition_faults_armed:
+                        Peer.drop_next_offer = True
+                        if failure_count == 3:
+                            Peer.silent_offers = 1
+                        acquisition_faults_armed = True
                     failure_publications.append(
                         {
                             "failed_sessions": health["failed_sessions"],
@@ -18385,9 +18392,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     relay.update_interval.total_seconds()
                     <= max(1, health["cooldown_seconds"]) + 1
                 )
-                Peer.drop_next_offer = True
-                if failure_count == 3:
-                    Peer.silent_offers = 1
+                assert acquisition_faults_armed
                 deadline = (
                     asyncio.get_running_loop().time()
                     + 90
