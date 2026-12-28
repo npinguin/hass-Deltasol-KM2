@@ -13047,6 +13047,21 @@ class ParameterTests(unittest.TestCase):
                 cached_selectors=frozenset(hints),
                 selector_observation_times=dict.fromkeys(hints, stamp),
             )
+            current = replace(previous, cached_selectors=frozenset({other.name}))
+            renewed = self.api.discover(
+                telemetry(),
+                catalog=catalog,
+                previous=current,
+                scope=parameters.RefreshScope(
+                    names=frozenset({first.name}), routine=True
+                ),
+            ).reconcile(current)
+            self.assertGreater(renewed.selector_observation_times[guard.name], stamp)
+            self.assertEqual(renewed.selector_observation_times[other.name], stamp)
+            self.assertEqual(
+                renewed.last_observation(by_name[dependent.name]),
+                current.last_observation(by_name[dependent.name]),
+            )
             for routine in (False, True):
                 scope = parameters.RefreshScope(
                     names=frozenset({first.name}), routine=routine, relays=routine

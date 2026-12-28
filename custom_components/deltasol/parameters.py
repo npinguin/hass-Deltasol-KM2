@@ -11980,18 +11980,14 @@ class RelayParameters:
                             if name in base
                         }
                     else:
-                        # Exact property guards already read in this grant
-                        # may also disprove an earlier structural observation.
+                        # An unchanged exact guard still satisfies renewal
+                        # demand. Only a changed guard invalidates dependents.
                         # Never promote an unconfirmed companion or a new ID.
                         layout = dict(plan.selectors) if exact_plan else base
                         fresh = {
                             name: row
                             for name, row in allocation.items()
                             if name in snapshot.selector_hints
-                            and (
-                                name in snapshot.cached_selectors
-                                or row != snapshot.selector_hints[name]
-                            )
                             and row.index == layout.get(name)
                             and name in catalog.exact_index_names
                             and catalog.by_name[name].index == row.index
