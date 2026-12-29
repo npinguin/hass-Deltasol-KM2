@@ -20713,7 +20713,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         "attempt_id": 41,
                         "physical_grants": 1,
                         "healthy_grant": False,
-                        "release_confirmation": "release_unconfirmed",
+                        "release_confirmation": None,
+                        "release_unconfirmed": True,
                         "failure": {"phase": "release"},
                     }
 
@@ -20806,7 +20807,8 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                                     "attempt_id": 42,
                                     "physical_grants": 1,
                                     "healthy_grant": False,
-                                    "release_confirmation": "release_unconfirmed",
+                                    "release_confirmation": None,
+                                    "release_unconfirmed": True,
                                     "failure": {"phase": "release"},
                                 }
                             ],

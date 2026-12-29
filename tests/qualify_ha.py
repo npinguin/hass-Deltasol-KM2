@@ -690,6 +690,9 @@ class Peer:
     denied_offers = 0
     hold_next_offer = False
     hold_next_grant = False
+    offer_control_lock = threading.Lock()
+    offer_hold_generation = 0
+    active_offer_hold_generation = None
     offer_waiting = threading.Event()
     offer_release = threading.Event()
     soak_hold_lookup = None
@@ -946,13 +949,25 @@ class VBusHandler(socketserver.StreamRequestHandler):
                 self.passive_stream()
                 return
             assert self.rfile.read(2) == b"\r\n"
-        if Peer.deny_offers:
-            Peer.denied_offers += 1
-            return
-        if Peer.hold_next_offer:
-            Peer.hold_next_offer = False
-            Peer.offer_waiting.set()
-            assert Peer.offer_release.wait(timeout=10)
+        hold_release = None
+        with Peer.offer_control_lock:
+            if Peer.deny_offers:
+                Peer.denied_offers += 1
+                return
+            if Peer.hold_next_offer:
+                Peer.hold_next_offer = False
+                Peer.offer_hold_generation += 1
+                hold_generation = Peer.offer_hold_generation
+                Peer.active_offer_hold_generation = hold_generation
+                hold_release = Peer.offer_release
+                Peer.offer_waiting.set()
+            else:
+                hold_generation = None
+        if hold_release is not None:
+            assert hold_release.wait(timeout=10)
+            with Peer.offer_control_lock:
+                if Peer.active_offer_hold_generation == hold_generation:
+                    Peer.active_offer_hold_generation = None
         if Peer.drop_next_offer:
             Peer.drop_next_offer = False
             return
@@ -18510,6 +18525,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
     assert uid in (MAIN_R1_UID, EM_UID)
     from datetime import UTC, datetime
 
+    from homeassistant.core import EVENT_STATE_CHANGED
     from homeassistant.exceptions import HomeAssistantError
 
     from custom_components.deltasol.parameters import SESSION_FAILURE_GAPS
@@ -18598,6 +18614,26 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             Peer.presence_lookup,
         )
         failure_count = 3 if uid == MAIN_R1_UID else 2
+        failure_publications = []
+        failure_state_events = []
+        failure_state_baseline = None
+        remove_failure_state_listener = None
+
+        def observe_failure_state(event):
+            entity_id = event.data.get("entity_id")
+            if entity_id not in (manual, sibling):
+                return
+            state = event.data.get("new_state")
+            if state is None:
+                return
+            failure_state_events.append(
+                {
+                    "entity_id": entity_id,
+                    "state": state.state,
+                    "last_updated": state.last_updated.isoformat(),
+                    "observed_monotonic": time.monotonic(),
+                }
+            )
 
         async def renew_direct_module():
             # Only the existing independent EM packet renews. Controller
@@ -18628,6 +18664,9 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 "module_packet": Peer.module_packet_timestamp,
                 "pending_relays": sorted(relay._pending_relay_recovery),
                 "last_exception": repr(relay.last_exception),
+                "sibling_native": str(hass.states.get(sibling)),
+                "failure_state_baseline": failure_state_baseline,
+                "failure_state_events": failure_state_events[-20:],
                 "transport": api.parameter_transport_health(),
                 "scopes": [str(scope) for scope in scopes],
                 "peer_grants": [
@@ -18655,6 +18694,9 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             return batches(*args, **kwargs)
 
         try:
+            remove_failure_state_listener = hass.bus.async_listen(
+                EVENT_STATE_CHANGED, observe_failure_state
+            )
             Peer.all_packet_timestamps = True
             Peer.packet_timestamp = int(time.time())
             Peer.snapshot_timestamp = Peer.packet_timestamp
@@ -18680,76 +18722,109 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             peer_sessions_before = Peer.sessions
             peer_grants_before = Peer.grants
             stamp = datetime.now(UTC)
-            failure_publications = []
-            publish = relay.async_update_listeners
+            failure_state_baseline = {
+                entity_id: {
+                    "state": state.state,
+                    "last_updated": state.last_updated.isoformat(),
+                }
+                for entity_id in (manual, sibling)
+                if (state := hass.states.get(entity_id)) is not None
+            }
+            assert set(failure_state_baseline) == {manual, sibling}
+            started = time.monotonic()
 
             def observe_failure_publication():
-                publish()
                 if failure_publications:
                     return
-                manual_state = hass.states.get(manual)
-                sibling_state = hass.states.get(sibling)
-                if (
-                    manual_state is None
-                    or sibling_state is None
-                    or manual_state.state != "unavailable"
-                    or sibling_state.state != "unavailable"
-                    or manual_state.last_updated <= stamp
-                    or sibling_state.last_updated <= stamp
+                health = api.parameter_transport_health()
+                failed_release_attempts = [
+                    row
+                    for row in health.get("recent_sessions", ())
+                    if type(row.get("attempt_id")) is int
+                    and row["attempt_id"] > baseline_attempt_id
+                    and row.get("release_unconfirmed") is True
+                ]
+                failed_peer_grants = [
+                    row
+                    for row in trace
+                    if row["terminal_outcome"] == "release_unconfirmed"
+                    and row["terminal_at"] is not None
+                ]
+                if len(failed_release_attempts) != 1 or len(failed_peer_grants) != 1:
+                    return
+                current_states = {
+                    entity_id: hass.states.get(entity_id)
+                    for entity_id in (manual, sibling)
+                }
+                if any(
+                    state is None or state.state != "unavailable"
+                    for state in current_states.values()
                 ):
                     return
-                health = api.parameter_transport_health()
+                failure_events_after_start = [
+                    event
+                    for event in failure_state_events
+                    if event["observed_monotonic"] >= started
+                    and event["state"] == "unavailable"
+                ]
+                transitioned_entities = {
+                    event["entity_id"] for event in failure_events_after_start
+                }
+                must_transition = {
+                    entity_id
+                    for entity_id, state in failure_state_baseline.items()
+                    if state["state"] != "unavailable"
+                }
+                if not must_transition <= transitioned_entities:
+                    return
+                failed_peer_grant = failed_peer_grants[0]
+                observed_monotonic = time.monotonic()
+                if observed_monotonic < failed_peer_grant["terminal_at"]:
+                    return
+                release_attempt = failed_release_attempts[0]
                 failure_publications.append(
                     {
                         "failed_sessions": health["failed_sessions"],
+                        "failed_attempt_id": release_attempt["attempt_id"],
+                        "release_failures": health["release_failures"],
                         "last_update_success": relay.last_update_success,
                         "pending_relays": sorted(relay._pending_relay_recovery),
-                        "observed_monotonic": time.monotonic(),
-                        "manual": manual_state.state,
-                        "manual_last_updated": manual_state.last_updated.isoformat(),
-                        "sibling": sibling_state.state,
-                        "sibling_last_updated": sibling_state.last_updated.isoformat(),
+                        "observed_monotonic": observed_monotonic,
+                        "manual": current_states[manual].state,
+                        "manual_last_updated": current_states[
+                            manual
+                        ].last_updated.isoformat(),
+                        "sibling": current_states[sibling].state,
+                        "sibling_last_updated": current_states[
+                            sibling
+                        ].last_updated.isoformat(),
+                        "baseline_states": failure_state_baseline,
+                        "failure_state_events": failure_events_after_start,
                     }
                 )
 
-            started = time.monotonic()
+            first_release = None
+            second_release = None
             with (
                 patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5),
                 patch.object(api, "relay_discovery_batches", new=observe_batches),
-                patch.object(
-                    relay, "async_update_listeners", new=observe_failure_publication
-                ),
             ):
                 # Hold the first real peer offer, then arm the release fault
                 # at that physical offer boundary before allowing its grant.
                 assert not Peer.owner.locked() and not Peer.active_connections
-                Peer.offer_waiting.clear()
-                Peer.offer_release.clear()
-                Peer.hold_next_offer = True
+                with Peer.offer_control_lock:
+                    assert Peer.active_offer_hold_generation is None
+                    assert not Peer.hold_next_offer
+                    Peer.offer_waiting.clear()
+                    Peer.offer_release = threading.Event()
+                    first_hold_baseline = Peer.offer_hold_generation
+                    Peer.hold_next_offer = True
+                    first_release = Peer.offer_release
                 make_relay_observations_due(relay)
                 refresh_task = asyncio.create_task(relay.async_refresh())
-                async with asyncio.timeout(30):
-                    while not Peer.offer_waiting.is_set():
-                        if refresh_task.done():
-                            refresh_task.result()
-                            make_relay_observations_due(relay)
-                            refresh_task = asyncio.create_task(relay.async_refresh())
-                        await asyncio.sleep(0.01)
-                    assert Peer.sessions == peer_sessions_before
-                    assert Peer.grants == peer_grants_before
-                    assert Peer.failed_release_sessions == 1
-                    assert Peer.acquisition_faults_after_release == failure_count - 1
-                    Peer.offer_waiting.clear()
-                    Peer.hold_next_offer = True
-                    Peer.offer_release.set()
-                    async with asyncio.timeout(5):
-                        while Peer.sessions <= peer_sessions_before:
-                            await asyncio.sleep(0.01)
-                    Peer.offer_release.clear()
+                try:
                     async with asyncio.timeout(30):
-                        while not (
-                            Peer.offer_waiting.is_set() and failure_publications
-                        ):
+                        while Peer.offer_hold_generation <= first_hold_baseline:
                             if refresh_task.done():
                                 refresh_task.result()
                                 make_relay_observations_due(relay)
@@ -18757,6 +18832,115 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                                     relay.async_refresh()
                                 )
                             await asyncio.sleep(0.01)
+                except TimeoutError as error:
+                    raise AssertionError(
+                        "Native recovery did not reach its first held offer",
+                        {
+                            "armed": armed,
+                            "scopes": [str(scope) for scope in scopes],
+                            "refresh_task_done": refresh_task.done(),
+                            "refresh_task_cancelled": refresh_task.cancelled(),
+                            "refresh_task_exception": (
+                                repr(refresh_task.exception())
+                                if refresh_task.done() and not refresh_task.cancelled()
+                                else None
+                            ),
+                            "last_update_success": relay.last_update_success,
+                            "last_exception": repr(relay.last_exception),
+                            "pending_relays": sorted(relay._pending_relay_recovery),
+                            "hold_generation": Peer.offer_hold_generation,
+                            "active_hold_generation": (
+                                Peer.active_offer_hold_generation
+                            ),
+                            "hold_generation_at_arm": first_hold_baseline,
+                            "peer": {
+                                "sessions": Peer.sessions,
+                                "grants": Peer.grants,
+                                "offer_waiting": Peer.offer_waiting.is_set(),
+                                "hold_next_offer": Peer.hold_next_offer,
+                                "denied_offers": Peer.denied_offers,
+                                "owner_locked": Peer.owner.locked(),
+                                "active_connections": sorted(
+                                    repr(address) for address in Peer.active_connections
+                                ),
+                            },
+                            "transport": api.parameter_transport_health(),
+                        },
+                    ) from error
+                assert Peer.offer_hold_generation == first_hold_baseline + 1
+                assert Peer.offer_waiting.is_set()
+                assert Peer.sessions == peer_sessions_before
+                assert Peer.grants == peer_grants_before
+                assert Peer.failed_release_sessions == 1
+                assert Peer.acquisition_faults_after_release == failure_count - 1
+                with Peer.offer_control_lock:
+                    assert Peer.offer_hold_generation == first_hold_baseline + 1
+                    assert Peer.active_offer_hold_generation == first_hold_baseline + 1
+                    assert Peer.offer_waiting.is_set()
+                    assert not Peer.hold_next_offer
+                    Peer.offer_waiting.clear()
+                    Peer.offer_release = threading.Event()
+                    second_hold_baseline = Peer.offer_hold_generation
+                    Peer.hold_next_offer = True
+                    second_release = Peer.offer_release
+                first_release.set()
+                async with asyncio.timeout(5):
+                    while Peer.sessions <= peer_sessions_before:
+                        await asyncio.sleep(0.01)
+                try:
+                    async with asyncio.timeout(30):
+                        while True:
+                            observe_failure_publication()
+                            if (
+                                failure_publications
+                                and Peer.offer_hold_generation > second_hold_baseline
+                            ):
+                                break
+                            await asyncio.sleep(0.01)
+                except TimeoutError as error:
+                    raise AssertionError(
+                        "Recovery did not publish fail-closed state before its "
+                        "held follow-up offer",
+                        {
+                            "armed": armed,
+                            "scopes": [str(scope) for scope in scopes],
+                            "failure_publications": failure_publications,
+                            "refresh_task_done": refresh_task.done(),
+                            "last_update_success": relay.last_update_success,
+                            "last_exception": repr(relay.last_exception),
+                            "pending_relays": sorted(relay._pending_relay_recovery),
+                            "native_states": {
+                                manual: str(hass.states.get(manual)),
+                                sibling: str(hass.states.get(sibling)),
+                            },
+                            "failure_state_baseline": failure_state_baseline,
+                            "failure_state_events": failure_state_events[-20:],
+                            "hold_generation": Peer.offer_hold_generation,
+                            "active_hold_generation": (
+                                Peer.active_offer_hold_generation
+                            ),
+                            "hold_generation_at_follow_up_arm": second_hold_baseline,
+                            "peer": {
+                                "sessions": Peer.sessions,
+                                "grants": Peer.grants,
+                                "offer_waiting": Peer.offer_waiting.is_set(),
+                                "hold_next_offer": Peer.hold_next_offer,
+                                "failed_release_sessions": (
+                                    Peer.failed_release_sessions
+                                ),
+                                "acquisition_faults_after_release": (
+                                    Peer.acquisition_faults_after_release
+                                ),
+                                "drop_next_offer": Peer.drop_next_offer,
+                                "silent_offers": Peer.silent_offers,
+                            },
+                            "transport": api.parameter_transport_health(),
+                        },
+                    ) from error
+                assert Peer.offer_hold_generation == second_hold_baseline + 1
+                assert Peer.active_offer_hold_generation == second_hold_baseline + 1
+                assert Peer.offer_waiting.is_set()
+                assert Peer.offer_release is second_release
                 # The physical release failure and native fail-closed
                 # publication are observed before permitting another grant.
                 failed_publication = failure_publications[0]
@@ -18765,13 +18949,11 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert failed_publication["sibling"] == "unavailable", (
                     failed_publication
                 )
-                assert (
-                    datetime.fromisoformat(failed_publication["manual_last_updated"])
-                    > stamp
-                ), failed_publication
-                assert (
-                    datetime.fromisoformat(failed_publication["sibling_last_updated"])
-                    > stamp
+                assert failed_publication["failed_attempt_id"] > baseline_attempt_id, (
+                    failed_publication
+                )
+                assert failed_publication["release_failures"] == (
+                    baseline["release_failures"] + 1
                 ), failed_publication
                 failed_peer_grants = [
                     row
@@ -18822,7 +19004,8 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 ) == mutations_at_failure
                 # The peer schedules the acquisition faults at the physical
                 # failed release; release only after fail-closed refusal is proven.
-                Peer.offer_release.set()
+                assert second_release is not None
+                second_release.set()
                 print(
                     "NATIVE_CONTRACT initial failure and fail-closed "
                     + json.dumps(
@@ -18934,8 +19117,8 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 assert failed_peer_grant["terminal_outcome"] == "release_unconfirmed"
                 assert (
                     release_attempts[0]["physical_grants"] == 1
-                    and release_attempts[0]["release_confirmation"]
-                    == "release_unconfirmed"
+                    and release_attempts[0]["release_confirmation"] is None
+                    and release_attempts[0]["release_unconfirmed"] is True
                 ), release_attempts
                 assert all(
                     row["physical_grants"] == 0 for row in acquisition_attempts
@@ -19046,9 +19229,17 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     flush=True,
                 )
         finally:
-            Peer.offer_release.set()
-            Peer.offer_waiting.clear()
-            Peer.hold_next_offer = False
+            if remove_failure_state_listener is not None:
+                remove_failure_state_listener()
+            with Peer.offer_control_lock:
+                release_events = (first_release, second_release, Peer.offer_release)
+                Peer.offer_waiting.clear()
+                Peer.hold_next_offer = False
+                Peer.active_offer_hold_generation = None
+                Peer.offer_release = threading.Event()
+            for release_event in release_events:
+                if release_event is not None:
+                    release_event.set()
             Peer.post_write_renewal = None
             Peer.drop_next_offer = False
             Peer.silent_offers = 0
