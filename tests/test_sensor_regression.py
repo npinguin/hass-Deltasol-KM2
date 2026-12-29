@@ -14,6 +14,7 @@ import sys
 import types
 import unittest
 from collections import namedtuple
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from math import isfinite
 from pathlib import Path
@@ -72,6 +73,8 @@ def load_sensor_properties():
         "_last_updated",
         "_last_observed_value",
         "native_unit_of_measurement",
+        "_measurement_projection",
+        "_handle_coordinator_update",
         "extra_state_attributes",
     }
     entity.bases = []
@@ -88,6 +91,8 @@ def load_sensor_properties():
         "callback": lambda function: function,
         "date": date,
         "dt_util": SimpleNamespace(now=lambda: UPDATE_TIME),
+        "datetime": datetime,
+        "UTC": UTC,
         "_LOGGER": logging.getLogger(__name__),
         "SensorDeviceClass": SensorDeviceClass,
         "SensorStateClass": SensorStateClass,
@@ -170,6 +175,7 @@ def load_sensor_properties():
         }
     )
     namespace["is_operating_control"] = configuration.is_operating_control
+    namespace["http_packet_field"] = configuration.http_packet_field
     # Only our checked-in sensor.py methods are executed in this test harness.
     exec(  # noqa: S102
         compile(
@@ -180,6 +186,34 @@ def load_sensor_properties():
         namespace,
     )
     return namespace["DeltasolSensor"], namespace["reconcile_telemetry"]
+
+
+def load_semantic_publication_projection():
+    """Load the production timestamp-insensitive semantic projection."""
+    path = SENSOR_SOURCE.with_name("configuration_entity.py")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    nodes = [
+        node
+        for node in tree.body
+        if (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name)
+                and target.id == "_OBSERVATION_TIME_ATTRIBUTES"
+                for target in node.targets
+            )
+        )
+        or (
+            isinstance(node, ast.FunctionDef)
+            and node.name == "semantic_publication_projection"
+        )
+    ]
+    namespace = {"Mapping": Mapping}
+    exec(  # noqa: S102
+        compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"),
+        namespace,
+    )
+    return namespace["semantic_publication_projection"]
 
 
 class CommunicationDiagnosticTests(unittest.TestCase):
@@ -226,7 +260,10 @@ class CommunicationDiagnosticTests(unittest.TestCase):
         self.assertEqual(sensor._attr_extra_state_attributes, {"successful_polls": 2})
         self.assertEqual(sensor._summary.call_count, 4)
         self.assertEqual(sensor.async_write_ha_state.call_count, 2)
-        self.assertEqual(cls._unrecorded_attributes, frozenset({"passive_observation"}))
+        self.assertEqual(
+            cls._unrecorded_attributes,
+            frozenset({"native_source_inventory", "passive_observation"}),
+        )
         passive = {"topology": [{"receipt_age_seconds": 0.1}]}
         sensor._summary = Mock(
             return_value={
@@ -470,6 +507,31 @@ class TelemetryContinuityTests(unittest.TestCase):
             owner.passive_observation["observed_wire_protocols"], ["0x10", "0x31"]
         )
         self.assertFalse(owner.passive_observation["live_authority"])
+        # Independent snapshots may contain repeated exact route samples.
+        # The newest receipt wins regardless of enumeration order, while
+        # contradictory observations at the same instant remain unselected.
+        owner.api.passive_broadcast_snapshot.return_value = (
+            6,
+            0,
+            ((packet, 109.0, 3), (packet, 108.0, 2), (packet, 109.0, 4)),
+            (),
+        )
+        owner.passive_packet_candidates.side_effect = [
+            {"a": endpoint(20, "W"), "b": endpoint(35, "W")},
+            {"a": endpoint(25, "W"), "b": endpoint(30, "W")},
+            {"a": endpoint(20, "W"), "b": endpoint(36, "W")},
+        ]
+        compare(owner, data)
+        self.assertEqual(owner.passive_observation["matched_field_count"], 2)
+        self.assertEqual(owner.passive_observation["ambiguous_field_count"], 1)
+        self.assertEqual(owner.passive_observation["selectable_field_count"], 1)
+        self.assertEqual(owner.passive_observation["equal_value_count"], 1)
+        self.assertEqual(owner.passive_observation["different_value_count"], 0)
+        self.assertEqual(
+            owner.select_passive_observations.call_args.args[1],
+            {"a": (endpoint(20, "W"), 109.0)},
+        )
+        owner.passive_packet_candidates.side_effect = None
         owner.api.dedicated_passive_stream = False
         compare(owner, data)
         self.assertEqual(owner.passive_observation["source"], "shared_active_socket")
@@ -899,6 +961,45 @@ class TelemetryContinuityTests(unittest.TestCase):
             )
         self.assertFalse(unresolved(plan, {}))
 
+    def test_measurement_demand_preserves_age_until_exact_evidence_changes(self):
+        _, reconcile = load_sensor_properties()
+        due = reconcile.__globals__["measurement_read_due"]
+        plan = ("temperature_scalar", (("Temperature", 3),))
+        observations = {"z": (None, UPDATE_TIME), "a": (None, INITIAL_TIME)}
+        first_due = {}
+        retries = {}
+        self.assertEqual(
+            list(due({"z": plan}, retries, "owner", observations, 10, first_due)),
+            ["z"],
+        )
+        plans = {"a": plan, "z": plan}
+        self.assertEqual(
+            list(due(plans, retries, "owner", observations, 20, first_due)),
+            ["z", "a"],
+        )
+        retries["z"] = ("owner", plan, UPDATE_TIME, 50)
+        self.assertEqual(
+            list(due(plans, retries, "owner", observations, 30, first_due)), ["a"]
+        )
+        self.assertEqual(
+            list(due(plans, retries, "owner", observations, 50, first_due)),
+            ["z", "a"],
+        )
+        due({"a": plan}, retries, "owner", observations, 51, first_due)
+        self.assertEqual(
+            list(due(plans, retries, "owner", observations, 52, first_due)),
+            ["a", "z"],
+        )
+        observations["a"] = (None, UPDATE_TIME)
+        self.assertEqual(
+            list(due(plans, retries, "owner", observations, 53, first_due)),
+            ["z", "a"],
+        )
+        self.assertEqual(
+            list(due(plans, retries, "other-owner", observations, 54, first_due)),
+            ["a", "z"],
+        )
+
     def test_all_configuration_platforms_use_the_existing_vbus_owner(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
         method = next(
@@ -1121,6 +1222,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             "input_layout": {},
             "cached_hardware": frozenset(),
             "selector_hints": {"role": 1, "preference": 1},
+            "selector_observation_times": {},
             "cached_selectors": frozenset(),
             "input_roles": {},
             "output_roles": {},
@@ -1165,6 +1267,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             {"input_catalog_digest": None},
             {"cached_hardware": frozenset({("input", "S1")})},
             {"selector_hints": {"role": 2, "preference": 1}},
+            {"selector_observation_times": {"role": INITIAL_TIME}},
             {"cached_selectors": frozenset({"role"})},
             {"input_roles": {"S1": 1}},
             {"output_roles": {"R1": 1}},
@@ -1194,6 +1297,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             **evidence,
             "input_roles": {"S1": (row, stamp)},
             "output_roles": {"R1": (row, stamp)},
+            "selector_observation_times": {"role": stamp},
         }
         prior = SimpleNamespace(**dated)
         for changes, deferred in (
@@ -1205,6 +1309,11 @@ class TelemetryContinuityTests(unittest.TestCase):
                 True,
             ),
             ({"input_roles": {"S1": (row, None)}}, False),
+            (
+                {"selector_observation_times": {"role": stamp + timedelta(seconds=1)}},
+                True,
+            ),
+            ({"selector_observation_times": {}}, False),
             (
                 {
                     "output_roles": {
@@ -1324,6 +1433,8 @@ class TelemetryContinuityTests(unittest.TestCase):
                 last_update_success=True,
                 stale_http_keys=set(),
                 unobserved_module_keys=set(),
+                passive_keys=set(),
+                fallback_keys=set(),
             ),
             vbus_coordinator=relay,
         )
@@ -1378,6 +1489,37 @@ class TelemetryContinuityTests(unittest.TestCase):
             status._attr_extra_state_attributes["hardware_discovery"],
             {"status": "controller_unavailable"},
         )
+
+        relay.data = SimpleNamespace(
+            incomplete=True,
+            inventory_cursor=object(),
+            inventory_pending=(frozenset({"unresolved"}), None),
+        )
+        hardware.return_value = {"status": "incomplete"}
+        status._publish_relay_inventory()
+        self.assertEqual(status.async_write_ha_state.call_count, 3)
+        self.assertEqual(
+            status._attr_extra_state_attributes["hardware_discovery"],
+            {"status": "incomplete"},
+        )
+        relay.last_update_success = False
+        hardware.return_value = {"status": "controller_unavailable"}
+        status._publish_relay_inventory()
+        self.assertEqual(status.async_write_ha_state.call_count, 4)
+        self.assertEqual(
+            status._attr_extra_state_attributes["hardware_discovery"],
+            {"status": "controller_unavailable"},
+        )
+        relay.last_update_success = True
+        relay.data = SimpleNamespace(
+            incomplete=False,
+            inventory_cursor=None,
+            inventory_pending=None,
+        )
+        runtime.capture.status = "running"
+        runtime.capture.summary = lambda: {"scanned_count": 597}
+        status._publish_relay_inventory()
+        self.assertEqual(status.async_write_ha_state.call_count, 5)
         runtime.stop_capture = True
         status._publish_capture()
         self.assertEqual(status._attr_native_value, "pausing")
@@ -1407,13 +1549,18 @@ class TelemetryContinuityTests(unittest.TestCase):
         progress._publish_capture()
         self.assertEqual(status._attr_native_value, "complete")
         self.assertEqual(progress._attr_native_value, 100)
-        self.assertEqual(hardware.call_count, 2)
+        self.assertEqual(hardware.call_count, 5)
         # Each independent hardware input invalidates the presentation.
         for change in (
             lambda: setattr(relay, "data", object()),
             lambda: setattr(runtime.coordinator, "structure_revision", 2),
             lambda: runtime.coordinator.stale_http_keys.add("S1"),
             lambda: runtime.coordinator.unobserved_module_keys.add("R1"),
+            lambda: runtime.coordinator.passive_keys.add("S1"),
+            lambda: runtime.coordinator.passive_keys.remove("S1"),
+            lambda: runtime.coordinator.fallback_keys.add("S1"),
+            lambda: runtime.coordinator.fallback_keys.remove("S1"),
+            lambda: setattr(relay, "_hardware_refresh_after", "rotation pending"),
             lambda: setattr(relay, "last_update_success", False),
             lambda: setattr(relay, "_last_reconciled_at", "renewed"),
             lambda: setattr(relay._configuration_catalog, "return_value", object()),
@@ -1442,6 +1589,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             and node.name
             in (
                 "async_add_listener",
+                "async_update_listeners",
                 "_progress_control_source_current",
                 "_unchanged_progress_control",
                 "_notify_progress",
@@ -1477,6 +1625,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         relay.listeners = []
         relay.closing = False
         relay._progress_control_context = None
+        relay._native_function_device_registration = None
         controller = object()
         module_device = SimpleNamespace(address=0x6651)
         profile = object()
@@ -1521,6 +1670,7 @@ class TelemetryContinuityTests(unittest.TestCase):
                 input_layout={},
                 cached_hardware=frozenset(),
                 selector_hints={},
+                selector_observation_times={},
                 cached_selectors=frozenset(),
                 input_roles={},
                 output_roles={},
@@ -1546,11 +1696,13 @@ class TelemetryContinuityTests(unittest.TestCase):
         unscoped = Mock()
         relay.async_add_listener(unscoped)
 
-        def publish(previous, current, *, scoped=True):
+        def publish(previous, current, *, scoped=True, final=False):
             relay.data = current
             if scoped:
                 relay._notify_progress(previous)
             else:
+                if final:
+                    relay._progress_control_context = (previous, current)
                 relay.async_update_listeners()
             self.assertIsNone(relay._progress_control_context)
             self.assertFalse(relay.defer_inventory_projection)
@@ -1559,7 +1711,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         publish(first, first)
         self.assertEqual(sum(c.call_count for c in controls.values()), 100)
         second = snapshot(changed=("1",), retry=("2",), reasons=("3",))
-        publish(first, second)
+        publish(first, second, scoped=False, final=True)
         self.assertEqual(sum(c.call_count for c in controls.values()), 103)
         for uid in ("1", "2", "3"):
             self.assertEqual(controls[uid].call_count, 2)
@@ -1689,7 +1841,7 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "invalidate_inventory_refresh"
         ]
-        ns = {}
+        ns = {"datetime": datetime, "UTC": UTC}
         exec(  # noqa: S102
             compile(
                 ast.Module(body=methods, type_ignores=[]), str(SENSOR_SOURCE), "exec"
@@ -1782,6 +1934,26 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertEqual(
             ns["registered_sensor_ids"](registry, "other", "serial", "field"), ()
         )
+        # The projection already enumerated native registry rows in this
+        # entry. Reuse that invocation-local sensor identity set, keeping the
+        # same scoped-before-legacy ordering without repeated registry calls.
+        no_lookup = SimpleNamespace(
+            async_get_entity_id=Mock(side_effect=AssertionError("redundant lookup")),
+            async_get=Mock(side_effect=AssertionError("redundant lookup")),
+        )
+        for registered, expected in (
+            ({"serial_field", "field"}, ("serial_field", "field")),
+            ({"field"}, ("field",)),
+            ({"serial_field"}, ("serial_field",)),
+            ({"other_field"}, ()),
+            (set(), ()),
+        ):
+            self.assertEqual(
+                ns["registered_sensor_ids"](
+                    no_lookup, "first", "serial", "field", registered_uids=registered
+                ),
+                expected,
+            )
 
     def test_reset_and_setup_share_native_telemetry_registration_plan(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
@@ -3049,7 +3221,11 @@ class TelemetryContinuityTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "sensor_device_binding"
         )
-        ns = {"DOMAIN": "deltasol", "physical_identifier": Mock()}
+        ns = {
+            "DOMAIN": "deltasol",
+            "physical_identifier": Mock(),
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
+        }
         exec(  # noqa: S102
             compile(
                 ast.Module(body=[function], type_ignores=[]), str(SENSOR_SOURCE), "exec"
@@ -3157,6 +3333,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         namespace = {
             "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
             "dr": SimpleNamespace(async_get=lambda _hass: devices),
             "er": SimpleNamespace(async_get=lambda _hass: entities),
         }
@@ -3586,7 +3763,10 @@ class TelemetryContinuityTests(unittest.TestCase):
             namespace,
         )
         controller = "00_0010_7112_10_0100__000_2_0"
+        controller_extra = "00_0010_7112_10_0101__000_2_0"
         module = "00_0010_6651_10_0100__000_2_0"
+        module_extra = "00_7112_6651_10_0100__000_2_0"
+        module_alias = "00_0010_6651_0100__000_2_0"
         outbound = "00_6651_7112_10_0200__000_1_0"
         live = {
             key: SimpleNamespace(
@@ -3597,7 +3777,10 @@ class TelemetryContinuityTests(unittest.TestCase):
             )
             for key, source in (
                 (controller, "Controller"),
+                (controller_extra, "Controller"),
                 (module, "EM1"),
+                (module_extra, "EM1"),
+                (module_alias, "EM1"),
                 (outbound, "Controller"),
             )
         }
@@ -3624,6 +3807,7 @@ class TelemetryContinuityTests(unittest.TestCase):
         self.assertFalse(renewed(owner, capability, baseline, released))
         owner.http_poll_evidence = {"started_at": now.isoformat()}
         owner.http_packet_times[module] = (INITIAL_TIME, now)
+        owner.http_packet_times[module_alias] = (INITIAL_TIME, now)
         self.assertFalse(renewed(owner, capability, baseline, released))
         self.assertTrue(
             renewed(owner, capability, baseline, released, controller_only=True)
@@ -3650,6 +3834,39 @@ class TelemetryContinuityTests(unittest.TestCase):
         )
         owner.http_packet_times[controller] = (now, now)
         owner.http_packet_times[module] = (now, now)
+        owner.http_packet_times[module_alias] = (now, now)
+        # Another timed route of the same device remains cached or absent.
+        owner.http_packet_times[module_extra] = (INITIAL_TIME, now)
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.http_packet_times[module_extra] = (now, now)
+        owner.action_telemetry = {
+            key: row for key, row in live.items() if key != module_extra
+        }
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.action_telemetry = {
+            **live,
+            module_extra: SimpleNamespace(
+                product_details={"serial": "other"}, bus_src="EM1"
+            ),
+        }
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.action_telemetry = live
+        owner.http_packet_times[module_alias] = (INITIAL_TIME, now)
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.http_packet_times[module_alias] = (now, now)
+        self.assertTrue(renewed(owner, capability, baseline, released))
+        # One missing field alias is not a missing packet route.
+        owner.action_telemetry = {
+            key: row for key, row in live.items() if key != module_alias
+        }
+        self.assertTrue(renewed(owner, capability, baseline, released))
+        owner.action_telemetry = live
+        owner.http_packet_times[controller_extra] = (INITIAL_TIME, now)
+        self.assertFalse(
+            renewed(owner, capability, baseline, released, controller_only=True)
+        )
+        self.assertFalse(renewed(owner, capability, baseline, released))
+        owner.http_packet_times[controller_extra] = (now, now)
         self.assertTrue(renewed(owner, capability, baseline, released))
         owner.has_action_identity.return_value = False
         self.assertFalse(renewed(owner, capability, baseline, released))
@@ -3962,6 +4179,59 @@ class TelemetryNamingTests(unittest.TestCase):
 
 
 class ConfigurationPresentationTests(unittest.TestCase):
+    def test_exclusive_devices_support_single_and_shared_registry_models(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        method = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "exclusive_entry_devices"
+        )
+
+        class SingleOwner:
+            config_entry_id = "entry"
+            is_composite_device = False
+
+            @property
+            def config_entries(self):
+                raise AssertionError("Deprecated property must not be accessed")
+
+        modern = SingleOwner()
+        foreign = SimpleNamespace(config_entry_id="other", is_composite_device=False)
+        legacy = SimpleNamespace(config_entries={"entry"})
+        shared = SimpleNamespace(config_entries={"entry", "other"})
+        composite = SimpleNamespace(
+            config_entry_id="entry",
+            is_composite_device=True,
+            config_entries={"entry", "other"},
+        )
+        composite_exclusive = SimpleNamespace(
+            config_entry_id="entry",
+            is_composite_device=True,
+            config_entries={"entry"},
+        )
+        namespace = {
+            "dr": SimpleNamespace(
+                async_entries_for_config_entry=lambda *_: (
+                    modern,
+                    foreign,
+                    legacy,
+                    shared,
+                    composite,
+                    composite_exclusive,
+                )
+            )
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        self.assertEqual(
+            namespace["exclusive_entry_devices"](object(), "entry"),
+            [modern, legacy, composite_exclusive],
+        )
+
     def test_native_function_publication_reconciles_only_changed_property_owners(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         method = next(
@@ -3974,7 +4244,15 @@ class ConfigurationPresentationTests(unittest.TestCase):
         registry_callbacks = {}
         mapper = Mock(return_value={})
         controller = SimpleNamespace(serial="gateway", channel=0, address=0x7112)
-        profile = SimpleNamespace(groups=())
+        profile = SimpleNamespace(groups=(), native_function_alias=None)
+        configured = {
+            "status": "configured",
+            "family": "heat_meter",
+            "type": "Wmz",
+            "number": 1,
+            "type_value": 1,
+            "type_index": 100,
+        }
         catalog = object()
 
         def snapshot(configuration, functions=None):
@@ -4006,6 +4284,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             data=snapshot({"existing": original}),
             last_update_success=True,
             defer_inventory_projection=False,
+            _native_function_device_registration={"stale": "registry"},
             _configuration_catalog=lambda: catalog,
             async_add_listener=lambda callback: callbacks.setdefault("relay", callback),
             hass=SimpleNamespace(
@@ -4032,9 +4311,18 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 EVENT_ENTITY_REGISTRY_UPDATED="entity_registry_updated",
             ),
         }
+        entity_source = SENSOR_SOURCE.with_name("configuration_entity.py")
+        eligibility = next(
+            node
+            for node in ast.parse(entity_source.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "native_function_publishable"
+        )
         exec(  # noqa: S102
             compile(
-                ast.Module(body=[method], type_ignores=[]), str(SENSOR_SOURCE), "exec"
+                ast.Module(body=[eligibility, method], type_ignores=[]),
+                str(SENSOR_SOURCE),
+                "exec",
             ),
             namespace,
         )
@@ -4046,6 +4334,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         add = Mock()
         namespace["register_native_function_entities"](entry, add)
         self.assertEqual(mapper.call_args.args[-1], {"existing": original})
+        self.assertEqual(relay._native_function_device_registration, {})
 
         renewed = capability("setting", 2)
         relay.data = snapshot({"existing": renewed})
@@ -4058,11 +4347,14 @@ class ConfigurationPresentationTests(unittest.TestCase):
         relay.data = snapshot({"existing": changed, "new": added})
         callbacks["relay"]()
         self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
+        self.assertEqual(mapper.call_args.kwargs["current_owners"], {})
 
         # A late registry association or device change restores the complete
         # reconciliation scope even without a new parameter snapshot.
         for event in ("entity_registry_updated", "device_registry_updated"):
+            relay._native_function_device_registration["stale"] = "registry"
             registry_callbacks[event](None)
+            self.assertEqual(relay._native_function_device_registration, {})
             callbacks["relay"]()
             self.assertEqual(
                 mapper.call_args.args[-1], {"existing": changed, "new": added}
@@ -4083,7 +4375,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         # A changed function can alter every setting's native owner.
         relay.data = snapshot(
             {"existing": changed, "new": added},
-            {"Wmz1": {"status": "configured"}},
+            {"Wmz1": configured},
         )
         callbacks["relay"]()
         self.assertEqual(mapper.call_args.args[-1], {"existing": changed, "new": added})
@@ -4126,7 +4418,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         native.return_value.update_function.reset_mock()
         relay.data = snapshot(
             {"existing": capability("different contract", 3), "new": added},
-            {"Wmz1": {"status": "configured"}},
+            {"Wmz1": configured},
         )
         callbacks["relay"]()
         mapper.assert_not_called()
@@ -4136,7 +4428,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         configuration = relay.data.configuration
         for mode in ("enabled", "disabled", "switch_controlled", None):
             with self.subTest(activity=mode):
-                function = {"status": "configured", "activity_mode": mode}
+                function = {**configured, "activity_mode": mode}
                 relay.data = snapshot(configuration, {"Wmz1": function})
                 native.return_value.update_function.reset_mock()
                 callbacks["relay"]()
@@ -4144,10 +4436,20 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 native.return_value.update_function.assert_called_once_with(
                     function, {}, []
                 )
-        # Every other function evidence change retains fresh admission.
+        # Unconfigured catalogue slots do not claim a native registry owner.
+        # Exercise 40 successive first observations in the same live inventory;
+        # the configured meter keeps publishing without a full registry plan.
+        mapper.reset_mock()
+        optional = {}
+        for slot in range(40):
+            optional[f"Wf{slot}"] = {"status": "free", "family": "arrangement"}
+            relay.data = snapshot(configuration, {"Wmz1": function, **optional})
+            callbacks["relay"]()
+        mapper.assert_not_called()
+        # Every other *admitted* function evidence change retains fresh admission.
         for key, value in (
-            ("type_value", 1),
-            ("type_index", 100),
+            ("type_value", 2),
+            ("type_index", 101),
             ("number", 2),
             ("native_alias", "Other"),
             ("identity_conflict", True),
@@ -4155,8 +4457,12 @@ class ConfigurationPresentationTests(unittest.TestCase):
             ("status", "unknown"),
         ):
             with self.subTest(identity=key):
-                function = {**function, key: value}
-                relay.data = snapshot(configuration, {"Wmz1": function})
+                # Each case changes an independently confirmed owner, not
+                # the already unpublishable outcome from the preceding case.
+                relay.data = snapshot(configuration, {"Wmz1": configured})
+                callbacks["relay"]()
+                changed_function = {**configured, key: value}
+                relay.data = snapshot(configuration, {"Wmz1": changed_function})
                 mapper.reset_mock()
                 callbacks["relay"]()
                 mapper.assert_called_once()
@@ -4185,6 +4491,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             in (
                 "exclusive_entry_devices",
                 "native_setting_root",
+                "native_registry_matches",
                 "native_physical_matches",
                 "native_read_only_owner",
                 "native_function_publishable",
@@ -4272,6 +4579,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         namespace = {
             "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
             "DeviceInfo": dict,
             "find_profile": lambda inventory: (parameters.PROFILES[0], controller),
             "physical_identifier": lambda hass, device, *_: (
@@ -4506,6 +4814,29 @@ class ConfigurationPresentationTests(unittest.TestCase):
         mapper(None, "entry", controller, profile, (controller,), functions, config)
         self.assertEqual(entry.device_id, result["Anlage_Wf1"].id)
         self.assertEqual(entities.async_update_entity.call_count, 2)
+        entry.device_id = parent.id
+        entities.async_update_entity.reset_mock()
+        with patch.dict(
+            namespace,
+            native_function_device_plan=Mock(
+                side_effect=AssertionError("stable ownership must reuse its plan")
+            ),
+        ):
+            reused = mapper(
+                None,
+                "entry",
+                controller,
+                profile,
+                (controller,),
+                functions,
+                config,
+                current_owners=result,
+            )
+        self.assertIs(reused, result)
+        self.assertEqual(entry.device_id, result["Anlage_Wf1"].id)
+        entities.async_update_entity.assert_called_once_with(
+            entry.entity_id, device_id=result["Anlage_Wf1"].id
+        )
 
     def test_native_switch_registration_uses_existing_owner_and_retains_identity(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
@@ -4606,6 +4937,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             "BinarySensorEntity": object,
             "callback": lambda fn: fn,
             "DeviceInfo": lambda **kwargs: kwargs,
+            "semantic_publication_projection": load_semantic_publication_projection(),
         }
         exec(  # noqa: S102
             compile(ast.Module(body=[entity], type_ignores=[]), str(path), "exec"),
@@ -4630,13 +4962,17 @@ class ConfigurationPresentationTests(unittest.TestCase):
         sensor.update_observation({**evidence, "value": True})
         self.assertIs(sensor._attr_is_on, True)
         sensor.async_write_ha_state.assert_called_once()
-        sensor.update_observation({**evidence, "value": True})
+        sensor.update_observation(
+            {**evidence, "value": True, "observed_at": "2026-12-14T00:00:00+00:00"}
+        )
         sensor.async_write_ha_state.assert_called_once()
+        sensor.update_observation({**evidence, "value": True, "status": "stale"})
+        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
         sensor.update_observation(None)
         self.assertFalse(sensor._attr_available)
         self.assertIsNone(sensor._attr_is_on)
         self.assertEqual(sensor._attr_unique_id, "uid")
-        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
+        self.assertEqual(sensor.async_write_ha_state.call_count, 3)
 
     def test_native_read_only_owner_requires_unique_exclusive_physical_alias(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
@@ -4653,10 +4989,21 @@ class ConfigurationPresentationTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "native_physical_matches"
         )
-        namespace = {"DOMAIN": "deltasol"}
+        registry_matches = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "native_registry_matches"
+        )
+        namespace = {
+            "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
+        }
         exec(  # noqa: S102
             compile(
-                ast.Module(body=[physical_matches, method], type_ignores=[]),
+                ast.Module(
+                    body=[registry_matches, physical_matches, method], type_ignores=[]
+                ),
                 str(path),
                 "exec",
             ),
@@ -4686,6 +5033,65 @@ class ConfigurationPresentationTests(unittest.TestCase):
         devices.clear()
         self.assertIsNone(resolve(registry, {"local"}, physical))
 
+        owner.identifiers = {native, legacy}
+        devices.append(owner)
+        modern = SimpleNamespace(
+            async_get_devices=lambda *, identifiers: [
+                device for device in devices if identifiers & device.identifiers
+            ],
+            async_get_device=Mock(side_effect=AssertionError("ambiguous lookup")),
+        )
+        self.assertEqual(resolve(modern, {"local"}, physical), (owner, native))
+        foreign.identifiers = {native}
+        devices.append(foreign)
+        self.assertIsNone(resolve(modern, {"local"}, physical))
+        self.assertIsNone(resolve(modern, {"local", "foreign"}, physical))
+        modern.async_get_device.assert_not_called()
+
+    def test_modern_registry_rejects_duplicate_logical_function_claims(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        methods = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("native_registry_matches", "logical_function_device_info")
+        ]
+        namespace = {"DOMAIN": "deltasol", "DeviceInfo": dict}
+        exec(  # noqa: S102
+            compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        controller = SimpleNamespace(serial="gateway", channel=0, address=0x7112)
+        function = {
+            "family": "function",
+            "slot": 1,
+            "number": 1,
+            "type": "Funktionsblock",
+        }
+        identifier = ("deltasol", "gateway_00_7112_function_Anlage_Wf1")
+        owner = SimpleNamespace(id="owner", identifiers={identifier})
+        foreign = SimpleNamespace(id="foreign", identifiers={identifier})
+        devices = [owner]
+        registry = SimpleNamespace(
+            async_get_devices=lambda *, identifiers: [
+                device for device in devices if identifiers & device.identifiers
+            ]
+        )
+        resolve = namespace["logical_function_device_info"]
+        info, target, _ = resolve(
+            registry, {"owner"}, controller, "Anlage_Wf1", function
+        )
+        self.assertIs(target, owner)
+        self.assertEqual(info["identifiers"], {identifier})
+        devices.append(foreign)
+        info, target, claims = resolve(
+            registry, {"owner", "foreign"}, controller, "Anlage_Wf1", function
+        )
+        self.assertIsNone(info)
+        self.assertIsNone(target)
+        self.assertIn(("device", "foreign"), claims)
+
     def test_native_function_sensor_keeps_configuration_and_runtime_distinct(self):
         tree = ast.parse(SENSOR_SOURCE.read_text(encoding="utf-8"))
         entity = next(
@@ -4697,7 +5103,11 @@ class ConfigurationPresentationTests(unittest.TestCase):
         entity.body = [
             node for node in entity.body if not isinstance(node, ast.AsyncFunctionDef)
         ]
-        namespace = {"callback": lambda fn: fn, "DeviceInfo": dict}
+        namespace = {
+            "callback": lambda fn: fn,
+            "DeviceInfo": dict,
+            "semantic_publication_projection": load_semantic_publication_projection(),
+        }
         exec(  # noqa: S102
             compile(
                 ast.Module(body=[entity], type_ignores=[]), str(SENSOR_SOURCE), "exec"
@@ -4725,6 +5135,18 @@ class ConfigurationPresentationTests(unittest.TestCase):
         sensor._added = True
         sensor.update_function(function)
         sensor.async_write_ha_state.assert_not_called()
+        sensor.update_function(
+            function, {"setting": {"value": 1, "observed_at": "original"}}
+        )
+        self.assertEqual(sensor.async_write_ha_state.call_count, 1)
+        sensor.update_function(
+            function, {"setting": {"value": 1, "observed_at": "renewed"}}
+        )
+        self.assertEqual(sensor.async_write_ha_state.call_count, 1)
+        sensor.update_function(
+            function, {"setting": {"value": 2, "observed_at": "renewed"}}
+        )
+        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
         sensor.update_function({**function, "activity_mode": None})
         self.assertEqual(sensor._attr_native_value, "configured")
         sensor.update_function(
@@ -4737,7 +5159,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         self.assertEqual(
             sensor._attr_extra_state_attributes, {"native_function_slot": "Anlage_Wf1"}
         )
-        self.assertEqual(sensor.async_write_ha_state.call_count, 3)
+        self.assertEqual(sensor.async_write_ha_state.call_count, 5)
         historical = {"type": "Funktionsblock", "number": 2}
         sensor.update_function(
             {
@@ -4824,6 +5246,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
                 "current_function_matches",
                 "native_function_device_plan",
                 "logical_function_device_info",
+                "native_registry_matches",
                 "native_physical_matches",
                 "native_read_only_owner",
                 "exclusive_entry_devices",
@@ -4894,6 +5317,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         namespace = {
             "DOMAIN": "deltasol",
+            "physical_registry_identifiers": configuration.physical_registry_identifiers,
             "callback": lambda fn: fn,
             "DeviceInfo": dict,
             "find_profile": lambda inventory: (profile, controller),
@@ -4932,6 +5356,7 @@ class ConfigurationPresentationTests(unittest.TestCase):
             ),
             _configuration_catalog=lambda: None,
         )
+        owner._native_function_device_registration = None
         control = SimpleNamespace(
             hass=None,
             coordinator=owner,
@@ -4974,6 +5399,8 @@ class ConfigurationPresentationTests(unittest.TestCase):
         reconcile(control)
         registry.async_update_entity.assert_not_called()
         owner.data.native_functions = live_functions
+        batch_registration = {}
+        owner._native_function_device_registration = batch_registration
         with patch.object(
             parameters.ControllerProfile,
             "dependent_settings",
@@ -4983,6 +5410,8 @@ class ConfigurationPresentationTests(unittest.TestCase):
             indexed.assert_called_once_with(
                 profile.configuration_changeset, setting.installed_by.name
             )
+        self.assertEqual(batch_registration, {})
+        owner._native_function_device_registration = None
         devices.assert_called_with(device_registry, "entry")
         registry.async_update_entity.assert_called_once_with(
             "select.activity", device_id="meter"
@@ -5133,15 +5562,17 @@ class ConfigurationPresentationTests(unittest.TestCase):
     def test_control_publication_tracks_binding_value_and_evidence(self):
         path = SENSOR_SOURCE.with_name("configuration_entity.py")
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        method = next(
+        function = next(
             node
             for node in tree.body
             if isinstance(node, ast.FunctionDef)
             and node.name == "control_publication_changed"
         )
-        namespace = {}
+        namespace = {
+            "semantic_publication_projection": load_semantic_publication_projection()
+        }
         exec(  # noqa: S102
-            compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"),
+            compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"),
             namespace,
         )
         changed = namespace["control_publication_changed"]
@@ -5160,13 +5591,18 @@ class ConfigurationPresentationTests(unittest.TestCase):
         )
         self.assertTrue(changed(entity))
         self.assertFalse(changed(entity))
-        for attributes in (
-            {"observed_at": "renewed", "retry_count": 0},
-            {"observed_at": "renewed", "retry_count": 1},
-        ):
-            entity.extra_state_attributes = attributes
-            self.assertTrue(changed(entity))
-            self.assertFalse(changed(entity))
+        entity.extra_state_attributes = {
+            "observed_at": "renewed",
+            "retry_count": 0,
+        }
+        self.assertFalse(changed(entity))
+        self.assertFalse(changed(entity))
+        entity.extra_state_attributes = {
+            "observed_at": "renewed",
+            "retry_count": 1,
+        }
+        self.assertTrue(changed(entity))
+        self.assertFalse(changed(entity))
         coordinator.command_binding.return_value = SimpleNamespace(
             options=("Auto", "Min", "Max")
         )
@@ -5183,6 +5619,150 @@ class ConfigurationPresentationTests(unittest.TestCase):
         entity.capability = SimpleNamespace(value="On")
         self.assertTrue(changed(entity))
         self.assertFalse(changed(entity))
+
+    def test_meter_reconciliation_precedes_changed_only_control_publication(self):
+        path = SENSOR_SOURCE.with_name("configuration_entity.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        owner = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "ConfigurationEntity"
+        )
+        method = next(
+            node
+            for node in owner.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_handle_coordinator_update"
+        )
+
+        class BaseEntity:
+            def _handle_coordinator_update(self):
+                self.events.append("publish")
+
+        publication_changed = Mock()
+        namespace = {
+            "BaseEntity": BaseEntity,
+            "callback": lambda fn: fn,
+            "control_publication_changed": publication_changed,
+        }
+        test_class = ast.ClassDef(
+            name="TestConfigurationEntity",
+            bases=[ast.Name(id="BaseEntity", ctx=ast.Load())],
+            keywords=[],
+            body=[method],
+            decorator_list=[],
+        )
+        exec(  # noqa: S102
+            compile(
+                ast.fix_missing_locations(
+                    ast.Module(body=[test_class], type_ignores=[])
+                ),
+                str(path),
+                "exec",
+            ),
+            namespace,
+        )
+        entity = namespace["TestConfigurationEntity"]()
+        entity.events = []
+        entity._control_projection = Mock(return_value=None)
+        entity._reconcile_meter_owner = Mock(
+            side_effect=lambda: entity.events.append("reconcile")
+        )
+
+        entity._handle_coordinator_update()
+        entity._reconcile_meter_owner.assert_called_once_with()
+        publication_changed.assert_not_called()
+        self.assertEqual(entity.events, ["reconcile"])
+
+        projection = (object(), object(), {})
+        entity._control_projection.return_value = projection
+        publication_changed.return_value = False
+        entity._handle_coordinator_update()
+        self.assertEqual(entity._reconcile_meter_owner.call_count, 2)
+        publication_changed.assert_called_once_with(entity, projection=projection)
+        self.assertEqual(entity.events, ["reconcile", "reconcile"])
+
+        publication_changed.reset_mock()
+        publication_changed.return_value = True
+        entity._control_projection.return_value = (object(), object(), {})
+        entity._handle_coordinator_update()
+        self.assertEqual(
+            entity.events, ["reconcile", "reconcile", "reconcile", "publish"]
+        )
+        self.assertEqual(entity._reconcile_meter_owner.call_count, 3)
+
+    def test_coordinator_listener_batch_shares_fresh_owner_registration(self):
+        path = SENSOR_SOURCE.with_name("__init__.py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        coordinator = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "DeltasolVBusCoordinator"
+        )
+        method = next(
+            node
+            for node in coordinator.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "async_update_listeners"
+        )
+
+        class BaseCoordinator:
+            def async_update_listeners(self):
+                for listener in self.listeners:
+                    listener()
+
+        test_class = ast.ClassDef(
+            name="TestCoordinator",
+            bases=[ast.Name(id="BaseCoordinator", ctx=ast.Load())],
+            keywords=[],
+            body=[method],
+            decorator_list=[],
+        )
+        namespace = {
+            "BaseCoordinator": BaseCoordinator,
+            "callback": lambda fn: fn,
+        }
+        exec(  # noqa: S102
+            compile(
+                ast.fix_missing_locations(
+                    ast.Module(body=[test_class], type_ignores=[])
+                ),
+                str(path),
+                "exec",
+            ),
+            namespace,
+        )
+        coordinator = namespace["TestCoordinator"]()
+        coordinator._native_function_device_registration = None
+        registrations = []
+        coordinator.listeners = [
+            lambda: registrations.append(
+                coordinator._native_function_device_registration
+            ),
+            lambda: registrations.append(
+                coordinator._native_function_device_registration
+            ),
+        ]
+
+        coordinator.async_update_listeners()
+        self.assertIs(registrations[0], registrations[1])
+        self.assertIsNotNone(registrations[0])
+        self.assertIsNone(coordinator._native_function_device_registration)
+
+        previous = {"prior": "batch"}
+        coordinator._native_function_device_registration = previous
+        coordinator.async_update_listeners()
+        self.assertIsNot(registrations[0], registrations[2])
+        self.assertIs(registrations[2], registrations[3])
+        self.assertIs(coordinator._native_function_device_registration, previous)
+
+        def fail():
+            raise RuntimeError("listener")
+
+        coordinator.listeners = [fail]
+        with self.assertRaisesRegex(RuntimeError, "listener"):
+            coordinator.async_update_listeners()
+        self.assertIs(coordinator._native_function_device_registration, previous)
 
     def test_native_control_projection_resolves_binding_once(self):
         for filename, cls in (
@@ -5390,6 +5970,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             data=data,
             capability_identities={},
         )
+        sensor._last_published_projection = None
         endpoint_type = namedtuple(
             "Endpoint", "value unit product_details bus_src bus_dest"
         )
@@ -5577,7 +6158,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor._last_observed_value, 39.6)
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["source_mapping"], alternate)
-        self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
+        self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
         self.assertEqual(attrs["freshness"], "stale_last_known")
         self.assertAlmostEqual(other._last_observed_value, 103.28)
         self.assertEqual(other._last_updated, sensor._last_updated)
@@ -6047,6 +6628,283 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
             plan(previous, {**live, alternate: conflict}, set(), controller), ()
         )
 
+    def test_specialized_input_fallback_preserves_fresh_source_and_pressure_conflict(
+        self,
+    ):
+        ns = self.reconcile.__globals__
+
+        def endpoint(unit, value):
+            return SimpleNamespace(
+                name="Controller input",
+                unit=unit,
+                value=value,
+                product_details={"serial": "gateway"},
+                bus_src="Controller",
+                bus_dest="Broadcast",
+            )
+
+        controller_key = "00_0010_7112_0100__000_2_0"
+        live = {controller_key: endpoint("°C", 42)}
+        _, controller = parameters.find_profile(parameters.device_inventory(live))
+        previous = {
+            f"00_0010_7112_0100__{field}": (endpoint(unit, value), INITIAL_TIME)
+            for field, unit, value in (
+                ("018_2_0", "W/m²", 300),
+                ("024_4_0", "l/h", 100),
+                ("028_4_0", "L/h", 200),
+                ("032_4_0", "l/h", 300),
+                ("036_2_0", "bar", 1.25),
+                ("020_2_0", "°C", 40),
+                ("022_2_0", "°F", 100),
+                ("038_2_0", "bar", 2.5),
+            )
+        }
+        plan = ns["telemetry_fallback_candidates"]
+        actual = set(previous) - {"00_0010_7112_0100__038_2_0"}
+        self.assertEqual(set(plan(previous, live, set(), controller)), actual)
+        for key in actual:
+            with self.subTest(key=key):
+                prior = previous[key][0]
+                self.assertEqual(
+                    set(plan(previous, live | {key: prior}, set(), controller)),
+                    actual - {key},
+                )
+                self.assertEqual(
+                    set(plan(previous, live | {key: prior}, {key}, controller)), actual
+                )
+                invalid = endpoint(prior.unit, "invalid")
+                self.assertEqual(
+                    set(plan(previous, live | {key: invalid}, set(), controller)),
+                    actual,
+                )
+                if prior.unit in ("°C", "°F"):
+                    for sentinel in (888.8, -999.9):
+                        self.assertEqual(
+                            set(
+                                plan(
+                                    previous,
+                                    live | {key: endpoint(prior.unit, sentinel)},
+                                    set(),
+                                    controller,
+                                )
+                            ),
+                            actual,
+                        )
+                conflict = endpoint("W", 1)
+                self.assertEqual(
+                    set(plan(previous, live | {key: conflict}, set(), controller)),
+                    actual - {key},
+                )
+
+    def test_heating_circuit_fallback_requires_fresh_exact_circuit_and_numeric_reason(
+        self,
+    ):
+        ns = self.reconcile.__globals__
+
+        def endpoint(source, unit, value, serial="gateway"):
+            return SimpleNamespace(
+                name="Heating telemetry",
+                unit=unit,
+                value=value,
+                product_details={"serial": serial},
+                bus_src=source,
+                bus_dest="Broadcast",
+            )
+
+        controller_key = "00_0010_7112_0100__000_2_0"
+        live = {controller_key: endpoint("Controller", "°C", 42)}
+        _, controller = parameters.find_profile(parameters.device_inventory(live))
+        previous = {}
+        for address in range(0x7121, 0x7128):
+            prefix = f"00_0010_{address:04X}_0100__"
+            target = prefix + "000_2_0"
+            reason = prefix + "002_1_0"
+            previous[target] = (endpoint(f"Heating {address}", "°C", 44), INITIAL_TIME)
+            previous[reason] = (endpoint(f"Heating {address}", "", 8), INITIAL_TIME)
+        plan = ns["telemetry_fallback_candidates"]
+        self.assertEqual(plan(previous, live, set(), controller), ())
+        for address in range(0x7121, 0x7128):
+            prefix = f"00_0010_{address:04X}_0100__"
+            target, reason = prefix + "000_2_0", prefix + "002_1_0"
+            target_ep, reason_ep = previous[target][0], previous[reason][0]
+            self.assertEqual(
+                plan(previous, live | {target: target_ep}, set(), controller), (reason,)
+            )
+            self.assertEqual(
+                plan(previous, live | {reason: reason_ep}, set(), controller), (target,)
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live | {target: target_ep, reason: reason_ep},
+                    set(),
+                    controller,
+                ),
+                (),
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live | {target: target_ep, reason: reason_ep},
+                    {target},
+                    controller,
+                ),
+                (target,),
+            )
+            self.assertEqual(
+                plan(previous, live | {target: target_ep}, {target}, controller), ()
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live | {target: endpoint(target_ep.bus_src, "°C", 44, "foreign")},
+                    set(),
+                    controller,
+                ),
+                (),
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live
+                    | {
+                        reason: reason_ep,
+                        target: endpoint(target_ep.bus_src, "°C", 888.8),
+                    },
+                    set(),
+                    controller,
+                ),
+                (target,),
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live
+                    | {target: target_ep, reason: endpoint(reason_ep.bus_src, "", 22)},
+                    set(),
+                    controller,
+                ),
+                (reason,),
+            )
+            self.assertEqual(
+                plan(
+                    previous,
+                    live
+                    | {
+                        target: target_ep,
+                        reason: endpoint(reason_ep.bus_src, "", "Operating"),
+                    },
+                    set(),
+                    controller,
+                ),
+                (),
+            )
+            text_history = previous | {
+                reason: (endpoint(reason_ep.bus_src, "", "Operating"), INITIAL_TIME)
+            }
+            self.assertEqual(
+                plan(text_history, live | {target: target_ep}, set(), controller), ()
+            )
+
+    def test_actual_output_fallback_requires_independent_fresh_owner(self):
+        ns = self.reconcile.__globals__
+
+        def endpoint(source, unit="%", value=42, serial="gateway"):
+            return SimpleNamespace(
+                name="Actual output",
+                unit=unit,
+                value=value,
+                product_details={"serial": serial},
+                bus_src=source,
+                bus_dest="Broadcast",
+            )
+
+        controller_key = "00_0010_7112_0100__000_2_0"
+        first = "00_7112_6651_0100__000_4_0"
+        second = "00_7112_6652_0100__000_4_0"
+        live = {
+            controller_key: endpoint("Controller", "°C"),
+            first: endpoint("EM1", "Ohm"),
+            second: endpoint("EM2", "Ohm"),
+        }
+        _, controller = parameters.find_profile(parameters.device_inventory(live))
+        previous = {
+            f"00_0010_{address:04X}_0100__{offset + number:03d}_1_0": (
+                endpoint(source),
+                INITIAL_TIME,
+            )
+            for address, offset, source in (
+                (0x7112, 39, "Controller"),
+                (0x7E61, 11, "EM1 telemetry"),
+                (0x7E62, 11, "EM2 telemetry"),
+            )
+            for number in range(1, 6)
+        }
+        for field in ("064_1_0", "065_1_0"):
+            previous[f"00_0010_7112_0100__{field}"] = (
+                endpoint("Controller"),
+                INITIAL_TIME,
+            )
+        command = "00_6651_7112_0200__000_1_0"
+        previous[command] = (endpoint("Controller"), INITIAL_TIME)
+        plan = ns["telemetry_fallback_candidates"]
+        actual = set(previous) - {command}
+        self.assertEqual(len(actual), 17)
+        self.assertEqual(set(plan(previous, live, set(), controller)), actual)
+        without_module = {key for key in actual if "7E61" not in key}
+        self.assertEqual(set(plan(previous, live, {first}, controller)), without_module)
+        self.assertEqual(
+            set(
+                plan(
+                    previous,
+                    {k: v for k, v in live.items() if k != first},
+                    set(),
+                    controller,
+                )
+            ),
+            without_module,
+        )
+        self.assertEqual(
+            set(
+                plan(
+                    previous,
+                    {**live, first: endpoint("EM1", "Ohm", serial="foreign")},
+                    set(),
+                    controller,
+                )
+            ),
+            without_module,
+        )
+        self.assertEqual(plan(previous, {}, set(), controller), ())
+        for key in actual:
+            with self.subTest(key=key):
+                self.assertEqual(
+                    set(
+                        plan(
+                            previous, {**live, key: previous[key][0]}, set(), controller
+                        )
+                    ),
+                    actual - {key},
+                )
+                self.assertEqual(
+                    set(
+                        plan(
+                            previous, {**live, key: previous[key][0]}, {key}, controller
+                        )
+                    ),
+                    actual,
+                )
+                invalid = endpoint(previous[key][0].bus_src, value="invalid")
+                self.assertEqual(
+                    set(plan(previous, {**live, key: invalid}, set(), controller)),
+                    actual,
+                )
+                conflict = endpoint(previous[key][0].bus_src, unit="W")
+                self.assertEqual(
+                    set(plan(previous, {**live, key: conflict}, set(), controller)),
+                    actual - {key},
+                )
+
     def test_hqm_fallback_resolves_known_bindings_once_per_planning_turn(self):
         ns = self.reconcile.__globals__
         controller_key = "00_0010_7112_0100__000_2_0"
@@ -6273,7 +7131,7 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, 0)
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["last_observed_value"], 0)
-        self.assertEqual(attrs["last_observed_at"], UPDATE_TIME.isoformat())
+        self.assertNotIn("last_observed_at", attrs)
         self.assertEqual(attrs["Measurement status"], "field_missing")
         sensor.coordinator.last_update_success = False
         sensor._handle_coordinator_update()
@@ -6300,8 +7158,11 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["source"], "http")
         self.assertEqual(attrs["source_mapping"], sensor.data_key)
+        self.assertTrue(
+            {"captured_at", "packet_age_seconds", "Last Updated"}.isdisjoint(attrs)
+        )
         self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
-        self.assertIsNone(attrs["captured_at"])
+        self.assertIsNone(attrs["packet_at"])
         self.assertNotIn("observation_age_seconds", attrs)
         self.assertEqual(attrs["freshness"], "unknown")
         self.assertEqual(sensor.native_value, 0)
@@ -6310,13 +7171,66 @@ class DeltasolSensorRegressionTests(unittest.TestCase):
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["freshness"], "stale_last_known")
         self.assertEqual(attrs["observed_at"], UPDATE_TIME.isoformat())
-        self.assertIsNone(attrs["captured_at"])
         self.assertEqual(sensor.native_value, 0)
         sensor.coordinator.telemetry_observations.clear()
         attrs = sensor.extra_state_attributes
         self.assertEqual(attrs["freshness"], "unknown")
         self.assertIsNone(attrs["observed_at"])
         self.assertNotIn("observation_age_seconds", attrs)
+
+    def test_measurement_projection_ignores_poll_timestamps_but_keeps_quality(self):
+        sensor = self.make_sensor(
+            {"vbus-field-1": SimpleNamespace(value=42, unit="W")}, unit="W"
+        )
+        endpoint = SimpleNamespace(
+            value=42,
+            unit="W",
+            product_details={"serial": "gateway"},
+            bus_src="controller",
+            bus_dest="gateway",
+            packet_at=INITIAL_TIME,
+            snapshot_at=INITIAL_TIME,
+        )
+        coordinator = sensor.coordinator
+        coordinator.data = {sensor.data_key: endpoint}
+        coordinator.telemetry_observations = {sensor.data_key: (endpoint, INITIAL_TIME)}
+        coordinator.http_packet_times = {sensor.data_key: (INITIAL_TIME, INITIAL_TIME)}
+        initial = sensor._measurement_projection()
+        sensor.async_write_ha_state = Mock()
+        del sensor._handle_coordinator_update
+        sensor._last_published_projection = initial
+        sensor._handle_coordinator_update()
+        sensor.async_write_ha_state.assert_not_called()
+
+        updated = SimpleNamespace(
+            **{
+                **vars(endpoint),
+                "packet_at": UPDATE_TIME,
+                "snapshot_at": UPDATE_TIME,
+            }
+        )
+        coordinator.data = {sensor.data_key: updated}
+        coordinator.telemetry_observations = {sensor.data_key: (updated, UPDATE_TIME)}
+        coordinator.http_packet_times = {sensor.data_key: (UPDATE_TIME, UPDATE_TIME)}
+        sensor._handle_coordinator_update()
+        sensor.async_write_ha_state.assert_not_called()
+        self.assertEqual(sensor._measurement_projection(), initial)
+        self.assertEqual(
+            coordinator.http_packet_times[sensor.data_key],
+            (UPDATE_TIME, UPDATE_TIME),
+        )
+
+        changed = SimpleNamespace(**{**vars(updated), "value": 43})
+        coordinator.data = {sensor.data_key: changed}
+        coordinator.telemetry_observations = {sensor.data_key: (changed, UPDATE_TIME)}
+        sensor._handle_coordinator_update()
+        sensor.async_write_ha_state.assert_called_once()
+        self.assertNotEqual(sensor.native_value, initial[0])
+
+        coordinator.stale_http_keys = {sensor.data_key}
+        self.assertEqual(sensor.extra_state_attributes["freshness"], "cached")
+        sensor._handle_coordinator_update()
+        self.assertEqual(sensor.async_write_ha_state.call_count, 2)
 
     def test_failed_poll_retains_last_valid_value(self):
         sensor = self.make_sensor(

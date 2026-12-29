@@ -46,12 +46,16 @@ class DeviceIdentity:
         return f"{self.serial}/{self.channel:02X}/{address:04X}"
 
 
-def http_field_identity(key, endpoint):
-    """Exact native packet/field route; never infer property equivalence by label.
+def physical_registry_identifiers(device, domain):
+    """The existing native and historical alias, in preference order."""
+    return (
+        (domain, f"vbus:{device.native_key}"),
+        (domain, f"{device.serial}_{device.source}"),
+    )
 
-    DLx JSON converter omits protocol 10 from ordinary VBus packet IDs.
-    Treat only that documented representation difference as an alias.
-    """
+
+def http_packet_field(key):
+    """Decode the native packet/field key, including the protocol-10 alias."""
     header, separator, field_id = key.partition("__")
     parts = header.split("_")
     if not separator or not field_id or len(parts) not in (4, 5):
@@ -64,12 +68,21 @@ def http_field_identity(key, endpoint):
         return None
     if any(char not in "0123456789abcdefABCDEF" for value in parts for char in value):
         return None
-    serial = (endpoint.product_details or {}).get("serial")
-    if not serial or not endpoint.bus_src:
-        return None
     channel, destination, address, protocol, command = (
         int(value, 16) for value in parts
     )
+    return channel, destination, address, protocol, command, field_id
+
+
+def http_field_identity(key, endpoint):
+    """Exact native packet/field route; never infer property equivalence by label."""
+    route = http_packet_field(key)
+    if route is None:
+        return None
+    serial = (endpoint.product_details or {}).get("serial")
+    if not serial or not endpoint.bus_src:
+        return None
+    channel, destination, address, protocol, command, field_id = route
     device = DeviceIdentity(channel, address, endpoint.bus_src, serial)
     return device, (destination, protocol, command, field_id)
 
@@ -512,6 +525,11 @@ class FunctionSelection:
         return tuple((f"{prefix}{n + 1}", base + stride * n) for n in range(count))
 
     @property
+    def type_domain(self):
+        """Reviewed arrangement and internal heating native Type ordinals."""
+        return range(2 if self.heating else 13)
+
+    @property
     def expected(self):
         return self.selection_layout()
 
@@ -538,9 +556,12 @@ class FunctionSelection:
             return ()
         available = 0
         selected = []
+        # Reviewed BX Plus enum domains: arrangement 0..12, internal
+        # heating 0..1. An unknown ordinal cannot exclude a possible owner.
+        types = self.type_domain
         for slot, (root, _) in enumerate(self.slots, 1):
             kind = values.get(root + "_Type")
-            if type(kind) is not int:
+            if type(kind) is not int or kind not in types:
                 return ()
             if kind != (1 if self.heating else 6):
                 continue
@@ -1035,9 +1056,16 @@ class Setting:
 
         def disproved(dependency):
             if isinstance(dependency, (Dependency, RangeDependency)):
-                return type(values.get(dependency.name)) is int and not (
-                    dependency.matches(values)
-                )
+                raw = values.get(dependency.name)
+                if type(raw) is not int:
+                    return False
+                if (
+                    isinstance(dependency, Dependency)
+                    and dependency.known_values is not None
+                    and raw not in dependency.known_values
+                ):
+                    return False
+                return not dependency.matches(values)
             if isinstance(dependency, PeerComparison):
                 return (
                     type(values.get(dependency.name)) is int
@@ -1101,7 +1129,7 @@ class Setting:
                     return True
                 for root, _ in slots:
                     kind = values.get(root + "_Type")
-                    if type(kind) is not int:
+                    if type(kind) is not int or kind not in dependency.type_domain:
                         return False
                     if kind != (1 if dependency.heating else 6):
                         continue
@@ -1266,7 +1294,7 @@ def _normalized_numeric(definition, limits):
     return normalized
 
 
-def bind_setting(setting, definitions):
+def bind_setting(setting, definitions, *, _sensitivity=None):
     """Bind an approved semantic contract to vendor metadata, fail closed.
 
     Catalogue data defines encoding, never access or save semantics. The
@@ -1275,14 +1303,17 @@ def bind_setting(setting, definitions):
     """
     for name, index in setting.expected.items():
         definition = definitions.get(name)
-        if (
-            definition is None
-            or definition.index != index
-            or is_sensitive(definition)
-            or (
-                definition.excluded
-                and not definition.metadata.get("compound_parent_read_candidate")
-            )
+        if definition is None or definition.index != index:
+            raise CatalogError("Catalogue contract layout differs")
+        if _sensitivity is None:
+            sensitive = is_sensitive(definition)
+        else:
+            if name not in _sensitivity:
+                _sensitivity[name] = is_sensitive(definition)
+            sensitive = _sensitivity[name]
+        if sensitive or (
+            definition.excluded
+            and not definition.metadata.get("compound_parent_read_candidate")
         ):
             raise CatalogError("Catalogue contract layout differs")
     target = definitions[setting.name]
@@ -1436,7 +1467,7 @@ def project_assignments(
         key = (kind, name)
         current = key in current_groups
         role = presentation(name) if presentation else {}
-        admitted = key in grouped and role.get("function_applicable") is not False
+        admitted = key in grouped and role.get("function_applicable", True) is True
         unassigned = number == 0 and kind in (
             "sensor_reference",
             "weekly_reference",
@@ -1601,6 +1632,7 @@ class ConfigurationCapability:
     active_owners: tuple[str, ...] = ()
     program_reference: int | None = None
     reference_context: tuple[tuple[str, int | None], ...] = ()
+    dependency_context: tuple[tuple[str, int | None], ...] = ()
     assignment_observations: tuple[tuple[str, str, int], ...] = ()
 
     @property
@@ -1610,7 +1642,7 @@ class ConfigurationCapability:
             f"{self.setting.name}_configuration"
         )
 
-    @property
+    @cached_property
     def value(self):
         return self.setting.decode(self.raw)
 
@@ -1630,6 +1662,7 @@ def change_observation(capability):
         capability.active_owners,
         capability.program_reference,
         capability.reference_context,
+        capability.dependency_context,
         capability.assignment_observations,
     )
     raw = capability.raw

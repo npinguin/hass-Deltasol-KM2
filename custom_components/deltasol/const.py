@@ -22,9 +22,9 @@ CONF_STRUCTURAL_REFRESH = "structural_refresh_seconds"
 CONF_PERFORMANCE_DAYS = "performance_recalibration_days"
 CONF_HTTP_PACKET_FRESHNESS = "http_packet_freshness_seconds"
 
-# (default, minimum, maximum); zero defaults mean Automatic.
+# (default, minimum, maximum). Automatic eligibility is independent of the default.
 TIMING_OPTIONS = {
-    CONF_VBUS_OPERATIONAL_MINIMUM: (0, 5, 3600),
+    CONF_VBUS_OPERATIONAL_MINIMUM: (15, 5, 3600),
     CONF_STATIC_REFRESH: (60, 30, 86400),
     CONF_STRUCTURAL_REFRESH: (900, 60, 86400),
     CONF_PERFORMANCE_DAYS: (7, 1, 30),
@@ -32,11 +32,18 @@ TIMING_OPTIONS = {
 }
 
 
+AUTOMATIC_TIMING_OPTIONS = frozenset(
+    {CONF_VBUS_OPERATIONAL_MINIMUM, CONF_HTTP_PACKET_FRESHNESS}
+)
+
+
 def timing_option(options, key):
     """Read a validated per-entry scheduling preference, never a transport override."""
     default, minimum, maximum = TIMING_OPTIONS[key]
     value = options.get(key, default)
-    if type(value) is int and (value == default or minimum <= value <= maximum):
+    if type(value) is int and (
+        (value == 0 and key in AUTOMATIC_TIMING_OPTIONS) or minimum <= value <= maximum
+    ):
         return value
     return default
 

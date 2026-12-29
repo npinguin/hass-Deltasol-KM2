@@ -180,6 +180,8 @@ def bx_plus_telemetry_route_role(binding, source_address):
             return "module_aggregate_temperature"
         if source_address in (0x7E61, 0x7E62):
             return "module_local_temperature"
+    if 0x7121 <= address <= 0x7127 and source_address == address:
+        return "heating_circuit"
     if 0x7131 <= address <= 0x7137:
         return "heat_meter"
     return None
@@ -1081,6 +1083,318 @@ def bx_plus_temperature_parameter_binding(
     return _temperature_reference(catalog, owner, number, suffix)
 
 
+def bx_plus_output_measurement_definition(catalog, name):
+    """The BX logger's exact read-only actual relay and analogue percentages."""
+    expected = {
+        f"Relais_{owner}_R{number}_Wert": (base + 14 * (number - 1), "Relais")
+        for owner, base in (("Regler", 1972), ("Modul1", 2168), ("Modul2", 2238))
+        for number in range(1, 6)
+    }
+    expected.update(
+        Ausgang_Regler_A1_Wert=(2603, "Ausgang"),
+        Ausgang_Regler_A2_Wert=(2618, "Ausgang"),
+    )
+    if name not in expected or not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    index, kind = expected[name]
+    row = catalog.by_name.get(name)
+    if (
+        row is None
+        or row.index != index
+        or row.excluded is not None
+        or name not in catalog.exact_index_names
+        or name not in catalog.zero_hash_names
+        or index in catalog.sensitive_indices
+    ):
+        return None
+    metadata = row.metadata
+    if (
+        metadata.get("rpt_storage") != "volatile"
+        or metadata.get("struct_ref") != name.removesuffix("_Wert")
+        or tuple(metadata.get("type_chain", ()))
+        != (f"Vt{name}", f"{kind}_Vt{{0}}_Wert", "Percent", "Number")
+        or metadata.get("unit") != "%"
+        or metadata.get("minimum") != "0"
+        or metadata.get("maximum") != "100"
+        or metadata.get("storeFactor", "1") != "1"
+        or metadata.get("displayFactor", "1") != "1"
+        or not any(
+            ref.get("menu") == "Datenlogger_CSV_BX_Plus"
+            for ref in metadata.get("menu_refs", ())
+        )
+    ):
+        return None
+    return row
+
+
+# Packet native units and reviewed BX Plus CSV scalar definitions. The
+# guard tuples contain the exact permitted native ordinals and labels.
+BX_PLUS_SPECIALIZED_MEASUREMENTS = {
+    "SensorEinstrahlung_Regler_S16_Wert": (
+        "input/S10/irradiance",
+        ("W/qm", "W/m²"),
+        682,
+        "Irradiation",
+        "W/m²",
+        "1",
+        "0",
+        "1500",
+        (
+            (
+                "SensorEinstrahlung_Regler_S16_Type",
+                683,
+                "SensorEinstrahlung_Vt{0}_Type",
+                dict(enumerate("ABCDEFGHJK")),
+            ),
+        ),
+    ),
+}
+for _number, _port, _index, _status, _mode in (
+    (
+        13,
+        9,
+        582,
+        578,
+        ("Sensor_Regler_S13_Type", 431, "Sensor_Vt{0}_Type", {7: "Impuls"}),
+    ),
+    (
+        19,
+        11,
+        647,
+        643,
+        (
+            "SensorGrundfosDigital_Regler_S19_Type",
+            749,
+            "SensorGrundfosDigital_Vt{0}_Type",
+            {1: "VFD"},
+        ),
+    ),
+    (
+        20,
+        12,
+        660,
+        656,
+        (
+            "SensorGrundfosDigital_Regler_S20_Type",
+            754,
+            "SensorGrundfosDigital_Vt{0}_Type",
+            {1: "VFD"},
+        ),
+    ),
+):
+    _root = f"SensorVolumenstrom_Regler_S{_number}"
+    BX_PLUS_SPECIALIZED_MEASUREMENTS[_root + "_Wert_LpH"] = (
+        f"input/S{_port}/flow",
+        ("l/h", "L/h"),
+        _index,
+        "FlowSensorLiterPerHour",
+        "l/h",
+        "1",
+        "0",
+        "99999",
+        (
+            _mode,
+            ("FlowSelector", 61, "VtFlowSelector", {0: "Liter"}),
+            (_root + "_Status", _status, "WfX_Status", {7: "OK", 10: "Aktiv"}),
+        ),
+    )
+BX_PLUS_SPECIALIZED_MEASUREMENTS["SensorDruck_Regler_S19_Wert_Bar"] = (
+    "input/S11/pressure",
+    ("bar",),
+    711,
+    "PressureSensorBar",
+    "bar",
+    "0.01",
+    "0",
+    "99.99",
+    (
+        (
+            "SensorGrundfosDigital_Regler_S19_Type",
+            749,
+            "SensorGrundfosDigital_Vt{0}_Type",
+            {2: "RPD"},
+        ),
+        ("PressureSelector", 62, "VtPressureSelector", {0: "bar"}),
+        ("SensorDruck_Regler_S19_Status", 709, "WfX_Status", {7: "OK", 10: "Aktiv"}),
+    ),
+)
+for _number, _port, _base, _mode in ((19, 11, 531, 749), (20, 12, 548, 754)):
+    for _suffix, _unit, _offset, _kind in (
+        ("C", "°C", 0, "TemperatureCelsiusSensor"),
+        ("F", "°F", 1, "TemperatureFahrenheitSensor"),
+    ):
+        _root = f"Sensor_Regler_S{_number}"
+        BX_PLUS_SPECIALIZED_MEASUREMENTS[f"{_root}_Wert_{_suffix}"] = (
+            f"input/S{_port}/temperature",
+            (_unit,),
+            _base + _offset,
+            _kind,
+            _unit,
+            "0.1",
+            "-999.9",
+            "999.9",
+            (
+                (
+                    f"SensorGrundfosDigital_Regler_S{_number}_Type",
+                    _mode,
+                    "SensorGrundfosDigital_Vt{0}_Type",
+                    {1: "VFD", 2: "RPD", 3: "RHD"},
+                ),
+                (
+                    "TemperatureHysteresisSelector",
+                    60,
+                    "VtTemperatureHysteresisSelector",
+                    {_offset: "Fahrenheit" if _offset else "Celsius"},
+                ),
+                (_root + "_Moeglich", _base - 3, "Boolean", {1: "Ja"}),
+            ),
+        )
+
+
+def bx_plus_specialized_input_contract(catalog, name):
+    """One exact typed scalar and its independent live native prerequisites."""
+    spec = BX_PLUS_SPECIALIZED_MEASUREMENTS.get(name)
+    if spec is None or not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    _, units, index, kind, unit, factor, minimum, maximum, guards = spec
+
+    def definition(name, index, kind, storage):
+        row = catalog.by_name.get(name)
+        if (
+            row is None
+            or row.index != index
+            or row.excluded is not None
+            or name not in catalog.exact_index_names
+            or index in catalog.sensitive_indices
+            or row.metadata.get("rpt_storage") != storage
+            or kind not in row.metadata.get("type_chain", ())
+            or (storage == "volatile" and name not in catalog.zero_hash_names)
+        ):
+            return None
+        return row
+
+    row = definition(name, index, kind, "volatile")
+    if row is None:
+        return None
+    metadata = row.metadata
+    # The CSV explicitly lists Celsius. Its exact Fahrenheit sibling is
+    # selected by the same native TemperatureProxy, not a second port.
+    menu_row = row
+    if unit == "°F":
+        parent = catalog.by_name.get(name[:-2])
+        menu_row = catalog.by_name.get(name[:-2] + "_C")
+        if (
+            parent is None
+            or parent.index != index - 2
+            or parent.metadata.get("selector_ref") != "TemperatureHysteresisSelector"
+            or parent.metadata.get("rpt_storage") != "abstract"
+            or parent.metadata.get("compound_parent_read_candidate") is not True
+            or parent.metadata.get("struct_ref") != metadata.get("struct_ref")
+            or metadata.get("compound_ref") != parent.name
+            or menu_row is None
+            or menu_row.index != index - 1
+            or menu_row.metadata.get("compound_ref") != parent.name
+            or bx_plus_specialized_input_contract(catalog, menu_row.name) is None
+        ):
+            return None
+    if (
+        metadata.get("unit", "").strip() != unit
+        or metadata.get("storeFactor", "1") != factor
+        or metadata.get("displayFactor", factor) != factor
+        or metadata.get("minimum") != minimum
+        or metadata.get("maximum") != maximum
+        or metadata.get("struct_ref") != name.split("_Wert")[0]
+        or not any(
+            ref.get("menu") == "Datenlogger_CSV_BX_Plus"
+            for ref in menu_row.metadata.get("menu_refs", ())
+        )
+    ):
+        return None
+    for guard, guard_index, guard_kind, allowed in guards:
+        guard_row = definition(
+            guard,
+            guard_index,
+            guard_kind,
+            "volatile" if guard_kind in ("Boolean", "WfX_Status") else "preferences",
+        )
+        if guard_row is None:
+            return None
+        options = ordinal_options(guard_row)
+        if guard_kind == "Boolean":
+            items = guard_row.metadata.get("value_text", ())
+            options = {i: item.get("label") for i, item in enumerate(items)}
+        if any(options.get(value) != label for value, label in allowed.items()):
+            return None
+    return (
+        row,
+        units,
+        tuple(
+            (guard, guard_index, frozenset(allowed))
+            for guard, guard_index, _, allowed in guards
+        ),
+    )
+
+
+def bx_plus_specialized_input_plan(catalog, capability, unit):
+    for name, spec in BX_PLUS_SPECIALIZED_MEASUREMENTS.items():
+        if spec[0] != capability or unit not in spec[1]:
+            continue
+        contract = bx_plus_specialized_input_contract(catalog, name)
+        if contract is not None:
+            row, _, guards = contract
+            return "specialized_input", (
+                *((guard, index) for guard, index, _ in guards),
+                (row.name, row.index),
+            )
+    return None
+
+
+def bx_plus_heating_telemetry_plan(catalog, slot, capability, unit):
+    """Match exact native packet target/reason to a guarded installed circuit."""
+    if not 1 <= slot <= 7 or not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    root = f"Heizung_Heizkreis{slot}"
+    base = 13684 + 495 * (slot - 1)
+    type_row, number = (
+        catalog.by_name.get(root + suffix) for suffix in ("_Type", "_Nr")
+    )
+    if (
+        type_row is None
+        or number is None
+        or type_row.index != base
+        or number.index != base + 1
+        or ordinal_options(type_row) != {0: "Frei", 1: "Intern"}
+        or "Number" not in number.metadata.get("type_chain", ())
+        or any(
+            row.name not in catalog.exact_index_names
+            or row.metadata.get("struct_ref") != root
+            or row.metadata.get("rpt_storage") != "preferences"
+            or row.index in catalog.sensitive_indices
+            for row in (type_row, number)
+        )
+    ):
+        return None
+    guards = ((type_row.name, type_row.index), (number.name, number.index))
+    if capability == "operating/status" and not unit:
+        # VSF explicitly labels the byte Betriebsstatus: it is NOT WfX_Status.
+        row = bx_plus_heating_reason_definition(catalog, root)
+        if row is not None:
+            return "heating_reason", (*guards, (row.name, row.index))
+    if capability == "flow/target_temperature" and unit in ("°C", "°F"):
+        runtime = bx_plus_runtime_temperature(catalog, root + "_TVorlaufSoll")
+        if runtime is not None:
+            child, _ = runtime[1][unit == "°F"]
+            return (
+                "heating_target",
+                (
+                    *guards,
+                    ("TemperatureHysteresisSelector", 60),
+                    (child.name, child.index),
+                ),
+            )
+    return None
+
+
 def bx_plus_telemetry_parameter_candidates(
     key, endpoint, controller, catalog, inventory
 ):
@@ -1121,6 +1435,35 @@ def bx_plus_telemetry_parameter_candidates(
         ):
             return None
         return name, index
+
+    if address == controller.address:
+        plan = bx_plus_specialized_input_plan(catalog, capability, endpoint.unit)
+        if plan is not None:
+            return (plan,)
+    if 0x7121 <= address <= 0x7127:
+        plan = bx_plus_heating_telemetry_plan(
+            catalog, address - 0x7120, capability, endpoint.unit
+        )
+        return (plan,) if plan else ()
+
+    if capability.startswith("output/"):
+        port = capability.split("/")[1]
+        if capability.endswith("/actual_speed"):
+            group = {
+                0x7112: "Regler",
+                0x6651: "Modul1",
+                0x6652: "Modul2",
+            }.get(address)
+            if group is None:
+                return ()
+            name = f"Relais_{group}_{port}_Wert"
+        elif address == controller.address and port in ("A", "B"):
+            name = f"Ausgang_Regler_A{1 if port == 'A' else 2}_Wert"
+        else:
+            return ()
+        if row := bx_plus_output_measurement_definition(catalog, name):
+            return (("output_percent", ((name, row.index),)),)
+        return ()
 
     if capability.endswith("/temperature"):
         direct = bx_plus_temperature_parameter_binding(
@@ -1230,52 +1573,15 @@ def bx_plus_review_candidates(address, capability, catalog):
     routes separate until physical identity and decoding are established.
     """
     refs = []
-    if address == 0x7112:
-        analog = {
-            "input/S10/irradiance": ("SensorEinstrahlung_Regler_S16_Wert", 682),
-            "input/S9/flow": ("SensorVolumenstrom_Regler_S13_Wert_LpH", 582),
-            "input/S11/flow": ("SensorVolumenstrom_Regler_S19_Wert_LpH", 647),
-            "input/S12/flow": ("SensorVolumenstrom_Regler_S20_Wert_LpH", 660),
-            "input/S11/pressure": ("SensorDruck_Regler_S19_Wert_Bar", 711),
-            "input/S12/pressure": ("SensorDruck_Regler_S20_Wert_Bar", 722),
-        }
-        if capability in analog:
-            refs.append(analog[capability])
-        if capability == "input/S12/pressure":
-            # The BX CSV repeats S19 for S12 pressure; the native S20
-            # pressure definition also exists. Preserve the conflict.
-            refs.append(("SensorDruck_Regler_S19_Wert_Bar", 711))
-        if capability in ("input/S11/temperature", "input/S12/temperature"):
-            # Exact BX CSV physical mapping; active fallback still requires
-            # independent digital sensor decoding and measurement evidence.
-            port = int(capability.split("/")[1][1:])
-            number = BX_PLUS_TEMPERATURE_PORTS[port]
-            base = 225 + 17 * (number - 1)
-            for suffix, offset in (("C", 0), ("F", 1)):
-                refs.append((f"Sensor_Regler_S{number}_Wert_{suffix}", base + offset))
-    if address in (0x7112, 0x6651, 0x6652) and capability.endswith("/actual_speed"):
-        group = {
-            0x7112: ("Regler", 1972),
-            0x6651: ("Modul1", 2168),
-            0x6652: ("Modul2", 2238),
-        }
-        owner, base = group[address]
-        number = int(capability.split("/")[1][1:])
-        if 1 <= number <= 5:
-            refs.append((f"Relais_{owner}_R{number}_Wert", base + 14 * (number - 1)))
-    if 0x7121 <= address <= 0x7127:
-        slot = address - 0x7120
-        prefix = f"Heizung_Heizkreis{slot}"
-        offset = 495 * (slot - 1)
-        if capability == "operating/status":
-            refs.append((f"{prefix}_Status", 13686 + offset))
-        elif capability == "flow/target_temperature":
-            refs.extend(
-                (
-                    (f"{prefix}_TVorlaufSoll_C", 13812 + offset),
-                    (f"{prefix}_TVorlaufSoll_F", 13813 + offset),
-                )
+    if address == 0x7112 and capability == "input/S12/pressure":
+        # The BX CSV repeats S19 for S12 pressure; the native S20 pressure
+        # definition also exists. Preserve the unresolved conflicting routes.
+        refs.extend(
+            (
+                ("SensorDruck_Regler_S20_Wert_Bar", 722),
+                ("SensorDruck_Regler_S19_Wert_Bar", 711),
             )
+        )
     return tuple(
         ("review_only", ((name, index),))
         for name, index in refs
@@ -1852,6 +2158,8 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
         number = int(collector[1])
         offset = 14 * (number - 1)
         installed = (topology(number, stores=False),)
+        if suffix == "Sensor1_Nr":
+            return reference(3536 + offset, installed, native_type="SensorNr")
         properties = {
             "Omin": (3533, installed),
             "Onot": (3534, installed),
@@ -1875,6 +2183,8 @@ def _solar_native_read_conditions(slot, type_value, name, catalog):
         number = int(store[1])
         offset = 36 * (number - 1)
         installed = (topology(number, stores=True),)
+        if suffix == "Sensor1_Nr":
+            return reference(3576 + offset, installed, native_type="SensorNr")
         properties = {
             "dTein": 3579,
             "dTaus": 3582,
@@ -2193,6 +2503,350 @@ def bx_plus_demand_status_read(catalog, name, index):
         and "WfX_Status" in row.metadata.get("type_chain", ())
         and ordinal_options(row).get(10) == "Aktiv"
         and set(ordinal_options(row)) == set(range(11))
+    )
+
+
+# Exact historical zero-hash selector cohort, excluding the four analog
+# actor roles already owned by the native output registry. Read only.
+BX_PLUS_ZERO_HASH_SELECTOR_INDICES = {
+    "Solar_Kol1_Sensor1_Nr": 3536,
+    "Solar_Kol2_Sensor1_Nr": 3550,
+    "Solar_Kol3_Sensor1_Nr": 3564,
+    "Solar_Sp1_Sensor1_Nr": 3576,
+    "Solar_Sp2_Sensor1_Nr": 3612,
+    "Solar_Sp3_Sensor1_Nr": 3648,
+    "Solar_Sp4_Sensor1_Nr": 3684,
+    "Solar_Sp5_Sensor1_Nr": 3720,
+    "Solar_ParallelbeladungMoeglich": 3439,
+    "Heizung_Estrichtrocknung_TVorlaufSoll_C": 17207,
+    "SDKarte_Status_KarteVorhanden": 18227,
+    "SDKarte_Status_KarteVoll": 18231,
+}
+
+
+def bx_plus_function_status_definition(catalog, slot):
+    """Exact reviewed volatile operation status, not configuration activity."""
+    if not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    for pattern, maximum, base, stride in (
+        (r"Anlage_Wf([1-9][0-9]*)", 16, 6561, 251),
+        (r"Solar_Wf([1-9][0-9]*)", 16, 4411, 120),
+        (r"Heizung_Wf([1-9][0-9]*)", 16, 11268, 151),
+        (r"Heizung_Heizkreis([1-9][0-9]*)", 7, 13686, 495),
+        (r"Heizung_RelaisAnforderung([12])", 2, 10726, 221),
+    ):
+        match = re.fullmatch(pattern, slot)
+        if match is None or int(match[1]) > maximum:
+            continue
+        name = slot + "_Status"
+        index = base + stride * (int(match[1]) - 1)
+        row = catalog.by_name.get(name)
+        if (
+            row is not None
+            and row.index == index
+            and name in catalog.exact_index_names
+            and name in catalog.zero_hash_names
+            and index not in catalog.sensitive_indices
+            and row.metadata.get("rpt_storage") == "volatile"
+            and row.metadata.get("struct_ref") == slot
+            and "WfX_Status" in row.metadata.get("type_chain", ())
+            and ordinal_options(row)
+            == dict(
+                enumerate(
+                    (
+                        "Frei",
+                        "Unbekannt",
+                        "HandAus",
+                        "HandMin",
+                        "HandMax",
+                        "HandEin",
+                        "Deaktiviert",
+                        "OK",
+                        "Fehler",
+                        "Inaktiv",
+                        "Aktiv",
+                    )
+                )
+            )
+        ):
+            return row
+    return None
+
+
+BX_PLUS_HEATING_REASON_LABELS = (
+    "Frei",
+    "Laufzeit",
+    "Deaktiviert",
+    "Defekt",
+    "Autojustierung",
+    "RthAus",
+    "Schornsteinfeger",
+    "BwVorrang",
+    "Frostschutz",
+    "Party",
+    "Sommer",
+    "FvAus",
+    "HkAus",
+    "Nachtbetrieb",
+    "Tagbetrieb",
+    "Urlaub",
+    "Estrich",
+    "Blockierschutz",
+    "Kuehlung",
+    "Ueberwaermeabfuhr",
+    "Pause",
+    "FeuchteNotAus",
+)
+
+
+def bx_plus_heating_reason_definition(catalog, slot):
+    """Reviewed hashed read-only native reason, not the configured mode."""
+    match = re.fullmatch(r"Heizung_Heizkreis([1-7])", slot)
+    if not match or not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    name = slot + "_Betriebsstatus"
+    row = catalog.by_name.get(name)
+    if (
+        row is not None
+        and row.index == 13687 + 495 * (int(match[1]) - 1)
+        and name in catalog.exact_index_names
+        and row.metadata.get("rpt_storage") == "volatile"
+        and row.metadata.get("allow_parameterization") == "true"
+        and row.metadata.get("struct_ref") == slot
+        and "Heizung_HeizkreisX_Betriebsstatus" in row.metadata.get("type_chain", ())
+        and ordinal_options(row) == dict(enumerate(BX_PLUS_HEATING_REASON_LABELS))
+    ):
+        return row
+    return None
+
+
+def bx_plus_runtime_temperature(catalog, parent):
+    """Four exact runtime proxy families and their independent C/F children."""
+    if not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    match = re.fullmatch(
+        r"(Heizung_Heizkreis([1-7]))_(TVorlaufSoll|Kuehlung_Taupunkt_Wert)", parent
+    )
+    if match:
+        root = match[1]
+        base, label, ranges = (
+            (13811, "effective_flow_target", ((-999.9, 999.9), (-999.9, 999.9)))
+            if match[3] == "TVorlaufSoll"
+            else (14102, "actual_dew_point", ((-40, 40), (-40, 104)))
+        )
+        index = base + 495 * (int(match[2]) - 1)
+    elif match := re.fullmatch(
+        r"(Heizung_RelaisAnforderung([12]))_Status_SollTemperatur", parent
+    ):
+        root, index, label, ranges = (
+            match[1],
+            10731 + 221 * (int(match[2]) - 1),
+            "effective_demand_target",
+            ((10, 90), (50, 194)),
+        )
+    elif parent == "Heizung_Estrichtrocknung_TVorlaufSoll":
+        root, index, label = (
+            "Heizung_Estrichtrocknung",
+            17206,
+            "effective_drying_target",
+        )
+        ranges = ((10, 40), (50, 104))
+    else:
+        return None
+    definition = catalog.by_name.get(parent)
+    if (
+        definition is None
+        or definition.index != index
+        or definition.index in catalog.sensitive_indices
+        or definition.metadata.get("rpt_storage") != "abstract"
+        or definition.metadata.get("struct_ref") != root
+        or "TemperatureProxy" not in definition.metadata.get("type_chain", ())
+        or not any(
+            ref.get("menu") == "Status_" + root
+            for ref in definition.metadata.get("menu_refs", ())
+        )
+    ):
+        return None
+    children = []
+    for ordinal, unit in enumerate(("°C", "°F")):
+        selector, child = catalog.preference_variant(definition, ordinal)
+        if (
+            selector is None
+            or selector.name != "TemperatureHysteresisSelector"
+            or selector.index != 60
+            or child is None
+            or child.index != index + ordinal + 1
+            or child.name not in catalog.zero_hash_names
+            or child.metadata.get("rpt_storage") != "volatile"
+            or child.metadata.get("unit", "").strip() != unit
+            or child.metadata.get("storeFactor") != "0.1"
+            or {
+                v.get("value")
+                for v in child.metadata.get("value_text", ())
+                if v.get("label") == "-"
+            }
+            != {"999.9", "-999.9"}
+        ):
+            return None
+        bounds = (child.metadata.get("minimum"), child.metadata.get("maximum"))
+        try:
+            bounds = tuple(float(v) for v in bounds)
+        except (TypeError, ValueError):
+            return None
+        if ranges is not None and bounds != ranges[ordinal]:
+            return None
+        if not -999.9 <= bounds[0] <= bounds[1] <= 999.9:
+            return None
+        children.append((child, bounds))
+    return label, tuple(children)
+
+
+BX_PLUS_SD_STATUS = {
+    "KeineKarte": (18226, "sd_card_absent"),
+    "KarteVorhanden": (18227, "sd_card_present"),
+    "Schreibfehler": (18228, "sd_card_write_error"),
+    "KarteUnbekannt": (18229, "sd_card_unrecognized"),
+    "KarteUnformatiert": (18230, "sd_card_unformatted"),
+    "KarteVoll": (18231, "sd_card_full"),
+    "KarteSchreibgeschuetzt": (18232, "sd_card_write_protected"),
+    "Restzeit": (18233, "sd_card_remaining_days"),
+}
+
+
+def bx_plus_sd_status_definitions(catalog):
+    """Whitelisted controller storage observations; never eject or reset."""
+    if not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return {}
+    rows = {}
+    for suffix, (index, label) in BX_PLUS_SD_STATUS.items():
+        name = "SDKarte_Status_" + suffix
+        row = catalog.by_name.get(name)
+        if (
+            row is None
+            or row.index != index
+            or name not in catalog.exact_index_names
+            or name not in catalog.zero_hash_names
+            or row.metadata.get("rpt_storage") != "volatile"
+            or row.metadata.get("struct_ref") is not None
+        ):
+            continue
+        chain = row.metadata.get("type_chain", ())
+        if suffix == "Restzeit":
+            if (
+                "Number" not in chain
+                or row.metadata.get("unit", "").strip() != "d"
+                or row.metadata.get("minimum") != "-1"
+                or row.metadata.get("maximum") != "9999"
+                or not any(
+                    v.get("value") == "-1" and v.get("label") == "--"
+                    for v in row.metadata.get("value_text", ())
+                )
+            ):
+                continue
+        elif "Boolean" not in chain or [
+            v.get("label") for v in row.metadata.get("value_text", ())
+        ] != ["Nein", "Ja"]:
+            continue
+        rows[name] = (row, label)
+    return rows
+
+
+# Exact native incident message classes. These are stored controller
+# message flags, not inferred physical faults or acknowledgement commands.
+BX_PLUS_MESSAGE_CLASSES = {
+    "Unterbrechung": (6384, "message_sensor_interruption"),
+    "Kurzschluss": (6395, "message_sensor_short_circuit"),
+    "dTZuHoch": (6406, "message_excessive_differential"),
+    "Nachtzirkulation": (6416, "message_night_circulation"),
+    "VlRlVertauscht": (6425, "message_reversed_flow_return"),
+    "Ueberdruck": (6435, "message_high_pressure"),
+    "Minderdruck": (6445, "message_low_pressure"),
+    "Neustarts": (6455, "message_restarts"),
+    "SpeicherMaximal": (6466, "message_store_maximum"),
+    "Datenspeicher": (6482, "message_data_storage"),
+    "Echtzeituhr": (6492, "message_real_time_clock"),
+    "Volumenstromueberwachung": (6501, "message_flow_monitoring"),
+}
+
+
+def bx_plus_message_definition(catalog, name):
+    """Review only the exact Boolean present/new-message words."""
+    if not catalog.matches(0x7112, BX_PLUS_CHANGESET):
+        return None
+    match = re.fullmatch(
+        r"(Solar_Funktionskontrolle_([^_]+)_Basis)_(MeldungVorhanden|NeueMeldungVorhanden)",
+        name,
+    )
+    if not match or match[2] not in BX_PLUS_MESSAGE_CLASSES:
+        return None
+    base, label = BX_PLUS_MESSAGE_CLASSES[match[2]]
+    new = match[3] == "NeueMeldungVorhanden"
+    row = catalog.by_name.get(name)
+    if (
+        row is None
+        or row.index != base + (3 if new else 0)
+        or name not in catalog.exact_index_names
+        or name not in catalog.zero_hash_names
+        or row.index in catalog.sensitive_indices
+        or row.metadata.get("rpt_storage") != "volatile"
+        or row.metadata.get("struct_ref") != match[1]
+        or row.metadata.get("type_chain", ())[-1:] != ["Boolean"]
+        or [v.get("label") for v in row.metadata.get("value_text", ())]
+        != ["Nein", "Ja"]
+    ):
+        return None
+    return row, label + ("_new" if new else "")
+
+
+def bx_plus_message_definitions(catalog):
+    """Bounded, existing controller owner; no acknowledgement or reset fields."""
+    rows = {}
+    for kind in BX_PLUS_MESSAGE_CLASSES:
+        for suffix in ("MeldungVorhanden", "NeueMeldungVorhanden"):
+            name = f"Solar_Funktionskontrolle_{kind}_Basis_{suffix}"
+            if definition := bx_plus_message_definition(catalog, name):
+                rows[name] = definition
+    return rows
+
+
+def bx_plus_selector_runtime_read(catalog, name, index):
+    """Use only the exact pinned zero-hash read cohort, not a generic scan."""
+    if BX_PLUS_ZERO_HASH_SELECTOR_INDICES.get(name) != index:
+        if name in BX_PLUS_SPECIALIZED_MEASUREMENTS:
+            contract = bx_plus_specialized_input_contract(catalog, name)
+            return contract is not None and contract[0].index == index
+        if name.startswith(("Relais_", "Ausgang_")) and name.endswith("_Wert"):
+            row = bx_plus_output_measurement_definition(catalog, name)
+            return row is not None and row.index == index
+        if name.startswith("Solar_Funktionskontrolle_"):
+            message = bx_plus_message_definition(catalog, name)
+            return message is not None and message[0].index == index
+        if name.startswith("SDKarte_Status_"):
+            row, _ = bx_plus_sd_status_definitions(catalog).get(name, (None, None))
+            return row is not None and row.index == index
+        if name.endswith(("_C", "_F")):
+            runtime = bx_plus_runtime_temperature(catalog, name[:-2])
+            if runtime is not None:
+                return any(
+                    child.name == name and child.index == index
+                    for child, _ in runtime[1]
+                )
+        return (
+            name.endswith("_Status")
+            and (
+                row := bx_plus_function_status_definition(
+                    catalog, name.removesuffix("_Status")
+                )
+            )
+            is not None
+            and row.index == index
+        ) or bx_plus_demand_status_read(catalog, name, index)
+    return (
+        catalog.matches(0x7112, BX_PLUS_CHANGESET)
+        and name in catalog.zero_hash_names
+        and name in catalog.exact_index_names
+        and catalog.by_name[name].index == index
+        and index not in catalog.sensitive_indices
     )
 
 
@@ -3847,8 +4501,16 @@ def bx_plus_function_presentation(slot, function, name):
             ):
                 group = "function_timing"
     elif function.get("family") == "heat_meter":
-        if suffix == "OVolumenstromSensor":
+        if suffix in ("OVolumenstromSensor", "Durchfluss"):
             group = "function_meter_inputs"
+        elif suffix in (
+            "FrostschutzArt",
+            "FrostschutzGehalt",
+            "OAlternativAnzeige",
+            "AlternativAnzeigeEinheit",
+            "AlternativAnzeigeFaktor",
+        ):
+            group = "function_conditions"
         elif sensor := re.fullmatch(r"Sensor([1-3])_Nr", suffix):
             group, role = "function_meter_inputs", f"function_sensor_{sensor[1]}"
         elif suffix == "Impulszaehler_Sensor1_Nr":
@@ -3873,6 +4535,23 @@ def bx_plus_function_presentation(slot, function, name):
             **({"function_group": group} if group else {}),
             **({"function_role": role} if role else {}),
             **bx_plus_function_property_name(name),
+            **(
+                {"label": label}
+                if function.get("family") == "heat_meter"
+                and (
+                    label := {
+                        "OVolumenstromSensor": "meter_measured_flow",
+                        "Durchfluss": "meter_fixed_flow",
+                        "FrostschutzArt": "meter_medium",
+                        "FrostschutzGehalt": "meter_concentration",
+                        "OAlternativAnzeige": "meter_alternative_display",
+                        "AlternativAnzeigeEinheit": "meter_display_unit",
+                        "AlternativAnzeigeFaktor": "meter_display_factor",
+                        "OBezugsrelais1": "meter_reference_enabled",
+                    }.get(suffix)
+                )
+                else {}
+            ),
         }
         if group or role
         else {}
@@ -3962,6 +4641,9 @@ def bx_plus_additional_function_inventory(catalog, observed):
                     else "unused"
                 ),
                 "number": slot if installed else None,
+                # Collectors are allocated by the observed solar topology.
+                # Unlike stores, they have no independent activation mode.
+                "activity_applicable": kind == "store",
                 "activity_mode": (
                     {0: "disabled", 1: "enabled", 2: "switch_controlled"}.get(mode)
                     if installed
@@ -4920,6 +5602,146 @@ def _timing_settings():
         )
 
 
+def _function_block_thermal_groups(root, offset, selector):
+    """Reuse the exact thermostat/differential predicate contracts."""
+    prefix = root + "_Funktionsblock"
+    temperature_alias, diff_alias, factor = (
+        ("_C", "_K", 1) if selector == 0 else ("_F", "_R", 2)
+    )
+    sensors = tuple(
+        RangeDependency(f"{root}_Sensor{n}_Nr", 6576 + offset + 4 * (n - 1), 1, 65)
+        for n in range(1, 5)
+    )
+    for n in (1, 2):
+        index = 6716 + offset + (n - 1) * 6
+        on, off = f"{prefix}_TTh{n}Ein", f"{prefix}_TTh{n}Aus"
+        high = 2500 if selector == 0 else 4820
+        yield (
+            f"OThermostat{n}",
+            6704 + offset + n,
+            f"thermostat {n}",
+            (sensors[n - 1],),
+            (
+                (on, index, temperature_alias, -400, high, 10 * factor),
+                (off, index + 3, temperature_alias, -400, high, 10 * factor),
+            ),
+            (PeerComparison(on, index, off, index + 3, "ne"),),
+        )
+    on, off, target, rise = (
+        prefix + "_dTEin",
+        prefix + "_dTAus",
+        prefix + "_dTSoll",
+        prefix + "_Anstieg",
+    )
+    yield (
+        "ODifferenz",
+        6704 + offset,
+        "differential",
+        sensors[2:],
+        (
+            (on, 6707 + offset, diff_alias, 10 * factor, 500 * factor, 5 * factor),
+            (off, 6710 + offset, diff_alias, 5 * factor, 495 * factor, 5 * factor),
+            (
+                target,
+                6713 + offset,
+                diff_alias,
+                20 * factor,
+                1000 * factor,
+                10 * factor,
+            ),
+            (rise, 6732 + offset, diff_alias, 5 * factor, 200 * factor, 5 * factor),
+        ),
+        (
+            PeerComparison(on, 6707 + offset, off, 6710 + offset, "gt"),
+            PeerComparison(target, 6713 + offset, on, 6707 + offset, "gt"),
+        ),
+    )
+
+
+def _function_block_predicates(root, offset):
+    """The existing native AND conditions; restart delay is not a predicate."""
+    prefix = root + "_Funktionsblock"
+    thermal = {}
+    for unit in (0, 1):
+        for (
+            suffix,
+            index,
+            _,
+            inputs,
+            companions,
+            comparisons,
+        ) in _function_block_thermal_groups(root, offset, unit):
+            thermal.setdefault((prefix + "_" + suffix, index), []).append(
+                (
+                    Dependency("TemperatureHysteresisSelector", 60, (unit,)),
+                    *inputs,
+                    *(
+                        raw_steps(name, idx, lo, hi, step)
+                        for name, idx, _, lo, hi, step in companions
+                    ),
+                    *(
+                        PeerComparison(name, idx, name + alias, idx + unit + 1, "eq")
+                        for name, idx, alias, _, _, _ in companions
+                    ),
+                    *comparisons,
+                )
+            )
+    for (name, index), groups in thermal.items():
+        yield Dependency(name, index, (1,)), AnyDependencies(tuple(groups))
+    yield (
+        Dependency(root + "_OSchaltuhr", 6574 + offset, (1,)),
+        WeeklyProgram(root + "_SchaltuhrNr", 6620 + offset, True),
+    )
+    yield (
+        Dependency(prefix + "_OBezugsrelais", 6735 + offset, (1,)),
+        Dependency(prefix + "_Bezugsrelais_Modus", 6736 + offset, (0, 1, 2, 3)),
+        ActorReferences(
+            root + "_Relais1_Nr",
+            6592 + offset,
+            tuple(
+                (f"{prefix}_Bezugsrelais{n}_Nr", 6736 + offset + n) for n in range(1, 6)
+            ),
+        ),
+    )
+    on, off = prefix + "_VolumenstromEin", prefix + "_VolumenstromAus"
+    oi, ai = 6748 + offset, 6751 + offset
+    yield (
+        Dependency(prefix + "_OVolumenstrom", 6747 + offset, (1,)),
+        RangeDependency(root + "_SensorVolumenstrom1_Nr", 6804 + offset, 1, 65),
+        AnyDependencies(
+            tuple(
+                (
+                    Dependency("FlowSelector", 61, (unit,)),
+                    raw_steps(on, oi, lo, hi, 1),
+                    raw_steps(off, ai, alo, ahi, 1),
+                    PeerComparison(on, oi, on + alias, oi + unit + 1, "eq"),
+                    PeerComparison(off, ai, off + alias, ai + unit + 1, "eq"),
+                    PeerComparison(on, oi, off, ai, "gt"),
+                )
+                for unit, alias, lo, hi, alo, ahi in (
+                    (0, "_LpMin", 10, 9990, 5, 9985),
+                    (1, "_GpMin", 3, 2639, 1, 2638),
+                )
+            )
+        ),
+    )
+
+
+def _remaining_function_block_predicates(root, offset, excluded=None):
+    return AnyDependencies(
+        tuple(
+            group
+            for group in _function_block_predicates(root, offset)
+            if group[0].name != excluded
+        )
+    )
+
+
+def _enabled_activity_option(flag, requirements):
+    """Validate a positively enabled native option; missing flags are unknown."""
+    return AnyDependencies(((replace(flag, allowed=(0,)),), (flag, *requirements)))
+
+
 def _reference_settings():
     """Native reference-dependent options, never the assignments themselves."""
     for slot in range(1, 17):
@@ -4985,7 +5807,16 @@ def _reference_settings():
             True,
             installed_by=installed,
             dependencies=(active, references),
-            requested_conditions=(RequestedCondition(1, (mode,)),),
+            requested_conditions=(
+                RequestedCondition(1, (mode,)),
+                RequestedCondition(
+                    0,
+                    (
+                        replace(flag, allowed=(0,)),
+                        _remaining_function_block_predicates(root, ao, flag.name),
+                    ),
+                ),
+            ),
         )
         yield Setting(
             mode.name,
@@ -5703,98 +6534,10 @@ def _thermal_option_settings():
             (1, "_F", "_R", 2),
         ):
             selected = Dependency("TemperatureHysteresisSelector", 60, (selector,))
-            thermal_groups = []
-            for number in (1, 2):
-                index = 6716 + ao + (number - 1) * 6
-                on = f"{root}_TTh{number}Ein"
-                off = f"{root}_TTh{number}Aus"
-                high = 2500 if selector == 0 else 4820
-                companions = (
-                    (on, index, temperature_alias, -400, high, 10 * factor),
-                    (off, index + 3, temperature_alias, -400, high, 10 * factor),
-                )
-                thermal_groups.append(
-                    (
-                        f"OThermostat{number}",
-                        6704 + ao + number,
-                        f"thermostat {number}",
-                        (sensors[number - 1],),
-                        companions,
-                        (PeerComparison(on, index, off, index + 3, "ne"),),
-                    )
-                )
-            on, off, target, rise = (
-                root + "_dTEin",
-                root + "_dTAus",
-                root + "_dTSoll",
-                root + "_Anstieg",
-            )
-            companions = (
-                (on, 6707 + ao, diff_alias, 10 * factor, 500 * factor, 5 * factor),
-                (off, 6710 + ao, diff_alias, 5 * factor, 495 * factor, 5 * factor),
-                (
-                    target,
-                    6713 + ao,
-                    diff_alias,
-                    20 * factor,
-                    1000 * factor,
-                    10 * factor,
-                ),
-                (rise, 6732 + ao, diff_alias, 5 * factor, 200 * factor, 5 * factor),
-            )
-            thermal_groups.append(
-                (
-                    "ODifferenz",
-                    6704 + ao,
-                    "differential",
-                    sensors[2:],
-                    companions,
-                    (
-                        PeerComparison(on, 6707 + ao, off, 6710 + ao, "gt"),
-                        PeerComparison(target, 6713 + ao, on, 6707 + ao, "gt"),
-                    ),
-                )
-            )
+            thermal_groups = _function_block_thermal_groups(arrangement, ao, selector)
             for suffix, index, label, inputs, companions, relations in thermal_groups:
-                remaining = AnyDependencies(
-                    tuple(
-                        (
-                            Dependency(root + "_" + other, other_index, (1,)),
-                            *other_inputs,
-                            *(
-                                raw_steps(name, idx, lo, hi, step)
-                                for name, idx, _, lo, hi, step in other_companions
-                            ),
-                            *(
-                                PeerComparison(
-                                    name, idx, name + alias, idx + selector + 1, "eq"
-                                )
-                                for name, idx, alias, _, _, _ in other_companions
-                            ),
-                            *other_relations,
-                        )
-                        for (
-                            other,
-                            other_index,
-                            _,
-                            other_inputs,
-                            other_companions,
-                            other_relations,
-                        ) in thermal_groups
-                        if other != suffix
-                    )
-                )
-                # A positively verified existing timer is also an AND predicate.
-                remaining = AnyDependencies(
-                    (
-                        *remaining.groups,
-                        (
-                            Dependency(arrangement + "_OSchaltuhr", 6574 + ao, (1,)),
-                            WeeklyProgram(
-                                arrangement + "_SchaltuhrNr", 6620 + ao, True
-                            ),
-                        ),
-                    )
+                remaining = _remaining_function_block_predicates(
+                    arrangement, ao, root + "_" + suffix
                 )
                 yield Setting(
                     root + "_" + suffix,
@@ -5925,29 +6668,8 @@ def _weekly_timer_options():
                 ),
                 requested_conditions=(enable,),
             )
-            # The thermal switches already describe each valid remaining
-            # predicate, including its unit-dependent companion layout.
             for unit in (0, 1):
                 selected = Dependency("TemperatureHysteresisSelector", 60, (unit,))
-                groups = []
-                for setting in BX_PLUS_THERMAL_OPTIONS:
-                    if not (
-                        setting.name.startswith(root + "_Funktionsblock_")
-                        and selected in setting.dependencies
-                    ):
-                        continue
-                    for rule in setting.requested_conditions:
-                        if rule.raw != 0:
-                            continue
-                        for dep in rule.alternatives:
-                            if isinstance(dep, AnyDependencies):
-                                groups.extend(
-                                    group
-                                    for group in dep.groups
-                                    if not any(
-                                        isinstance(d, WeeklyProgram) for d in group
-                                    )
-                                )
                 yield Setting(
                     flag.name,
                     flag.index,
@@ -5962,7 +6684,9 @@ def _weekly_timer_options():
                             0,
                             (
                                 Dependency(flag.name, flag.index, (0,)),
-                                AnyDependencies(tuple(dict.fromkeys(groups))),
+                                _remaining_function_block_predicates(
+                                    root, ao, flag.name
+                                ),
                             ),
                         ),
                     ),
@@ -6875,6 +7599,113 @@ def _installed_function_activity():
                         ("_ONachlauf", "_dtNachlauf", 6621),
                         ("_OVerzoegerung", "_dtVerzoegerung", 6623),
                     )
+                ),
+            ),
+        )
+        # These are variants of the same installed activity parameter,
+        # not allocation, manual relay overrides or new semantic identities.
+        solid = root + "_Feststoffkessel"
+        yield _activity_setting(
+            root,
+            6566 + ao,
+            Dependency(root + "_Type", 6559 + ao, (6,)),
+            (
+                sensor,
+                secondary,
+                output,
+                _activity_thermal(
+                    solid,
+                    (
+                        ("dTEin", 6663 + ao, (20, 300, 10), (40, 600, 20), True),
+                        ("dTAus", 6666 + ao, (10, 290, 10), (20, 580, 20), True),
+                        ("dTSoll", 6669 + ao, (30, 400, 10), (60, 800, 20), True),
+                        ("TMax", 6672 + ao, (40, 950, 10), (400, 2040, 20), False),
+                        ("TMin", 6675 + ao, (40, 950, 10), (400, 2040, 20), False),
+                        ("Anstieg", 6678 + ao, (10, 200, 5), (20, 400, 10), True),
+                    ),
+                    (
+                        ("dTEin", 6663 + ao, "dTAus", 6666 + ao),
+                        ("dTSoll", 6669 + ao, "dTEin", 6663 + ao),
+                    ),
+                ),
+                _enabled_activity_option(
+                    Dependency(solid + "_OZieltemperatur", 6681 + ao, (1,)),
+                    (
+                        RangeDependency(root + "_Sensor3_Nr", 6584 + ao, 1, 65),
+                        _activity_thermal(
+                            solid,
+                            (
+                                (
+                                    "Zieltemperatur_TZiel",
+                                    6682 + ao,
+                                    (300, 850, 10),
+                                    (860, 1860, 20),
+                                    False,
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                _enabled_activity_option(
+                    Dependency(solid + "_OMischer", 6685 + ao, (1,)),
+                    (
+                        RangeDependency(root + "_Sensor4_Nr", 6588 + ao, 1, 65),
+                        RangeDependency(root + "_Relais2_Nr", 6600 + ao, 1, 100),
+                        RangeDependency(root + "_Relais3_Nr", 6608 + ao, 1, 100),
+                        *(
+                            PeerComparison(root + a, i + ao, root + b, j + ao, "ne")
+                            for a, i, b, j in (
+                                ("_Relais1_Nr", 6592, "_Relais2_Nr", 6600),
+                                ("_Relais1_Nr", 6592, "_Relais3_Nr", 6608),
+                                ("_Relais2_Nr", 6600, "_Relais3_Nr", 6608),
+                            )
+                        ),
+                        _activity_thermal(
+                            solid,
+                            (
+                                (
+                                    "Mischer_dTAuf",
+                                    6686 + ao,
+                                    (5, 300, 5),
+                                    (10, 600, 10),
+                                    True,
+                                ),
+                                (
+                                    "Mischer_dTZu",
+                                    6689 + ao,
+                                    (0, 295, 5),
+                                    (10, 590, 10),
+                                    True,
+                                ),
+                            ),
+                        ),
+                        RangeDependency(
+                            solid + "_Mischer_dtIntervall", 6692 + ao, 1, 20
+                        ),
+                    ),
+                ),
+            ),
+        )
+        block = root + "_Funktionsblock"
+        predicates = tuple(_function_block_predicates(root, ao))
+        yield _activity_setting(
+            root,
+            6566 + ao,
+            Dependency(root + "_Type", 6559 + ao, (9,)),
+            (
+                output,
+                *(
+                    _enabled_activity_option(flag, requirements)
+                    for flag, *requirements in predicates
+                ),
+                AnyDependencies(predicates),
+                _enabled_activity_option(
+                    Dependency(block + "_OMindestausschaltzeit", 6743 + ao, (1,)),
+                    (
+                        RangeDependency(
+                            block + "_dtMindestausschaltzeit", 6744 + ao, 1, 1439
+                        ),
+                    ),
                 ),
             ),
         )
