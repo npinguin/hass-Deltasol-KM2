@@ -18764,8 +18764,10 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "planning",
             "after_fallback",
             "real_fault",
+            "same_owner_fault",
             "release_during_publication",
             "healthy_supersession",
+            "old_owner_drain",
             "http_outage_idle",
             "http_outage_relay",
             "http_outage_dependencies",
@@ -20702,6 +20704,137 @@ class RelayRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(RuntimeError, "parameter access"):
                         await refresh(owner)
                     owner._prioritize_control_recovery.assert_called_once()
+                    continue
+                if phase == "same_owner_fault":
+                    entered = asyncio.Event()
+                    finish = asyncio.Event()
+                    owner.telemetry.withdraw_parameter_fallbacks = Mock()
+                    terminal_receipt = {
+                        "attempt_id": 41,
+                        "physical_grants": 1,
+                        "healthy_grant": False,
+                        "release_confirmation": "release_unconfirmed",
+                        "failure": {"phase": "release"},
+                    }
+
+                    async def fail_after_publication(
+                        *_args,
+                        entered=entered,
+                        finish=finish,
+                        health=health,
+                        terminal_receipt=terminal_receipt,
+                        **kwargs,
+                    ):
+                        kwargs["grant_metrics"]["sessions"] = 1
+                        kwargs["grant_metrics"]["faulted"] = True
+                        entered.set()
+                        await finish.wait()
+                        health.return_value = {
+                            "consecutive_transport_failures": 1,
+                            "recent_sessions": [terminal_receipt],
+                        }
+                        raise parameters.VBusTransientError(
+                            "Release not confirmed", "release"
+                        )
+
+                    reader = AsyncMock(side_effect=fail_after_publication)
+                    namespace["refresh_relay_modes"] = reader
+                    task = asyncio.create_task(refresh(owner))
+                    await asyncio.wait_for(entered.wait(), timeout=1)
+                    async with owner._lock:
+                        owner.data = newer
+                    finish.set()
+                    with self.assertRaisesRegex(RuntimeError, "Release not confirmed"):
+                        await task
+                    self.assertIs(owner.data, newer)
+                    owner._prioritize_control_recovery.assert_called_once()
+                    owner.telemetry.withdraw_parameter_fallbacks.assert_called_once()
+                    self.assertEqual(
+                        health.return_value["recent_sessions"], [terminal_receipt]
+                    )
+                    continue
+                if phase == "healthy_supersession":
+                    entered = asyncio.Event()
+                    finish = asyncio.Event()
+                    owner.telemetry.withdraw_parameter_fallbacks = Mock()
+
+                    async def supersede_after_publication(
+                        *_args, entered=entered, finish=finish, **_kwargs
+                    ):
+                        entered.set()
+                        await finish.wait()
+                        raise namespace["RefreshSuperseded"](
+                            "Parameter refresh superseded by action"
+                        )
+
+                    reader = AsyncMock(side_effect=supersede_after_publication)
+                    namespace["refresh_relay_modes"] = reader
+                    task = asyncio.create_task(refresh(owner))
+                    await asyncio.wait_for(entered.wait(), timeout=1)
+                    async with owner._lock:
+                        owner.data = newer
+                    health.return_value = {"consecutive_transport_failures": 0}
+                    finish.set()
+                    self.assertIs(await task, newer)
+                    owner._prioritize_control_recovery.assert_not_called()
+                    owner.telemetry.withdraw_parameter_fallbacks.assert_not_called()
+                    continue
+                if phase == "old_owner_drain":
+                    entered = asyncio.Event()
+                    finish = asyncio.Event()
+                    old_identity = identity
+                    new_identity = parameters.DeviceIdentity(
+                        0, 0x7113, "controller", "new-gateway"
+                    )
+                    owner._pending_names.add("OldSetting")
+
+                    async def fail_old_owner_read(
+                        *_args,
+                        entered=entered,
+                        finish=finish,
+                        health=health,
+                        **kwargs,
+                    ):
+                        kwargs["grant_metrics"]["sessions"] = 1
+                        kwargs["grant_metrics"]["faulted"] = True
+                        entered.set()
+                        await finish.wait()
+                        health.return_value = {
+                            "consecutive_transport_failures": 1,
+                            "recent_sessions": [
+                                {
+                                    "attempt_id": 42,
+                                    "physical_grants": 1,
+                                    "healthy_grant": False,
+                                    "release_confirmation": "release_unconfirmed",
+                                    "failure": {"phase": "release"},
+                                }
+                            ],
+                        }
+                        raise parameters.VBusTransientError(
+                            "Old owner release not confirmed", "release"
+                        )
+
+                    namespace["refresh_relay_modes"] = AsyncMock(
+                        side_effect=fail_old_owner_read
+                    )
+                    task = asyncio.create_task(refresh(owner))
+                    await asyncio.wait_for(entered.wait(), timeout=1)
+                    newer.controller = new_identity
+                    async with owner._lock:
+                        owner.data = newer
+                        owner._pending_names.add("NewSetting")
+                        namespace["find_profile"].return_value = (None, new_identity)
+                    finish.set()
+                    try:
+                        with self.assertRaisesRegex(
+                            RuntimeError, "Old owner release not confirmed"
+                        ):
+                            await task
+                        self.assertIs(owner.data, newer)
+                        self.assertEqual(owner._pending_names, {"NewSetting"})
+                    finally:
+                        namespace["find_profile"].return_value = (None, old_identity)
                     continue
                 if phase == "planning":
                     async with owner._lock:

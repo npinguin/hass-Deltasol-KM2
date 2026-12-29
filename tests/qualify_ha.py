@@ -949,6 +949,10 @@ class VBusHandler(socketserver.StreamRequestHandler):
         if Peer.deny_offers:
             Peer.denied_offers += 1
             return
+        if Peer.hold_next_offer:
+            Peer.hold_next_offer = False
+            Peer.offer_waiting.set()
+            assert Peer.offer_release.wait(timeout=10)
         if Peer.drop_next_offer:
             Peer.drop_next_offer = False
             return
@@ -956,10 +960,6 @@ class VBusHandler(socketserver.StreamRequestHandler):
             Peer.silent_offers -= 1
             threading.Event().wait(20.2)
             return
-        if Peer.hold_next_offer:
-            Peer.hold_next_offer = False
-            Peer.offer_waiting.set()
-            assert Peer.offer_release.wait(timeout=10)
         Peer.sessions += 1
         self.granted = False
         self.keep_connected = Peer.keep_connected
@@ -996,6 +996,8 @@ class VBusHandler(socketserver.StreamRequestHandler):
                 "grant": Peer.grants,
                 "start": time.monotonic(),
                 "end": None,
+                "terminal_outcome": None,
+                "terminal_at": None,
                 "lookup_hashes": [],
                 "read_indices": [],
                 "read_responses": [],
@@ -1574,6 +1576,9 @@ class VBusHandler(socketserver.StreamRequestHandler):
                         Peer.drop_next_offer = True
                         Peer.silent_offers = Peer.acquisition_faults_after_release - 1
                         Peer.acquisition_faults_after_release = 0
+                    if self.cadence_grant is not None:
+                        self.cadence_grant["terminal_outcome"] = "release_unconfirmed"
+                        self.cadence_grant["terminal_at"] = time.monotonic()
                     return
                 if Peer.release_silence:
                     Peer.release_silence -= 1
@@ -18505,6 +18510,8 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
     assert uid in (MAIN_R1_UID, EM_UID)
     from datetime import UTC, datetime
 
+    from homeassistant.exceptions import HomeAssistantError
+
     from custom_components.deltasol.parameters import SESSION_FAILURE_GAPS
 
     runtime = entry.runtime_data
@@ -18578,6 +18585,9 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
         original_packet = Peer.packet_timestamp
         original_snapshot = Peer.snapshot_timestamp
         original_module_packet = Peer.module_packet_timestamp
+        assert Peer.cadence_trace is None
+        trace = []
+        Peer.cadence_trace = trace
         direct_presence = (
             relay.data.known_relays[uid].registration_source
             == "activation_and_observed_module"
@@ -18620,6 +18630,16 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 "last_exception": repr(relay.last_exception),
                 "transport": api.parameter_transport_health(),
                 "scopes": [str(scope) for scope in scopes],
+                "peer_grants": [
+                    {
+                        "grant": row["grant"],
+                        "terminal_outcome": row["terminal_outcome"],
+                        "read_indices": sorted(
+                            {index for _, index in row["read_indices"]}
+                        ),
+                    }
+                    for row in trace[-8:]
+                ],
             }
 
         def observe_batches(*args, **kwargs):
@@ -18649,27 +18669,49 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
             await hass.async_add_executor_job(api.close_parameter_connection)
             baseline = api.parameter_transport_health()
             before = baseline["failed_sessions"]
+            baseline_attempt_id = max(
+                (
+                    row.get("attempt_id", 0)
+                    for row in baseline.get("recent_sessions", ())
+                    if type(row.get("attempt_id")) is int
+                ),
+                default=0,
+            )
+            peer_sessions_before = Peer.sessions
+            peer_grants_before = Peer.grants
+            stamp = datetime.now(UTC)
             failure_publications = []
             publish = relay.async_update_listeners
 
             def observe_failure_publication():
                 publish()
-                health = api.parameter_transport_health()
+                if failure_publications:
+                    return
+                manual_state = hass.states.get(manual)
+                sibling_state = hass.states.get(sibling)
                 if (
-                    health["failed_sessions"] > before
-                    and len(failure_publications) < 20
+                    manual_state is None
+                    or sibling_state is None
+                    or manual_state.state != "unavailable"
+                    or sibling_state.state != "unavailable"
+                    or manual_state.last_updated <= stamp
+                    or sibling_state.last_updated <= stamp
                 ):
-                    failure_publications.append(
-                        {
-                            "failed_sessions": health["failed_sessions"],
-                            "last_update_success": relay.last_update_success,
-                            "pending_relays": sorted(relay._pending_relay_recovery),
-                            "manual": hass.states.get(manual).state,
-                            "sibling": hass.states.get(sibling).state,
-                        }
-                    )
+                    return
+                health = api.parameter_transport_health()
+                failure_publications.append(
+                    {
+                        "failed_sessions": health["failed_sessions"],
+                        "last_update_success": relay.last_update_success,
+                        "pending_relays": sorted(relay._pending_relay_recovery),
+                        "observed_monotonic": time.monotonic(),
+                        "manual": manual_state.state,
+                        "manual_last_updated": manual_state.last_updated.isoformat(),
+                        "sibling": sibling_state.state,
+                        "sibling_last_updated": sibling_state.last_updated.isoformat(),
+                    }
+                )
 
-            stamp = datetime.now(UTC)
             started = time.monotonic()
             with (
                 patch("custom_components.deltasol.parameters.SESSION_GAP_SECONDS", 1.5),
@@ -18678,47 +18720,109 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     relay, "async_update_listeners", new=observe_failure_publication
                 ),
             ):
-                # Age the observations after the asynchronous connection close,
-                # inside the injected read boundary. A budget-deferred turn
-                # must not be mistaken for an attempted failing grant.
+                # Hold the first real peer offer, then arm the release fault
+                # at that physical offer boundary before allowing its grant.
+                assert not Peer.owner.locked() and not Peer.active_connections
+                Peer.offer_waiting.clear()
+                Peer.offer_release.clear()
+                Peer.hold_next_offer = True
+                make_relay_observations_due(relay)
+                refresh_task = asyncio.create_task(relay.async_refresh())
                 async with asyncio.timeout(30):
-                    while True:
-                        make_relay_observations_due(relay)
-                        await relay.async_refresh()
-                        health = api.parameter_transport_health()
-                        if (
-                            armed
-                            and health["failed_sessions"] != before
-                            and any(
-                                not publication["last_update_success"]
-                                for publication in failure_publications
-                            )
+                    while not Peer.offer_waiting.is_set():
+                        if refresh_task.done():
+                            refresh_task.result()
+                            make_relay_observations_due(relay)
+                            refresh_task = asyncio.create_task(relay.async_refresh())
+                        await asyncio.sleep(0.01)
+                    assert Peer.sessions == peer_sessions_before
+                    assert Peer.grants == peer_grants_before
+                    assert Peer.failed_release_sessions == 1
+                    assert Peer.acquisition_faults_after_release == failure_count - 1
+                    Peer.offer_waiting.clear()
+                    Peer.hold_next_offer = True
+                    Peer.offer_release.set()
+                    async with asyncio.timeout(5):
+                        while Peer.sessions <= peer_sessions_before:
+                            await asyncio.sleep(0.01)
+                    Peer.offer_release.clear()
+                    async with asyncio.timeout(30):
+                        while not (
+                            Peer.offer_waiting.is_set() and failure_publications
                         ):
-                            break
-                        assert health["failed_sessions"] == before, (
-                            armed,
-                            recovery_evidence(),
-                        )
-                        assert relay.last_update_success, recovery_evidence()
-                        await asyncio.sleep(0.1)
-                # The first failure returns control to the scheduler; no
-                # exhausted three-attempt background plan.
-                # Autonomous recovery may advance before async_refresh returns.
-                # The captured publication is the exact initial failure event.
-                failed_publication = next(
-                    publication
-                    for publication in failure_publications
-                    if not publication["last_update_success"]
-                )
-                assert armed and failed_publication["failed_sessions"] == before + 1, (
-                    scopes,
-                    health,
-                    failure_publications,
-                )
+                            if refresh_task.done():
+                                refresh_task.result()
+                                make_relay_observations_due(relay)
+                                refresh_task = asyncio.create_task(
+                                    relay.async_refresh()
+                                )
+                            await asyncio.sleep(0.01)
+                # The physical release failure and native fail-closed
+                # publication are observed before permitting another grant.
+                failed_publication = failure_publications[0]
+                health = api.parameter_transport_health()
                 assert failed_publication["manual"] == "unavailable", failed_publication
                 assert failed_publication["sibling"] == "unavailable", (
                     failed_publication
                 )
+                assert (
+                    datetime.fromisoformat(failed_publication["manual_last_updated"])
+                    > stamp
+                ), failed_publication
+                assert (
+                    datetime.fromisoformat(failed_publication["sibling_last_updated"])
+                    > stamp
+                ), failed_publication
+                failed_peer_grants = [
+                    row
+                    for row in trace
+                    if row["terminal_outcome"] == "release_unconfirmed"
+                ]
+                assert len(failed_peer_grants) == 1, recovery_evidence()
+                failed_peer_grant = failed_peer_grants[0]
+                assert (
+                    failed_peer_grant["read_indices"]
+                    or failed_peer_grant["lookup_hashes"]
+                ), failed_peer_grant
+                assert (
+                    failed_publication["observed_monotonic"]
+                    >= failed_peer_grant["terminal_at"]
+                ), (failed_publication, failed_peer_grant)
+                assert Peer.grants == failed_peer_grant["grant"], (
+                    "Recovery admission began before fail-closed publication",
+                    Peer.grants,
+                    failed_peer_grant,
+                )
+                assert not Peer.owner.locked()
+                assert telemetry.last_update_success
+                assert hass.states.get(http).state != "unavailable"
+                assert hass.states.get(manual).state == "unavailable"
+                assert relay.command_binding(uid) is None
+                mutations_at_failure = (Peer.writes, Peer.saves, Peer.bulk_saves)
+                try:
+                    await hass.services.async_call(
+                        "select",
+                        "select_option",
+                        {"entity_id": manual, "option": "Auto"},
+                        blocking=True,
+                    )
+                except HomeAssistantError:
+                    pass
+                assert hass.states.get(manual).state == "unavailable"
+                assert hass.states.get(sibling).state == "unavailable"
+                assert Peer.grants == failed_peer_grant["grant"], (
+                    "Command generated a physical grant before recovery",
+                    failed_peer_grant,
+                    trace[-8:],
+                )
+                assert (
+                    Peer.writes,
+                    Peer.saves,
+                    Peer.bulk_saves,
+                ) == mutations_at_failure
+                # The peer schedules the acquisition faults at the physical
+                # failed release; release only after fail-closed refusal is proven.
+                Peer.offer_release.set()
                 print(
                     "NATIVE_CONTRACT initial failure and fail-closed "
                     + json.dumps(
@@ -18780,6 +18884,15 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 failures = Counter(health["failure_counts"]) - Counter(
                     baseline["failure_counts"]
                 )
+                attempts = [
+                    row
+                    for row in health.get("recent_sessions", ())
+                    if type(row.get("attempt_id")) is int
+                    and row["attempt_id"] > baseline_attempt_id
+                ]
+                failed_attempts = [
+                    row for row in attempts if row.get("failure") is not None
+                ]
                 expected_failures = {
                     "bus_acquisition": 1,
                     "release_unconfirmed": 1,
@@ -18789,22 +18902,44 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                         "bus_acquisition": 2,
                         "release_unconfirmed": 1,
                     }
+                release_attempts = [
+                    row for row in failed_attempts if row.get("release_unconfirmed")
+                ]
+                acquisition_attempts = [
+                    row
+                    for row in failed_attempts
+                    if row.get("physical_grants") == 0
+                    and row.get("acquisition_attempted")
+                ]
                 remaining_faults = (
                     Peer.drop_next_offer,
                     Peer.silent_offers,
                     Peer.failed_release_sessions,
                 )
                 assert (
-                    health["failed_sessions"] == before + failure_count
+                    len(failed_attempts) == failure_count
+                    and len(release_attempts) == 1
+                    and len(acquisition_attempts) == failure_count - 1
                     and failures == expected_failures
                     and remaining_faults == (False, 0, 0)
                 ), (
                     f"{uid}: expected {expected_failures}, actual {dict(failures)}, "
-                    f"sessions={health['failed_sessions'] - before}, "
+                    f"failed_attempts={failed_attempts}, "
                     f"remaining_peer_faults={remaining_faults}, "
                     f"last_failure={health['last_failure']}, "
-                    f"first_control={first_control:.2f}s, scopes={scopes}"
+                    f"first_control={first_control:.2f}s, "
+                    f"peer_grants={trace[-8:]}"
                 )
+                assert len(failed_peer_grants) == 1
+                assert failed_peer_grant["terminal_outcome"] == "release_unconfirmed"
+                assert (
+                    release_attempts[0]["physical_grants"] == 1
+                    and release_attempts[0]["release_confirmation"]
+                    == "release_unconfirmed"
+                ), release_attempts
+                assert all(
+                    row["physical_grants"] == 0 for row in acquisition_attempts
+                ), acquisition_attempts
                 last_fault = datetime.fromisoformat(
                     health["last_failure"]["observed_at"]
                 )
@@ -18815,9 +18950,6 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                 # A released priority read restores the channel. The sibling
                 # may regain its stable binding, not its unverified Auto value.
                 require_unresolved_relay_mode(hass, sibling, "Auto", before=stamp)
-                assert all(
-                    scope and scope.recovery_relays == expected for scope in scopes[1:]
-                ), scopes
                 # Both exact VBus readback and the independent presence
                 # required by activation-only registration must be proven.
                 # Never turn the stale-only negative case into live authority.
@@ -18856,10 +18988,7 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                         )
                         await asyncio.sleep(0.1)
                 assert entry.runtime_data is runtime
-                assert any(
-                    scope and scope.control_recovery and not scope.rotate_inventory
-                    for scope in scopes
-                )
+                assert not relay._pending_names and not relay._pending_weekly_owners
                 cohort_ready = time.monotonic() - started
                 native_sibling = hass.states.get(sibling)
                 assert native_sibling.state == "Auto", native_sibling
@@ -18917,11 +19046,15 @@ async def native_priority_control_recovery(hass, entry, registry, uid):
                     flush=True,
                 )
         finally:
+            Peer.offer_release.set()
+            Peer.offer_waiting.clear()
+            Peer.hold_next_offer = False
             Peer.post_write_renewal = None
             Peer.drop_next_offer = False
             Peer.silent_offers = 0
             Peer.failed_release_sessions = 0
             Peer.acquisition_faults_after_release = 0
+            Peer.cadence_trace = None
             Peer.all_packet_timestamps = False
             Peer.packet_timestamp = original_packet
             Peer.snapshot_timestamp = original_snapshot

@@ -7815,7 +7815,8 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                 if same_identity and isinstance(caught, RefreshSuperseded):
                     error = grant_metrics.get("release_error", caught)
                 if (
-                    same_identity
+                    isinstance(error, RefreshSuperseded)
+                    and same_identity
                     and not identity_missing
                     and not (
                         isinstance(error, VBusTransientError)
@@ -7840,9 +7841,9 @@ class DeltasolVBusCoordinator(DataUpdateCoordinator):
                         elif self.data is expected_snapshot:
                             # A rejected old layout must allow live rediscovery.
                             self._pending_relay_recovery.difference_update(recovery)
-                elif self.data is expected_snapshot:
-                    # An in-flight old-owner read must not follow a positively
-                    # different controller. Never clear a newer action's demand.
+                elif observed is not None and observed != identity:
+                    # Drop only this old owner's exact debt; preserve demands
+                    # queued for the positively observed replacement owner.
                     self._pending_names.difference_update(requested_names)
                     self._pending_weekly_owners.difference_update(requested_owners)
                     self._pending_relay_recovery.difference_update(recovery)
